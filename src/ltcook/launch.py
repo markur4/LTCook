@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 import typer
 from apprc import ResolvedConfig
+from apprc.definition.installation import EditableCheckout
 
 from ltcook._runtime_client import (
     RuntimeClientError,
@@ -29,6 +30,7 @@ from ltcook._runtime_client import (
     start_runtime,
     wait_for_runtime,
 )
+from ltcook.config.app import APP_RC
 from ltcook.config.bundle import LtcookConfig
 from ltcook.config.pi_config import (
     PiConfigPublication,
@@ -277,6 +279,19 @@ def resolve_launch(
         environment.update(
             section.current_env_mapping(prefixed=True, include_empty=True)
         )
+    if (
+        environment.get("LTCOOK_BUGHUNTER_MODE") == "user"
+        and "LTCOOK_BUGHUNTER_MODE" not in global_resolved.values
+        and global_resolved.paths.source == "installation"
+    ):
+        installation = APP_RC.installation(environment=shell).inspect()
+        if (
+            installation.status == "ready"
+            and installation.revision == global_resolved.paths.installation.revision
+            and installation.record is not None
+            and isinstance(installation.record.active_runtime, EditableCheckout)
+        ):
+            environment["LTCOOK_BUGHUNTER_MODE"] = "dev"
     if (
         environment.get("LTCOOK_BUGHUNTER_MODE") == "dev"
         and "LTCOOK_BUGHUNTER_ENABLED" not in global_resolved.values

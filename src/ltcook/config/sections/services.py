@@ -72,7 +72,11 @@ class BugHunterSettings(rc.Config):
         explanation_short="Override the startup default of on in dev mode and off in user mode.",
     )
     workspace: str = rc.field("LTCOOK_BUGHUNTER_WORKSPACE", default="")
-    mode: str = rc.field("LTCOOK_BUGHUNTER_MODE", default="user")
+    mode: str = rc.field(
+        "LTCOOK_BUGHUNTER_MODE",
+        default="user",
+        explanation_short="Override the startup mode, which defaults to dev for editable installations.",
+    )
     active_minutes: int = rc.field("LTCOOK_BUGHUNTER_ACTIVE_MINUTES", default=45)
     manual_model_requests: int = rc.field(
         "LTCOOK_BUGHUNTER_MANUAL_MODEL_REQUESTS", default=12

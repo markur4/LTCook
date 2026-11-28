@@ -291,7 +291,7 @@ apply when the runtime next starts. The typed bundle exposes
 | `LTCOOK_WORKSPACE_ORGANIZER_ENABLED` | `runtime.services.workspace_organizer.enabled` | `true` | Enable standard label maintenance, classification, and eligible automatic archival. |
 | `LTCOOK_BUGHUNTER_ENABLED` | `runtime.services.bughunter.enabled` | `true` in `dev` mode, `false` in `user` mode | Enable diagnostic intake and manual read-only BugScan for the runtime. An explicit setting overrides the mode default. |
 | `LTCOOK_BUGHUNTER_WORKSPACE` | `runtime.services.bughunter.workspace` | Empty | Absolute checkout authorized for BugScan. Empty limits BugScan to installation-level evidence. |
-| `LTCOOK_BUGHUNTER_MODE` | `runtime.services.bughunter.mode` | `user` | Use `dev` with standing authority for scoped BugFix work. |
+| `LTCOOK_BUGHUNTER_MODE` | `runtime.services.bughunter.mode` | `dev` for editable installations, `user` otherwise | Override the startup mode. Scoped BugFix work in `dev` requires a standing grant. |
 | `LTCOOK_BUGHUNTER_ACTIVE_MINUTES` | `runtime.services.bughunter.active_minutes` | `45` | Active time shared by investigation and repair. |
 | `LTCOOK_BUGHUNTER_MANUAL_MODEL_REQUESTS` | `runtime.services.bughunter.manual_model_requests` | `12` | Provider request ceiling for a manual investigation without a Dev grant. |
 | `LTCOOK_WORKSPACE_ORGANIZER_AUTO_ARCHIVE` | `runtime.services.workspace_organizer.auto_archive` | `true` | Enable the 14-day inactivity archive policy while Workspace Organizer is enabled. |

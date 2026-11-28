@@ -9,6 +9,12 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from apprc.definition.installation import (
+    EditableCheckout,
+    ProjectSnapshot,
+    RuntimeSelection,
+    RuntimeSlot,
+)
 from filelock import FileLock
 from typer.testing import CliRunner
 
@@ -183,20 +189,28 @@ def test_native_preparation_attests_the_second_configuration_resolution(
 
 
 @pytest.mark.parametrize(
-    ("user_settings", "shell_settings", "expected"),
+    ("installation_kind", "user_settings", "shell_settings", "mode", "enabled"),
     [
-        ({}, {}, "false"),
-        ({"MODE": "dev"}, {}, "true"),
-        ({"MODE": "dev", "ENABLED": "false"}, {}, "false"),
-        ({"MODE": "dev"}, {"ENABLED": "false"}, "false"),
-        ({"ENABLED": "true"}, {}, "true"),
+        ("unregistered", {}, {}, "user", "false"),
+        ("managed", {}, {}, "user", "false"),
+        ("editable", {}, {}, "dev", "true"),
+        ("editable", {"MODE": "user"}, {}, "user", "false"),
+        ("editable", {}, {"MODE": "user"}, "user", "false"),
+        ("editable", {"ENABLED": "false"}, {}, "dev", "false"),
+        ("unregistered", {"MODE": "dev"}, {}, "dev", "true"),
+        ("unregistered", {"MODE": "dev", "ENABLED": "false"}, {}, "dev", "false"),
+        ("unregistered", {"MODE": "dev"}, {"ENABLED": "false"}, "dev", "false"),
+        ("unregistered", {"ENABLED": "true"}, {}, "user", "true"),
     ],
 )
-def test_launch_defaults_bughunter_to_enabled_only_in_dev_mode(
+def test_launch_resolves_bughunter_mode_and_enabled(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    installation_kind: str,
     user_settings: dict[str, str],
     shell_settings: dict[str, str],
-    expected: str,
+    mode: str,
+    enabled: str,
 ) -> None:
     from ltcook.config.app import APP_RC
 
@@ -226,9 +240,44 @@ def test_launch_defaults_bughunter_to_enabled_only_in_dev_mode(
         "LTCOOK_BUGHUNTER_MODE=user\nLTCOOK_BUGHUNTER_ENABLED=false\n",
         encoding="utf-8",
     )
+    if installation_kind != "unregistered":
+        snapshot = launch.resolve_global_config(environment=environment)
+        revision = "fixture-revision"
+        installed = replace(
+            snapshot,
+            paths=replace(
+                snapshot.paths,
+                source="installation",
+                installation=replace(snapshot.paths.installation, revision=revision),
+            ),
+        )
+        active_runtime = (
+            EditableCheckout(project, project / ".venv")
+            if installation_kind == "editable"
+            else RuntimeSlot(
+                uuid4(),
+                ProjectSnapshot("1" * 64, "2" * 64, "3" * 40),
+                RuntimeSelection("3.13"),
+            )
+        )
+        inspection = SimpleNamespace(
+            status="ready",
+            revision=revision,
+            record=SimpleNamespace(active_runtime=active_runtime),
+        )
+        monkeypatch.setattr(launch, "resolve_global_config", lambda **_: installed)
+        monkeypatch.setattr(
+            launch,
+            "APP_RC",
+            SimpleNamespace(
+                installation=lambda **_: SimpleNamespace(inspect=lambda: inspection)
+            ),
+        )
+
     result = launch.resolve_launch(project, original_environment=environment)
 
-    assert result.environment["LTCOOK_BUGHUNTER_ENABLED"] == expected
+    assert result.environment["LTCOOK_BUGHUNTER_MODE"] == mode
+    assert result.environment["LTCOOK_BUGHUNTER_ENABLED"] == enabled
 
 
 def test_markerless_launch_uses_global_app_rc_without_creating_selection_files(

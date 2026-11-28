@@ -368,7 +368,9 @@ See the [BugHunter diagnostics coverage assessment](bughunter-diagnostics/PLAN.m
 for the current inventory and known evidence gaps.
 
 BugScan reads this diagnostic stream into the existing coordination database.
-BugHunter starts by default in `dev` mode. In `user` mode, set the host-wide
+BugHunter starts by default in `dev` mode, which is the default mode for a
+registered editable installation. A host-wide mode setting takes precedence.
+In `user` mode, set the host-wide
 `runtime.services.bughunter.enabled` setting to `true` to start it. An explicit
 `false` disables it in either mode. Use `runtime.services.bughunter.workspace`
 to name the checkout to investigate. The service queues a hunt after three
@@ -402,7 +404,7 @@ The supported repair classes are `proper-fix` and `workaround`. Actions include
 `worktree.create`, `source.edit`, `verify`, `git.commit`, `git.push`,
 `pr.open`, `pr.merge`, `issue.write`, and `worktree.cleanup`. The native
 agents use scoped worktrees. The runtime owns verification, Git operations,
-and reconciliation. Dev mode and all consequential actions remain opt-in.
+and reconciliation. Consequential actions require an explicit grant.
 Automatic merges remain disabled for LTCook until the repository can enforce
 the exact reviewed target at merge time. GitHub's matching-head option checks
 the PR branch, and LTCook's target currently lacks branch protection. After
