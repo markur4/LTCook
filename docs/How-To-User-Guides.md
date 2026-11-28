@@ -72,6 +72,11 @@ Podman and its Compose provider. Missing native prerequisites can require normal
 host elevation; this preparation does not start containers. `--skip-setup`
 skips only optional configuration, not required initialization.
 
+Editable installations start BugHunter in `dev` mode by default. Set
+`runtime.services.bughunter.workspace` to the absolute checkout path to allow
+source inspection. BugFix actions require a standing grant.
+See [BugHunter settings](References.md#workspace-service-settings).
+
 > [!WARNING]
 > A clean prototype reinstall removes the previous LTCook-owned configuration,
 > credentials, sessions, histories, caches and installation records. Use the

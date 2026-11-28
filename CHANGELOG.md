@@ -277,6 +277,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- Editable installations default to BugHunter `dev` mode. A saved mode or
+  shell override takes precedence.
+
 - BugHunter is on by default in `dev` mode and off by default in `user` mode.
   An explicit `enabled` setting overrides either default.
 
