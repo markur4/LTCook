@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 const arms = ['A', 'B', 'C'] as const;
 type Arm = (typeof arms)[number];
 type Baseline = 'A' | 'B';
@@ -16,6 +18,77 @@ export interface InspectWorkloadRow {
 export interface InspectWorkloadFixture {
   id: string;
   workload: 'structural-exploration' | 'targeted-retrieval' | 'recovery' | 'no-use';
+}
+
+export const inspectColdTimeoutMs = 120_000;
+const timingMultiplier = 3;
+const maxHistoricalElapsedMs = Math.floor(2_147_483_647 / timingMultiplier);
+
+const timingSelection = z.object({
+  provider: z.string(),
+  model: z.string(),
+  reasoning: z.string(),
+});
+
+export const inspectTimingReportSchema = z.object({
+  selection: timingSelection,
+  timing: z.object({
+    cohort: z.literal('full'),
+    runId: z.uuid(),
+    recordedAt: z.number().int().positive(),
+    setup: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+  rows: z.array(
+    z.object({
+      arm: z.enum(arms),
+      fixture: z.string(),
+      status: z.string(),
+      complete: z.boolean(),
+      correct: z.boolean(),
+      elapsedMs: z.number().nonnegative().max(maxHistoricalElapsedMs),
+    }),
+  ),
+});
+
+type InspectTimingReport = z.infer<typeof inspectTimingReportSchema>;
+export type InspectTimingSelection = InspectTimingReport['selection'];
+
+/** Match on the full cohort setup plus the model, reasoning level, case and arm. */
+export function inspectAttemptBudget(
+  history: readonly InspectTimingReport[],
+  selection: InspectTimingSelection,
+  setup: string,
+  fixture: string,
+  arm: Arm,
+) {
+  const seen = new Set<string>();
+  const recent = [...history]
+    .sort((left, right) => right.timing.recordedAt - left.timing.recordedAt)
+    .flatMap((report) => {
+      const { timing, selection: historical } = report;
+      if (
+        timing.setup !== setup ||
+        historical.provider !== selection.provider ||
+        historical.model !== selection.model ||
+        historical.reasoning !== selection.reasoning ||
+        seen.has(timing.runId)
+      )
+        return [];
+      seen.add(timing.runId);
+      const rows = report.rows.filter((row) => row.fixture === fixture && row.arm === arm);
+      if (rows.length !== 1) return [];
+      const row = rows[0]!;
+      return row.complete && row.correct && row.status === 'complete' && row.elapsedMs > 0
+        ? [{ runId: timing.runId, elapsedMs: row.elapsedMs }]
+        : [];
+    })
+    .slice(0, 5);
+  return {
+    timeoutMs: recent.length
+      ? Math.ceil(Math.max(...recent.map(({ elapsedMs }) => elapsedMs)) * timingMultiplier)
+      : inspectColdTimeoutMs,
+    referenceRuns: recent.map(({ runId }) => runId),
+  };
 }
 
 const thresholds = {

@@ -877,8 +877,23 @@ diagnostic pilot.
 ```shell
 bun run --cwd runtime build:inspect
 bun evals/inspect-behavior-live.ts --audit
-bun evals/inspect-behavior-live.ts --full > inspect-comparison.json
+bun evals/inspect-behavior-live.ts --full --cold > inspect-comparison-first.json
 ```
+
+Use `--cold` when you have no comparable timing reports. For a follow-up
+comparison, pass retained sanitized reports with setup metadata. Repeat
+`--history` for multiple reports.
+
+```shell
+bun evals/inspect-behavior-live.ts --full \
+  --history inspect-comparison-first.json > inspect-comparison-next.json
+```
+
+Each case and arm uses three times the slowest of its five most recent
+successful timings with the same setup, provider, model, and reasoning level.
+It uses 120 seconds when there are no comparable successes. Failed attempts
+remain visible in reports and do not enter the timing history. The initial
+recorded comparison predates setup metadata. It remains rollout evidence.
 
 The full comparison runs the same cases once per arm through native Pi. Arm A
 uses the existing repository tools and ordinary fixture shell. Arm B adds pinned

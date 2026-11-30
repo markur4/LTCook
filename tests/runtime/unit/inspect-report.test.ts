@@ -1,9 +1,65 @@
 import { expect, test } from 'bun:test';
 import {
+  inspectAttemptBudget,
+  inspectTimingReportSchema,
   summarizeInspectWorkload,
   type InspectWorkloadFixture,
   type InspectWorkloadRow,
 } from '../../../evals/inspect-behavior-report.js';
+
+test('uses the slowest of the latest five comparable successful attempts for each arm', () => {
+  const selection = { provider: 'openai-codex', model: 'gpt-6-luna', reasoning: 'high' };
+  const setup = 'a'.repeat(64);
+  const histories = [5_000, 20, 40, 30, 50, 10].map((elapsedMs, index) =>
+    inspectTimingReportSchema.parse({
+      selection,
+      timing: {
+        cohort: 'full',
+        runId: '00000000-0000-4000-8000-' + String(index + 1).padStart(12, '0'),
+        recordedAt: index + 1,
+        setup,
+      },
+      rows: [
+        {
+          arm: 'A',
+          fixture: 'lookup',
+          status: 'complete',
+          complete: true,
+          correct: true,
+          elapsedMs,
+        },
+      ],
+    }),
+  );
+  const latest = histories.at(-1)!;
+  const failed = {
+    ...latest,
+    timing: { ...latest.timing, runId: '00000000-0000-4000-8000-000000000007', recordedAt: 7 },
+    rows: [{ ...latest.rows[0]!, correct: false, elapsedMs: 120_000 }],
+  };
+  const wrongReasoning = {
+    ...failed,
+    selection: { ...selection, reasoning: 'low' },
+    rows: [{ ...latest.rows[0]!, elapsedMs: 10_000 }],
+  };
+  const reports = [latest, failed, ...histories, wrongReasoning];
+  const actual = inspectAttemptBudget(reports, selection, setup, 'lookup', 'A');
+  expect(actual).toEqual({
+    timeoutMs: 150,
+    referenceRuns: histories
+      .slice(1)
+      .reverse()
+      .map(({ timing }) => timing.runId),
+  });
+  expect(inspectAttemptBudget(reports, selection, setup, 'lookup', 'B')).toEqual({
+    timeoutMs: 120_000,
+    referenceRuns: [],
+  });
+  expect(inspectAttemptBudget(reports, selection, 'b'.repeat(64), 'lookup', 'A')).toEqual({
+    timeoutMs: 120_000,
+    referenceRuns: [],
+  });
+});
 
 const fixtures: InspectWorkloadFixture[] = [
   { id: 'structure', workload: 'structural-exploration' },
