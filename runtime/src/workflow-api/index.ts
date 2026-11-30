@@ -158,6 +158,18 @@ export interface NativeAgent {
   id: string;
   status: string;
 }
+export type NativeLifecycleObservation =
+  | {
+      state: 'present' | 'closed';
+      id: string;
+      parentAgentId: string | null;
+      workspaceRoot: string;
+      pendingWork: boolean;
+      descendants: 'clear' | 'active' | 'unknown';
+    }
+  | { state: 'archived'; id: string; archivedAt: string }
+  | { state: 'missing' | 'unreachable'; id: string };
+
 export interface CreateAgentOptions {
   parentAgentId?: string;
   leaderAgentId?: string;
@@ -171,9 +183,27 @@ export interface AgentBackend {
   list(): Promise<NativeAgent[]>;
   create(options: CreateAgentOptions): Promise<NativeAgent>;
   inspect(id: string): Promise<NativeAgent | null>;
+  inspectLifecycle?(id: string): Promise<NativeLifecycleObservation>;
+  subscribeLifecycle?(handler: (agentId: string) => void): () => void;
   send(id: string, message: string): Promise<void>;
-  close(id: string): Promise<void>;
+  close(id: string): Promise<void | { archivedAt: string }>;
 }
+export interface SubagentHandoff {
+  id: string;
+  agentId: string;
+  summary: string;
+}
+
+export interface SubagentLifecycleStatus {
+  agentId: string;
+  name?: string;
+  lifetime: 'persistent' | 'one-shot' | 'reusable';
+  state: 'available' | 'blocked' | 'archiving' | 'archived' | 'external' | 'uncertain';
+  canArchive: boolean;
+  canArchiveInBulk: boolean;
+  blocker?: string;
+}
+
 export interface MemberSnapshot {
   member: TeamMember;
   binding: NativeBinding | null;
@@ -194,6 +224,7 @@ export interface SessionSnapshot {
   blockers: string[];
   planning: PlanningRecord[];
   decisions: Decision[];
+  subagentHandoffs?: SubagentHandoff[];
 }
 export type RuntimeActor = { kind: 'user' } | { kind: 'agent'; nativeAgentId: string };
 export interface RuntimeEvent {
@@ -218,6 +249,10 @@ export interface RuntimeController {
     request: import('../repository/requests.js').RiedRequest,
   ): Promise<unknown>;
   execute(sessionId: string, actor: RuntimeActor, command: RuntimeCommand): Promise<unknown>;
+  activitySubagents(
+    parentAgentId: string,
+    action?: { agents?: readonly string[] },
+  ): Promise<SubagentLifecycleStatus[]>;
   authorizeTool(
     sessionId: string,
     nativeAgentId: string,

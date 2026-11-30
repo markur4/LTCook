@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { TeamRegistry } from '../integrations/team-loader.js';
 import { PlanningWorkflow } from './planning.js';
 import { PassScheduler } from './pass-scheduler.js';
+import { SubagentLifecycle } from './subagent-lifecycle.js';
 import { projectSessionSnapshot } from './session-snapshot.js';
 import { taskGateBlockers } from './task-gates.js';
 import {
@@ -26,6 +27,7 @@ import type {
   RuntimeEvent,
   Session,
   SessionSnapshot,
+  SubagentLifecycleStatus,
   Task,
   TeamPackage,
   PlanningRecord,
@@ -102,6 +104,7 @@ export class RuntimeController implements RuntimeControllerContract {
   private readonly initializedSessions = new Set<string>();
   private readonly initializingSessions = new Map<string, Promise<void>>();
   private readonly scheduler: PassScheduler;
+  private readonly subagents: SubagentLifecycle;
   private readonly bugScanMembers = new Set<string>();
   private readonly bugScanRequests = new Set<string>();
   private readonly bugScanReportWaiters = new Map<string, (report: Report) => void>();
@@ -119,6 +122,19 @@ export class RuntimeController implements RuntimeControllerContract {
     this.agents = options.agents;
     this.onEvent = options.onEvent ?? (() => undefined);
     this.store = new CoordinationStore(options.databasePath);
+    this.subagents = new SubagentLifecycle(
+      this.store,
+      this.agents,
+      {
+        member: (session, key) => this.member(session, key),
+        owner: (session) => this.leaderBinding(session)?.nativeAgentId ?? undefined,
+        checkpoint: (agentId) => {
+          if (!this.options.memory) throw new Error('Session Memory is unavailable');
+          return this.options.memory.checkpoint(agentId);
+        },
+      },
+      (agentId) => this.observeSubagent(agentId),
+    );
     this.riedService = options.ried;
     this.planning = new PlanningWorkflow(this.store, {
       stateDirectory:
@@ -136,6 +152,8 @@ export class RuntimeController implements RuntimeControllerContract {
       deliverAssignment: (assignment) => this.deliverAssignment(assignment),
       emit: (event) => this.emit(event),
       canDispatch: (session, task) => this.canDispatchBugFix(session, task),
+      canAssign: (session, binding, assignment) =>
+        this.subagents.canAssign(session, binding, assignment),
       prepareMember: (session, _task, memberKey) => this.prepareBugFixMember(session, memberKey),
       reviewEvidence: (session, pass) =>
         session.teamId === bugHunterTeamId
@@ -1116,13 +1134,16 @@ Task to register: ${input.description}`,
   snapshot(sessionId: string): SessionSnapshot {
     this.assertOpen();
     const session = this.session(sessionId);
-    return projectSessionSnapshot({
-      session,
-      teamDefinition: () => this.teamFor(session).definition,
-      store: this.store,
-      planning: this.planning,
-      nativeStatus: (id) => this.nativeById.get(id)?.status,
-    });
+    return {
+      ...projectSessionSnapshot({
+        session,
+        teamDefinition: () => this.teamFor(session).definition,
+        store: this.store,
+        planning: this.planning,
+        nativeStatus: (id) => this.nativeById.get(id)?.status,
+      }),
+      subagentHandoffs: this.subagents.handoffs(sessionId),
+    };
   }
 
   async execute(sessionId: string, actor: RuntimeActor, command: RuntimeCommand): Promise<unknown> {
@@ -1135,6 +1156,16 @@ Task to register: ${input.description}`,
       this.initializedSessions.has(sessionId)
     )
       await this.scheduler.schedule(this.session(sessionId));
+    if (
+      command.type === 'report.create' ||
+      command.type === 'review.create' ||
+      command.type === 'team.handoff' ||
+      command.type === 'task.update'
+    )
+      this.observeSessionSubagents(
+        this.session(sessionId),
+        command.type !== 'task.update' && actor.kind === 'agent' ? actor.nativeAgentId : undefined,
+      );
     return result;
   }
 
@@ -1515,9 +1546,28 @@ Task to register: ${input.description}`,
         if (this.member(session, command.memberKey).lifetime !== 'temporary')
           throw new Error('Only explicitly temporary members may be spawned on demand');
         return this.ensureMember(session, command.memberKey);
-      case 'team.close':
+      case 'team.close': {
         this.requireLeader(actor, leader);
-        return this.closeTemporaryMember(session, command.memberKey);
+        const binding = this.subagentBinding(session, command.memberKey, command.agentId);
+        const result = await this.subagents.archive(session, binding, true);
+        if (result.state !== 'archived')
+          throw new Error(result.blocker ?? 'Paseo has not confirmed agent archival');
+        return this.subagentBinding(session, command.memberKey, binding.nativeAgentId);
+      }
+      case 'team.release':
+        this.requireLeader(actor, leader);
+        return this.subagents.release(
+          session,
+          this.subagentBinding(session, command.memberKey, command.agentId),
+        );
+      case 'team.handoff':
+        if (actor.kind !== 'agent') throw new Error('A handoff requires the assigned native agent');
+        return this.subagents.recordHandoff(
+          session,
+          actor.nativeAgentId,
+          command.assignmentId,
+          command.summary,
+        );
       case 'team.message': {
         const recipient = this.member(session, command.memberKey);
         if (
@@ -1538,11 +1588,15 @@ Task to register: ${input.description}`,
         const sender =
           actor.kind === 'user' ? 'user' : `${identity!.memberKey} (${actor.nativeAgentId})`;
         try {
-          await this.agents.send(binding.nativeAgentId, `From ${sender}: ${command.message}`);
+          await this.subagents.sendMessage(session, binding.nativeAgentId, () =>
+            this.agents.send(binding.nativeAgentId!, `From ${sender}: ${command.message}`),
+          );
         } catch (error) {
           throw new Error(
             `Native message delivery outcome is uncertain; it was not retried: ${String(error)}`,
           );
+        } finally {
+          this.observeSessionSubagents(session, binding.nativeAgentId);
         }
         this.emit({ type: 'team.message', sessionId, memberKey: recipient.key });
         return { submitted: true, recipientAgentId: binding.nativeAgentId };
@@ -1585,6 +1639,10 @@ Task to register: ${input.description}`,
     if (binding === undefined || binding.state !== 'bound' || binding.nativeAgentId === null)
       throw new Error(
         `Member ${member.key} is unavailable: ${binding?.blocker ?? binding?.state ?? 'temporary member has not been explicitly spawned'}`,
+      );
+    if (!this.subagents.canAssign(session, binding))
+      throw new Error(
+        'The member is released, being archived, unavailable, or already used for its one-shot assignment',
       );
     if (
       this.store
@@ -1688,12 +1746,124 @@ Task to register: ${input.description}`,
     return member;
   }
 
+  private leaderBinding(session: Session): NativeBinding | undefined {
+    const leaderKey = this.teamFor(session).definition.leaderKey;
+    return this.store
+      .listBindings(session.id)
+      .find((binding) => binding.memberKey === leaderKey && binding.state === 'bound');
+  }
+
+  private subagentBinding(session: Session, memberKey: string, expectedAgentId?: string) {
+    const binding = this.store
+      .listBindings(session.id)
+      .find((item) => item.memberKey === memberKey);
+    const nativeAgentId = binding?.nativeAgentId;
+    if (!binding || !nativeAgentId || (expectedAgentId && nativeAgentId !== expectedAgentId))
+      throw new Error('The temporary member binding changed or is unavailable');
+    return { ...binding, nativeAgentId };
+  }
+
+  private subagentBindings(session: Session, parentId: string) {
+    return this.store
+      .listBindings(session.id)
+      .flatMap((binding) =>
+        binding.nativeAgentId && binding.nativeAgentId !== parentId
+          ? [{ ...binding, nativeAgentId: binding.nativeAgentId }]
+          : [],
+      );
+  }
+
+  private observeSessionSubagents(session: Session, agentId?: string): void {
+    if (this.closed || session.teamId === bugHunterTeamId) return;
+    const parentId = this.leaderBinding(session)?.nativeAgentId;
+    if (!parentId) return;
+    for (const binding of this.subagentBindings(session, parentId)) {
+      if (binding.state !== 'closed' && (!agentId || binding.nativeAgentId === agentId))
+        this.subagents.wake(session, binding);
+    }
+  }
+
+  private observeSubagent(agentId: string): void {
+    if (this.closed) return;
+    for (const session of this.store.listSessions()) {
+      if (
+        session.teamId === bugHunterTeamId ||
+        !this.teams
+          .catalog()
+          .some(({ teamId, status }) => teamId === session.teamId && status === 'installed')
+      )
+        continue;
+      this.observeSessionSubagents(session, agentId);
+    }
+  }
+
+  recoverSubagentCleanup(): void {
+    this.assertOpen();
+    for (const session of this.store.listSessions()) {
+      if (
+        session.teamId === bugHunterTeamId ||
+        !this.teams
+          .catalog()
+          .some(({ teamId, status }) => teamId === session.teamId && status === 'installed')
+      )
+        continue;
+      this.observeSessionSubagents(session);
+    }
+  }
+
+  async activitySubagents(
+    parentAgentId: string,
+    action?: { agents?: readonly string[] },
+  ): Promise<SubagentLifecycleStatus[]> {
+    this.assertOpen();
+    const session = this.store
+      .listSessions()
+      .find(
+        (candidate) =>
+          candidate.teamId !== bugHunterTeamId &&
+          this.store
+            .listBindings(candidate.id)
+            .some(
+              ({ state, nativeAgentId }) => state === 'bound' && nativeAgentId === parentAgentId,
+            ),
+      );
+    if (!session || this.leaderBinding(session)?.nativeAgentId !== parentAgentId) return [];
+    const bindings = this.subagentBindings(session, parentAgentId);
+    if (!action) return bindings.map((binding) => this.subagents.status(session, binding));
+    if (action.agents?.some((id) => !bindings.some(({ nativeAgentId }) => nativeAgentId === id)))
+      throw new Error('The selected agent is no longer bound to this coordinator');
+    const requested = action.agents;
+    const selected = bindings.filter((binding) =>
+      requested
+        ? requested.includes(binding.nativeAgentId)
+        : this.subagents.bulkEligible(session, binding),
+    );
+    const results = [];
+    for (const binding of selected)
+      results.push(await this.subagents.archive(session, binding, Boolean(requested)));
+    return results;
+  }
+
   private async reconcile(session: Session): Promise<void> {
     const native = await this.agents.list();
     for (const agent of native) this.nativeById.set(agent.id, agent);
     const bindings = this.store.listBindings(session.id);
     const bindingsByMember = new Map(bindings.map((binding) => [binding.memberKey, binding]));
     for (const binding of bindings) {
+      if (
+        this.agents.inspectLifecycle &&
+        session.teamId !== bugHunterTeamId &&
+        binding.memberKey !== this.teamFor(session).definition.leaderKey &&
+        binding.nativeAgentId &&
+        binding.state !== 'creating' &&
+        binding.state !== 'closed'
+      ) {
+        await this.subagents.reconcileBinding(session, {
+          ...binding,
+          nativeAgentId: binding.nativeAgentId,
+        });
+        continue;
+      }
       if (
         binding.state === 'creating' ||
         binding.state === 'uncertain' ||
@@ -1740,6 +1910,7 @@ Task to register: ${input.description}`,
       )
         await this.deliverAssignment(assignment);
     }
+    this.observeSessionSubagents(session);
   }
 
   private async ensureMember(session: Session, memberKey: string): Promise<NativeBinding> {
@@ -1979,6 +2150,10 @@ Task to register: ${input.description}`,
       )
         return;
     }
+    const bound = this.store
+      .listBindings(session.id)
+      .find(({ memberKey }) => memberKey === assignment.memberKey);
+    if (!bound || !this.subagents.canAssign(session, bound, assignment)) return;
     this.emit({
       type: 'assignment.dispatch',
       sessionId: assignment.sessionId,
@@ -1994,32 +2169,38 @@ Task to register: ${input.description}`,
       supplemental.payload &&
       memory?.prepareDelivery(assignment.sessionId, assignment.nativeAgentId, supplemental.payload);
     try {
-      await this.agents.send(
-        assignment.nativeAgentId,
-        `Assignment ID: ${assignment.id}. Task ID: ${assignment.taskId}. Attempt: ${assignment.attempt ?? 1}.\n${assignment.handoff}${supplemental.text ? `\n\n${supplemental.text}` : ''}`,
-      );
-      confirmMemoryDelivery?.();
-      if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'sending')
-        this.store.updateAssignment(assignment.sessionId, assignment.id, 'sent');
-      this.emit({
-        type: 'assignment.sent',
-        sessionId: assignment.sessionId,
-        taskId: assignment.taskId,
-        assignmentId: assignment.id,
-        memberKey: assignment.memberKey,
+      await this.subagents.sendMessage(session, assignment.nativeAgentId, async () => {
+        try {
+          await this.agents.send(
+            assignment.nativeAgentId,
+            `Assignment ID: ${assignment.id}. Task ID: ${assignment.taskId}. Attempt: ${assignment.attempt ?? 1}.\n${assignment.handoff}${supplemental.text ? `\n\n${supplemental.text}` : ''}`,
+          );
+          confirmMemoryDelivery?.();
+          if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'sending')
+            this.store.updateAssignment(assignment.sessionId, assignment.id, 'sent');
+          this.emit({
+            type: 'assignment.sent',
+            sessionId: assignment.sessionId,
+            taskId: assignment.taskId,
+            assignmentId: assignment.id,
+            memberKey: assignment.memberKey,
+          });
+        } catch (error) {
+          // > A native result proves delivery even when its transport acknowledgement arrives late.
+          if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'reported') {
+            confirmMemoryDelivery?.();
+            return;
+          }
+          this.store.updateAssignment(assignment.sessionId, assignment.id, 'uncertain');
+          this.store.updateTask(assignment.sessionId, {
+            taskId: assignment.taskId,
+            status: 'blocked',
+            blocker: `Native handoff outcome is unknown: ${session.teamId === bugHunterTeamId ? redactDiagnosticText(String(error)) : String(error)}`,
+          });
+        }
       });
-    } catch (error) {
-      // > A native result proves delivery even when its transport acknowledgement arrives late.
-      if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'reported') {
-        confirmMemoryDelivery?.();
-        return;
-      }
-      this.store.updateAssignment(assignment.sessionId, assignment.id, 'uncertain');
-      this.store.updateTask(assignment.sessionId, {
-        taskId: assignment.taskId,
-        status: 'blocked',
-        blocker: `Native handoff outcome is unknown: ${session.teamId === bugHunterTeamId ? redactDiagnosticText(String(error)) : String(error)}`,
-      });
+    } finally {
+      this.observeSessionSubagents(session, assignment.nativeAgentId);
     }
   }
 
@@ -2131,6 +2312,8 @@ Task to register: ${input.description}`,
       .listAssignments(session.id)
       .find((assignment) => assignment.taskId === task.id);
     if (existing) return existing;
+    if (!this.subagents.canAssign(session, binding))
+      throw new Error(`Planning member ${selected} is released or unavailable`);
     const assignment = this.store.createAssignment(session.id, {
       taskId: task.id,
       memberKey: selected,
@@ -2431,6 +2614,7 @@ Task to register: ${input.description}`,
   async close(): Promise<void> {
     if (this.closed) return;
     this.evaluationPass = undefined;
+    this.subagents.stop();
     this.store.close();
     this.closed = true;
   }

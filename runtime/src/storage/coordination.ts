@@ -122,6 +122,12 @@ export class CoordinationStore implements CoordinationApi {
       kind,
     ).map((row) => JSON.parse(row.value) as T);
   }
+  record<T>(sessionId: string, kind: string, id: string): T | undefined {
+    const row = this.database
+      .prepare('SELECT value FROM workflow_records WHERE session_id=? AND kind=? AND id=?')
+      .get(sessionId, kind, id) as { value: string } | null;
+    return row ? (JSON.parse(row.value) as T) : undefined;
+  }
   putRecord<T extends { id: string }>(sessionId: string, kind: string, record: T): T {
     this.getSession(sessionId);
     this.database

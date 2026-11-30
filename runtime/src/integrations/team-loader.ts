@@ -32,6 +32,7 @@ const packageSchema = z.object({
         key: z.string().min(1),
         name: z.string().min(1),
         lifetime: z.enum(['persistent', 'temporary']),
+        temporaryMode: z.enum(['one-shot', 'reusable']).optional(),
         modelAlias: ModelAliasSchema,
         thinking: ReasoningEffortSchema.optional(),
         readOnly: z.boolean(),
@@ -73,6 +74,8 @@ export function validateTeam(value: unknown): TeamPackage {
   const definition = team.definition;
   const keys = new Set(definition.members.map((member) => member.key));
   const leader = definition.members.find((member) => member.key === definition.leaderKey);
+  if (definition.members.some((member) => member.lifetime === 'persistent' && member.temporaryMode))
+    throw new Error('Only temporary members can declare a temporary mode');
   if (
     keys.size !== definition.members.length ||
     !leader ||

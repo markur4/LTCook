@@ -156,12 +156,41 @@ export const bugScanActivity = z.object({
   ),
 });
 
+const subagentLifecycleStatus = z.object({
+  agentId: id,
+  name: z.string().optional(),
+  lifetime: z.enum(['persistent', 'one-shot', 'reusable']),
+  state: z.enum(['available', 'blocked', 'archiving', 'archived', 'external', 'uncertain']),
+  canArchive: z.boolean(),
+  canArchiveInBulk: z.boolean(),
+  blocker: z.string().optional(),
+});
+
+export const subagentLifecycleListRequest = z.strictObject({
+  parentAgentId: id,
+  workspaceId: id,
+});
+export const subagentLifecycleArchiveRequest = subagentLifecycleListRequest.extend({
+  agentIds: z.array(id).min(1).optional(),
+});
+export const subagentLifecycleResponse = z.object({
+  members: z.array(subagentLifecycleStatus),
+});
+export type SubagentLifecycleStatus = z.infer<typeof subagentLifecycleStatus>;
+
+export const activityArchiveSubagentsRpc = defineRpc({
+  name: 'ltcook.activity.archive-subagents',
+  input: subagentLifecycleArchiveRequest,
+  output: subagentLifecycleResponse,
+});
+
 export const ActivitySnapshotSchema = z.object({
   selectedAgentId: id,
   revision: count,
   capturedAt: timestamp,
   agent: agentActivity,
   subagents: z.array(agentActivity).nullable(),
+  subagentLifecycle: subagentLifecycleResponse.optional(),
   rag: ragStatus,
   bugScan: bugScanActivity.optional(),
   lastHandoff: handoff.nullable(),

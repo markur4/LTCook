@@ -1,7 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { Icon } from '@getpaseo/plugin/client/ui';
-import type { ActivityAnchor, AgentActivity, SkillLoad, ToolCall } from '../../shared/activity';
+import type {
+  ActivityAnchor,
+  AgentActivity,
+  SkillLoad,
+  SubagentLifecycleStatus,
+  ToolCall,
+} from '../../shared/activity';
 import {
   ActivityButton,
   ActivityCard,
@@ -254,10 +260,26 @@ function ShowInChatButton({
   );
 }
 
+const lifetimeLabels: Record<SubagentLifecycleStatus['lifetime'], string> = {
+  persistent: 'Persistent',
+  'one-shot': 'One-shot',
+  reusable: 'Reusable',
+};
+
+const lifecycleLabels: Partial<Record<SubagentLifecycleStatus['state'], string>> = {
+  blocked: 'Archive blocked',
+  archiving: 'Archiving',
+  archived: 'Archived',
+  external: 'Changed in Paseo',
+  uncertain: 'Archive outcome uncertain',
+};
+
 export function ActivityAgentCard({
   theme,
   agent,
   selected = false,
+  lifecycle,
+  onArchive,
   onOpenConversation,
   onShowInChat,
   onOpenSkill,
@@ -265,6 +287,8 @@ export function ActivityAgentCard({
   theme: Theme;
   agent: AgentActivity;
   selected?: boolean;
+  lifecycle?: SubagentLifecycleStatus;
+  onArchive?: () => void;
   onOpenConversation?: (agentId: string) => void;
   onShowInChat?: (target: ActivityAnchor) => void;
   onOpenSkill?: (skill: SkillLoad) => void;
@@ -311,6 +335,13 @@ export function ActivityAgentCard({
     ? `${skills.length} ${skills.length === 1 ? 'skill' : 'skills'}`
     : 'Skills unavailable';
 
+  const lifetime = lifecycle && lifetimeLabels[lifecycle.lifetime];
+  const lifecycleStatus = lifecycle && lifecycleLabels[lifecycle.state];
+  const action =
+    lifecycle?.state === 'uncertain' || lifecycle?.state === 'blocked'
+      ? 'Retry archive'
+      : 'Archive';
+
   return (
     <ActivityCard
       theme={theme}
@@ -331,7 +362,9 @@ export function ActivityAgentCard({
           ? () => onOpenConversation(agent.id)
           : undefined
       }
-      summaryLabel={[worktree, ...toolCount, skillCount].join(', ')}
+      summaryLabel={[worktree, ...toolCount, skillCount, lifetime, lifecycleStatus]
+        .filter(Boolean)
+        .join(', ')}
       summary={
         <>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -340,6 +373,11 @@ export function ActivityAgentCard({
               {worktree}
             </ActivityText>
           </View>
+          {lifetime && (
+            <ActivityText theme={theme} tone={lifecycleStatus ? 'warning' : 'muted'} size={10}>
+              {lifecycleStatus ? `${lifetime} · ${lifecycleStatus}` : lifetime}
+            </ActivityText>
+          )}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 5 }}>
             {toolCount.map((label, index) => (
               <ActivityText
@@ -358,6 +396,23 @@ export function ActivityAgentCard({
         </>
       }
     >
+      {lifecycle?.blocker && (
+        <ActivityText theme={theme} tone="warning">
+          {lifecycle.blocker}
+        </ActivityText>
+      )}
+      {onArchive && (
+        <View style={{ alignSelf: 'flex-start' }}>
+          <ActivityButton
+            theme={theme}
+            label={`${action} ${agent.name}`}
+            onPress={onArchive}
+            compact
+          >
+            <ActivityText theme={theme}>{action}</ActivityText>
+          </ActivityButton>
+        </View>
+      )}
       {agent.task && (
         <ActivityText theme={theme} tone="muted">
           {agent.task}

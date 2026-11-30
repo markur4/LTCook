@@ -174,6 +174,7 @@ test('Core SKILL.md files pass the native Pi parser', () => {
     'ltcook-explore',
     'ltcook-lookup',
     'ltcook-planning',
+    'ltcook-subagent-management',
   ]);
 });
 

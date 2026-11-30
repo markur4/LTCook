@@ -18,6 +18,11 @@ import type { ConversationRecords } from '../session-memory/conversation.js';
 import type { ConversationInference } from '../session-memory/inference.js';
 import type { TrackerService } from '../session-memory/tracker.js';
 import { trackerModifyRpc, trackerSelection } from '../paseo-plugin/shared/tracker.js';
+import {
+  subagentLifecycleArchiveRequest,
+  subagentLifecycleListRequest,
+  subagentLifecycleResponse,
+} from '../paseo-plugin/shared/activity.js';
 import type { MemoryScope, MemoryTaskContext } from '../session-memory/units.js';
 import type { PastedDocuments } from '../session-memory/pasted-documents.js';
 import type { WorkspaceMcp } from './mcp.js';
@@ -106,6 +111,7 @@ export class RuntimeApi {
   ) => { scope?: MemoryScope; task?: MemoryTaskContext } | undefined;
   private pastedDocuments?: PastedDocuments;
   private providerSubagents?: PaseoHost['listProviderSubagents'];
+  private subagentWorkspace?: (parentAgentId: string) => Promise<string | null>;
   private workspaceServices?: PaseoWorkspaceServices;
   private paseoDiagnosticWrites = 0;
 
@@ -115,6 +121,10 @@ export class RuntimeApi {
 
   setProviderSubagents(list: PaseoHost['listProviderSubagents']): void {
     this.providerSubagents = list;
+  }
+
+  setSubagentWorkspaceLookup(lookup: (parentAgentId: string) => Promise<string | null>): void {
+    this.subagentWorkspace = lookup;
   }
 
   private runtime: RuntimeController | undefined;
@@ -355,6 +365,8 @@ export class RuntimeApi {
         '/v1/model/resolve',
         '/v1/activity/bughunter-model-request',
         '/v1/activity/bugfix-authorization',
+        '/v1/activity/subagent-lifecycle/list',
+        '/v1/activity/subagent-lifecycle/archive',
         '/v1/session/worktrees',
         '/v1/runtime/stop',
         '/v1/diagnostics/paseo',
@@ -836,6 +848,34 @@ export class RuntimeApi {
       }
       if (!runtime) {
         response.writeHead(503).end('{"error":"LTCook runtime is not ready"}');
+        return;
+      }
+      if (
+        request.url === '/v1/activity/subagent-lifecycle/list' ||
+        request.url === '/v1/activity/subagent-lifecycle/archive'
+      ) {
+        if (actor.kind !== 'user') {
+          response.writeHead(403).end('{"error":"User authentication required"}');
+          return;
+        }
+        const archive = request.url.endsWith('/archive');
+        const input = archive
+          ? subagentLifecycleArchiveRequest.parse(parsed)
+          : { ...subagentLifecycleListRequest.parse(parsed), agentIds: undefined };
+        if (
+          archive &&
+          (await this.subagentWorkspace?.(input.parentAgentId)) !== input.workspaceId
+        ) {
+          response
+            .writeHead(403)
+            .end('{"error":"The coordinator workspace could not be verified"}');
+          return;
+        }
+        const members = await runtime.activitySubagents(
+          input.parentAgentId,
+          archive ? { agents: input.agentIds } : undefined,
+        );
+        response.writeHead(200).end(JSON.stringify(subagentLifecycleResponse.parse({ members })));
         return;
       }
       if (toolRoute) {

@@ -6,6 +6,18 @@ Adjutant provides bounded coordination and source-linked context but does not sc
 
 Before assigning work, include the task, relevant context, and acceptance conditions. Use explicit handoffs. Do not resend an assignment after a timeout or restart when delivery may have occurred; report the uncertainty and wait for reconciliation. Report findings through the assigned task and cite evidence.
 
+The Leader owns the lifetime of temporary members it assigns. Collect each
+result and preserve unresolved work before cleanup. Verify the report,
+applicable acceptance, and durable handoff that the assignee stores with
+`team.handoff`. Preserve persistent members. Explicitly release a reusable
+temporary member with `team.release` when it has no further duties. Inactivity
+and completed turns do not establish release. Use `team.close` only when archival is
+appropriate. These operations retain the runtime's evidence and pending-work
+checks. See the `ltcook-subagent-management` skill for recovery and lifecycle
+distinctions.
+
 Use the runtime's Pass record to track the Pass. Keep ordered Step progress current through `step.update`. The Leader assembles the combined changes on the shared Pass branch before the Pass-wide review Task.
 
-After submitting a report, send a concise `team.message` handoff to the Leader with the result and any blocker. A task report does not automatically notify the Leader; the handoff is not user approval.
+After submitting a report and any required durable handoff, use `team.message`
+to notify the Leader of the result and any blocker. A report or handoff is not
+user approval.

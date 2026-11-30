@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Managed temporary Team agents can archive after a verified handoff and
+  Session Memory checkpoint. Activity shows lifetime, eligible archive
+  actions, and cleanup blockers.
 - BugHunter opens from the Activity sidebar into a workspace tab with hunt
   history, findings, repair progress, and live agent conversations.
 

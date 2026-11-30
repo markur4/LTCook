@@ -8,7 +8,13 @@ import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import team from '@ltcook/team-default-minimal';
-import { Gate, FakeAgents, temporaryDirectories } from './runtime-fixtures.js';
+import {
+  Gate,
+  FakeAgents,
+  LifecycleAgents,
+  lifecycleMemory,
+  temporaryDirectories,
+} from './runtime-fixtures.js';
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0))
@@ -16,14 +22,15 @@ afterEach(() => {
 });
 
 describe('authoritative planning workflow', () => {
-  async function fixture(selected = team, failSends = false) {
+  async function fixture(selected = team, failSends = false, verifyArchive = false) {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
     temporaryDirectories.push(directory);
-    const agents = new FakeAgents();
+    const agents = verifyArchive ? new LifecycleAgents() : new FakeAgents();
+    const memory = verifyArchive ? lifecycleMemory() : undefined;
     agents.failSends = failSends;
     const databasePath = join(directory, 'coordination.sqlite');
     const stateDirectory = join(directory, 'runtime');
-    const runtime = createRuntime({ databasePath, stateDirectory, team: selected, agents });
+    const runtime = createRuntime({ databasePath, stateDirectory, team: selected, agents, memory });
     const snapshot = await runtime.openSession({
       id: 'planning-session',
       workspaceRoot: directory,
@@ -39,7 +46,7 @@ describe('authoritative planning workflow', () => {
       { kind: 'user' },
       { type: 'planning.start', designPath, title: 'Framework' },
     )) as import('../../../runtime/src/workflow-api/index.js').PlanningRecord;
-    return { directory, agents, databasePath, stateDirectory, runtime, snapshot, plan };
+    return { directory, agents, databasePath, stateDirectory, runtime, snapshot, plan, memory };
   }
   async function finishStages(
     f: Awaited<ReturnType<typeof fixture>>,
@@ -578,7 +585,7 @@ describe('authoritative planning workflow', () => {
     }
   });
   test('closed temporary reviewer identity cannot retain approved-Pass tool access', async () => {
-    const f = await fixture(defaultTeam);
+    const f = await fixture(defaultTeam, false, true);
     try {
       await finishStages(f);
       await answerMandatory(f);
@@ -610,6 +617,7 @@ describe('authoritative planning workflow', () => {
       ).toBe(false);
     } finally {
       await f.runtime.close();
+      await f.memory?.close();
     }
   });
   test('authenticated CLI recovers pending decisions at idle restart without native replay', async () => {

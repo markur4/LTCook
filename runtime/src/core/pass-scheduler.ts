@@ -36,6 +36,7 @@ type SchedulerDependencies = {
   deliverAssignment(assignment: Assignment): Promise<void>;
   emit(event: RuntimeEvent): void;
   canDispatch?(session: Session, task: Task): boolean;
+  canAssign?(session: Session, binding: NativeBinding, assignment?: Assignment): boolean;
   prepareMember?(
     session: Session,
     task: Task,
@@ -259,6 +260,7 @@ export class PassScheduler {
     if (binding?.state !== 'bound' && this.dependencies.prepareMember)
       binding = await this.dependencies.prepareMember(session, task, selected);
     if (binding?.state !== 'bound' || !binding.nativeAgentId) return;
+    if (this.dependencies.canAssign?.(session, binding, previous) === false) return;
     if (
       !this.isActiveExecutionPass(session.id, task.passId) ||
       this.dependencies.canDispatch?.(session, task) === false

@@ -336,6 +336,29 @@ explicitly temporary specialist variants. The
 Leader performs absent specialists' work in the minimal team; self-inspection is
 not labelled an independent review. Team selection stays fixed for each Session; multiple Teams can share one runtime.
 
+### Managed subagent lifetime
+
+Persistent Team agents remain available across assignments. Temporary agents
+are reusable by default. A Team can declare a temporary member as one-shot,
+which reserves its native binding for one assignment. The coordinator releases
+a reusable binding after its duties finish. A replacement binding needs its own
+release. An individual archive request from the coordinator can also record
+the intent to retire a reusable member.
+
+LTCook owns the archive decision. It checks the binding, assignment outcomes,
+durable handoffs, a verified Session Memory position, and available native
+evidence of work, pending permissions and descendants. It records the archive
+intent before making the native call. A lost response stays uncertain until an
+exact native record proves the outcome or the coordinator can retry. A
+conversation disappearing from a list proves neither archive nor completion.
+
+Paseo can still handle lifecycle actions directly. LTCook reconciles observed
+external archive or detachment and keeps outstanding work visible. The pinned
+API cannot make LTCook's final observation and the native archive atomic
+against other clients. It also exposes no exhaustive native prompt queue or
+private-helper inventory. LTCook serializes its own work and uses supported
+native observations. Archive alone does not remove a worktree.
+
 ## Guidance and planning
 
 Core supplies required functional planning guidance and research methods. Personal writing, coding preferences and detailed Modes strategy come from User guidance. Teams add member responsibilities

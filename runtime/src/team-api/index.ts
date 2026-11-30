@@ -6,6 +6,7 @@ export interface TeamMember {
   key: string;
   name: string;
   lifetime: 'persistent' | 'temporary';
+  temporaryMode?: 'one-shot' | 'reusable';
   modelAlias: ModelAlias;
   thinking?: ReasoningEffort;
   readOnly: boolean;
