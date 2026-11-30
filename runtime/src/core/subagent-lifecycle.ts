@@ -14,6 +14,7 @@ type Lifetime = SubagentLifecycleStatus['lifetime'];
 type Cleanup = Pick<SubagentLifecycleStatus, 'state' | 'blocker'> & {
   id: string;
   released?: true;
+  dispatchUnavailable?: true;
   archivedAt?: string;
   checkpoint?: { epoch: string; position: number };
 };
@@ -31,8 +32,12 @@ function lifetime(member: TeamMember): Lifetime {
   return member.lifetime === 'persistent' ? 'persistent' : (member.temporaryMode ?? 'reusable');
 }
 
+function unresolvedArchive(record: Cleanup | undefined): boolean {
+  return record?.state === 'archiving' || record?.state === 'uncertain';
+}
+
 export class SubagentLifecycle {
-  private readonly inProgress = new Map<string, Promise<void>>();
+  private readonly inProgress = new Map<string, { explicit: boolean; operation: Promise<void> }>();
   private readonly guarded = new Set<string>();
   private readonly dirty = new Set<string>();
   private readonly scheduled = new Set<string>();
@@ -100,6 +105,7 @@ export class SubagentLifecycle {
     if (!agentId || binding.state !== 'bound' || this.guarded.has(agentId)) return false;
     const cleanup = this.cleanup(session, agentId);
     if (
+      cleanup?.dispatchUnavailable ||
       cleanup?.state === 'archiving' ||
       cleanup?.state === 'uncertain' ||
       cleanup?.state === 'external' ||
@@ -201,8 +207,19 @@ export class SubagentLifecycle {
     return this.status(session, binding).canArchiveInBulk;
   }
 
-  private reportBlocked(session: Session, binding: MemberBinding, blocker: string): void {
-    this.save(session, binding.nativeAgentId, { state: 'blocked', blocker });
+  private reportBlocked(
+    session: Session,
+    binding: MemberBinding,
+    blocker: string,
+    dispatchUnavailable?: true,
+  ): void {
+    const id = binding.nativeAgentId;
+    const state = unresolvedArchive(this.cleanup(session, id)) ? 'uncertain' : 'blocked';
+    this.save(session, id, {
+      state,
+      blocker,
+      ...(dispatchUnavailable ? { dispatchUnavailable } : {}),
+    });
   }
 
   private confirmArchive(session: Session, binding: MemberBinding, archivedAt: string): void {
@@ -286,7 +303,12 @@ export class SubagentLifecycle {
     const id = binding.nativeAgentId;
     const active = this.inProgress.get(id);
     if (active) {
-      return explicit ? active.then(() => this.reconcileBinding(session, binding, true)) : active;
+      if (!explicit || active.explicit) return active.operation;
+      const wasUncertain = this.cleanup(session, id)?.state === 'uncertain';
+      return active.operation.then(() => {
+        if (!wasUncertain && this.cleanup(session, id)?.state === 'uncertain') return;
+        return this.reconcileBinding(session, binding, true);
+      });
     }
     const operation = Promise.resolve()
       .then(() => this.reconcile(session, binding, explicit))
@@ -295,7 +317,7 @@ export class SubagentLifecycle {
         this.inProgress.delete(id);
         if (this.dirty.delete(id)) this.wake(session, binding);
       });
-    this.inProgress.set(id, operation);
+    this.inProgress.set(id, { explicit, operation });
     return operation;
   }
 
@@ -323,7 +345,7 @@ export class SubagentLifecycle {
     const observed = await this.inspect(id);
     const current = this.stopped ? undefined : this.currentBinding(session, binding);
     if (!current) return;
-    const uncertain = previous?.state === 'archiving' || previous?.state === 'uncertain';
+    const uncertain = unresolvedArchive(previous);
     if (observed.state === 'archived') {
       if (uncertain) this.confirmArchive(session, current, observed.archivedAt);
       else {
@@ -347,6 +369,7 @@ export class SubagentLifecycle {
         blocker: uncertain
           ? 'Paseo has not confirmed the previous archive. Verify the agent and retry explicitly'
           : 'Paseo is unreachable. Check the host connection and retry',
+        ...(observed.state === 'unreachable' ? { dispatchUnavailable: true } : {}),
       });
       return;
     }
@@ -366,14 +389,21 @@ export class SubagentLifecycle {
         session,
         current,
         'Paseo closed the native runtime. Resume it to resolve the outstanding assignment',
+        true,
       );
       return;
     }
-    if (current.state === 'missing') {
+    const wasMissing = current.state === 'missing';
+    if (wasMissing) {
       this.store.putBinding({ ...current, state: 'bound', blocker: undefined });
-      this.save(session, id, { state: 'available', blocker: undefined, archivedAt: undefined });
       current.state = 'bound';
     }
+    if (wasMissing || previous?.dispatchUnavailable)
+      this.save(session, id, {
+        state: uncertain ? 'uncertain' : 'available',
+        ...(uncertain ? {} : { blocker: undefined, archivedAt: undefined }),
+        dispatchUnavailable: undefined,
+      });
     if (kind === 'persistent') return;
     const eligible =
       explicit ||
@@ -387,7 +417,7 @@ export class SubagentLifecycle {
     }
     this.guarded.add(id);
     if (explicit && kind === 'reusable')
-      this.save(session, id, { state: 'available', released: true });
+      this.save(session, id, { state: uncertain ? 'uncertain' : 'available', released: true });
     let checkpoint: Awaited<ReturnType<Dependencies['checkpoint']>>;
     try {
       checkpoint = await this.dependencies.checkpoint(id);
@@ -404,9 +434,12 @@ export class SubagentLifecycle {
     const afterCheckpoint = this.stopped ? undefined : this.currentBinding(session, current);
     if (!afterCheckpoint) return;
     if (latest.state === 'archived') {
-      const blocker = 'Paseo archived this agent before Team cleanup could archive it';
-      this.save(session, id, { state: 'external', blocker, archivedAt: latest.archivedAt });
-      this.store.putBinding({ ...afterCheckpoint, state: 'missing', blocker });
+      if (uncertain) this.confirmArchive(session, afterCheckpoint, latest.archivedAt);
+      else {
+        const blocker = 'Paseo archived this agent before Team cleanup could archive it';
+        this.save(session, id, { state: 'external', blocker, archivedAt: latest.archivedAt });
+        this.store.putBinding({ ...afterCheckpoint, state: 'missing', blocker });
+      }
       return;
     }
     const finalBlocker =

@@ -1595,6 +1595,8 @@ Task to register: ${input.description}`,
           throw new Error(
             `Native message delivery outcome is uncertain; it was not retried: ${String(error)}`,
           );
+        } finally {
+          this.observeSessionSubagents(session, binding.nativeAgentId);
         }
         this.emit({ type: 'team.message', sessionId, memberKey: recipient.key });
         return { submitted: true, recipientAgentId: binding.nativeAgentId };
@@ -1640,7 +1642,7 @@ Task to register: ${input.description}`,
       );
     if (!this.subagents.canAssign(session, binding))
       throw new Error(
-        'The member is released, being archived, or already used for its one-shot assignment',
+        'The member is released, being archived, unavailable, or already used for its one-shot assignment',
       );
     if (
       this.store
@@ -1772,7 +1774,7 @@ Task to register: ${input.description}`,
   }
 
   private observeSessionSubagents(session: Session, agentId?: string): void {
-    if (session.teamId === bugHunterTeamId) return;
+    if (this.closed || session.teamId === bugHunterTeamId) return;
     const parentId = this.leaderBinding(session)?.nativeAgentId;
     if (!parentId) return;
     for (const binding of this.subagentBindings(session, parentId)) {
@@ -2167,32 +2169,38 @@ Task to register: ${input.description}`,
       supplemental.payload &&
       memory?.prepareDelivery(assignment.sessionId, assignment.nativeAgentId, supplemental.payload);
     try {
-      await this.agents.send(
-        assignment.nativeAgentId,
-        `Assignment ID: ${assignment.id}. Task ID: ${assignment.taskId}. Attempt: ${assignment.attempt ?? 1}.\n${assignment.handoff}${supplemental.text ? `\n\n${supplemental.text}` : ''}`,
-      );
-      confirmMemoryDelivery?.();
-      if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'sending')
-        this.store.updateAssignment(assignment.sessionId, assignment.id, 'sent');
-      this.emit({
-        type: 'assignment.sent',
-        sessionId: assignment.sessionId,
-        taskId: assignment.taskId,
-        assignmentId: assignment.id,
-        memberKey: assignment.memberKey,
+      await this.subagents.sendMessage(session, assignment.nativeAgentId, async () => {
+        try {
+          await this.agents.send(
+            assignment.nativeAgentId,
+            `Assignment ID: ${assignment.id}. Task ID: ${assignment.taskId}. Attempt: ${assignment.attempt ?? 1}.\n${assignment.handoff}${supplemental.text ? `\n\n${supplemental.text}` : ''}`,
+          );
+          confirmMemoryDelivery?.();
+          if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'sending')
+            this.store.updateAssignment(assignment.sessionId, assignment.id, 'sent');
+          this.emit({
+            type: 'assignment.sent',
+            sessionId: assignment.sessionId,
+            taskId: assignment.taskId,
+            assignmentId: assignment.id,
+            memberKey: assignment.memberKey,
+          });
+        } catch (error) {
+          // > A native result proves delivery even when its transport acknowledgement arrives late.
+          if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'reported') {
+            confirmMemoryDelivery?.();
+            return;
+          }
+          this.store.updateAssignment(assignment.sessionId, assignment.id, 'uncertain');
+          this.store.updateTask(assignment.sessionId, {
+            taskId: assignment.taskId,
+            status: 'blocked',
+            blocker: `Native handoff outcome is unknown: ${session.teamId === bugHunterTeamId ? redactDiagnosticText(String(error)) : String(error)}`,
+          });
+        }
       });
-    } catch (error) {
-      // > A native result proves delivery even when its transport acknowledgement arrives late.
-      if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'reported') {
-        confirmMemoryDelivery?.();
-        return;
-      }
-      this.store.updateAssignment(assignment.sessionId, assignment.id, 'uncertain');
-      this.store.updateTask(assignment.sessionId, {
-        taskId: assignment.taskId,
-        status: 'blocked',
-        blocker: `Native handoff outcome is unknown: ${session.teamId === bugHunterTeamId ? redactDiagnosticText(String(error)) : String(error)}`,
-      });
+    } finally {
+      this.observeSessionSubagents(session, assignment.nativeAgentId);
     }
   }
 

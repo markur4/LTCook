@@ -722,6 +722,62 @@ describe('RuntimeController coordination', () => {
     }
   });
 
+  test('keeps archive intent after a duplicate request and a blocked retry', async () => {
+    const agents = new LifecycleAgents();
+    const memory = lifecycleMemory();
+    const runtime = createRuntime({ databasePath: ':memory:', team: defaultTeam, agents, memory });
+    const attemptStarted = new Gate();
+    const acknowledgement = new Gate();
+    const attempt = spyOn(agents, 'close').mockImplementationOnce(async () => {
+      attemptStarted.resolve();
+      await acknowledgement.wait();
+      throw new Error('Archive acknowledgement was lost');
+    });
+    try {
+      const { session, members } = await runtime.openSession({ workspaceRoot: '/workspace' });
+      const user = { kind: 'user' } as const;
+      const leaderId = members.find(({ member }) => member.key === 'leader')!.binding!
+        .nativeAgentId!;
+      await runtime.execute(session.id, user, { type: 'team.spawn', memberKey: temporaryReviewer });
+      const agentId = reviewerBinding(runtime, session.id)!.nativeAgentId!;
+      const close = { type: 'team.close', memberKey: temporaryReviewer, agentId } as const;
+      const first = exerciseClose(runtime.execute(session.id, user, close));
+      await attemptStarted.wait();
+      const duplicate = exerciseClose(runtime.execute(session.id, user, close));
+      acknowledgement.resolve();
+      await Promise.all([first, duplicate]);
+      expect(attempt).toHaveBeenCalledTimes(1);
+      const present = agents.observations.get(agentId);
+      if (present?.state !== 'present') throw new Error('Expected the native agent before archive');
+      agents.observations.set(agentId, { ...present, pendingWork: true });
+      await exerciseClose(runtime.execute(session.id, user, close));
+      expect(await runtime.activitySubagents(leaderId)).toContainEqual(
+        expect.objectContaining({
+          agentId,
+          state: 'uncertain',
+          blocker: expect.stringMatching(/native work/),
+        }),
+      );
+      agents.observations.set(agentId, present);
+      runtime.recoverSubagentCleanup();
+      await settleLifecycleSignals();
+      expect(attempt).toHaveBeenCalledTimes(1);
+
+      // > Paseo may expose its positive archive record after the acknowledgement timed out.
+      agents.archiveExternally(agentId);
+      runtime.recoverSubagentCleanup();
+      await settleLifecycleSignals();
+      expect(await runtime.activitySubagents(leaderId)).toContainEqual(
+        expect.objectContaining({ agentId, state: 'archived' }),
+      );
+      expect(attempt).toHaveBeenCalledTimes(1);
+    } finally {
+      acknowledgement.resolve();
+      await runtime.close();
+      await memory.close();
+    }
+  });
+
   test('reopening after a direct Paseo archive preserves an unresolved assignment', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-external-temporary-'));
     temporaryDirectories.push(directory);
@@ -772,6 +828,77 @@ describe('RuntimeController coordination', () => {
     }
   });
 
+  test.each(['closed', 'unreachable'] as const)(
+    'restart preserves pending dispatch while the native agent is %s',
+    async (state) => {
+      const directory = mkdtempSync(join(tmpdir(), 'ltcook-unavailable-temporary-'));
+      temporaryDirectories.push(directory);
+      const databasePath = join(directory, 'coordination.sqlite');
+      const agents = new LifecycleAgents();
+      const options = { databasePath, team: defaultTeam, agents };
+      let runtime = createRuntime(options);
+      try {
+        const session = { id: 'unavailable-temporary', workspaceRoot: '/workspace' };
+        const { members } = await runtime.openSession(session);
+        const leaderId = members.find(({ member }) => member.key === 'leader')!.binding!
+          .nativeAgentId!;
+        await runtime.execute(
+          session.id,
+          { kind: 'user' },
+          {
+            type: 'team.spawn',
+            memberKey: temporaryReviewer,
+          },
+        );
+        const { task, assignment } = await assignInvestigation(runtime, session.id);
+        const agentId = assignment.nativeAgentId;
+        const present = agents.observations.get(agentId);
+        if (present?.state !== 'present') throw new Error('Expected the native assigned agent');
+        await runtime.close();
+        const persisted = new CoordinationStore(databasePath);
+        try {
+          persisted.updateAssignment(session.id, assignment.id, 'pending');
+        } finally {
+          persisted.close();
+        }
+        agents.observations.set(
+          agentId,
+          state === 'closed' ? { ...present, state } : { state, id: agentId },
+        );
+        const sendsBeforeRecovery = agents.sends.length;
+        runtime = createRuntime(options);
+        await runtime.openSession(session);
+        await settleLifecycleSignals();
+        const snapshot = runtime.snapshot(session.id);
+        expect(snapshot.assignments.find(({ id }) => id === assignment.id)?.status).toBe('pending');
+        expect(snapshot.tasks.find(({ id }) => id === task.id)?.status).toBe(task.status);
+        expect(agents.sends).toHaveLength(sendsBeforeRecovery);
+        expect(await runtime.activitySubagents(leaderId)).toContainEqual(
+          expect.objectContaining({ agentId, blocker: expect.stringMatching(new RegExp(state)) }),
+        );
+
+        agents.observations.set(agentId, present);
+        runtime.recoverSubagentCleanup();
+        await settleLifecycleSignals();
+        expect(await runtime.activitySubagents(leaderId)).toContainEqual(
+          expect.objectContaining({
+            agentId,
+            blocker: expect.stringMatching(/outstanding assignment/),
+          }),
+        );
+        await runtime.close();
+        runtime = createRuntime(options);
+        await runtime.openSession(session);
+        expect(
+          runtime.snapshot(session.id).assignments.find(({ id }) => id === assignment.id),
+        ).toMatchObject({ status: 'sent' });
+        expect(agents.sends).toHaveLength(sendsBeforeRecovery + 1);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
   test('a coordinator release starts cleanup and reserves the binding against another assignment', async () => {
     const agents = new LifecycleAgents();
     const archiveGate = new Gate();
@@ -811,6 +938,61 @@ describe('RuntimeController coordination', () => {
       expect(agents.closes).toBe(1);
     } finally {
       archiveGate.resolve();
+      await runtime.close();
+      await memory.close();
+    }
+  });
+
+  test('waits for assignment delivery even if the report and handoff arrive first', async () => {
+    const agents = new LifecycleAgents();
+    const acknowledgement = new Gate();
+    agents.sendGate = acknowledgement;
+    const memory = lifecycleMemory();
+    const runtime = createRuntime({ databasePath: ':memory:', team: defaultTeam, agents, memory });
+    try {
+      const { session, members } = await runtime.openSession({ workspaceRoot: '/workspace' });
+      const user = { kind: 'user' } as const;
+      const leaderId = members.find(({ member }) => member.key === 'leader')!.binding!
+        .nativeAgentId!;
+      await runtime.execute(session.id, user, { type: 'team.spawn', memberKey: temporaryReviewer });
+      const agentId = reviewerBinding(runtime, session.id)!.nativeAgentId!;
+      const dispatch = assignInvestigation(runtime, session.id);
+      await agents.sendStarted.wait();
+      const assignment = runtime.snapshot(session.id).assignments[0]!;
+      const assignee = { kind: 'agent', nativeAgentId: agentId } as const;
+      await runtime.execute(session.id, assignee, {
+        type: 'report.create',
+        assignmentId: assignment.id,
+        summary: 'Reviewed',
+        evidence: 'Findings recorded',
+      });
+      await runtime.execute(session.id, assignee, {
+        type: 'team.handoff',
+        assignmentId: assignment.id,
+        summary: 'Findings ready for the coordinator',
+      });
+      await runtime.execute(session.id, user, {
+        type: 'task.update',
+        taskId: assignment.taskId,
+        status: 'completed',
+      });
+      await runtime.execute(session.id, user, {
+        type: 'team.release',
+        memberKey: temporaryReviewer,
+        agentId,
+      });
+      await settleLifecycleSignals();
+      expect(agents.closes).toBe(0);
+      expect(await runtime.activitySubagents(leaderId)).toContainEqual(
+        expect.objectContaining({ agentId, blocker: expect.stringMatching(/in-flight message/) }),
+      );
+      acknowledgement.resolve();
+      await dispatch;
+      await settleLifecycleSignals();
+      expect(agents.closes).toBe(1);
+      expect(reviewerBinding(runtime, session.id)?.state).toBe('closed');
+    } finally {
+      acknowledgement.resolve();
       await runtime.close();
       await memory.close();
     }
