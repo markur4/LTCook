@@ -31,25 +31,25 @@ entry to its issue.
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
 2. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
-   1. [P2 / E1 \[Code smell\] - *Give managed tool classification and bound-member lookup explicit owners*](#p2--e1-code-smell---give-managed-tool-classification-and-bound-member-lookup-explicit-owners)
+   1. [P2 / E1 \[Code smell\] - *Give managed tool classification and bound-member lookup explicit owners*](#issue-96)
 3. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
-   1. [P3 / E1 \[Code smell\] - *Separate runtime composition, transport and coordination*](#p3--e1-code-smell---separate-runtime-composition-transport-and-coordination)
-   2. [P3 / E2 \[Code smell\] - *Give LTCook Services and container deployment distinct homes*](#p3--e2-code-smell---give-ltcook-services-and-container-deployment-distinct-homes)
+   1. [P3 / E1 \[Code smell\] - *Separate runtime composition, transport and coordination*](#issue-97)
+   2. [P3 / E2 \[Code smell\] - *Give LTCook Services and container deployment distinct homes*](#issue-95)
 4. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
-   1. [P3 / E3 \[Code smell\] - *Clarify model contract and documentation ownership*](#p3--e3-code-smell---clarify-model-contract-and-documentation-ownership)
+   1. [P3 / E3 \[Code smell\] - *Clarify model contract and documentation ownership*](#issue-100)
 5. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
-   1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#p1--e1-tooling---quiesce-the-detached-runtime-during-uninstall)
+   1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
 6. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
-   1. [P2 / E2 \[Question\] - *Align the chat diff count with the reviewed worktree*](#p2--e2-question---align-the-chat-diff-count-with-the-reviewed-worktree)
-   2. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#p2--e2-tooling---release-activity-observation-when-native-mobile-hides-a-retained-tab)
-   3. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#p2--e2-tooling---make-effective-codex-approval-settings-visible-in-paseo)
+   1. [P2 / E2 \[Question\] - *Align the chat diff count with the reviewed worktree*](#issue-101)
+   2. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#issue-103)
+   3. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
 7. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
-   1. [P3 / E3 \[Tooling\] - *Isolate native guidance test fixtures from host skills*](#p3--e3-tooling---isolate-native-guidance-test-fixtures-from-host-skills)
-   2. [P2 / E2 \[Tools\] - *Improve local summarizer fidelity on operational notes*](#p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes)
+   1. [P3 / E3 \[Tooling\] - *Isolate native guidance test fixtures from host skills*](#issue-102)
+   2. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
 8. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
-   1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#p1--e1-tooling---investigate-intermittent-agent-evals-retries)
+   1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
 9. [Deferred](#deferred)
-   1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#p3--e1-question---measure-authorized-conversation-retrieval-scaling)
+   1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
 
 <br>
 
@@ -74,6 +74,8 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 
 Independent production-profile Session Memory recovery coverage (CSC-03 and CSC-07) can proceed alongside this Pass. Preserve the existing recovery baseline.
 
+<a id="issue-96"></a>
+
 ## P2 / E1 [Code smell] - *Give managed tool classification and bound-member lookup explicit owners*
 - **Issue:** https://github.com/markur4/LTCook/issues/96
 - **Area:** `runtime/src/tools`, `runtime/src/core`, `runtime/src/integrations/native-policy.ts`, and `runtime/src/integrations/runtime-api.ts`.
@@ -91,6 +93,8 @@ Independent production-profile Session Memory recovery coverage (CSC-03 and CSC-
 
 # Planned Pass 2 — Runtime composition and coordination
 
+<a id="issue-97"></a>
+
 ## P3 / E1 [Code smell] - *Separate runtime composition, transport and coordination*
 - **Issue:** https://github.com/markur4/LTCook/issues/97
 - **Area:** `runtime/src/main.ts`, `runtime/src/integrations/runtime-api.ts`, `runtime/src/integrations/mcp.ts`, and `runtime/src/core/runtime.ts`.
@@ -99,6 +103,8 @@ Independent production-profile Session Memory recovery coverage (CSC-03 and CSC-
 - **Evidence:** The controller still combines policy, lifecycle, delivery and projection. Some adapters lose failure details.
 - **Context:** Preserve startup, approval, review and uncertain-send boundaries. CSC-02/04/09.
 - **Suggested next step:** Continue Core and transport extraction after [tool authorization](https://github.com/markur4/LTCook/issues/96), then preserve actionable adapter failures.
+
+<a id="issue-95"></a>
 
 ## P3 / E2 [Code smell] - *Give LTCook Services and container deployment distinct homes*
 - **Issue:** https://github.com/markur4/LTCook/issues/95
@@ -119,6 +125,8 @@ Independent production-profile Session Memory recovery coverage (CSC-03 and CSC-
 
 Start Session Memory extraction (CSC-03 and CSC-07) after production-profile recovery coverage. Preserve historical qualification variants and verify packaged plugin loading where dependencies change. Coordinate CSC-08 with those boundary changes when the evidence supports it.
 
+<a id="issue-100"></a>
+
 ## P3 / E3 [Code smell] - *Clarify model contract and documentation ownership*
 - **Issue:** https://github.com/markur4/LTCook/issues/100
 - **Area:** `runtime/src/models/aliases.ts`, `runtime/src/paseo-plugin/shared/models.ts`, and `docs/Development.md`.
@@ -134,6 +142,8 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 <br>
 
 # Planned Pass 4 — Detached runtime uninstall
+
+<a id="issue-105"></a>
 
 ## P1 / E1 [Tooling] - *Quiesce the detached runtime during uninstall*
 - **Issue:** https://github.com/markur4/LTCook/issues/105
@@ -152,6 +162,8 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 
 # Planned Pass 5 — Paseo review and Activity
 
+<a id="issue-101"></a>
+
 ## P2 / E2 [Question] - *Align the chat diff count with the reviewed worktree*
 - **Issue:** https://github.com/markur4/LTCook/issues/101
 - **Area:** `paseo-patches/session-worktrees.patch` and Paseo's chat diff count.
@@ -160,6 +172,8 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 - **Evidence:** The chat count and reviewed worktree showed different scope.
 - **Suggested next step:** Align their worktree and base selection.
 
+<a id="issue-103"></a>
+
 ## P2 / E2 [Tooling] - *Release Activity observation when native mobile hides a retained tab*
 - **Issue:** https://github.com/markur4/LTCook/issues/103
 - **Area:** `runtime/src/paseo-plugin/client/screens/ActivityPanel.tsx` and Paseo's Explorer panel contract.
@@ -167,6 +181,8 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 - **Why not fixed now:** The hidden-tab observation lifecycle is separate work.
 - **Evidence:** A retained tab can keep Activity observation while hidden.
 - **Suggested next step:** Release observation on hide and restore it at the appropriate resume boundary.
+
+<a id="issue-94"></a>
 
 ## P2 / E2 [Tooling] - *Make effective Codex approval settings visible in Paseo*
 - **Issue:** https://github.com/markur4/LTCook/issues/94
@@ -185,6 +201,8 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 
 # Planned Pass 6 — Qualification and fixture maintenance
 
+<a id="issue-102"></a>
+
 ## P3 / E3 [Tooling] - *Isolate native guidance test fixtures from host skills*
 - **Issue:** https://github.com/markur4/LTCook/issues/102
 - **Area:** `tests/runtime/native/native-guidance.test.ts`
@@ -194,7 +212,10 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 - **Context:** Use hermetic inputs for native guidance fixtures.
 - **Suggested next step:** Isolate the fixtures from host skills and rerun the existing suites.
 
-## P2 / E2 [Tools] - *Improve local summarizer fidelity on operational notes*
+<a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
+<a id="issue-104"></a>
+
+## P2 / E2 [Question] - *Improve local summarizer fidelity on operational notes*
 - **Issue:** https://github.com/markur4/LTCook/issues/104
 - **Area:** `runtime/src/tools/summarize.ts` and the summarization evaluations.
 - **Observed while:** Qualifying local summarizers with fixed operational passages.
@@ -209,6 +230,8 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 <br>
 
 # Planned Pass 7 — Agent Evals reliability
+
+<a id="issue-106"></a>
 
 ## P1 / E1 [Tooling] - *Investigate intermittent Agent Evals retries*
 - **Issue:** https://github.com/markur4/LTCook/issues/106
@@ -226,6 +249,8 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 <br>
 
 # Deferred
+
+<a id="issue-98"></a>
 
 ## P3 / E1 [Question] - *Measure authorized conversation retrieval scaling*
 - **Issue:** https://github.com/markur4/LTCook/issues/98
