@@ -316,9 +316,9 @@ and shells use their harness permissions for operations in other checkouts.
 - Ask RIED to map a directory for a bounded file tree or outline a specific
   source file or directory. See the [RIED operations and limits](References.md#repository-inventory).
 - Enable `runtime.inspect_enabled` in AppRC before launching the runtime to
-  explore JSON, TOML, or YAML with `ltcook_inspect`. Start by asking the agent
-  to inspect the file. It can reuse a path from the overview to retrieve one
-  value, such as `$['project']['version']` in `pyproject.toml`.
+  explore JSON, TOML, YAML, XML, or CSV with `ltcook_inspect`. Start by asking
+  the agent to inspect the file. It can reuse a path from the overview to
+  retrieve a value, select records, or profile a collection.
   See [Inspect selectors and limits](References.md#structured-file-inspection).
 - Use `ltcook_repo_search` for source evidence. Ask for an
   exact identifier to use ripgrep or ask a question by meaning to use ColGREP.

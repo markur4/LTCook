@@ -1,9 +1,23 @@
-export type InspectStep =
-  { kind: 'member'; key: string } | { kind: 'index'; index: number } | { kind: 'wildcard' };
+export type SingularStep = { kind: 'member'; key: string } | { kind: 'index'; index: number };
+export type InspectComparison = '==' | '!=' | '<' | '<=' | '>' | '>=';
+export type InspectLiteral =
+  | { kind: 'null' }
+  | { kind: 'boolean'; value: boolean }
+  | { kind: 'string' | 'number'; value: string };
+export type InspectFilter = {
+  kind: 'filter';
+  steps: SingularStep[];
+  comparison: InspectComparison;
+  literal: InspectLiteral;
+};
+export type InspectStep = SingularStep | { kind: 'wildcard' } | InspectFilter;
 
 export const MAX_INSPECT_SELECTORS = 16;
 export const MAX_INSPECT_SELECTOR_LENGTH = 1_024;
+export const MAX_INSPECT_NUMERIC_LENGTH = 256;
+const JSON_NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 const MAX_SEGMENTS = 64;
+const FILTER_SPACE = /[ \t\r\n]/;
 
 function invalidSelector(): never {
   throw new InspectSelectorError();
@@ -50,8 +64,72 @@ function unquote(source: string, position: number): { key: string; end: number }
   return invalidSelector();
 }
 
-/** Parse the RFC 9535 child-selector subset supported by Inspect. */
-export function parseInspectSelector(source: string): InspectStep[] {
+export function parseInspectField(source: string): SingularStep[] {
+  const steps = parseInspectSelector(source);
+  if (!steps.every((step) => step.kind === 'member' || step.kind === 'index')) invalidSelector();
+  return steps;
+}
+
+function filter(source: string, position: number): { step: InspectFilter; end: number } {
+  let index = position;
+  while (FILTER_SPACE.test(source[index] ?? '')) index++;
+  const wrapped = source[index] === '(';
+  if (wrapped) index++;
+  while (FILTER_SPACE.test(source[index] ?? '')) index++;
+  if (source[index] !== '@') return invalidSelector();
+  const start = index++;
+  let bracket = false;
+  while (index < source.length) {
+    const character = source[index];
+    if (character === "'" || character === '"') {
+      index = unquote(source, index).end;
+      continue;
+    }
+    if (character === '[') bracket = true;
+    else if (character === ']') {
+      if (!bracket) return invalidSelector();
+      bracket = false;
+    } else if (
+      !bracket &&
+      (character === '=' || character === '!' || character === '<' || character === '>')
+    )
+      break;
+    index++;
+  }
+  const steps = parseInspectField('$' + source.slice(start + 1, index).trimEnd());
+  const comparison = /^(?:==|!=|<=|>=|<|>)/.exec(source.slice(index))?.[0] as
+    InspectComparison | undefined;
+  if (!comparison) return invalidSelector();
+  index += comparison.length;
+  while (FILTER_SPACE.test(source[index] ?? '')) index++;
+  let literal: InspectLiteral;
+  if (source[index] === "'" || source[index] === '"') {
+    const quoted = unquote(source, index);
+    literal = { kind: 'string', value: quoted.key };
+    index = quoted.end;
+  } else if (source.startsWith('null', index)) {
+    literal = { kind: 'null' };
+    index += 4;
+  } else if (source.startsWith('true', index) || source.startsWith('false', index)) {
+    const value = source.startsWith('true', index);
+    literal = { kind: 'boolean', value };
+    index += value ? 4 : 5;
+  } else {
+    JSON_NUMBER.lastIndex = index;
+    const value = JSON_NUMBER.exec(source)?.[0];
+    if (value === undefined || value.length > MAX_INSPECT_NUMERIC_LENGTH) return invalidSelector();
+    literal = { kind: 'number', value };
+    index = JSON_NUMBER.lastIndex;
+  }
+  if (wrapped) {
+    while (FILTER_SPACE.test(source[index] ?? '')) index++;
+    if (source[index++] !== ')') return invalidSelector();
+  }
+  return { step: { kind: 'filter', steps, comparison, literal }, end: index };
+}
+
+/** Parse the RFC 9535 selector subset supported by Inspect. */
+export function parseInspectSelector(source: string, allowFilters = false): InspectStep[] {
   if (!source.startsWith('$') || source.length > MAX_INSPECT_SELECTOR_LENGTH) invalidSelector();
   const steps: InspectStep[] = [];
   let position = 1;
@@ -86,6 +164,10 @@ export function parseInspectSelector(source: string): InspectStep[] {
     if (first === '*') {
       position++;
       steps.push({ kind: 'wildcard' });
+    } else if (first === '?' && allowFilters) {
+      const parsed = filter(source, position + 1);
+      position = parsed.end;
+      steps.push(parsed.step);
     } else if (first === "'" || first === '"') {
       const { key, end } = unquote(source, position);
       position = end;

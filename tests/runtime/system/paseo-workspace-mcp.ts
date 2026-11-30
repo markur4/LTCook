@@ -59,6 +59,11 @@ await writeFile(path.join(workspace, 'checksum.ts'), checksumSource);
 await writeFile(path.join(workspace, retryPath), retrySource);
 await writeFile(path.join(workspace, 'notes.txt'), material);
 await writeFile(path.join(workspace, 'settings.json'), '{"profiles":[{"name":"fixture"}]}');
+await writeFile(path.join(workspace, 'profiles.csv'), 'name,score\nfixture,7\n');
+await writeFile(
+  path.join(workspace, 'profiles.xml'),
+  '<profiles xmlns="urn:fixture"><profile name="fixture"/></profiles>',
+);
 let tool = 'ltcook_ried';
 let argumentsJson = '{"operation":"summary"}';
 type FixtureTool = {
@@ -171,7 +176,7 @@ const provider = createServer(async (request, response) => {
     assert.match(instructions, /Locate location/);
     assert.match(instructions, /prefer ltcook_web_search for web searches/);
     assert.match(instructions, /ltcook_web_fetch to read sources/);
-    assert.match(instructions, /ltcook_inspect[^.]*workspace-relative JSON, TOML, or/);
+    assert.match(instructions, /ltcook_inspect[^.]*workspace-relative JSON, TOML/);
     const result = messages?.findLast((item: Record<string, unknown>) =>
       codex
         ? item.type === 'function_call_output' && item.call_id === marker
@@ -590,19 +595,15 @@ async function exercise(
 async function exerciseInspect(
   agent: Awaited<ReturnType<NonNullable<typeof host>['api']['agents']['create']>>,
   phase: string,
+  file = 'settings.json',
+  selected = "$['profiles'][0]['name']",
 ) {
-  const selected = "$['profiles'][0]['name']";
-  await exercise(
-    agent,
-    phase,
-    { file: 'settings.json', mode: 'get', paths: [selected] },
-    (text) => {
-      const result = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
-      assert.equal(result.file, 'settings.json');
-      assert.equal(result.entries[0]?.path, selected);
-      assert.equal(result.entries[0]?.value, 'fixture');
-    },
-  );
+  await exercise(agent, phase, { file, mode: 'get', paths: [selected] }, (text) => {
+    const result = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+    assert.equal(result.file, file);
+    assert.equal(result.entries[0]?.path, selected);
+    assert.equal(result.entries[0]?.value, 'fixture');
+  });
   const { entries } = await agent.timeline.refetch();
   assert(
     entries.some(
@@ -622,6 +623,7 @@ try {
   });
   await exercise(ordinaryPi, 'pi_fresh');
   await exerciseInspect(ordinaryPi, 'pi_inspects_file');
+  await exerciseInspect(ordinaryPi, 'pi_inspects_csv', 'profiles.csv', "$['rows'][0]['name']");
   await exercise(
     ordinaryPi,
     'pi_locate_block',
@@ -699,6 +701,12 @@ try {
   });
   await exercise(ordinaryCodex, 'codex_fresh');
   await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
+  await exerciseInspect(
+    ordinaryCodex,
+    'codex_inspects_xml',
+    'profiles.xml',
+    '/Q{urn:fixture}profiles[1]/Q{urn:fixture}profile[1]/@name',
+  );
   const codexRepository = path.join(fixture, 'codex-repository');
   const codexWorktree = path.join(fixture, 'codex-worktree');
   await mkdir(codexRepository);

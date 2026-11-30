@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { Type } from 'typebox';
 import type { InspectFormat } from '../repository/inspect/adapters.js';
+import type { InspectCsvOptions } from '../repository/inspect/csv.js';
 import type { InspectOptions, InspectResult } from '../repository/inspect/engine.js';
 import { RepositorySourceReader } from '../repository/evidence.js';
 import { findRepositoryExecutable } from '../repository/process.js';
@@ -17,7 +18,17 @@ const WORKER_TIMEOUT_MS = 5_000;
 const MAX_RESPONSE_BYTES = 16_000;
 const CURSOR_SPACE = 128;
 
-const formatSchema = Type.Union([Type.Literal('json'), Type.Literal('toml'), Type.Literal('yaml')]);
+const formatSchema = Type.Union([
+  Type.Literal('json'),
+  Type.Literal('toml'),
+  Type.Literal('yaml'),
+  Type.Literal('xml'),
+  Type.Literal('csv'),
+]);
+const selectorsSchema = Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
+  minItems: 1,
+  maxItems: 16,
+});
 const diagnosticSchema = Type.Object({
   code: Type.String(),
   message: Type.String(),
@@ -47,6 +58,10 @@ function inspectFormat(file: string, override?: InspectFormat): InspectFormat {
     case '.yaml':
     case '.yml':
       return 'yaml';
+    case '.xml':
+      return 'xml';
+    case '.csv':
+      return 'csv';
     default:
       throw new Error('Inspect could not detect the format. Supply options.format.');
   }
@@ -57,6 +72,7 @@ function runInspectWorker(
   worker: string,
   text: string,
   options: InspectOptions,
+  csv: InspectCsvOptions | undefined,
   signal: AbortSignal,
 ): Promise<WorkerReply> {
   return new Promise((resolve) => {
@@ -90,7 +106,7 @@ function runInspectWorker(
       },
     );
     child.stdin?.on('error', () => undefined);
-    child.stdin?.end(JSON.stringify({ text, options }));
+    child.stdin?.end(JSON.stringify({ text, options, csv }));
   });
 }
 
@@ -123,19 +139,23 @@ export function createInspectTool(
   return defineTool({
     name: INSPECT_TOOL_NAME,
     description:
-      'Inspect one JSON, TOML or YAML file. Start with just file for a compact overview. Reuse returned paths for structure or exact get.',
+      'Inspect JSON, TOML, YAML, XML or CSV. Start with just file for an overview. Reuse paths to get, find, select or profile.',
     inputSchema: Type.Object(
       {
         file: Type.String({ minLength: 1, maxLength: 1024 }),
         mode: Type.Optional(
-          Type.Union([Type.Literal('auto'), Type.Literal('structure'), Type.Literal('get')]),
+          Type.Union([
+            Type.Literal('auto'),
+            Type.Literal('structure'),
+            Type.Literal('get'),
+            Type.Literal('select'),
+            Type.Literal('find'),
+            Type.Literal('profile'),
+          ]),
         ),
-        paths: Type.Optional(
-          Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
-            minItems: 1,
-            maxItems: 16,
-          }),
-        ),
+        paths: Type.Optional(selectorsSchema),
+        fields: Type.Optional(selectorsSchema),
+        match: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
         depth: Type.Optional(Type.Integer({ minimum: 0, maximum: 6 })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
         maxOutputTokens: Type.Optional(Type.Integer({ minimum: 256, maximum: 4000 })),
@@ -147,6 +167,16 @@ export function createInspectTool(
               document: Type.Optional(
                 Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
               ),
+              delimiter: Type.Optional(
+                Type.Union([
+                  Type.Literal(','),
+                  Type.Literal(';'),
+                  Type.Literal('\t'),
+                  Type.Literal('|'),
+                ]),
+              ),
+              header: Type.Optional(Type.Boolean()),
+              numericColumns: Type.Optional(selectorsSchema),
             },
             { additionalProperties: false },
           ),
@@ -164,6 +194,7 @@ export function createInspectTool(
       totalMatches: Type.Optional(Type.Integer()),
       returnedMatches: Type.Optional(Type.Integer()),
       documentCount: Type.Optional(Type.Integer()),
+      columns: Type.Optional(Type.Array(Type.String())),
       diagnostics: Type.Optional(Type.Array(diagnosticSchema)),
       cursor: Type.Optional(Type.String()),
     }),
@@ -194,13 +225,26 @@ export function createInspectTool(
           );
         const { source, identity } = snapshot;
         const format = inspectFormat(source.path, input.options?.format);
+        const { delimiter, header, numericColumns, document } = input.options ?? {};
+        if (format !== 'csv' && (delimiter !== undefined || header !== undefined || numericColumns))
+          throw new Error('Delimiter, header, and numeric columns apply only to CSV.');
+        if (format !== 'yaml' && document !== undefined)
+          throw new Error('Document selection applies only to YAML.');
+        if (input.fields && input.mode !== 'select' && input.mode !== 'profile')
+          throw new Error('Fields apply to select and profile.');
+        if ((input.mode === 'find') !== (input.match !== undefined))
+          throw new Error('Supply a literal match for find.');
+        const csv = format === 'csv' ? { delimiter, header } : undefined;
         const maxBytes = Math.min(MAX_RESPONSE_BYTES, (input.maxOutputTokens ?? 1000) * 4);
         const options: InspectOptions = {
           file: source.path,
           format,
           mode: input.mode ?? 'auto',
           paths: input.paths,
-          document: input.options?.document,
+          document,
+          fields: input.fields,
+          match: input.match,
+          numericColumns,
           depth: input.depth,
           limit: input.limit,
           budgetBytes: maxBytes - CURSOR_SPACE,
@@ -214,6 +258,7 @@ export function createInspectTool(
           identity.ctimeNs.toString(),
           createHash('sha256').update(source.text).digest('base64url'),
           options,
+          csv,
         ]);
         const offset = pageOffset(secret, scope, input.cursor);
         const reply = await runInspectWorker(
@@ -221,6 +266,7 @@ export function createInspectTool(
           worker,
           source.text,
           { ...options, offset },
+          csv,
           context.signal,
         );
         context.signal.throwIfAborted();
