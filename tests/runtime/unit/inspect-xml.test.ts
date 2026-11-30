@@ -92,6 +92,21 @@ test('XML paginates in document order and reports over-budget exact entries', ()
   expect(Buffer.byteLength(JSON.stringify(limited))).toBeLessThanOrEqual(1_024);
 });
 
+test('XML omits the whole projected record when its query work runs out', () => {
+  const result = inspect('<r>' + '<a/>'.repeat(30_000) + '<z/></r>', {
+    mode: 'select',
+    paths: ['/r'],
+    fields: ['a[1]', 'missing', 'z'],
+  });
+  expect(result).toMatchObject({
+    entries: [],
+    queryComplete: false,
+    outputOmitted: true,
+    diagnostics: [expect.objectContaining({ code: 'query-limit' })],
+  });
+  expect(result.nextOffset).toBeUndefined();
+});
+
 test('XML rejects DTDs, unsupported XPath, and malformed markup', () => {
   expect(() => inspect('<!DOCTYPE r SYSTEM "file:///unavailable"><r/>')).toThrow('document type');
   expect(() => inspect('<r>&unknown;</r>')).toThrow('valid XML');

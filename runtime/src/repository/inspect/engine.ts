@@ -683,9 +683,15 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
         options.format === 'csv',
         (amount) => take(profileWork, amount),
       );
-      for (let size = profile.fields.length; size >= 0; size--) {
-        const subset = { ...profile, fields: profile.fields.slice(0, size) };
-        const entry = { ...location, profile: subset };
+      const profilePath = csvOverview ? boundedMember(path, 'rows') : path;
+      const fieldBase = rows.kind === 'array' ? profilePath + '[*]' : profilePath;
+      const profiledFields = profile.fields.map((field) => {
+        const fieldPath = fieldBase + field.selector.slice(1);
+        return { ...field, ...(reusable(fieldPath) ? { path: fieldPath } : {}) };
+      });
+      for (let size = profiledFields.length; size >= 0; size--) {
+        const subset = { ...profile, fields: profiledFields.slice(0, size) };
+        const entry = { ...location, path: profilePath, profile: subset };
         if (add(entry)) {
           result.sampled ||= profile.sampled;
           result.outputOmitted ||= size < profile.fields.length || candidates.length > MAX_FIELDS;

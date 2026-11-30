@@ -44,6 +44,12 @@ function compareDecimal(left: Decimal, right: Decimal): number {
   return comparison * left.sign;
 }
 
+function binary64(value: Decimal): number {
+  if (value.sign === 0) return 0;
+  const sign = value.sign < 0 ? '-' : '';
+  return Number(sign + value.digits + 'e' + (value.magnitude - BigInt(value.digits.length)));
+}
+
 function lookupMember(node: InspectNode | undefined, step: SingularStep, charge: Charge) {
   if (!node || !charge()) return;
   if (step.kind === 'index' && node.kind === 'array')
@@ -145,9 +151,7 @@ class FieldStatistics {
       node.kind === 'number' || (this.infer && node.kind === 'string')
         ? decimal(String(node.value), node.kind === 'number')
         : undefined;
-    const converted =
-      node.kind === 'number' && typeof node.value === 'number' ? node.value : undefined;
-    const asNumber = converted ?? (numeric && 'value' in node ? Number(node.value) : undefined);
+    const asNumber = numeric ? binary64(numeric) : undefined;
     const roundTrip = asNumber !== undefined ? decimal(String(asNumber), false) : undefined;
     if (
       asNumber !== undefined &&
@@ -175,7 +179,11 @@ class FieldStatistics {
         this.skippedValues = true;
         return;
       }
-      const key = JSON.stringify([node.kind, value]);
+      const key = JSON.stringify(
+        node.kind === 'number' && numeric
+          ? [node.kind, numeric.sign, numeric.digits, numeric.magnitude.toString()]
+          : [node.kind, value],
+      );
       const previous = this.frequencies.get(key);
       if (previous) previous.count++;
       else

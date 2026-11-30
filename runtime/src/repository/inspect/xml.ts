@@ -459,10 +459,16 @@ export function inspectXml(text: string, options: InspectOptions): InspectResult
         const pairs: [string, unknown][] = [];
         for (const field of fields) {
           const projected = advance([node], field.steps, work);
+          if (!work.complete) break;
           if (projected.length === 1)
             pairs.push([field.selector, xmlValue(projected[0]!, valueBudget)]);
           else if (projected.length > 1)
             pairs.push([field.selector, projected.map((child) => xmlValue(child, valueBudget))]);
+        }
+        if (!work.complete) {
+          result.outputOmitted = true;
+          if (consumed === 0) consumed++;
+          break;
         }
         entry = { ...evidence, value: Object.fromEntries(pairs) };
       } else if (mode === 'find' && node.kind === 'element') {

@@ -416,11 +416,18 @@ test('describes CSV columns and retains raw cells in exact retrieval', () => {
   expect(inspectDocuments(csv, options)).toMatchObject({
     entries: [
       {
+        path: "$['rows']",
         profile: {
           count: 3,
           fields: [
-            { selector: "$['name']", empty: 1, missing: 0 },
-            { selector: "$['total']", types: { integer: 2 }, missing: 1, numeric: { mean: 5 } },
+            { selector: "$['name']", path: "$['rows'][*]['name']", empty: 1, missing: 0 },
+            {
+              selector: "$['total']",
+              path: "$['rows'][*]['total']",
+              types: { integer: 2 },
+              missing: 1,
+              numeric: { mean: 5 },
+            },
           ],
         },
       },
@@ -430,5 +437,32 @@ test('describes CSV columns and retains raw cells in exact retrieval', () => {
     inspectDocuments(csv, { ...options, mode: 'get', paths: ['$.rows[0].total'] }),
   ).toMatchObject({
     entries: [{ path: "$['rows'][0]['total']", value: '02' }],
+  });
+  expect(
+    inspectDocuments(csv, { ...options, mode: 'get', paths: ["$['rows'][*]['total']"] }),
+  ).toMatchObject({
+    entries: [
+      { path: "$['rows'][0]['total']", value: '02' },
+      { path: "$['rows'][1]['total']", value: '8' },
+    ],
+  });
+});
+
+test('profiles numerically equivalent lexemes without changing their displayed values', () => {
+  expect(inspect('[1.0, 1, 1e0]', 'json', { mode: 'profile' })).toMatchObject({
+    entries: [
+      {
+        profile: {
+          fields: [{ distinct: 1, common: [{ type: 'number', value: '1.0', count: 3 }] }],
+        },
+      },
+    ],
+  });
+  expect(inspect('n = [1_000, 2_000]', 'toml', { mode: 'profile', paths: ['$.n'] })).toMatchObject({
+    entries: [
+      {
+        profile: { fields: [{ numeric: { count: 2, min: 1000, max: 2000, mean: 1500 } }] },
+      },
+    ],
   });
 });

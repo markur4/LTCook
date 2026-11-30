@@ -684,13 +684,16 @@ Use `select` with a filter such as `$.agents[?(@.enabled == true)]`.
 Each filter compares one member or index path with one scalar using
 `==`, `!=`, `<`, `<=`, `>`, or `>=`. The subset allows one comparison per
 filter. Use `fields` such as `["$.id", "$.model"]` relative to each selected
-record. Projected rows share the returned columns. A missing index identifies
-a cell absent from that record. The original record path remains reusable.
+record. A missing operand can satisfy `!=`. Projected rows share the returned
+columns. A missing index identifies a cell absent from that record. The
+original record path remains reusable.
 
 Use `find` with `match` for a case-insensitive literal substring against
 paths, keys, or scalar values. `profile` reports collection counts, missing and
-empty values, observed types, common values, and numeric summaries. When work
-is sampled, the response reports the method, observed size, and known population.
+empty values, observed types, common values, and numeric summaries. A profile
+field's `selector` is relative to a record. Its aggregate `path`, when shown,
+can be reused directly in `paths`. Sampled results report the method, observed
+size, and known population.
 
 CSV uses a logical `$.rows[*]` collection. The adapter preserves cell strings.
 The first row is treated as a header when it looks like column names. Set
