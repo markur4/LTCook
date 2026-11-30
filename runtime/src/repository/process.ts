@@ -30,14 +30,18 @@ export function externalPathEntries(value: string, ...workspaces: RepositoryWork
 export function findRepositoryExecutable(
   name: string,
   pathValue: string,
-  workspace: RepositoryWorkspace,
+  ...workspaces: RepositoryWorkspace[]
 ): string | undefined {
   const extensions = process.platform === 'win32' ? ['.exe', ''] : [''];
-  for (const entry of externalPathEntries(pathValue, workspace)) {
+  for (const entry of externalPathEntries(pathValue, ...workspaces)) {
     for (const extension of extensions) {
       try {
         const actual = realpathSync(path.join(entry, name + extension));
-        if (isWithin(workspace.root, actual, true) || !statSync(actual).isFile()) continue;
+        if (
+          workspaces.some(({ root }) => isWithin(root, actual, true)) ||
+          !statSync(actual).isFile()
+        )
+          continue;
         if (process.platform !== 'win32') accessSync(actual, constants.X_OK);
         return actual;
       } catch {

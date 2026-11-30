@@ -66,7 +66,7 @@ export async function runDeliverCommand(
   ).join(path.delimiter);
   const executable =
     (input.command === 'git' || input.command === 'gh') &&
-    findRepositoryExecutable(input.command, executablePath, workspace);
+    findRepositoryExecutable(input.command, executablePath, workspace, ...protectedWorkspaces);
   if (!executable || workspace.root !== input.cwd)
     throw new Error('The authorized delivery executable or checkout is unavailable.');
   return runOperationalCommand({

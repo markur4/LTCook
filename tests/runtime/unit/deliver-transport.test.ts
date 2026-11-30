@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { runDeliverCommand } from '../../../runtime/src/integrations/deliver-runtime.js';
@@ -124,13 +124,15 @@ test.skipIf(process.platform === 'win32')(
     const repository = path.join(root, 'repository');
     const checkout = path.join(root, 'checkout');
     const temporary = path.join(root, 'protected');
+    const externalBin = path.join(root, 'bin');
     const previousPath = process.env.PATH;
     try {
-      await Promise.all([mkdir(repository), mkdir(checkout), mkdir(temporary)]);
+      await Promise.all([mkdir(repository), mkdir(checkout), mkdir(temporary), mkdir(externalBin)]);
       for (const directory of [repository, checkout]) {
         await writeFile(path.join(directory, 'git'), '#!/bin/sh\nexit 41\n', { mode: 0o700 });
       }
-      process.env.PATH = [checkout, repository, previousPath].join(path.delimiter);
+      await symlink(path.join(checkout, 'git'), path.join(externalBin, 'git'));
+      process.env.PATH = [checkout, repository, externalBin, previousPath].join(path.delimiter);
       const observed = await runDeliverCommand(
         {
           command: 'git',
