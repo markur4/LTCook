@@ -429,6 +429,8 @@ test('Renamer limits displayed characters without splitting words or graphemes',
   await f.renamer.visit(f.job.workspaceId, 'LTCook', f.signal);
   expect(f.writes).toEqual([{ workspaceTitle: emoji.repeat(25), agentTitle: 'Investigate login' }]);
   expect(boundedWorkspaceTitle('Cafe\u0301 review', 4)).toBe('Cafe\u0301');
+  expect(boundedWorkspaceTitle('Fix workspace-organizer', 20)).toBe('Fix workspace');
+  expect(boundedWorkspaceTitle('Fix sign-in', 20)).toBe('Fix sign-in');
 });
 
 test('Renamer keeps complete model titles within the expanded limits', async () => {

@@ -79,18 +79,18 @@ All notable changes to `ltcook` will be documented in this file.
   bounded retry when content changes during the first classification.
   Its configurable archive policy defaults to 7 days of inactivity and
   protects pinned workspaces, active or pending work, and incomplete activity.
-  Automatic archival preserves working
-  directories and skips project teardown, including for Paseo-owned worktrees.
+  Automatic archival preserves working directories and skips project
+  teardown, including for Paseo-owned worktrees.
 
 - Workspace Organizer now groups **Tagger**, **Renamer**, and **Auto-archive**
   under **Services** in the Paseo sidebar, with an inactivity setting under
-  **Auto-archive**. Renamer names the workspace and each
-  agent tab from their first user prompts, using a short prompt-based fallback
-  when inference is unavailable. Names use complete words, up to 25 visible
-  characters for workspaces and 20 for agent tabs. The bundled Paseo workspace
-  menu includes **Auto-rename**, on by default. A manual workspace rename turns it off, and a
-  manual agent-tab rename protects that tab. The first-prompt behavior replaces
-  periodic refresh.
+  **Auto-archive**. Renamer names the workspace and each agent tab from
+  their first user prompts, using a short prompt-based fallback when
+  inference is unavailable. Names use complete words, up to 25 visible
+  characters for workspaces and 20 for agent tabs. The bundled Paseo
+  workspace menu includes **Auto-rename**, on by default. A manual
+  workspace rename turns it off, and a manual agent-tab rename protects
+  that tab. The first-prompt behavior replaces periodic refresh.
 
 - The glossary and shared agent instructions distinguish Paseo projects,
   workspaces, sessions, tabs, and AppRC workspaces. The documented default is one

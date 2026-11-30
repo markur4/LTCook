@@ -294,8 +294,8 @@ apply when the runtime next starts. The typed bundle exposes
 | `LTCOOK_BUGHUNTER_MANUAL_MODEL_REQUESTS` | `runtime.services.bughunter.manual_model_requests` | `12` | Provider request ceiling for a manual investigation without a Dev grant. |
 | `LTCOOK_WORKSPACE_ORGANIZER_AUTO_ARCHIVE` | `runtime.services.workspace_organizer.auto_archive` | `true` | Enable automatic archival while Workspace Organizer is enabled. Set the inactivity period under **Services → Workspace Organizer → Auto-archive**. The default is 7 days. |
 | `LTCOOK_RENAMER_ENABLED` | `runtime.services.renamer.enabled` | `true` | Enable first-prompt naming. |
-| `LTCOOK_RENAMER_WORKSPACES` | `runtime.services.renamer.workspaces` | `true` | Allow workspace titles of at most 20 Unicode grapheme clusters. |
-| `LTCOOK_RENAMER_TABS` | `runtime.services.renamer.tabs` | `true` | Allow agent-session titles of at most 15 Unicode grapheme clusters. |
+| `LTCOOK_RENAMER_WORKSPACES` | `runtime.services.renamer.workspaces` | `true` | Name workspaces from their first prompts, with up to 25 Unicode grapheme clusters. |
+| `LTCOOK_RENAMER_TABS` | `runtime.services.renamer.tabs` | `true` | Name agent tabs from their first prompts, with up to 20 Unicode grapheme clusters. |
 
 Workspace classification uses the first nonempty conversation context and then
 12-hour attempt intervals, with a changed conversation or Git revision required.

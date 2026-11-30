@@ -176,7 +176,8 @@ export function boundedWorkspaceTitle(value: string, limit: number): string {
   const word = new Intl.Segmenter(undefined, { granularity: 'word' })
     .segment(clean)
     .containing(cut);
-  return clean.slice(0, word?.isWordLike ? word.index : cut).trimEnd();
+  const end = word?.isWordLike ? word.index : cut;
+  return clean.slice(0, end).replace(/[-\u2010\u2011 ]+$/u, '');
 }
 
 export const workspaceInferenceState = z.strictObject({
