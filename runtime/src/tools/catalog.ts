@@ -7,7 +7,6 @@ import { createWebTools, type WebToolService } from './web.js';
 import type { OllamaSettings } from '../integrations/ollama.js';
 import { createSessionMemoryTool } from './session-memory.js';
 import type { ConversationRecords } from '../session-memory/conversation.js';
-import type { ConversationInference } from '../session-memory/inference.js';
 import type { createColgrepProvider } from '../repository/providers/colgrep.js';
 import type { ToolContext, ToolDefinition } from './types.js';
 
@@ -38,7 +37,6 @@ export function createTools(
   memory?: ConversationRecords,
   colgrep?: ReturnType<typeof createColgrepProvider>,
   worktree?: ToolDefinition,
-  conversationInference?: ConversationInference,
 ): ToolCatalog {
   const repoSearch = createRepoSearchTool(colgrep);
   return new ToolCatalog([
@@ -46,15 +44,7 @@ export function createTools(
     repoSearch,
     createRepoLocateTool(repoSearch),
     ...(worktree ? [worktree] : []),
-    ...(ollama
-      ? [
-          createSummarizeTool(
-            ollama,
-            undefined,
-            conversationInference && (() => conversationInference.holdForeground()),
-          ),
-        ]
-      : []),
+    ...(ollama ? [createSummarizeTool(ollama)] : []),
     ...(memory ? [createSessionMemoryTool(memory)] : []),
     ...(web ? createWebTools(web) : []),
   ]);

@@ -149,12 +149,16 @@ test('reopening the record store preserves exact attachment references and obser
 test('suspending observations awaits native release and resumes queued observations', async () => {
   const releaseStarted = Promise.withResolvers<void>();
   const releaseFinished = Promise.withResolvers<void>();
-  const observed: string[] = [];
   let watched = 0;
+  let reads = 0;
+  const timeline = conversationTimeline([]);
   const records = new ConversationRecords({
     databasePath: ':memory:',
     source: {
-      ...conversationTimeline([]),
+      read(...args) {
+        reads++;
+        return timeline.read(...args);
+      },
       watch() {
         watched++;
         return () => {
@@ -163,11 +167,11 @@ test('suspending observations awaits native release and resumes queued observati
         };
       },
     },
-    onObserved: (id) => observed.push(id),
   });
   try {
     await records.recover([leader]);
     await records.settled();
+    const readsBeforeSuspension = reads;
     let suspended = false;
     const suspension = records.suspendObservations().then((resume) => {
       suspended = true;
@@ -176,13 +180,14 @@ test('suspending observations awaits native release and resumes queued observati
     await releaseStarted.promise;
     expect(suspended).toBe(false);
     records.observe(leader);
-    expect(observed).toEqual([leader]);
+    await records.settled();
+    expect(reads).toBe(readsBeforeSuspension);
     releaseFinished.resolve();
     const resume = await suspension;
     resume();
     await records.settled();
     expect(watched).toBe(2);
-    expect(observed).toEqual([leader, leader]);
+    expect(reads).toBeGreaterThan(readsBeforeSuspension);
   } finally {
     releaseFinished.resolve();
     await records.close();

@@ -27,11 +27,6 @@ import { EvalRunService } from './evals/service.js';
 import { createEvalEngine } from './evals/engine.js';
 import { createPaseoMemorySource } from './integrations/paseo-memory.js';
 import { ConversationRecords } from './session-memory/conversation.js';
-import { hostedConversationProvider } from './session-memory/hosted.js';
-import { ConversationInference, localConversationProvider } from './session-memory/inference.js';
-import { TrackerService } from './session-memory/tracker.js';
-import { ServiceInferenceError } from './services/inference-recovery.js';
-import { openConversationProductStore } from './session-memory/product-store.js';
 import { PastedDocuments } from './session-memory/pasted-documents.js';
 import { catalogModelAliases, resolveModel } from './models/aliases.js';
 import { redactDiagnosticText, Telemetry } from './diagnostics/telemetry.js';
@@ -181,9 +176,6 @@ async function run(): Promise<void> {
   let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   let evals: EvalRunService | undefined;
   let memory: ConversationRecords | undefined;
-  let conversationInference: ConversationInference | undefined;
-  let conversationProducts: ReturnType<typeof openConversationProductStore> | undefined;
-  let tracker: TrackerService | undefined;
   let workspaceServices: PaseoWorkspaceServices | undefined;
   let repositoryIndex: RepositoryIndexService | undefined;
   let bugScan: Awaited<ReturnType<typeof startBugScan>> | undefined;
@@ -231,9 +223,6 @@ async function run(): Promise<void> {
       if (bugFix) await attempt(() => bugFix!.service.close());
       if (bugScan) await attempt(() => bugScan!.service.close());
       if (repositoryIndex) await attempt(() => repositoryIndex!.close());
-      if (tracker) await attempt(() => tracker!.close());
-      if (conversationInference) await attempt(() => conversationInference!.close());
-      if (conversationProducts) await attempt(() => conversationProducts!.close());
       if (memory) await attempt(() => memory!.close());
       if (runtime) await attempt(() => runtime!.close());
       if (evals) await attempt(() => evals!.close());
@@ -310,7 +299,7 @@ async function run(): Promise<void> {
     try {
       summarizerModel = resolveModel('local-tiny', process.env).model;
     } catch {
-      // > A local evaluation model is resolved separately from the active conversation provider.
+      // > A local evaluation model is resolved separately from the summarizer.
     }
     const summarization = {
       endpoint: process.env.LTCOOK_OLLAMA_ENDPOINT ?? '',
@@ -318,26 +307,6 @@ async function run(): Promise<void> {
       keepAlive: Number(process.env.LTCOOK_SUMMARIZER_KEEP_ALIVE ?? '-1'),
       generation: process.env.LTCOOK_SUMMARIZER_GENERATION,
     };
-    const inferenceMode = z
-      .enum(['hosted', 'local'])
-      .safeParse(process.env.LTCOOK_CONVERSATION_INFERENCE?.trim() || 'hosted');
-    const conversationInputTokens = z.coerce
-      .number()
-      .int()
-      .positive()
-      .safeParse(process.env.LTCOOK_CONVERSATION_INPUT_TOKENS ?? '8000');
-    const conversationConfigurationError = !inferenceMode.success
-      ? new ServiceInferenceError(
-          'configuration',
-          'Set LTCOOK_CONVERSATION_INFERENCE to hosted or local.',
-        )
-      : !conversationInputTokens.success
-        ? new ServiceInferenceError(
-            'configuration',
-            'Set LTCOOK_CONVERSATION_INPUT_TOKENS to a positive integer.',
-          )
-        : undefined;
-    const selectHostedTrackerModel = () => resolveModel('tiny', process.env);
     evals = new EvalRunService(
       stateDirectory,
       createEvalEngine({
@@ -347,11 +316,6 @@ async function run(): Promise<void> {
         python,
         teamSelection,
         summarization,
-        hostedTracker: {
-          mode: inferenceMode.data,
-          inputTokens: conversationInputTokens.data,
-          selectModel: selectHostedTrackerModel,
-        },
       }),
     );
     await evals.initialize();
@@ -466,7 +430,6 @@ async function run(): Promise<void> {
     memory = new ConversationRecords({
       databasePath: path.join(stateDirectory, 'conversation-records-v1.sqlite'),
       source,
-      onObserved: (id) => tracker?.observe(id),
       peers: (agentId, workspace) => runtime?.memoryPeers(agentId, workspace) ?? [],
       onDispatch: (event) => {
         void telemetry.log('info', 'conversation.handoff', event);
@@ -477,38 +440,6 @@ async function run(): Promise<void> {
     });
     api.setConversationRecords(memory, (id) => runtime?.memoryContext(id));
 
-    const configuredLocal = process.env.LTCOOK_CONVERSATION_LOCAL_MODEL?.trim() || '@local-CPU';
-    conversationInference = new ConversationInference(
-      {
-        hosted: hostedConversationProvider(selectHostedTrackerModel),
-        local: localConversationProvider(() => {
-          const local = configuredLocal.startsWith('@')
-            ? resolveModel(configuredLocal, process.env)
-            : { provider: 'ollama', model: configuredLocal };
-          if (local.provider !== 'ollama')
-            throw new Error('Set LTCOOK_CONVERSATION_LOCAL_MODEL to an Ollama model.');
-          return { ...summarization, model: local.model };
-        }),
-      },
-      inferenceMode.data ?? 'hosted',
-      (event) => {
-        void telemetry.log('info', 'conversation.inference', { product: 'tracker', ...event });
-      },
-      conversationConfigurationError,
-    );
-    api.setConversationInference(conversationInference);
-    conversationProducts = openConversationProductStore(
-      path.join(stateDirectory, 'conversation-products-v1.sqlite'),
-    );
-    const inputBudget = conversationInputTokens.data ?? 8000;
-    const tracking = new TrackerService(
-      conversationProducts,
-      source,
-      conversationInference,
-      inputBudget,
-    );
-    tracker = tracking;
-    api.setTracker(tracking);
     const recording = memory;
     void host.api.agents
       .list()
@@ -516,7 +447,6 @@ async function run(): Promise<void> {
         const conversations = entries.flatMap(({ agent }) =>
           ['ltcook', 'pi', 'codex'].includes(agent.provider) ? [agent.id] : [],
         );
-        for (const id of conversations) tracking.observe(id, { baseline: true });
         return recording.recover(conversations);
       })
       .catch(() => {});
@@ -554,15 +484,7 @@ async function run(): Promise<void> {
               );
             })
         : undefined;
-    const tools = createTools(
-      ried,
-      summarization,
-      web,
-      memory,
-      colgrep,
-      worktreeTool,
-      conversationInference,
-    );
+    const tools = createTools(ried, summarization, web, memory, colgrep, worktreeTool);
     const workspaceMcp = new WorkspaceMcp(tools, apiListen, web, requestRestart, repositoryIndex);
     api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(workspaceMcp);

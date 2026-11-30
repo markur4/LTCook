@@ -13,19 +13,12 @@ export const EvalPresetSchema = z.enum([
   'paseo-comparison',
 ]);
 export type EvalPreset = z.infer<typeof EvalPresetSchema>;
-export const EvalScenarioSchema = z.enum([
-  'read-only',
-  'no-op',
-  'targeted-fix',
-  'summarization',
-  'decision-tracker',
-]);
+export const EvalScenarioSchema = z.enum(['read-only', 'no-op', 'targeted-fix', 'summarization']);
 export type EvalScenario = z.infer<typeof EvalScenarioSchema>;
 export const SummarizationGraderSchema = z.literal('gpt-6-luna');
 export type SummarizationGrader = z.infer<typeof SummarizationGraderSchema>;
 const EvalQualificationSchema = z.enum(['passed', 'failed', 'blocked']);
 export type SummarizationQualification = z.infer<typeof EvalQualificationSchema>;
-export const decisionTrackerSessionLimitMs = 20 * 60 * 1000;
 export const paseoComparisonLiveLimitMs = 20 * 60 * 1000;
 export const paseoComparisonLiveArms = ['A', 'B', 'C'] as const;
 export const paseoComparisonArms = [...paseoComparisonLiveArms, 'D'] as const;
@@ -78,7 +71,6 @@ export const EvalStartRequestSchema = z
     summarizationGrader: SummarizationGraderSchema.optional(),
     environmentOverrides: EvalEnvironmentOverridesSchema.optional(),
     deterministicOnly: z.boolean().optional(),
-    deadlineAt: z.number().int().positive().safe().optional(),
   })
   .refine((input) => !input.staticOnly || input.preset === 'audit', {
     message: 'staticOnly requires the audit preset',
@@ -101,14 +93,8 @@ export const EvalStartRequestSchema = z
   .refine((input) => !input.summarizationGrader || input.scenario === 'summarization', {
     message: 'Selecting a summarization grader requires the summarization case',
   })
-  .refine(
-    ({ preset, scenario, deterministicOnly, deadlineAt }) =>
-      scenario === 'decision-tracker' ||
-      (deadlineAt === undefined && (!deterministicOnly || preset === 'paseo-comparison')),
-    { message: 'Deterministic execution and session deadlines are restricted to supported cases' },
-  )
-  .refine(({ scenario, repetitions }) => scenario !== 'decision-tracker' || repetitions === 1, {
-    message: 'Decision Tracker cases run once per setup',
+  .refine(({ preset, deterministicOnly }) => !deterministicOnly || preset === 'paseo-comparison', {
+    message: 'Deterministic execution is restricted to Paseo comparison',
   })
   .refine(
     ({ preset, repetitions, scenario, environmentOverrides }) =>
@@ -135,7 +121,7 @@ export function evaluationCaseCount(input: EvalStartRequest): number {
   if (input.staticOnly) return 1;
   if (input.preset === 'audit') return 2;
   if (input.preset === 'quick') return 1 + (input.repetitions ?? 1);
-  if (input.scenario === 'summarization' || input.scenario === 'decision-tracker') return 1;
+  if (input.scenario === 'summarization') return 1;
   const cases = (input.scenario ? 1 : 3) * (input.repetitions ?? 1);
   return cases + (summarizationScope(input) ? 1 : 0) + (input.preset === 'full' ? 2 : 0);
 }
@@ -182,7 +168,6 @@ export const EvalSummarySchema = z.object({
   model: z.string().optional(),
   fixtureRevision: z.string().optional(),
   summarizationQualification: EvalQualificationSchema.optional(),
-  decisionTrackerQualification: EvalQualificationSchema.optional(),
   paseoComparisonQualification: EvalQualificationSchema.optional(),
   provenance: z.unknown().optional(),
   limitations: z.array(z.string()).default([]),

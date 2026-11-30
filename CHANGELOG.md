@@ -47,9 +47,6 @@ All notable changes to `ltcook` will be documented in this file.
   Recovery for managed indexing requires a fresh, usable generation on the
   repaired running build.
 
-- Hosted Decision Tracker Agent Evals verify persisted decisions, budgeting,
-  evidence, and recovery. The opt-in baseline runs both setups under one deadline.
-
 - BugHunter Dev mode can run eligible repairs under a revocable standing
   grant. Services reports delivery and recovery separately and offers pause
   and resume controls. Unattended merging remains gated on qualification.
@@ -74,21 +71,6 @@ All notable changes to `ltcook` will be documented in this file.
 - Agent chats show live generation speed in the composer, refreshing every two
   seconds. The bundled Turn Speed component marks estimated token rates and
   offers a breakdown of the current turn.
-
-- **Tracker** opens a conversation-specific notebook in a full tab beside its
-  agent. Collection navigation, readable items, original evidence, manual
-  editing, and extraction coverage share one view. A compact **Activity →
-  Services** entry shows extraction state separately from recorded coverage;
-  the composer and Command Center open the same conversation-bound tab.
-  Compact spacing keeps more notes visible without reducing text sizes.
-  **Notes** and **Coverage** switch views; **Copy all notes** copies the current
-  conversation's saved notes as grouped plain text, independent of view filters.
-  When a message blocks extraction, the affected
-  Tracker resumes in message order after recovery. Coverage gives users retry
-  and skip controls and keeps skipped messages visible as incomplete.
-  In new conversations, the default **Design Decisions** instructions keep
-  independent decisions in separate notes and preserve each decision's
-  conditions and rationale.
 
 - Workspace Organizer maintains the standard Feature, Bugfix, CSC, and Research
   labels in blue, red, amber, and violet. It classifies new workspaces and
@@ -299,8 +281,7 @@ All notable changes to `ltcook` will be documented in this file.
 
 - **Breaking:** 💥 The shared Spark model alias is now `@local-tiny`. Use that
   spelling in Team and launch selections. The shared list includes `@local-CPU`
-  and `@local-evals`. `@tiny` now defaults to low reasoning, including for
-  Hosted Tracker.
+  and `@local-evals`. `@tiny` now defaults to low reasoning.
 
 - Repository Locate groups verified definitions, calls, tests, and references,
   and adds short source excerpts to exact matches where context helps.
@@ -422,10 +403,15 @@ All notable changes to `ltcook` will be documented in this file.
 
 - **Breaking:** 💥 Removed the Clarify reply button. Saved rewrites are no
   longer accessible. The original replies remain available in Paseo.
-- **Breaking:** 💥 Tracked Items replaces continuous Session Memory summaries
-  and redo controls. Fresh stores hold deterministic conversation evidence
-  and Tracker state. Native Paseo history and pasted attachments remain
-  available. Delegation uses authorized originals.
+- **Breaking:** 💥 Removed continuous Session Memory summaries and redo
+  controls. The runtime records deterministic conversation evidence. Native
+  Paseo history and pasted attachments remain available. Delegation uses
+  authorized originals.
+- **Breaking:** 💥 Removed the conversation Tracker, Tracked Items notebook,
+  Tracker inference settings, and the Hosted Decision Tracker Agent Evals.
+  The runtime leaves existing notebook databases on disk and ignores them.
+  Use **Copy all notes** in a Tracker-enabled build to export notes before
+  upgrading. [#131](https://github.com/markur4/LTCook/issues/131)
 
 <br>
 
