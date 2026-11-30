@@ -198,6 +198,7 @@ test('the native bridge sends one investigation per assigned group and includes 
     try {
       const records = ['a', 'b', 'c'].map((fingerprint) =>
         event(fingerprint, {
+          timestamp: new Date().toISOString(),
           component: 'runtime',
           code: 'runtime.failure',
           buildIdentity: `deployment:${fingerprint.repeat(64)}`,
@@ -285,7 +286,7 @@ test('more than two groups delegate in bounded waves before the Coordinator cons
     try {
       await appendFile(
         logPath,
-        ['runtime', 'paseo', 'pi']
+        ['runtime', 'router', 'pi']
           .map((component) => event(component, { component, code: `${component}.failure` }))
           .join('\n') + '\n',
       );
@@ -333,6 +334,325 @@ test('an investigation failure releases later work and preserves the generic rep
         failure: 'Provider unavailable.',
         failureReport: 'Review the model availability.',
       });
+    } finally {
+      await service.close();
+    }
+  }));
+
+function paseoTimeout(operationId: string, at: number, fields = {}): string {
+  return event(operationId, {
+    component: 'paseo',
+    source: 'paseo',
+    code: 'paseo.timeline.timeout',
+    operation: 'fetch_agent_timeline_request',
+    timestamp: new Date(at).toISOString(),
+    durationMs: 30_000,
+    context: { progressDeadlineMs: 30_000 },
+    ...fields,
+  });
+}
+
+test.each(['before', 'after'] as const)(
+  'recovers qualification and cursor together after interruption %s checkpoint persistence',
+  (interrupt) =>
+    withLog(async (logPath) => {
+      let stored: BugScanState | undefined;
+      let fail = false;
+      let time = now;
+      const create = () =>
+        new BugScanService({
+          logPath,
+          load: () => stored,
+          save(value) {
+            const interrupted = fail && value.hunts.some(({ status }) => status === 'queued');
+            if (interrupted && interrupt === 'before') throw new Error('Interrupted before save');
+            stored = value;
+            if (interrupted) throw new Error('Interrupted after save');
+          },
+          scopeFor: () => first,
+          resolveSource: async () => undefined,
+          investigate: async () => {
+            throw new Error('Unexpected investigation');
+          },
+          canStartAutomatic: () => true,
+          requestAdmission: () => {},
+          now: () => time,
+        });
+      let service = create();
+      await appendFile(
+        logPath,
+        ['one', 'two'].map((id) => paseoTimeout(id, time)).join('\n') + '\n',
+      );
+      await service.ingest();
+      const oldCursor = stored?.cursor?.offset ?? 0;
+      await appendFile(logPath, paseoTimeout('three', time) + '\n');
+      fail = true;
+      await expect(service.ingest()).rejects.toThrow('Interrupted');
+      expect(service.diagnostics(first).intake).toBe('error');
+      const savedHunt = stored?.hunts[0]?.id;
+      expect(stored?.cursor?.offset === oldCursor).toBe(interrupt === 'before');
+      expect(Boolean(savedHunt)).toBe(interrupt === 'after');
+
+      await service.close();
+      fail = false;
+      time += 31 * 60_000;
+      service = create();
+      try {
+        await service.ingest();
+        expect(service.list()).toHaveLength(1);
+        expect(
+          service.list()[0]?.groups[0]?.evidence.map(({ operationId }) => operationId),
+        ).toEqual(['one', 'two', 'three']);
+        if (savedHunt) expect(service.list()[0]?.id).toBe(savedHunt);
+        await service.ingest();
+        expect(service.list()).toHaveLength(1);
+      } finally {
+        await service.close();
+      }
+    }),
+);
+
+test('independent qualifications survive an active hunt and manual investigations get continued failures', () =>
+  withLog(async (logPath) => {
+    let time = now;
+    let stored: BugScanState | undefined;
+    let eligible = false;
+    let admissionRequests = 0;
+    let activeId: string | undefined;
+    let failActive: (() => void) | undefined;
+    let sourceReads = 0;
+    const requests: BugScanRequest[] = [];
+    const create = () =>
+      new BugScanService({
+        logPath,
+        load: () => stored,
+        save: (value) => {
+          stored = value;
+        },
+        scopeFor: () => first,
+        canStartAutomatic: () => true,
+        canStartHunt: () => eligible,
+        requestAdmission: () => {
+          admissionRequests++;
+        },
+        now: () => time,
+        resolveSource: async () => {
+          sourceReads++;
+          return 'c'.repeat(40);
+        },
+        async investigate(request) {
+          if (request.phase === 'failure-report') return { summary: 'Follow-up needed.' };
+          requests.push(request);
+          if (request.huntId === activeId)
+            await new Promise<void>((_resolve, reject) => {
+              failActive = () => reject(new Error('Investigation did not complete.'));
+            });
+          return answer(request);
+        },
+      });
+    const record = async (ids: string[], fields = {}) =>
+      appendFile(logPath, ids.map((id) => paseoTimeout(id, time, fields)).join('\n') + '\n');
+    let service = create();
+    try {
+      expect(service.diagnostics(first).intake).toBe('waiting');
+      await record(['first', 'second', 'third'], { sourceRevision: 'd'.repeat(40) });
+      await service.ingest();
+      const started = service.list()[0];
+      expect(started?.status).toBe('queued');
+      expect(admissionRequests).toBe(1);
+      expect(service.admit()).toBe(false);
+      expect(requests).toHaveLength(0);
+      if (!started) throw new Error('Expected initial qualification');
+      activeId = started.id;
+      eligible = true;
+      expect(service.admit()).toBe(true);
+      await eventually(() => failActive !== undefined);
+      time += 20 * 60_000;
+      await record(['continued-1', 'continued-2', 'continued-3']);
+      await record(['independent-1', 'independent-2', 'independent-3'], {
+        buildIdentity: `deployment:${'b'.repeat(64)}`,
+      });
+      await record(['normal-reply'], {
+        code: 'paseo.timeline.slow',
+        severity: 'warn',
+        outcome: 'success',
+      });
+      await service.ingest();
+      const queuedId = service.list()[1]?.id;
+      expect(service.list().map(({ status }) => status)).toEqual(['running', 'queued']);
+      expect(service.list()[0]?.groups[0]?.evidence.map(({ operationId }) => operationId)).toEqual([
+        'first',
+        'second',
+        'third',
+      ]);
+      expect(service.list()[0]?.groups[0]?.sourceRevision).toBeUndefined();
+      expect(sourceReads).toBe(0);
+      failActive?.();
+      await eventually(() => service.list()[0]?.status === 'failed');
+      time += 31 * 60_000;
+      await service.close();
+      service = create();
+      await service.ingest();
+      expect(service.list()[1]).toMatchObject({ id: queuedId, status: 'queued' });
+      expect(service.list()[1]?.groups[0]?.evidence).toHaveLength(3);
+      await service.trigger(first);
+      expect(service.list()[1]?.automatic).toBe(false);
+      expect(
+        service
+          .list()[1]
+          ?.groups.flatMap(({ evidence }) => evidence.map(({ operationId }) => operationId)),
+      ).toEqual([
+        'independent-1',
+        'independent-2',
+        'independent-3',
+        'continued-1',
+        'continued-2',
+        'continued-3',
+      ]);
+    } finally {
+      failActive?.();
+      await service.close();
+    }
+  }));
+
+test('a queued automatic hunt keeps its qualifying and newest failures under the evidence cap', () =>
+  withLog(async (logPath) => {
+    const service = new BugScanService({
+      logPath,
+      load: () => undefined,
+      save: () => {},
+      scopeFor: () => first,
+      resolveSource: async () => undefined,
+      investigate: async () => {
+        throw new Error('Unexpected investigation');
+      },
+      canStartAutomatic: () => true,
+      requestAdmission: () => {},
+      now: () => now,
+    });
+    try {
+      const operationIds = Array.from({ length: 2_051 }, (_, index) => `timeout-${index}`);
+      await appendFile(
+        logPath,
+        operationIds
+          .map((id, index) => paseoTimeout(id, now - operationIds.length + index))
+          .join('\n') + '\n',
+      );
+      await service.ingest();
+
+      const [hunt] = service.list();
+      expect(service.list()).toHaveLength(1);
+      expect(hunt?.status).toBe('queued');
+      expect(hunt?.groups[0]?.evidence.map(({ operationId }) => operationId)).toEqual([
+        ...operationIds.slice(0, 3),
+        ...operationIds.slice(6),
+      ]);
+    } finally {
+      await service.close();
+    }
+  }));
+
+test('only verified indexing readiness dismisses a never-started index stall', () =>
+  withLog(async (logPath) => {
+    let time = now;
+    let ready = false;
+    const workspaceId = 'c'.repeat(64);
+    const service = new BugScanService({
+      logPath,
+      load: () => undefined,
+      save: () => {},
+      scopeFor: () => first,
+      resolveSource: async () => undefined,
+      investigate: async () => {
+        throw new Error('Unexpected investigation');
+      },
+      canStartAutomatic: () => true,
+      requestAdmission: () => {},
+      confirmIndexReady: async (scope, generation) =>
+        ready && scope === first && generation === 'published-generation',
+      now: () => time,
+    });
+    try {
+      await appendFile(
+        logPath,
+        event('stall', {
+          code: 'repository-index.stalled',
+          outcome: 'incomplete',
+          context: { workspaceId, progressDeadlineMs: 2_000 },
+        }) + '\n',
+      );
+      await service.ingest();
+      expect(service.list()[0]?.status).toBe('queued');
+
+      time += 10_000;
+      await appendFile(
+        logPath,
+        event('recovery', {
+          timestamp: new Date(time).toISOString(),
+          code: 'repository-index.completed',
+          severity: 'info',
+          outcome: 'success',
+          context: { workspaceId, elapsedMs: 1_000, generation: 'published-generation' },
+        }) + '\n',
+      );
+      await service.ingest();
+      expect(service.list()[0]?.status).toBe('queued');
+      ready = true;
+      await service.ingest();
+      expect(service.list()[0]?.status).toBe('recovered-before-investigation');
+      expect(service.list()[0]?.automaticStartedAt).toBeUndefined();
+    } finally {
+      await service.close();
+    }
+  }));
+
+test('the same timeout can qualify again after a quiet window', () =>
+  withLog(async (logPath) => {
+    let time = now;
+    let invocations = 0;
+    const service = new BugScanService({
+      logPath,
+      load: () => undefined,
+      save: () => {},
+      scopeFor: () => first,
+      resolveSource: async () => undefined,
+      async investigate(request) {
+        invocations++;
+        return answer(request);
+      },
+      canStartAutomatic: () => true,
+      requestAdmission: () => {},
+      now: () => time,
+    });
+    const record = (prefix: string) =>
+      appendFile(
+        logPath,
+        [1, 2, 3].map((id) => paseoTimeout(`${prefix}-${id}`, time)).join('\n') + '\n',
+      );
+    try {
+      await record('initial');
+      await service.ingest();
+      expect(service.admit()).toBe(true);
+      await eventually(() => !service.hasActive());
+
+      time += 29 * 60_000;
+      await record('continued');
+      await service.ingest();
+      time += 29 * 60_000;
+      await record('still-continued');
+      await service.ingest();
+      expect(service.list()).toHaveLength(1);
+      expect(invocations).toBe(1);
+
+      time += 30 * 60_000;
+      await record('after-gap');
+      await service.ingest();
+      expect(service.list()).toHaveLength(2);
+      expect(service.list()[1]?.groups[0]?.evidence.map(({ operationId }) => operationId)).toEqual([
+        'after-gap-1',
+        'after-gap-2',
+        'after-gap-3',
+      ]);
     } finally {
       await service.close();
     }

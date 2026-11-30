@@ -5,10 +5,12 @@ import { Icon, ScrollView, useToast } from '@getpaseo/plugin/client/ui';
 import { bugHunterSubscription, type BugHunterSnapshot as Snapshot } from '../../shared/bughunter';
 import {
   ActivityButton,
+  ActivityField,
   ActivityStatus,
   ActivityText,
   statusLabel,
 } from '../components/ActivityCard';
+import { BugScanControls } from '../components/ActivityServices';
 import { Card, Label, type Theme } from '../components/PanelChrome';
 
 export const BUG_HUNTER_PANEL_ID = 'bughunter';
@@ -32,6 +34,96 @@ function statusTone(status: string) {
   if (status === 'completed') return 'success';
   if (['blocked', 'failed', 'budget-exhausted'].includes(status)) return 'warning';
   return 'muted';
+}
+
+const qualificationLabels = {
+  observed: 'Observation',
+  'below-threshold': 'Below threshold',
+  queued: 'Qualified · queued',
+  running: 'Investigation running',
+  investigated: 'Associated with a hunt',
+};
+
+function Diagnostics({
+  theme,
+  diagnostics,
+}: {
+  theme: Theme;
+  diagnostics: NonNullable<Snapshot['diagnostics']>;
+}) {
+  const { intake, lastSuccessfulIntake, intakeError, blocker, paseoLastObservedAt, aggregates } =
+    diagnostics;
+  return (
+    <Card theme={theme}>
+      <Label theme={theme} heading>
+        Diagnostics
+      </Label>
+      <ActivityField theme={theme} label="Intake">
+        {intake === 'error'
+          ? 'Read failed'
+          : intake === 'waiting'
+            ? 'Diagnostic input unavailable'
+            : 'Read complete'}
+      </ActivityField>
+      {lastSuccessfulIntake !== undefined && (
+        <ActivityField theme={theme} label="Last successful read">
+          {new Date(lastSuccessfulIntake).toLocaleString()}
+        </ActivityField>
+      )}
+      <ActivityField theme={theme} label="Paseo evidence">
+        {paseoLastObservedAt === undefined
+          ? 'No Paseo observations received yet'
+          : new Date(paseoLastObservedAt).toLocaleString()}
+      </ActivityField>
+      {intakeError && (
+        <ActivityText theme={theme} tone="warning">
+          {intakeError}
+        </ActivityText>
+      )}
+      {blocker && (
+        <ActivityText theme={theme} tone="warning">
+          {blocker}
+        </ActivityText>
+      )}
+      {intake === 'ready' && aggregates.length === 0 && (
+        <Label theme={theme} muted>
+          No recent events in the available evidence.
+        </Label>
+      )}
+      {aggregates.map((item) => (
+        <View key={item.key} style={{ gap: 2 }}>
+          <ActivityText theme={theme} strong>
+            {item.operation} · {item.code}
+          </ActivityText>
+          <ActivityText theme={theme} tone="muted">
+            {[
+              !item.threshold
+                ? `${item.count} distinct`
+                : `${item.count} / ${item.threshold} distinct failures`,
+              qualificationLabels[item.status],
+              item.minDurationMs === undefined
+                ? undefined
+                : item.maxDurationMs !== undefined && item.minDurationMs !== item.maxDurationMs
+                  ? `${item.minDurationMs}–${item.maxDurationMs} ms`
+                  : `${item.minDurationMs} ms`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </ActivityText>
+          <ActivityText theme={theme} tone="muted">
+            {item.firstAt === item.lastAt
+              ? new Date(item.lastAt).toLocaleString()
+              : `${new Date(item.firstAt).toLocaleString()} – ${new Date(item.lastAt).toLocaleString()}`}
+          </ActivityText>
+          {item.message && (
+            <ActivityText theme={theme} tone="warning">
+              {item.message}
+            </ActivityText>
+          )}
+        </View>
+      ))}
+    </Card>
+  );
 }
 
 function conversationLabel(conversation: Conversation): string {
@@ -334,11 +426,25 @@ function BugHunterWorkspace(props: PluginWorkspacePanelProps) {
           Loading BugHunter…
         </Label>
       )}
-      {snapshot && !snapshot.available && (
+      {snapshot?.detailsError && (
+        <ActivityText theme={theme} size={14} tone="warning">
+          {snapshot.detailsError}
+        </ActivityText>
+      )}
+      {snapshot?.available === false && (
         <Label theme={theme} muted>
           BugHunter is unavailable for this workspace.
         </Label>
       )}
+      {snapshot?.installationScan && (
+        <Card theme={theme}>
+          <Label theme={theme} heading>
+            Installation scan
+          </Label>
+          <BugScanControls theme={theme} scan={snapshot.installationScan} installation />
+        </Card>
+      )}
+      {snapshot?.diagnostics && <Diagnostics theme={theme} diagnostics={snapshot.diagnostics} />}
       {snapshot?.available && !hunt && (
         <Label theme={theme} muted>
           No hunts recorded yet.

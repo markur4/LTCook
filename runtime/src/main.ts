@@ -15,6 +15,7 @@ import { verifyDeployedBuild } from './integrations/deployed-build.js';
 import { PaseoWorkspaceServices } from './integrations/paseo-workspace-services.js';
 import { createWorktreeScopeResolver, SessionWorktrees } from './integrations/session-worktrees.js';
 import { createColgrepProvider } from './repository/providers/colgrep.js';
+import type { RepositoryWorkspace } from './repository/workspace.js';
 import {
   repositoryIndexDiagnosticEvent,
   type RepositoryIndexService,
@@ -447,6 +448,7 @@ async function run(): Promise<void> {
       password: process.env.LTCOOK_PASEO_PASSWORD,
       runtimeApiUrl: apiUrl,
       userToken: apiToken,
+      telemetry,
       pluginDirectory: path.join(appRoot, 'runtime', 'dist', 'paseo-plugin'),
     });
     if (stopping) {
@@ -627,8 +629,44 @@ async function run(): Promise<void> {
           .positive()
           .parse(Number(process.env.LTCOOK_BUGHUNTER_MANUAL_MODEL_REQUESTS ?? 12));
         const bugHunterStateDirectory = await fs.realpath(stateDirectory);
-        let backgroundAllowed = false;
-        const canStartBugHunterWork = () => backgroundAllowed && preferences.enabled('bughunter');
+        const readPublishedIndex = async (workspace: RepositoryWorkspace) => {
+          const status = await colgrep.readStatus(workspace);
+          return status.availability === 'ready' ? status.generation : undefined;
+        };
+        let checkingAdmission = false;
+        let admitting = false;
+        let admissionBlocker: string | undefined;
+        const canStartBugHunterWork = () => admitting && preferences.enabled('bughunter');
+        const repairRunning = () => bugFix?.service.hasActive() ?? false;
+        const requestAdmission = () => {
+          if (stopping || checkingAdmission || !preferences.enabled('bughunter')) return;
+          checkingAdmission = true;
+          admissionBlocker = 'Checking foreground agent activity.';
+          void runtimeController
+            .canStartBackgroundBugHunterWork()
+            .then(
+              (allowed) => {
+                admissionBlocker = allowed ? undefined : 'Foreground agent work is active.';
+                if (!allowed || stopping || !preferences.enabled('bughunter')) return;
+                admitting = true;
+                try {
+                  bugScan?.service.admit();
+                  if (!bugScan?.service.hasActive()) bugFix?.poll();
+                } finally {
+                  admitting = false;
+                }
+              },
+              () => {
+                admissionBlocker = 'Foreground agent inventory is unavailable.';
+              },
+            )
+            .catch(() => {
+              admissionBlocker = 'BugHunter could not advance its execution queue.';
+            })
+            .finally(() => {
+              checkingAdmission = false;
+            });
+        };
         bugScan = await startBugScan({
           runtime: runtimeController,
           logPath: path.resolve(logs),
@@ -636,9 +674,14 @@ async function run(): Promise<void> {
           configuredWorkspace,
           budgetMs,
           canStartAutomatic: () => preferences.enabled('bughunter'),
-          canStartHunt: () =>
-            canStartBugHunterWork() &&
-            !bugFix?.service.list().some(({ status }) => status === 'running'),
+          canStartHunt: () => canStartBugHunterWork() && !repairRunning(),
+          requestAdmission,
+          readPublishedIndex,
+          admissionBlocker: () => {
+            if (!preferences.enabled('bughunter')) return 'BugHunter is disabled.';
+            if (repairRunning()) return 'A BugFix run is active.';
+            return admissionBlocker;
+          },
           resolveSessionWorkspace: (id) => {
             const current = activation.registeredWorkspace(id);
             if (current) return current;
@@ -684,10 +727,7 @@ async function run(): Promise<void> {
               stateDirectory: bugHunterStateDirectory,
               budgetMs,
               canStart: canStartBugHunterWork,
-              async readPublishedIndex(workspace) {
-                const status = await colgrep.readStatus(workspace);
-                return status.availability === 'ready' ? status.generation : undefined;
-              },
+              readPublishedIndex,
               runningBuild: sourceRevision
                 ? { identity: runningBuildIdentity, sourceRevision }
                 : undefined,
@@ -708,22 +748,14 @@ async function run(): Promise<void> {
               .catch(() => {});
           }
         }
-        let checking = false;
+        let readingDiagnostics = false;
         let urgentPending = false;
         const poll = () => {
-          if (checking || stopping) return;
+          if (readingDiagnostics || stopping) return;
           urgentPending = false;
-          checking = true;
-          void runtimeController
-            .canStartBackgroundBugHunterWork()
-            .catch(() => false)
-            .then((allowed) => {
-              backgroundAllowed = allowed;
-              return bugScan?.service.ingest();
-            })
-            .then(() => {
-              if (preferences.enabled('bughunter')) bugFix?.poll();
-            })
+          readingDiagnostics = true;
+          void bugScan?.service
+            .ingest()
             .catch((error: unknown) =>
               telemetry.record({
                 code: 'bugscan.intake-failed',
@@ -736,7 +768,9 @@ async function run(): Promise<void> {
             )
             .catch(() => {})
             .finally(() => {
-              checking = false;
+              readingDiagnostics = false;
+              // > Repairs can become eligible even when intake found no new hunt.
+              requestAdmission();
               if (urgentPending) poll();
             });
         };

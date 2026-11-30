@@ -47,6 +47,15 @@ function importNaming(
 ${source}`;
 }
 
+function importDiagnostics(source, options) {
+  const diagnosticsUrl = options.diagnosticsUrl ?? new URL(
+    '../../runtime/src/paseo-plugin/shared/paseo-diagnostic-forwarding.mjs',
+    options.gateUrl,
+  ).href;
+  return `import { paseoDaemonDiagnostics } from ${JSON.stringify(diagnosticsUrl)};
+${source}`;
+}
+
 function patchAgentManager(source, options) {
   const { gateUrl } = options;
   for (const declaration of [
@@ -520,6 +529,30 @@ ${workspaceNamingAnchor}`,
       return importNaming(source, options);
     },
   },
+  'dist/server/server/websocket-server.js': {
+    sha256: '5792cedb1e4e7cfebcf6bb206209fc5354ee23e8f90a0cca6355ff03de8feba8',
+    apply(source, options) {
+      const anchor = '        if (durationMs >= SLOW_REQUEST_THRESHOLD_MS) {';
+      return importDiagnostics(replaceOnce(
+        source,
+        anchor,
+        `${anchor}
+            paseoDaemonDiagnostics.slowHandler(message.message.type, Math.round(durationMs), message.message.requestId);`,
+      ), options);
+    },
+  },
+  'dist/server/server/agent/provider-snapshot-manager.js': {
+    sha256: 'c53dcdc2281a3a3d7a4805c21c8be9976f1bf8bfb9e148a93eddbe5ea985ae35',
+    apply(source, options) {
+      const anchor = '                this.logger.warn({ err: error, provider, target: catalogOptions }, "Failed to refresh provider snapshot");';
+      return importDiagnostics(replaceOnce(
+        source,
+        anchor,
+        `${anchor}
+                paseoDaemonDiagnostics.copilotMissing(provider, error, false);`,
+      ), options);
+    },
+  },
   'dist/server/server/session.js': {
     sha256: '481ddefa51e4e299c5094fb2ff934010cc7ac416fb3238febfbd5fb9912d2885',
     apply(source, options) {
@@ -570,9 +603,25 @@ ${workspaceNamingAnchor}`,
         '                    metadata: updated.metadata,',
         '                    metadata: workspaceNamingMetadata(updated.metadata),',
       );
+      const delivery = '        void pending.catch((error) => this.sessionLogger.warn({ err: error }, "Failed to emit source frame"));';
+      source = replaceOnce(
+        source,
+        delivery,
+        `        void pending.catch((error) => {
+            this.sessionLogger.warn({ err: error }, "Failed to emit source frame");
+            paseoDaemonDiagnostics.sourceDelivery();
+        });`,
+      );
+      const launchFailure = '            await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({';
+      source = replaceOnce(
+        source,
+        launchFailure,
+        `            paseoDaemonDiagnostics.copilotMissing(config.provider, error, true);
+${launchFailure}`,
+      );
       // The unkeyed WebSocket path can provision a worktree before createAgentCommand.
       source = trackAsyncBody(source, '    async createSessionAgent(msg, agentId, onAgentReady)');
-      return importNaming(importGate(source, gateUrl), options);
+      return importDiagnostics(importNaming(importGate(source, gateUrl), options), options);
     },
   },
 };

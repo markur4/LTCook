@@ -5,8 +5,11 @@ import { sanitizeEvaluationText } from '../evals/diagnostics.js';
 
 const minute = 60_000;
 const thresholdWindowMs = 30 * minute;
+const failureThreshold = 3;
 const dayMs = 24 * 60 * minute;
 const maxLineBytes = 256 * 1024;
+const maxRecentEvidence = 2_048;
+const maxEpisodes = 128;
 const recordText = z.string().min(1).max(4096);
 const sourceRevision = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const eventSchema = z.object({
@@ -19,6 +22,12 @@ const eventSchema = z.object({
     .enum(['success', 'failure', 'cancelled', 'blocked', 'incomplete', 'degraded'])
     .optional(),
   operationId: z.string().min(1).max(128).optional(),
+  operation: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9._-]{0,127}$/)
+    .optional(),
+  durationMs: z.number().finite().nonnegative().optional(),
+  source: z.enum(['ltcook', 'paseo']).optional(),
   buildIdentity: z
     .string()
     .regex(/^(?:source:[a-f0-9]{40}|[a-z0-9-]+:[a-f0-9]{64})$/)
@@ -34,6 +43,11 @@ const eventSchema = z.object({
         .optional(),
       sessionId: z.string().min(1).max(128).optional(),
       progressDeadlineMs: z.number().int().positive().optional(),
+      elapsedMs: z.number().int().nonnegative().optional(),
+      generation: z
+        .string()
+        .regex(/^[a-z0-9_-]{1,128}$/i)
+        .optional(),
       deliberateFailure: z.boolean().optional(),
       dependencyOutage: z.boolean().optional(),
     })
@@ -44,12 +58,22 @@ type DiagnosticInput = z.infer<typeof eventSchema>;
 
 export type BugScanEvidence = Pick<
   DiagnosticInput,
-  'eventId' | 'code' | 'component' | 'severity' | 'outcome' | 'buildIdentity' | 'sourceRevision'
+  | 'eventId'
+  | 'code'
+  | 'component'
+  | 'severity'
+  | 'outcome'
+  | 'buildIdentity'
+  | 'sourceRevision'
+  | 'source'
+  | 'operation'
+  | 'durationMs'
 > & {
   receivedAt: number;
   operationId: string;
   workspaceId?: string;
   progressDeadlineMs?: number;
+  generation?: string;
   message?: string;
   cause?: string;
 };
@@ -138,8 +162,18 @@ export interface BugScanHunt {
   scope: string;
   createdAt: number;
   automatic: boolean;
+  automaticKey?: string;
+  startedAt?: number;
   automaticStartedAt?: number;
-  status: 'queued' | 'running' | 'completed' | 'blocked' | 'failed' | 'paused' | 'budget-exhausted';
+  status:
+    | 'queued'
+    | 'running'
+    | 'completed'
+    | 'blocked'
+    | 'failed'
+    | 'paused'
+    | 'budget-exhausted'
+    | 'recovered-before-investigation';
   groups: BugScanGroup[];
   findings: BugScanFinding[];
   checkpoints: Record<string, BugScanFinding[]>;
@@ -149,10 +183,17 @@ export interface BugScanHunt {
   failureReport?: string;
 }
 
+type ScopedEvidence = { scope: string; evidence: BugScanEvidence; episodeHuntId?: string };
+type FailureEpisode = { huntId: string; lastAt: number; immediate: boolean };
+
 export interface BugScanState {
   cursor: { fileIdentity: string; offset: number; discarding: boolean } | null;
-  pending: { scope: string; evidence: BugScanEvidence }[];
+  pending: ScopedEvidence[];
   hunts: BugScanHunt[];
+  observations?: ScopedEvidence[];
+  episodes?: Record<string, FailureEpisode>;
+  lastSuccessfulIntake?: number;
+  paseoLastObservedAt?: number;
 }
 
 interface BugScanOptions {
@@ -169,6 +210,9 @@ interface BugScanOptions {
   investigate: (request: BugScanRequest, signal: AbortSignal) => Promise<unknown>;
   canStartAutomatic?: () => boolean;
   canStartHunt?: () => boolean;
+  requestAdmission?: () => void;
+  admissionBlocker?: () => string | undefined;
+  confirmIndexReady?: (scope: string, generation: string) => Promise<boolean>;
   now?: () => number;
   maxConcurrentAgents?: number;
   budgetMs?: number;
@@ -182,10 +226,21 @@ type ActiveHunt = {
   hunt: BugScanHunt;
 };
 
-function isFailure(event: DiagnosticInput): boolean {
+function isFailure(
+  event: Pick<
+    DiagnosticInput,
+    'component' | 'source' | 'severity' | 'code' | 'outcome' | 'context'
+  >,
+): boolean {
   if (event.context?.deliberateFailure || event.context?.dependencyOutage) return false;
   if (/^bug(?:scan|fix|hunter)(?:[._-]|$)/.test(event.component)) return false;
   if (['success', 'cancelled', 'blocked'].includes(event.outcome ?? '')) return false;
+  if (event.component === 'paseo')
+    return (
+      event.source === 'paseo' &&
+      event.code === 'paseo.timeline.timeout' &&
+      event.outcome === 'failure'
+    );
   return (
     event.severity === 'critical' ||
     event.code === 'repository-index.stalled' ||
@@ -209,6 +264,27 @@ function groupKey(item: BugScanEvidence): string {
   return JSON.stringify([item.component, item.buildIdentity]);
 }
 
+function automaticKey(scope: string, item: BugScanEvidence): string {
+  return JSON.stringify(
+    item.component === 'paseo' || immediate(item)
+      ? [scope, item.component, item.buildIdentity, item.operation, item.code]
+      : [scope, item.component],
+  );
+}
+
+function immediate(item: BugScanEvidence): boolean {
+  return item.severity === 'critical' || item.code === 'repository-index.stalled';
+}
+
+function sameOperation(left: BugScanEvidence, right: BugScanEvidence): boolean {
+  return (
+    left.operationId === right.operationId &&
+    left.component === right.component &&
+    left.buildIdentity === right.buildIdentity &&
+    (left.component !== 'paseo' || (left.operation === right.operation && left.code === right.code))
+  );
+}
+
 function groupsFor(evidence: BugScanEvidence[]): BugScanGroup[] {
   const groups = new Map<string, BugScanGroup>();
   for (const item of evidence) {
@@ -226,6 +302,19 @@ function groupsFor(evidence: BugScanEvidence[]): BugScanGroup[] {
     group.evidence.push(item);
   }
   return [...groups.values()];
+}
+
+function queuedGroupsFor(evidence: BugScanEvidence[]): BugScanGroup[] {
+  const groups = groupsFor(evidence);
+  if (evidence.length <= maxRecentEvidence) return groups;
+
+  // > Preserve qualifying samples across affected builds and retain the newest remaining failures.
+  const initial = groups.flatMap((group) => group.evidence.slice(0, failureThreshold));
+  const latest = groups
+    .flatMap((group) => group.evidence.slice(failureThreshold))
+    .sort((left, right) => left.receivedAt - right.receivedAt)
+    .slice(initial.length - maxRecentEvidence);
+  return groupsFor([...initial, ...latest]);
 }
 
 function cleanFindings(raw: unknown, groups: BugScanGroup[]): BugScanFinding[] {
@@ -274,7 +363,9 @@ function cleanFindings(raw: unknown, groups: BugScanGroup[]): BugScanFinding[] {
       cause: sanitize(finding.cause),
       contributingConditions: finding.contributingConditions.map(sanitize),
       evidence: finding.evidence.map(sanitize),
-      repairPaths: finding.repairPaths?.filter((entry) => sanitize(entry) === entry),
+      repairPaths: sourceMissing
+        ? undefined
+        : finding.repairPaths?.filter((entry) => sanitize(entry) === entry),
       remedy: cleanRemedy,
       technicalDebt: finding.technicalDebt.map((debt) => ({
         problem: sanitize(debt.problem),
@@ -290,12 +381,14 @@ function cleanFindings(raw: unknown, groups: BugScanGroup[]): BugScanFinding[] {
 
 /** Owns read-only diagnostic intake and investigations through the runtime's storage and Team. */
 export class BugScanService {
-  private readonly state: BugScanState;
+  private state: BugScanState;
   private readonly now: () => number;
   private readonly workers: number;
   private readonly budgetMs: number;
   private readonly active = new Map<string, ActiveHunt>();
   private reading?: Promise<void>;
+  private intake: 'waiting' | 'ready' | 'error' = 'waiting';
+  private intakeError?: string;
   private closed = false;
 
   constructor(private readonly options: BugScanOptions) {
@@ -313,22 +406,129 @@ export class BugScanService {
     return structuredClone(this.state.hunts);
   }
 
-  ingest(): Promise<void> {
-    if (this.closed) return Promise.resolve();
+  hasActive(): boolean {
+    return this.active.size > 0;
+  }
+
+  diagnostics(scope: string) {
+    const since = this.now() - thresholdWindowMs;
+    const hunts = this.state.hunts.filter((hunt) => hunt.scope === scope);
+    const observations: ScopedEvidence[] = (this.state.observations ?? []).filter(
+      (item) => item.scope === scope,
+    );
+    const all: ScopedEvidence[] = [
+      ...this.state.pending.filter((item) => item.scope === scope),
+      ...hunts.flatMap((hunt) =>
+        hunt.groups.flatMap((group) =>
+          group.evidence.map((evidence) => ({ scope, evidence, episodeHuntId: hunt.id })),
+        ),
+      ),
+    ];
+    const recent = new Map<
+      string,
+      { operations: Map<string, BugScanEvidence>; failure?: BugScanEvidence; huntId?: string }
+    >();
+    const observed = new Set(observations);
+    for (const item of [...observations, ...all]) {
+      const { evidence, episodeHuntId } = item;
+      if (evidence.receivedAt < since) continue;
+      const key = JSON.stringify([
+        evidence.component,
+        evidence.buildIdentity,
+        evidence.operation,
+        evidence.code,
+      ]);
+      let aggregate = recent.get(key);
+      if (!aggregate) {
+        aggregate = { operations: new Map() };
+        recent.set(key, aggregate);
+      }
+      const previous = aggregate.operations.get(evidence.operationId);
+      if (!previous || evidence.receivedAt >= previous.receivedAt)
+        aggregate.operations.set(evidence.operationId, evidence);
+      if (!observed.has(item) && (!aggregate.failure || immediate(evidence)))
+        aggregate.failure = evidence;
+      aggregate.huntId = episodeHuntId ?? aggregate.huntId;
+    }
+    const aggregates = [...recent].map(([key, { operations, failure, huntId }]) => {
+      const entries = [...operations.values()];
+      const first = entries[0]!;
+      const times = entries.map(({ receivedAt }) => receivedAt);
+      const durations = entries.flatMap(({ durationMs }) =>
+        durationMs === undefined ? [] : [durationMs],
+      );
+      const hunt = hunts.find(({ id }) => id === huntId);
+      const threshold = failure ? (immediate(failure) ? 1 : failureThreshold) : 0;
+      const status =
+        hunt?.status === 'queued' || hunt?.status === 'running'
+          ? hunt.status
+          : hunt
+            ? ('investigated' as const)
+            : threshold
+              ? ('below-threshold' as const)
+              : ('observed' as const);
+      return {
+        key,
+        component: first.component,
+        operation: first.operation ?? first.component,
+        code: first.code,
+        message: first.code === 'paseo.copilot.configuration' ? first.message : undefined,
+        count: entries.length,
+        threshold,
+        firstAt: Math.min(...times),
+        lastAt: Math.max(...times),
+        minDurationMs: durations.length ? Math.min(...durations) : undefined,
+        maxDurationMs: durations.length ? Math.max(...durations) : undefined,
+        huntId,
+        status,
+      };
+    });
+    const queued = hunts.filter(({ status }) => status === 'queued');
+    let blocker: string | undefined;
+    if (queued.length) {
+      if (this.active.size) blocker = 'Another BugScan investigation is running.';
+      else if (queued.every((hunt) => hunt.automatic && !this.hasAutomaticCapacity(hunt)))
+        blocker = 'The daily automatic BugScan limit has been reached.';
+      else blocker = this.options.admissionBlocker?.();
+    }
+    return {
+      intake: this.intake,
+      lastSuccessfulIntake: this.state.lastSuccessfulIntake,
+      intakeError: this.intakeError,
+      paseoLastObservedAt: this.state.paseoLastObservedAt,
+      blocker,
+      aggregates: aggregates.sort((left, right) => right.lastAt - left.lastAt).slice(0, 20),
+    };
+  }
+
+  async ingest(): Promise<void> {
+    if (this.closed) return;
     this.checkpointActiveTime();
-    return this.readPending().then(() => this.dispatch());
+    await this.readPending();
+    this.requestAdmission();
   }
 
   async trigger(scope: string): Promise<void> {
     if (this.closed) throw new Error('BugScan is closed.');
     await this.readPending();
+    if (this.closed) throw new Error('BugScan is closed.');
     const existing = this.state.hunts.find(
-      (hunt) => hunt.scope === scope && hunt.status === 'queued',
+      (hunt) => hunt.scope === scope && hunt.status === 'queued' && hunt.startedAt === undefined,
     );
-    if (existing) existing.automatic = false;
-    else this.enqueue(scope, false, this.takeEvidence(scope));
-    this.persist();
-    this.dispatch();
+    const checkpoint = this.checkpoint();
+    const previous = existing?.groups.flatMap((group) => group.evidence) ?? [];
+    const pending = this.takeEvidence(checkpoint, scope, previous);
+    if (existing) {
+      checkpoint.hunts[checkpoint.hunts.indexOf(existing)] = {
+        ...existing,
+        automatic: false,
+        groups: groupsFor([...previous, ...pending]),
+      };
+    } else {
+      this.enqueue(checkpoint, scope, false, pending);
+    }
+    this.commit(checkpoint);
+    this.requestAdmission();
   }
 
   pause(scope: string): void {
@@ -351,7 +551,7 @@ export class BugScanService {
     }
     hunt.status = 'queued';
     this.persist();
-    this.dispatch();
+    this.requestAdmission();
   }
 
   async close(): Promise<void> {
@@ -365,10 +565,32 @@ export class BugScanService {
     this.options.save(structuredClone(this.state));
   }
 
+  private checkpoint(): BugScanState {
+    return {
+      ...this.state,
+      cursor: this.state.cursor && { ...this.state.cursor },
+      pending: [...this.state.pending],
+      hunts: [...this.state.hunts],
+      observations: [...(this.state.observations ?? [])],
+      episodes: { ...this.state.episodes },
+    };
+  }
+
+  private commit(checkpoint: BugScanState): void {
+    this.options.save(structuredClone(checkpoint));
+    this.state = checkpoint;
+  }
+
   private readPending(): Promise<void> {
-    this.reading ??= this.readDiagnostics().finally(() => {
-      this.reading = undefined;
-    });
+    this.reading ??= this.readDiagnostics()
+      .catch((error: unknown) => {
+        this.intake = 'error';
+        this.intakeError = 'BugScan could not read or save diagnostic evidence.';
+        throw error;
+      })
+      .finally(() => {
+        this.reading = undefined;
+      });
     return this.reading;
   }
 
@@ -385,14 +607,20 @@ export class BugScanService {
       if (error.code !== 'ENOENT') throw error;
       return undefined;
     });
-    if (!file) return;
+    if (!file) {
+      this.intake = 'waiting';
+      this.intakeError = undefined;
+      return;
+    }
     try {
       const info = await file.stat({ bigint: true });
       const fileIdentity = `${info.dev}:${info.ino}`;
       const size = Number(info.size);
-      if (this.state.cursor?.fileIdentity !== fileIdentity || this.state.cursor.offset > size)
-        this.state.cursor = { fileIdentity, offset: 0, discarding: false };
-      const cursor = this.state.cursor;
+      const saved = this.state.cursor;
+      let cursor =
+        saved?.fileIdentity === fileIdentity && saved.offset <= size
+          ? { ...saved }
+          : { fileIdentity, offset: 0, discarding: false };
       const buffer = Buffer.alloc(maxLineBytes);
       while (cursor.offset < size && !this.closed) {
         const { bytesRead } = await file.read(
@@ -401,28 +629,60 @@ export class BugScanService {
           Math.min(size - cursor.offset, buffer.length),
           cursor.offset,
         );
-        if (!bytesRead) break;
+        if (!bytesRead || this.closed) break;
+        const checkpoint = this.checkpoint();
         const chunk = buffer.subarray(0, bytesRead);
         let start = 0;
+        let discarding = cursor.discarding;
         for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
-          if (!cursor.discarding) this.acceptDiagnostic(chunk.toString('utf8', start, end));
-          cursor.discarding = false;
+          if (!discarding) this.acceptDiagnostic(checkpoint, chunk.toString('utf8', start, end));
+          discarding = false;
           start = end + 1;
         }
-        if (start === 0 && (cursor.discarding || bytesRead === buffer.length)) {
-          cursor.discarding = true;
+        if (start === 0 && (discarding || bytesRead === buffer.length)) {
+          discarding = true;
           start = bytesRead;
         }
         if (!start) break;
-        cursor.offset += start;
-        this.persist();
+        cursor = { fileIdentity, offset: cursor.offset + start, discarding };
+        checkpoint.cursor = cursor;
+        this.finishIntake(checkpoint);
+      }
+      if (!this.closed) {
+        await this.recoverQueuedIndexHunts();
+        if (this.closed) return;
+        const checkpoint = this.checkpoint();
+        checkpoint.cursor = cursor;
+        this.finishIntake(checkpoint);
+        this.intake = 'ready';
+        this.intakeError = undefined;
       }
     } finally {
       await file.close();
     }
   }
 
-  private acceptDiagnostic(line: string): void {
+  private finishIntake(checkpoint: BugScanState): void {
+    const now = this.now();
+    checkpoint.pending = checkpoint.pending.filter(
+      ({ evidence }) => evidence.receivedAt >= now - dayMs,
+    );
+    checkpoint.observations = checkpoint.observations
+      ?.filter(({ evidence }) => evidence.receivedAt >= now - thresholdWindowMs)
+      .slice(-maxRecentEvidence);
+    checkpoint.episodes = Object.fromEntries(
+      Object.entries(checkpoint.episodes ?? {})
+        .filter(([, episode]) => episode.lastAt >= now - thresholdWindowMs)
+        .sort(([, left], [, right]) => right.lastAt - left.lastAt)
+        .slice(0, maxEpisodes),
+    );
+    if (this.options.canStartAutomatic?.()) this.queueAutomatic(checkpoint, now);
+    checkpoint.pending = checkpoint.pending.slice(-maxRecentEvidence);
+    checkpoint.lastSuccessfulIntake = now;
+    this.commit(checkpoint);
+  }
+
+  private acceptDiagnostic(checkpoint: BugScanState, line: string): void {
     let input: unknown;
     try {
       input = JSON.parse(line);
@@ -430,12 +690,17 @@ export class BugScanService {
       return;
     }
     const result = eventSchema.safeParse(input);
-    if (!result.success || !isFailure(result.data)) return;
+    if (!result.success) return;
     const event = result.data;
+    const failed = isFailure(event);
+    if (
+      event.context?.deliberateFailure ||
+      (!failed && event.source !== 'paseo' && event.code !== 'repository-index.completed')
+    )
+      return;
     const scope = this.options.scopeFor(event);
     const receivedAt = Date.parse(event.timestamp);
     if (!scope || !Number.isFinite(receivedAt) || receivedAt > this.now()) return;
-    const operationId = sanitize(event.operationId ?? event.eventId);
     const evidence: BugScanEvidence = {
       eventId: sanitize(event.eventId),
       code: event.code,
@@ -443,46 +708,88 @@ export class BugScanService {
       severity: event.severity,
       outcome: event.outcome,
       buildIdentity: event.buildIdentity,
-      sourceRevision: event.sourceRevision,
+      source: event.source,
+      sourceRevision: event.source === 'paseo' ? undefined : event.sourceRevision,
+      operation: event.operation,
+      durationMs: event.durationMs ?? event.context?.elapsedMs,
       workspaceId: event.context?.workspaceId,
       progressDeadlineMs: event.context?.progressDeadlineMs,
-      operationId,
+      generation: event.context?.generation,
+      operationId: sanitize(event.operationId ?? event.eventId),
       receivedAt,
       message: event.message === undefined ? undefined : sanitize(event.message),
       cause: diagnosticCause(event.cause),
     };
-    const sameOperation = (other: BugScanEvidence) =>
-      other.operationId === operationId &&
-      other.component === event.component &&
-      other.buildIdentity === event.buildIdentity;
-    const pending = this.state.pending.find(
-      (item) => item.scope === scope && sameOperation(item.evidence),
+    if (event.source === 'paseo')
+      checkpoint.paseoLastObservedAt = Math.max(checkpoint.paseoLastObservedAt ?? 0, receivedAt);
+    if (!failed) {
+      const observations = (checkpoint.observations ??= []);
+      if (
+        !observations.some((item) => item.scope === scope && sameOperation(item.evidence, evidence))
+      )
+        observations.push({ scope, evidence });
+      return;
+    }
+    const duplicate = checkpoint.pending.findIndex(
+      (item) => item.scope === scope && sameOperation(item.evidence, evidence),
     );
-    if (pending) {
-      // > Escalations keep the original operation identity and can independently trigger BugScan.
-      if (this.immediate(evidence) && !this.immediate(pending.evidence))
-        pending.evidence = evidence;
+    if (duplicate !== -1) {
+      // > Escalations keep the same operation identity and can independently qualify.
+      const previous = checkpoint.pending[duplicate]!;
+      if (immediate(evidence) && !immediate(previous.evidence)) {
+        checkpoint.pending[duplicate] = { scope, evidence };
+        if (this.options.canStartAutomatic?.())
+          this.queueAutomatic(checkpoint, receivedAt, automaticKey(scope, evidence));
+      }
       return;
     }
     if (
-      this.state.hunts.some(
+      checkpoint.hunts.some(
         (hunt) =>
-          hunt.scope === scope && hunt.groups.some((group) => group.evidence.some(sameOperation)),
+          hunt.scope === scope &&
+          hunt.groups.some((group) =>
+            group.evidence.some(
+              (item) => sameOperation(item, evidence) && (immediate(item) || !immediate(evidence)),
+            ),
+          ),
       )
     )
       return;
-    this.state.pending.push({ scope, evidence });
+
+    const key = automaticKey(scope, evidence);
+    const episode = checkpoint.episodes?.[key];
+    const queued = checkpoint.hunts.find(
+      (hunt) =>
+        hunt.automaticKey === key && hunt.status === 'queued' && hunt.startedAt === undefined,
+    );
+    const linked =
+      queued?.id ??
+      (episode &&
+      receivedAt - episode.lastAt < thresholdWindowMs &&
+      (!immediate(evidence) || episode.immediate)
+        ? episode.huntId
+        : undefined);
+    if (linked && episode)
+      (checkpoint.episodes ??= {})[key] = {
+        ...episode,
+        huntId: linked,
+        lastAt: Math.max(episode.lastAt, receivedAt),
+      };
+    checkpoint.pending.push({ scope, evidence, episodeHuntId: linked });
+    // > Replaying an uncommitted chunk uses occurrence time even after the live window has passed.
+    if (this.options.canStartAutomatic?.()) this.queueAutomatic(checkpoint, receivedAt, key);
   }
 
-  private immediate(evidence: BugScanEvidence): boolean {
-    return evidence.severity === 'critical' || evidence.code === 'repository-index.stalled';
-  }
-
-  private takeEvidence(scope: string): BugScanEvidence[] {
+  private takeEvidence(
+    checkpoint: BugScanState,
+    scope: string,
+    previous: BugScanEvidence[] = [],
+    select: (item: ScopedEvidence) => boolean = () => true,
+  ): BugScanEvidence[] {
     const evidence: BugScanEvidence[] = [];
-    const selectedGroups = new Set<string>();
-    this.state.pending = this.state.pending.filter((item) => {
-      if (item.scope !== scope) return true;
+    const selectedGroups = new Set(previous.map(groupKey));
+    checkpoint.pending = checkpoint.pending.filter((item) => {
+      if (item.scope !== scope || !select(item)) return true;
       const key = groupKey(item.evidence);
       if (!selectedGroups.has(key) && selectedGroups.size >= 16) return true;
       selectedGroups.add(key);
@@ -492,28 +799,41 @@ export class BugScanService {
     return evidence;
   }
 
-  private enqueue(scope: string, automatic: boolean, evidence: BugScanEvidence[]): BugScanHunt {
+  private enqueue(
+    checkpoint: BugScanState,
+    scope: string,
+    automatic: boolean,
+    evidence: BugScanEvidence[],
+    key?: string,
+  ): BugScanHunt {
     const hunt: BugScanHunt = {
       id: randomUUID(),
       scope,
       createdAt: this.now(),
       automatic,
+      automaticKey: key,
       status: 'queued',
-      groups: groupsFor(evidence),
+      groups: automatic ? queuedGroupsFor(evidence) : groupsFor(evidence),
       findings: [],
       checkpoints: {},
       elapsedMs: 0,
     };
-    this.state.hunts.push(hunt);
+    checkpoint.hunts.push(hunt);
     return hunt;
   }
 
-  private dispatch(): void {
-    if (this.closed || this.options.canStartHunt?.() === false) return;
+  private requestAdmission(): void {
+    if (this.closed || this.reading || !this.state.hunts.some(({ status }) => status === 'queued'))
+      return;
+    if (this.options.requestAdmission) this.options.requestAdmission();
+    else this.admit();
+  }
+
+  /** Start one queued hunt after the runtime has freshly checked foreground eligibility. */
+  admit(): boolean {
+    if (this.closed || this.reading || this.active.size || this.options.canStartHunt?.() === false)
+      return false;
     const allowAutomatic = this.options.canStartAutomatic?.() ?? false;
-    if (allowAutomatic) this.queueAutomatic();
-    // > A single runtime Team controls the delegated-agent budget across repositories.
-    if (this.active.size) return;
     const hunt =
       this.state.hunts.find((item) => item.status === 'queued' && !item.automatic) ??
       (allowAutomatic
@@ -521,20 +841,35 @@ export class BugScanService {
             (item) => item.status === 'queued' && this.hasAutomaticCapacity(item),
           )
         : undefined);
-    if (!hunt) return;
+    if (!hunt) return false;
     const controller = new AbortController();
     const initializedAt = this.now();
     const initialElapsedMs = hunt.elapsedMs;
-    hunt.status = 'running';
-    if (hunt.automatic) hunt.automaticStartedAt ??= this.now();
-    this.persist();
-    const done = this.run(hunt, controller, initializedAt, initialElapsedMs).finally(() => {
-      this.active.delete(hunt.scope);
-      this.dispatch();
+    const started = {
+      ...hunt,
+      status: 'running' as const,
+      startedAt: hunt.startedAt ?? initializedAt,
+      automaticStartedAt: hunt.automatic
+        ? (hunt.automaticStartedAt ?? initializedAt)
+        : hunt.automaticStartedAt,
+    };
+    const checkpoint = this.checkpoint();
+    checkpoint.hunts[checkpoint.hunts.indexOf(hunt)] = started;
+    this.commit(checkpoint);
+    const done = this.run(started, controller, initializedAt, initialElapsedMs).finally(() => {
+      this.active.delete(started.scope);
+      this.requestAdmission();
     });
-    this.active.set(hunt.scope, { controller, done, initializedAt, initialElapsedMs, hunt });
+    this.active.set(started.scope, {
+      controller,
+      done,
+      initializedAt,
+      initialElapsedMs,
+      hunt: started,
+    });
     // > Preserve unexpected persistence errors for the runtime to observe when it closes.
     void done.catch(() => {});
+    return true;
   }
 
   private hasAutomaticCapacity(hunt: BugScanHunt): boolean {
@@ -547,33 +882,101 @@ export class BugScanService {
     );
   }
 
-  private queueAutomatic(): void {
-    const since = this.now() - thresholdWindowMs;
-    this.state.pending = this.state.pending.filter(
-      ({ evidence }) => this.immediate(evidence) || evidence.receivedAt >= since,
-    );
-    const scopes = new Set(this.state.pending.map((item) => item.scope));
-    for (const scope of scopes) {
+  private queueAutomatic(checkpoint: BugScanState, at: number, onlyKey?: string): void {
+    const since = at - thresholdWindowMs;
+    const buckets = new Map<string, ScopedEvidence[]>();
+    for (const item of checkpoint.pending) {
       if (
-        this.active.has(scope) ||
-        this.state.hunts.some((hunt) => hunt.scope === scope && hunt.status === 'queued')
+        item.evidence.receivedAt > at ||
+        (item.evidence.receivedAt < since && !immediate(item.evidence))
       )
         continue;
-      const evidence = this.state.pending
-        .filter((item) => item.scope === scope)
-        .map((item) => item.evidence);
-      const failureCounts = new Map<string, number>();
-      for (const item of evidence) {
-        if (item.receivedAt >= since)
-          failureCounts.set(item.component, (failureCounts.get(item.component) ?? 0) + 1);
-      }
-      if (
-        evidence.some((item) => this.immediate(item)) ||
-        [...failureCounts.values()].some((count) => count >= 3)
-      )
-        this.enqueue(scope, true, this.takeEvidence(scope));
+      const key = automaticKey(item.scope, item.evidence);
+      if (onlyKey && key !== onlyKey) continue;
+      const bucket = buckets.get(key);
+      if (bucket) bucket.push(item);
+      else buckets.set(key, [item]);
     }
-    this.persist();
+    for (const [key, bucket] of buckets) {
+      const scope = bucket[0]!.scope;
+      const queued = checkpoint.hunts.find(
+        (hunt) =>
+          hunt.automaticKey === key && hunt.status === 'queued' && hunt.startedAt === undefined,
+      );
+      const eligible = bucket.filter(
+        (item) => !item.episodeHuntId || item.episodeHuntId === queued?.id,
+      );
+      if (
+        !queued &&
+        eligible.length < failureThreshold &&
+        !eligible.some(({ evidence }) => immediate(evidence))
+      )
+        continue;
+      const previous = queued?.groups.flatMap((group) => group.evidence) ?? [];
+      const items = new Set(eligible);
+      const evidence = this.takeEvidence(checkpoint, scope, previous, (item) => items.has(item));
+      if (!evidence.length) continue;
+      const hunt = queued
+        ? { ...queued, groups: queuedGroupsFor([...previous, ...evidence]) }
+        : this.enqueue(checkpoint, scope, true, evidence, key);
+      if (queued) checkpoint.hunts[checkpoint.hunts.indexOf(queued)] = hunt;
+      (checkpoint.episodes ??= {})[key] = {
+        huntId: hunt.id,
+        immediate:
+          evidence.some(immediate) || Boolean(queued && checkpoint.episodes?.[key]?.immediate),
+        lastAt: Math.max(
+          checkpoint.episodes?.[key]?.lastAt ?? 0,
+          ...evidence.map(({ receivedAt }) => receivedAt),
+        ),
+      };
+    }
+  }
+
+  private async recoverQueuedIndexHunts(): Promise<void> {
+    const verify = this.options.confirmIndexReady;
+    if (!verify) return;
+    const observations = this.state.observations ?? [];
+    for (const hunt of this.state.hunts) {
+      if (!hunt.automatic || hunt.status !== 'queued' || hunt.startedAt !== undefined) continue;
+      const evidence = hunt.groups.flatMap((group) => group.evidence);
+      const proof = observations.findLast(({ scope, evidence: observation }) => {
+        const elapsedMs = observation.durationMs;
+        return (
+          scope === hunt.scope &&
+          observation.code === 'repository-index.completed' &&
+          observation.outcome === 'success' &&
+          observation.generation &&
+          elapsedMs !== undefined &&
+          evidence.length > 0 &&
+          evidence.every(
+            (failure) =>
+              failure.code === 'repository-index.stalled' &&
+              failure.buildIdentity !== undefined &&
+              failure.buildIdentity === observation.buildIdentity &&
+              failure.workspaceId !== undefined &&
+              failure.workspaceId === observation.workspaceId &&
+              failure.progressDeadlineMs !== undefined &&
+              elapsedMs < failure.progressDeadlineMs &&
+              failure.operationId !== observation.operationId &&
+              failure.receivedAt < observation.receivedAt,
+          )
+        );
+      });
+      if (
+        !proof?.evidence.generation ||
+        !(await verify(hunt.scope, proof.evidence.generation).catch(() => false))
+      )
+        continue;
+      if (this.closed || hunt.status !== 'queued' || !this.state.hunts.includes(hunt)) continue;
+      const checkpoint = this.checkpoint();
+      checkpoint.hunts[checkpoint.hunts.indexOf(hunt)] = {
+        ...hunt,
+        status: 'recovered-before-investigation',
+      };
+      if (hunt.automaticKey && checkpoint.episodes?.[hunt.automaticKey]?.huntId === hunt.id)
+        delete checkpoint.episodes[hunt.automaticKey];
+      this.commit(checkpoint);
+    }
   }
 
   private async ask(
@@ -627,6 +1030,15 @@ export class BugScanService {
       }
       for (const group of hunt.groups) {
         signal.throwIfAborted();
+        if (
+          group.component === 'paseo' ||
+          group.evidence.some(({ source }) => source === 'paseo')
+        ) {
+          delete group.sourceRevision;
+          group.sourceBlocker =
+            'Paseo diagnostics provide operational evidence without LTCook source provenance.';
+          continue;
+        }
         if (group.sourceRevision) continue;
         try {
           const candidateRevisions = new Set(

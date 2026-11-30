@@ -136,6 +136,9 @@ export async function startBugScan(input: {
   budgetMs?: number;
   canStartAutomatic?: () => boolean;
   canStartHunt?: () => boolean;
+  requestAdmission?: () => void;
+  admissionBlocker?: () => string | undefined;
+  readPublishedIndex?: (workspace: RepositoryWorkspace) => Promise<string | undefined>;
   resolveSessionWorkspace?: (sessionId: string) => string | undefined;
 }) {
   const { runtime, logPath, stateDirectory, configuredWorkspace } = input;
@@ -201,13 +204,28 @@ export async function startBugScan(input: {
           ? scope
           : undefined;
       }
-      return event.component === 'runtime' ? scope : undefined;
+      return event.component === 'runtime' ||
+        (event.component === 'paseo' && event.source === 'paseo')
+        ? scope
+        : undefined;
     },
     resolveSource: (buildIdentity, _scope, signal, candidateRevision) =>
       sourceRevisionForBuild(sourceWorkspace, buildIdentity, signal, candidateRevision),
     budgetMs: input.budgetMs,
     canStartAutomatic: input.canStartAutomatic ?? (() => false),
     canStartHunt: input.canStartHunt,
+    requestAdmission: input.requestAdmission,
+    admissionBlocker: input.admissionBlocker,
+    ...(sourceWorkspace && input.readPublishedIndex
+      ? {
+          async confirmIndexReady(requestedScope: string, generation: string) {
+            return (
+              requestedScope === scope &&
+              (await input.readPublishedIndex?.(sourceWorkspace)) === generation
+            );
+          },
+        }
+      : {}),
     async investigate(request, signal) {
       if (request.phase !== 'investigate')
         return sendInvestigation(runtime, request, evidenceWorkspace, signal);

@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { useRpc } from '@getpaseo/plugin/client';
+import { useRpc, useSubscription } from '@getpaseo/plugin/client';
+import { bugHunterSubscription, type BugHunterSnapshot } from '../../shared/bughunter';
 import {
   workspaceServicesRpc,
   type WorkspaceServicesStatus,
 } from '../../shared/workspace-services';
 import { ActivityCard, ActivityField, ActivityText } from './ActivityCard';
+import { BugHunterActivity } from './ActivityServices';
 import type { Theme } from './PanelChrome';
 
 const refreshInterval = 30_000;
@@ -79,7 +81,31 @@ function ServiceObservations({
   );
 }
 
-/** Host-wide Service status is read only; polling stops when the Activity surface unmounts. */
+function InstallationBugHunter({ theme }: { theme: Theme }) {
+  const [snapshot, setSnapshot] = useState<BugHunterSnapshot>();
+  const stream = useSubscription(bugHunterSubscription, {}, setSnapshot);
+  const diagnostic =
+    snapshot?.detailsError ??
+    (stream.status === 'closed' || stream.status === 'error'
+      ? 'BugHunter updates are disconnected.'
+      : undefined);
+  if (diagnostic)
+    return (
+      <ActivityText theme={theme} tone="warning">
+        {diagnostic}
+      </ActivityText>
+    );
+  if (!snapshot?.installationScan) return null;
+  return (
+    <BugHunterActivity
+      theme={theme}
+      scan={{ ...snapshot.installationScan, diagnostics: snapshot.diagnostics }}
+      installation
+    />
+  );
+}
+
+/** Host-wide service status and controls use the authenticated host connection. */
 export function WorkspaceServices({ theme }: { theme: Theme }) {
   const readStatus = useRpc(workspaceServicesRpc);
   const [status, setStatus] = useState<WorkspaceServicesStatus>();
@@ -123,7 +149,7 @@ export function WorkspaceServices({ theme }: { theme: Theme }) {
     blocked.set(item.reason, (blocked.get(item.reason) ?? 0) + 1);
   }
 
-  return (
+  const organizerCard = (
     <ActivityCard
       theme={theme}
       title="Workspace Organizer"
@@ -214,5 +240,12 @@ export function WorkspaceServices({ theme }: { theme: Theme }) {
         </ActivityCard>
       </View>
     </ActivityCard>
+  );
+
+  return (
+    <>
+      <InstallationBugHunter theme={theme} />
+      {organizerCard}
+    </>
   );
 }

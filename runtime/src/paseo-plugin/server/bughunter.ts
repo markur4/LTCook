@@ -14,6 +14,15 @@ const tailLimit = 60;
 const messageLimit = 24;
 const textLimit = 4_000;
 
+function describeDetailsError(error: unknown): string {
+  if (error instanceof Error) {
+    const status = /^LTCook request failed \(([1-5][0-9]{2})\)/.exec(error.message)?.[1];
+    if (status) return `LTCook could not provide BugHunter details (HTTP ${status}). Retrying…`;
+    if (error.name === 'TimeoutError') return 'BugHunter details request timed out. Retrying…';
+  }
+  return 'Could not read BugHunter details. Retrying…';
+}
+
 type MessagePart = {
   sequence: number;
   role: 'user' | 'assistant';
@@ -172,7 +181,10 @@ export async function observeBugHunter(
   let archivedMessages: Chat['messages'] = [];
   try {
     while (!signal.aborted) {
-      const details = await readDetails().catch(() => ({ available: false, hunts: [] }));
+      const details: Snapshot = await readDetails().catch((error: unknown) => ({
+        detailsError: describeDetailsError(error),
+        hunts: [],
+      }));
       if (signal.aborted) return;
       const hunt = details.available && details.hunts.find(({ id }) => id === input.huntId);
       const conversation = hunt && hunt.conversations.find(({ id }) => id === input.agentId);

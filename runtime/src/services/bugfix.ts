@@ -217,6 +217,10 @@ export class BugFixService {
     return structuredClone(this.state.batches);
   }
 
+  hasActive(): boolean {
+    return this.active.size > 0;
+  }
+
   enqueue(
     hunt: BugScanHunt,
     input: { targetBranch: string; grantRevision: string },

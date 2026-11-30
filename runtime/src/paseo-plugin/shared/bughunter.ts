@@ -1,6 +1,6 @@
 import { defineSubscription } from '@getpaseo/plugin';
 import { z } from 'zod';
-import { bugScanActivity } from './activity.js';
+import { bugScanActivity, bugScanDiagnostics } from './activity.js';
 
 export const BUG_HUNTER_AGENT_METADATA = 'ltcook.bughunter';
 
@@ -33,13 +33,20 @@ const hunt = bugScanActivity.pick({ fix: true, failure: true }).extend({
 export const bugHunterDetailsSchema = z.object({
   available: z.boolean(),
   enabled: z.boolean().optional(),
+  installationScan: bugScanActivity.optional(),
+  diagnostics: bugScanDiagnostics.optional(),
   hunts: z.array(hunt),
 });
 
 export const bugHunterSubscription = defineSubscription({
   name: 'ltcook.bughunter.history',
-  input: z.strictObject({ workspaceId: id, huntId: id.optional(), agentId: id.optional() }),
-  event: bugHunterDetailsSchema.extend({
+  input: z.strictObject({
+    workspaceId: id.optional(),
+    huntId: id.optional(),
+    agentId: id.optional(),
+  }),
+  event: bugHunterDetailsSchema.partial({ available: true }).extend({
+    detailsError: z.string().optional(),
     chat: z
       .object({
         agentId: id,

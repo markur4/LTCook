@@ -50,7 +50,10 @@ export interface DiagnosticEvent {
   component: string;
   severity: DiagnosticSeverity;
   outcome?: DiagnosticOutcome;
+  source?: 'ltcook' | 'paseo';
+  operation?: string;
   operationId?: string;
+  durationMs?: number;
   correlationId?: string;
   message?: string;
   cause?: unknown;
@@ -90,7 +93,7 @@ export class Telemetry {
       level: diagnostic.severity,
       event: diagnostic.code,
       buildIdentity: this.buildIdentity,
-      sourceRevision: this.sourceRevision,
+      sourceRevision: diagnostic.source === 'paseo' ? undefined : this.sourceRevision,
     };
     const write = this.pendingLog.then(async () => {
       await mkdir(path.dirname(this.logsPath), { recursive: true, mode: 0o700 });

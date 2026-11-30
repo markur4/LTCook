@@ -147,6 +147,7 @@ describe('native runtime boundary', () => {
         'toggle',
         'services',
         'bughunter',
+        'bugscan',
         'workspace-touch',
         'workspace-services',
         'repository-query',
@@ -208,7 +209,7 @@ describe('native runtime boundary', () => {
     });
     api.setBugScan(scan, workspaceRoot, true);
     const endpoint = await api.listen();
-    const history = async (workspaceRoot: string) => {
+    const history = async (workspaceRoot?: string) => {
       const response = await fetch(`${endpoint}/v1/activity/bughunter`, {
         method: 'POST',
         headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
@@ -218,10 +219,12 @@ describe('native runtime boundary', () => {
       return bugHunterDetailsSchema.parse(await response.json());
     };
     try {
+      expect(await history()).toEqual({ available: false, hunts: [] });
       expect(await history(root)).toEqual({ available: false, hunts: [] });
-      expect(await history(workspaceRoot)).toEqual({
+      expect(await history(workspaceRoot)).toMatchObject({
         available: true,
         enabled: true,
+        diagnostics: { intake: 'waiting', aggregates: [] },
         hunts: [
           {
             id: 'hunt',
@@ -233,6 +236,68 @@ describe('native runtime boundary', () => {
             conversations: [],
           },
         ],
+      });
+      const denied = await fetch(`${endpoint}/v1/activity/bugscan`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ scope: 'installation', action: 'run' }),
+      });
+      expect(denied.status).toBe(403);
+    } finally {
+      await api.close();
+      await scan.close();
+    }
+  });
+
+  test('installation BugScan exposes read-only controls without a checkout or selected agent', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ltcook-bughunter-installation-')));
+    directories.push(root);
+    const secret = 'activity-installation-fixture';
+    const api = new RuntimeApi(
+      undefined,
+      secret,
+      `127.0.0.1:${await freePort()}`,
+      new SessionActivation(),
+    );
+    const scan = new BugScanService({
+      logPath: join(root, 'diagnostics'),
+      load: () => undefined,
+      save: () => undefined,
+      scopeFor: () => root,
+      canStartHunt: () => false,
+      resolveSource: async () => undefined,
+      investigate: async () => ({ findings: [] }),
+    });
+    api.setBugScan(scan, root, false);
+    const endpoint = await api.listen();
+    const post = (route: string, body: object, token = secret) =>
+      fetch(`${endpoint}/v1/activity/${route}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    try {
+      for (const body of [{}, { workspaceRoot: join(root, 'non-git-paseo-workspace') }]) {
+        const history = await post('bughunter', body);
+        expect(history.status).toBe(200);
+        expect(bugHunterDetailsSchema.parse(await history.json())).toMatchObject({
+          available: true,
+          installationScan: { status: 'idle', enabled: true },
+          diagnostics: { intake: 'waiting', aggregates: [] },
+        });
+      }
+      const action = { scope: 'installation', action: 'run' };
+      const agentId = 'installation-agent';
+      expect(
+        (await post('bugscan', { ...action, nativeAgentId: agentId }, agentBearer(secret, agentId)))
+          .status,
+      ).toBe(403);
+      expect((await post('bugfix-authorization', { operation: 'status' })).status).toBe(403);
+      expect((await post('bugscan', action)).status).toBe(200);
+      const queued = await post('bughunter', {});
+      expect(bugHunterDetailsSchema.parse(await queued.json())).toMatchObject({
+        installationScan: { status: 'queued' },
+        hunts: [{ status: 'queued', automatic: false }],
       });
     } finally {
       await api.close();
