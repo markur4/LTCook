@@ -72,7 +72,7 @@ def test_documentation_links(path: Path) -> None:
     """
     text = _visible_markdown(path.read_text(encoding="utf-8"))
     errors: list[str] = []
-    for _, href in re.findall(r"!?\[([^\]\n]*)\]\(([^\s)]+)\)", text):
+    for _, href in re.findall(r"!?\[((?:\\.|[^\\\]\n])*)\]\(([^\s)]+)\)", text):
         parsed = urlsplit(href)
         if parsed.scheme or parsed.netloc:
             continue
