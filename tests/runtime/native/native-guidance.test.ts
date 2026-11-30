@@ -21,6 +21,9 @@ function fixture() {
   const project = path.join(root, 'project');
   const agentDir = path.join(root, 'browser-home', '.pi');
   for (const dir of [core, user, project, agentDir]) mkdirSync(dir, { recursive: true });
+  // > Exclude the native global skill candidates while retaining project discovery and
+  // > the explicit Core, Team, User and shared roots supplied by NativeGuidance.
+  writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ skills: ['!**'] }));
   function file(relative: string, text: string) {
     const target = path.join(root, relative);
     mkdirSync(path.dirname(target), { recursive: true });
@@ -254,6 +257,10 @@ test('production workspace terminology enters managed standing context from its 
 
 test('User clear writing and shared named skills load independently of Core methods', async () => {
   const f = fixture();
+  f.file(
+    'browser-home/.pi/skills/unselected/SKILL.md',
+    '---\nname: typescript-best-practices\ndescription: Unselected global skill\n---\nUnselected body.',
+  );
   f.file('user/rules/clear-writing.md', 'Personal clear-writing preference.');
   f.file(
     'user/skills/typescript-best-practices/SKILL.md',

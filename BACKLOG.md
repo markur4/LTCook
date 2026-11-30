@@ -44,8 +44,7 @@ entry to its issue.
    2. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#issue-103)
    3. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
 7. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
-   1. [P3 / E3 \[Tooling\] - *Isolate native guidance test fixtures from host skills*](#issue-102)
-   2. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
+   1. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
 8. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
 9. [Deferred](#deferred)
@@ -200,17 +199,6 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 <br>
 
 # Planned Pass 6 — Qualification and fixture maintenance
-
-<a id="issue-102"></a>
-
-## P3 / E3 [Tooling] - *Isolate native guidance test fixtures from host skills*
-- **Issue:** https://github.com/markur4/LTCook/issues/102
-- **Area:** `tests/runtime/native/native-guidance.test.ts`
-- **Observed while:** Running the Traditional Tests for native guidance.
-- **Why not fixed now:** The fixture isolation is separate from product changes.
-- **Evidence:** Host guidance can make isolated fixture counts depend on the machine.
-- **Context:** Use hermetic inputs for native guidance fixtures.
-- **Suggested next step:** Isolate the fixtures from host skills and rerun the existing suites.
 
 <a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
 <a id="issue-104"></a>
