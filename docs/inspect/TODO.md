@@ -9,7 +9,8 @@
 - [x] T3. Document the first-call workflow, opt-out, and processing bounds.
 - [x] T4. Pass the mandatory fixture and relevant authorization regressions.
 - [x] T4. Prove cue delivery and callable Inspect in Pi and Codex in Paseo.
-- [ ] T4. Run and record matched Agent Evals.
+- [x] T4. Run the full matched Agent Eval and retain its diagnostic report.
+- [ ] T4. Verify the adjusted help on the targeted matcher case and record outcomes.
 - [ ] T5. Publish the scoped commits and record the combined review verdict.
 - [ ] T5. Pass full local Traditional Tests and relevant lint and type checks.
 - [ ] T5. Verify target integration and clean up the eligible Pass checkout.

@@ -143,8 +143,9 @@ export function createInspectTool(
   return defineTool({
     name: INSPECT_TOOL_NAME,
     description:
-      'Explore workspace JSON, TOML, YAML, XML or CSV. Start with {file:"data.json"}. ' +
-      'Reuse selectors, e.g. get paths:["$.items[0].name"] or aggregate paths:["$.items[?(@.active == true)].score"].',
+      'Explore workspace JSON, TOML, YAML, XML or CSV. Start with {"file":"data.json"}. ' +
+      'Reuse a returned path for mode "get". For aggregates, select numeric leaves, e.g. ' +
+      '{"file":"data.json","mode":"aggregate","paths":["$.items[?(@.score >= 85)].score"]}.',
     inputSchema: Type.Object(
       {
         file: Type.String({ minLength: 1, maxLength: 1024 }),

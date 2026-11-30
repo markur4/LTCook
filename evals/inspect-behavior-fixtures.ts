@@ -55,7 +55,7 @@ export const inspectPilotFixtures: readonly InspectPilotFixture[] = [
   unusedInspect,
 ];
 
-type InspectWorkloadFixture = InspectPilotFixture & WorkloadCase;
+export type InspectWorkloadFixture = InspectPilotFixture & WorkloadCase;
 
 const publicProjectConfig = readFileSync(new URL('../pyproject.toml', import.meta.url), 'utf8');
 const publicRuntimeManifest = readFileSync(
@@ -291,12 +291,22 @@ export function createInspectWorkloadFixtures(): readonly InspectWorkloadFixture
   ];
 }
 
-export function gradeInspectPilot(text: string, expected: string): boolean {
+function inspectAnswer(text: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
     const answer = answerSchema.safeParse(parsed);
-    return answer.success && answer.data.answer === expected;
+    if (answer.success) return answer.data.answer;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function gradeInspectPilot(text: string, expected: string): boolean {
+  return inspectAnswer(text) === expected;
+}
+
+export function inspectAnswerPartMatches(text: string, expected: string): boolean[] | null {
+  const parts = inspectAnswer(text)?.split('|');
+  if (!parts) return null;
+  return expected.split('|').map((part, index) => part === parts[index]);
 }

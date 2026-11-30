@@ -738,7 +738,7 @@ format. For example, `$.people[*].candidates[?(@.rank == 1)].match_score`
 selects top-ranked scores. Inspect reports the match count, numeric count,
 minimum, maximum, sum, and mean using binary64 arithmetic. It flags numeric
 values it cannot represent faithfully and omits totals when calculation
-cannot complete within its bounds.
+cannot complete within its bounds. For numeric CSV columns, use `profile`.
 
 Use `find` with `match` for a case-insensitive literal substring against
 paths, keys, or scalar values. `profile` reports collection counts, missing and

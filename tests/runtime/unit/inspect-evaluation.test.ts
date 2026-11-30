@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import {
   createInspectWorkloadFixtures,
   gradeInspectPilot,
+  inspectAnswerPartMatches,
 } from '../../../evals/inspect-behavior-fixtures.js';
 import { inspectArmOrder } from '../../../evals/inspect-behavior-live.js';
 import { repositoryPiUsage } from '../../../evals/repository-behavior-pi.js';
@@ -11,6 +12,8 @@ test('Inspect grading accepts the exact answer and rejects unsupported evidence 
   expect(gradeInspectPilot('{"answer":"report"}', 'reports')).toBe(false);
   expect(gradeInspectPilot('{"answer":"reports","citation":"invented"}', 'reports')).toBe(false);
   expect(gradeInspectPilot('reports', 'reports')).toBe(false);
+  expect(inspectAnswerPartMatches('{"answer":"people|611"}', 'people|612')).toEqual([true, false]);
+  expect(inspectAnswerPartMatches('not JSON', 'people|612')).toBeNull();
 });
 
 test('the large exploration case grades real counts and scores from its generated input', () => {

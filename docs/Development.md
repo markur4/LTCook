@@ -937,6 +937,11 @@ scores. Traditional Tests enforce those outcomes. Behavior Evaluation also
 measures natural prompts for the same export, a transformation suited to
 direct `jq`, and the no-tool control.
 
+Run `bun evals/inspect-behavior-live.ts --case large-matcher-export` to investigate
+that case with the same three arms. The diagnostic report includes selectors,
+result diagnostics, and which answer parts matched. Only full-cohort reports
+enter the timing history.
+
 #### Optional Codex diagnostics
 
 With the Codex CLI authenticated, use `--codex` to run the two-case guided
