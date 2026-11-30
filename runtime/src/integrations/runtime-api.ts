@@ -1,6 +1,6 @@
 import type { Telemetry } from '../diagnostics/telemetry.js';
 import { paseoDiagnosticEvent } from '../diagnostics/paseo.js';
-import { paseoDiagnostic } from '../paseo-plugin/shared/paseo-diagnostics.js';
+import { paseoDiagnostic } from '../paseo-plugin/server/paseo-diagnostics.js';
 import type { BugScanService } from '../services/bugscan.js';
 import type { BugFixService } from '../services/bugfix.js';
 import type { BugFixAuthorization } from '../core/bugfix-authorization.js';

@@ -3,7 +3,7 @@ import { paseoDiagnosticEvent } from '../diagnostics/paseo.js';
 import {
   observePaseoTimeline,
   type PaseoDiagnosticReporter,
-} from '../paseo-plugin/shared/paseo-diagnostics.js';
+} from '../paseo-plugin/server/paseo-diagnostics.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
 import { createHostClient } from '@getpaseo/client/node';
 import type { ProviderSubagentDescriptorPayload } from '@getpaseo/protocol/messages';

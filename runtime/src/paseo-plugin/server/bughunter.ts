@@ -3,7 +3,7 @@ import type { PaseoAgentHandle, PaseoApi } from '@getpaseo/client';
 import type { z } from 'zod';
 import type { bugHunterDetailsSchema, bugHunterSubscription } from '../shared/bughunter';
 import { redactDiagnosticText } from '../shared/diagnostic-redaction';
-import { observePaseoTimeline, type PaseoDiagnosticReporter } from '../shared/paseo-diagnostics';
+import { observePaseoTimeline, type PaseoDiagnosticReporter } from './paseo-diagnostics';
 
 type Details = z.infer<typeof bugHunterDetailsSchema>;
 type Snapshot = z.infer<typeof bugHunterSubscription.event>;

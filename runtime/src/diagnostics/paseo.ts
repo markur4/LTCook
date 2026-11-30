@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { PaseoDiagnostic } from '../paseo-plugin/shared/paseo-diagnostics.js';
+import type { PaseoDiagnostic } from '../paseo-plugin/server/paseo-diagnostics.js';
 import type { DiagnosticEvent } from './telemetry.js';
 
 export function paseoDiagnosticEvent(observation: PaseoDiagnostic): DiagnosticEvent {

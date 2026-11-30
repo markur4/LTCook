@@ -5,7 +5,7 @@ import { z } from 'zod';
 import {
   createPaseoDiagnosticForwarder,
   paseoDiagnosticRequestId,
-} from './paseo-diagnostic-forwarding.mjs';
+} from '../shared/paseo-diagnostic-forwarding.mjs';
 
 const durationMs = z.number().finite().nonnegative();
 const requestId = z.string().regex(paseoDiagnosticRequestId);

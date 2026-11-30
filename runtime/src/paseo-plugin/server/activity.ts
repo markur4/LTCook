@@ -18,7 +18,7 @@ import {
 } from './activity-uses';
 import { isSkillDocumentCandidate } from './skill-paths';
 import { BUG_HUNTER_AGENT_METADATA } from '../shared/bughunter';
-import { observePaseoTimeline, type PaseoDiagnosticReporter } from '../shared/paseo-diagnostics';
+import { observePaseoTimeline, type PaseoDiagnosticReporter } from './paseo-diagnostics';
 
 type AgentEvents = Pick<AgentActivity, 'tools' | 'skills'> & {
   epoch?: string;

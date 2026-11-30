@@ -11,7 +11,7 @@ import { createPaseoDaemonDiagnosticReporter } from '../../../runtime/src/paseo-
 import {
   createPaseoDiagnosticReporter,
   observePaseoTimeline,
-} from '../../../runtime/src/paseo-plugin/shared/paseo-diagnostics.js';
+} from '../../../runtime/src/paseo-plugin/server/paseo-diagnostics.js';
 import { BugScanService, type BugScanState } from '../../../runtime/src/services/bugscan.js';
 
 async function freePort() {
