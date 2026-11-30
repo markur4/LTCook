@@ -556,9 +556,9 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
           })
         ).structuredContent,
       ).toMatchObject({ ok: true });
-      expect(
-        await worktrees.read(resolveWorktreeScope({ agentId: 'pi-one', workspaceRoot: first })),
-      ).toMatchObject({ following: { path: await realpath(follow) } });
+      expect(await worktrees.read({ agentId: 'pi-one', workspaceRoot: first })).toMatchObject({
+        resolution: { kind: 'assigned', path: await realpath(follow) },
+      });
       const result = await inspect(reconnected.sdk);
       expect(JSON.stringify(result.content)).toContain('first-inspect-value');
       expect(JSON.stringify(result.content)).not.toContain('followed-inspect-value');
