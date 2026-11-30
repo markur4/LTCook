@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { opendir } from 'node:fs/promises';
+import { lstat, opendir } from 'node:fs/promises';
 import path from 'node:path';
 import {
   assertRepositoryPathVisible,
@@ -317,6 +317,21 @@ function referencedPaths(text: string, relative: string): string[] {
   return [...references].sort();
 }
 
+async function instructionFileRemoved(root: RepositoryWorkspace, name: string): Promise<boolean> {
+  try {
+    const directory = await root.resolvePath(path.posix.dirname(name), {
+      kind: 'directory',
+      allowRoot: true,
+    });
+    return await lstat(path.join(directory.absolute, path.posix.basename(name))).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Inventory roots and any runtime observations are supplied by trusted, authenticated owners. */
 export async function collectInstructionInventory({
   roots,
@@ -444,6 +459,10 @@ export async function collectInstructionInventory({
       }
     } catch (error) {
       signal.throwIfAborted();
+      if (await instructionFileRemoved(root.workspace, relative)) {
+        coverage.push({ ...entry, state: 'excluded', reason: 'The instruction file is absent.' });
+        continue;
+      }
       complete = false;
       coverage.push({
         ...entry,

@@ -83,3 +83,33 @@ class BugHunterSettings(rc.Config):
     manual_model_requests: int = rc.field(
         "LTCOOK_BUGHUNTER_MANUAL_MODEL_REQUESTS", default=12
     )
+
+
+@APP_RC.config(
+    "instruction_audit",
+    prefix="LTCOOK_INSTRUCTION_AUDIT_",
+    title="Instruction Audit",
+    rc_path=("runtime", "services", "instruction_audit"),
+)
+class InstructionAuditSettings(rc.Config):
+    """Host-wide inference limits for the Instruction Audit service."""
+
+    concurrent_requests: int = rc.field(
+        "LTCOOK_INSTRUCTION_AUDIT_CONCURRENT_REQUESTS", default=1
+    )
+    cooldown_ms: int = rc.field("LTCOOK_INSTRUCTION_AUDIT_COOLDOWN_MS", default=60_000)
+    workspace_requests_per_hour: int = rc.field(
+        "LTCOOK_INSTRUCTION_AUDIT_WORKSPACE_REQUESTS_PER_HOUR", default=6
+    )
+    runtime_requests_per_hour: int = rc.field(
+        "LTCOOK_INSTRUCTION_AUDIT_RUNTIME_REQUESTS_PER_HOUR", default=12
+    )
+    runtime_requests_per_day: int = rc.field(
+        "LTCOOK_INSTRUCTION_AUDIT_RUNTIME_REQUESTS_PER_DAY", default=24
+    )
+    max_input_tokens: int = rc.field(
+        "LTCOOK_INSTRUCTION_AUDIT_MAX_INPUT_TOKENS", default=16_384
+    )
+    max_output_tokens: int = rc.field(
+        "LTCOOK_INSTRUCTION_AUDIT_MAX_OUTPUT_TOKENS", default=4_096
+    )

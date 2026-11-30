@@ -69,6 +69,23 @@ export type InstructionCompletion = (
   signal: AbortSignal,
 ) => Promise<unknown>;
 
+/** A ready batch can be resumed when admission opens. The checkpoint contains verified findings only. */
+export class InstructionAnalysisDeferred extends Error {}
+
+export const instructionAnalyzerVersion = 'instruction-audit-2';
+
+export interface VerifiedInstructionBatch {
+  findings: InstructionFinding[];
+  resolutions: string[];
+  unverifiedClaims: InstructionAnalysis['unverifiedClaims'];
+  unchecked: string[];
+}
+
+interface InstructionCheckpoint {
+  read(key: string): VerifiedInstructionBatch | undefined;
+  write(key: string, value: VerifiedInstructionBatch): void;
+}
+
 type VerifiedCategory = Exclude<InstructionCategory, SemanticCategory>;
 
 export interface InstructionAuditFacts {
@@ -139,6 +156,13 @@ const systemPrompt = [
   'Only a case containing a prior finding permits resolved:true. Use it when current evidence affirmatively establishes',
   'that the reported issue no longer applies. An absent finding, uncertainty, or missing evidence never means resolved.',
 ].join(' ');
+
+const conflictPrompt = systemPrompt + ' This is a conflict-only audit. Report contradictions only.';
+
+/** Reserve the provider envelope and bound a request before scheduling its dispatch. */
+export function automaticPromptBytes(inputLimit: number): number {
+  return Math.min(sourceByteLimit, inputLimit - Buffer.byteLength(conflictPrompt) - 512);
+}
 
 function safeEvidenceLine(text: string): boolean {
   return (
@@ -396,6 +420,15 @@ function verifyFinding(
       anchor,
     });
   }
+  if (claim.category === 'contradiction') {
+    const cited = comparison.parts.filter(({ partId }) => used.has(partId));
+    if (
+      cited.some(({ source }, index) =>
+        cited.slice(index + 1).some((part) => !compatible(source, part.source)),
+      )
+    )
+      return;
+  }
   if (
     (claim.category === 'contradiction' || claim.category === 'redundancy') &&
     ((comparison.parts.length === 2 && used.size !== 2) ||
@@ -493,6 +526,47 @@ function* comparisonsFor(
   }
 }
 
+async function assessBatch(
+  comparisons: readonly Comparison[],
+  request: InstructionCompletionRequest,
+  complete: InstructionCompletion,
+  signal: AbortSignal,
+  conflictOnly: boolean,
+): Promise<VerifiedInstructionBatch> {
+  const reply = decodeReply(await complete(request, signal));
+  signal.throwIfAborted();
+  const cases = new Map<string, NonNullable<typeof reply>['results']>();
+  for (const item of reply?.results ?? []) {
+    const matches = cases.get(item.caseId) ?? [];
+    matches.push(item);
+    cases.set(item.caseId, matches);
+  }
+  const result: VerifiedInstructionBatch = {
+    findings: [],
+    resolutions: [],
+    unverifiedClaims: [],
+    unchecked: [],
+  };
+  for (const comparison of comparisons) {
+    const { caseId } = comparison;
+    const responses = cases.get(caseId);
+    if (responses?.length !== 1) {
+      result.unchecked.push(caseId);
+      continue;
+    }
+    const response = responses[0]!;
+    for (const claim of response.findings) {
+      if (conflictOnly && claim.category !== 'contradiction') continue;
+      const validated = verifyFinding(comparison, claim);
+      if (validated) result.findings.push(validated);
+      else result.unverifiedClaims.push({ caseId, category: claim.category });
+    }
+    if (comparison.prior && response.resolved === true && response.findings.length === 0)
+      result.resolutions.push(comparison.prior.id);
+  }
+  return result;
+}
+
 /** Compare authorized in-memory evidence with explicit accounting for unassessed cases. */
 export async function analyzeInstructions({
   inventory,
@@ -500,6 +574,9 @@ export async function analyzeInstructions({
   changedSourceIds,
   previous = [],
   facts,
+  conflictOnly = false,
+  checkpoint,
+  maxPromptBytes = sourceByteLimit,
   maxRequests = defaultRequestLimit,
   signal = new AbortController().signal,
 }: {
@@ -508,13 +585,16 @@ export async function analyzeInstructions({
   changedSourceIds?: ReadonlySet<string>;
   previous?: readonly InstructionFinding[];
   facts?: InstructionAuditFacts;
+  conflictOnly?: boolean;
+  checkpoint?: InstructionCheckpoint;
+  maxPromptBytes?: number;
   maxRequests?: number;
   signal?: AbortSignal;
 }): Promise<InstructionAnalysis> {
   const sources = inventory.sources.filter(({ applicability }) => applicability !== 'excluded');
   const findings = new Map<string, InstructionFinding>();
   const resolutions = new Set<string>();
-  addKnownFindings(sources, facts, changedSourceIds, findings);
+  if (!conflictOnly) addKnownFindings(sources, facts, changedSourceIds, findings);
   const parts: Part[] = [];
   const partsBySource = new Map<string, Part[]>();
   let omitted = false;
@@ -532,10 +612,22 @@ export async function analyzeInstructions({
       parts.push(...accepted);
     }
     const targeted = previous.flatMap((prior): Comparison[] => {
+      if (conflictOnly && prior.category !== 'contradiction') return [];
       if (!semanticCategories.some((category) => category === prior.category)) return [];
       const ids = [...new Set(prior.evidence.map(({ sourceId }) => sourceId))];
       if (!ids.length || !ids.every((id) => partsBySource.get(id)?.length)) return [];
       if (changedSourceIds && !ids.some((id) => changedSourceIds.has(id))) return [];
+      if (prior.category === 'contradiction') {
+        const current = ids.map((id) => partsBySource.get(id)![0]!.source);
+        if (
+          current.some((source, index) =>
+            current.slice(index + 1).some((other) => !compatible(source, other)),
+          )
+        ) {
+          resolutions.add(prior.id);
+          return [];
+        }
+      }
       return [
         {
           caseId: `prior:${prior.id}`,
@@ -554,38 +646,26 @@ export async function analyzeInstructions({
       }
       requests++;
       signal.throwIfAborted();
-      const reply = decodeReply(
-        await complete!({ systemPrompt, userPrompt: batchPrompt(comparisons) }, signal),
-      );
+      const request = {
+        systemPrompt: conflictOnly ? conflictPrompt : systemPrompt,
+        userPrompt: batchPrompt(comparisons),
+      };
+      const key = checkpoint && instructionHash(JSON.stringify(request));
+      const result =
+        (key && checkpoint?.read(key)) ||
+        (await assessBatch(comparisons, request, complete!, signal, conflictOnly));
       signal.throwIfAborted();
-      const expected = new Map(comparisons.map((comparison) => [comparison.caseId, comparison]));
-      const cases = new Map<string, NonNullable<typeof reply>['results']>();
-      for (const item of reply?.results ?? []) {
-        if (!expected.has(item.caseId)) continue;
-        const matches = cases.get(item.caseId) ?? [];
-        matches.push(item);
-        cases.set(item.caseId, matches);
+      if (key) checkpoint?.write(key, result);
+      for (const finding of result.findings) {
+        if (!findings.get(finding.id)?.confirmed) findings.set(finding.id, finding);
       }
-      const unchecked: Comparison[] = [];
-      for (const [caseId, comparison] of expected) {
-        const responses = cases.get(caseId);
-        if (responses?.length !== 1) {
-          unchecked.push(comparison);
-          continue;
-        }
-        const response = responses[0]!;
-        for (const claim of response.findings) {
-          const validated = verifyFinding(comparison, claim);
-          if (validated) {
-            if (!findings.get(validated.id)?.confirmed) findings.set(validated.id, validated);
-          } else {
-            partialCategories.add(claim.category);
-            unverifiedClaims.push({ caseId, category: claim.category });
-          }
-        }
-        if (comparison.prior && response.resolved === true && response.findings.length === 0)
-          resolutions.add(comparison.prior.id);
+      for (const resolution of result.resolutions) resolutions.add(resolution);
+      for (const claim of result.unverifiedClaims) {
+        partialCategories.add(claim.category);
+        unverifiedClaims.push(claim);
       }
+      const uncheckedIds = new Set(result.unchecked);
+      const unchecked = comparisons.filter(({ caseId }) => uncheckedIds.has(caseId));
       if (unchecked.length) {
         if (retry) await consume(unchecked, false);
         else omitted = true;
@@ -596,13 +676,13 @@ export async function analyzeInstructions({
       yield* comparisonsFor(parts, changedSourceIds);
     }
     for (const item of work()) {
-      if (Buffer.byteLength(batchPrompt([item])) > sourceByteLimit) {
+      if (Buffer.byteLength(batchPrompt([item])) > maxPromptBytes) {
         omitted = true;
         continue;
       }
       if (
         batch.length === casesPerRequest ||
-        Buffer.byteLength(batchPrompt([...batch, item])) > sourceByteLimit
+        Buffer.byteLength(batchPrompt([...batch, item])) > maxPromptBytes
       ) {
         if (requests >= limit) {
           omitted = true;
@@ -618,7 +698,8 @@ export async function analyzeInstructions({
       await consume(batch);
     } else if (batch.length) omitted = true;
   }
-  const coverage = instructionCategories.map((category): InstructionAssessment => {
+  const categories = conflictOnly ? (['contradiction'] as const) : instructionCategories;
+  const coverage = categories.map((category): InstructionAssessment => {
     const semantic = semanticCategories.some((allowed) => allowed === category);
     if (semantic) {
       if (!complete)

@@ -1119,8 +1119,8 @@ ${redactDiagnosticText(changes)}`;
     return task.status === 'running' ? task : undefined;
   }
 
-  /** Prefer foreground native work before starting a new background hunt or repair. */
-  async canStartBackgroundBugHunterWork(): Promise<boolean> {
+  /** Prefer foreground native work before admitting background inference. */
+  async canStartBackgroundInference(): Promise<boolean> {
     const native = await this.agents.list();
     const internal = new Set(
       this.store

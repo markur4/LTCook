@@ -17,6 +17,7 @@ from ltcook.config.sections.runtime import (
 )
 from ltcook.config.sections.services import (
     BugHunterSettings,
+    InstructionAuditSettings,
     RenamerSettings,
     WorkspaceOrganizerSettings,
 )
@@ -42,6 +43,9 @@ class LtcookConfig:
     )
     renamer: RenamerSettings = field(default_factory=RenamerSettings)
     bughunter: BugHunterSettings = field(default_factory=BugHunterSettings)
+    instruction_audit: InstructionAuditSettings = field(
+        default_factory=InstructionAuditSettings
+    )
     paseo: PaseoSettings = field(default_factory=PaseoSettings)
     pi: PiSettings = field(default_factory=PiSettings)
     anthropic: AnthropicSettings = field(default_factory=AnthropicSettings)
