@@ -18,6 +18,7 @@ import { SessionActivation } from '../../../runtime/src/integrations/session-act
 import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
 import { DELIVER_TOOL_NAME, validDeliverInput } from '../../../runtime/src/tools/deliver.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
+import { createRunTool, RUN_TOOL_NAME } from '../../../runtime/src/tools/run.js';
 import type { CreateAgentOptions, Task } from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture, LifecycleAgents } from './runtime-fixtures.js';
 
@@ -134,6 +135,9 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
   const catalog = new ToolCatalog([
     managedDeliverTool(() => runtime, path.join(fixture, 'runtime')),
     createInspectTool(),
+    createRunTool(async () => {
+      throw new Error('The managed workspace route must never invoke Run.');
+    }),
   ]);
   api.setWorkspaceTools(catalog);
   api.setWorkspaceMcp(
@@ -275,6 +279,18 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
       (await bound.callTool({ name: 'ltcook_inspect', arguments: { file: 'fixture.json' } }))
         .isError,
     ).toBe(true);
+    expect(
+      (await bound.callTool({ name: RUN_TOOL_NAME, arguments: { argv: ['true'] } })).isError,
+    ).toBe(true);
+    expect(
+      (
+        await statusCall(agent, {
+          ...statusRequest,
+          toolName: RUN_TOOL_NAME,
+          toolArgs: { argv: ['true'] },
+        })
+      ).status,
+    ).toBe(403);
     expect(
       (await bound.callTool({ name: DELIVER_TOOL_NAME, arguments: { action: 'status' } }))
         .structuredContent,

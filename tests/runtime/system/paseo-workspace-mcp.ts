@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { access, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,7 @@ import {
 import { EVAL_CONTEXT_WINDOW, EVAL_MODEL_COMPAT } from '../../../runtime/src/evals/setup.js';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { managedDeliverTool } from '../../../runtime/src/integrations/deliver-runtime.js';
+import { RUN_TOOL_NAME } from '../../../runtime/src/tools/run.js';
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
@@ -94,6 +95,7 @@ function toolNames(tools: FixtureTool[]) {
 }
 let marker = '';
 let inspectExpected = true;
+let runExpected = false;
 let calls = 0;
 let providerError: unknown;
 let verifyRepositoryResult: ((content: string) => void) | undefined;
@@ -171,7 +173,8 @@ const provider = createServer(async (request, response) => {
       return;
     }
     const managedDeliver = tool === DELIVER_TOOL_NAME;
-    const managedPi = managedDeliver && marker === 'call_pi_managed_deliver';
+    const managedPi =
+      (managedDeliver && marker === 'call_pi_managed_deliver') || tool === RUN_TOOL_NAME;
     const servedTool = managedPi ? tool : `mcp__ltcook_workspace__${tool}`;
     const codex = request.url?.endsWith('/responses') ?? false;
     const messages = codex ? input.input : input.messages;
@@ -237,7 +240,12 @@ const provider = createServer(async (request, response) => {
       const tools = input.tools as FixtureTool[];
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
-      if (!managedDeliver)
+      assert.equal(
+        [...names, ...toolNames(tools)].some((name) => name?.endsWith(RUN_TOOL_NAME)),
+        runExpected,
+        `${marker} needs Run to match native execution authority.`,
+      );
+      if (!managedDeliver && !managedPi)
         assert(
           [...names, ...toolNames(tools)].every((name) => !name?.endsWith(DELIVER_TOOL_NAME)),
           `${marker} must not expose Deliver to an unmanaged agent.`,
@@ -507,6 +515,7 @@ async function start() {
       LTCOOK_RIED_CACHE_DIR: path.join(fixture, 'cache'),
       LTCOOK_BRIEF_EXECUTABLE: path.join(fixture, 'unused-brief'),
       LTCOOK_DELIVER_ENABLED: 'true',
+      LTCOOK_RUN_ENABLED: 'true',
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
     },
   });
@@ -599,6 +608,7 @@ async function exercise(
   toolInput?:
     | { path: string }
     | { action: 'status' }
+    | { argv: string[] }
     | { text: string }
     | { file: string; mode: 'get'; paths: string[] }
     | { symbol: string; filter?: RepositoryFilterInput }
@@ -608,24 +618,28 @@ async function exercise(
     | { operation: 'use' | 'release'; path: string },
   verifyResult?: (content: string) => void,
   expectInspect = true,
+  expectRun = false,
 ) {
   tool =
-    toolInput && 'action' in toolInput
-      ? DELIVER_TOOL_NAME
-      : toolInput && 'operation' in toolInput
-        ? 'ltcook_worktree'
-        : toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
-          ? 'ltcook_repo_locate'
-          : toolInput && 'query' in toolInput
-            ? 'ltcook_repo_search'
-            : toolInput && 'file' in toolInput
-              ? 'ltcook_inspect'
-              : toolInput
-                ? 'ltcook_summarize'
-                : 'ltcook_ried';
+    toolInput && 'argv' in toolInput
+      ? RUN_TOOL_NAME
+      : toolInput && 'action' in toolInput
+        ? DELIVER_TOOL_NAME
+        : toolInput && 'operation' in toolInput
+          ? 'ltcook_worktree'
+          : toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
+            ? 'ltcook_repo_locate'
+            : toolInput && 'query' in toolInput
+              ? 'ltcook_repo_search'
+              : toolInput && 'file' in toolInput
+                ? 'ltcook_inspect'
+                : toolInput
+                  ? 'ltcook_summarize'
+                  : 'ltcook_ried';
   argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
   inspectExpected = expectInspect;
+  runExpected = expectRun;
   verifyRepositoryResult = verifyResult;
   const before = calls;
   let outcome = await agent.run(`Call ${tool}. Fixture phase ${phase}.`, {
@@ -692,13 +706,25 @@ async function exerciseManagedDeliver(
   const user = { kind: 'user' as const };
   for (const provider of ['pi', 'codex'] as const) {
     await deliveryRuntime?.close();
+    const stateDirectory = path.join(fixture, `deliver-core-${provider}`);
+    await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
     const runtime = createRuntime({
       databasePath: ':memory:',
-      stateDirectory: path.join(fixture, `deliver-core-${provider}`),
+      stateDirectory,
       agents: new FixtureDeliveryAgents(),
       team,
       deliverEnabled: true,
+      runEnabled: true,
     });
+    const shellAuthorization = runtime.authorizeTool.bind(runtime);
+    let nativeDenials = 0;
+    runtime.authorizeTool = (sessionId, agentId, toolName, input) => {
+      if (toolName === 'bash' && String(input.command).includes('fixture-run-denied')) {
+        nativeDenials++;
+        return { allowed: false, reason: 'Fixture denied this native Bash invocation.' };
+      }
+      return shellAuthorization(sessionId, agentId, toolName, input);
+    };
     deliveryRuntime = runtime;
     apiOwner.setRuntime(runtime);
     const sessionId = `fixture-${provider}-delivery`;
@@ -790,7 +816,37 @@ async function exerciseManagedDeliver(
           assert.equal(result.local.head, head);
         },
         false,
+        provider === 'pi',
       );
+      if (provider === 'pi') {
+        await exercise(
+          agent,
+          'pi_managed_run',
+          { argv: ['printf', '%s', 'authorized-run-value'] },
+          (content) => {
+            const result = JSON.parse(content);
+            assert.equal(result.status, 'success');
+            assert.equal(result.exitCode, 0);
+            assert.equal(result.logs, result.run);
+          },
+          false,
+          true,
+        );
+        await exercise(
+          agent,
+          'pi_managed_run_denied',
+          { argv: ['touch', 'fixture-run-denied'] },
+          (content) => {
+            const result = JSON.parse(content);
+            assert.equal(result.status, 'unknown');
+            assert.equal(result.code, 'RUN_OUTCOME_UNCONFIRMED');
+          },
+          false,
+          true,
+        );
+        assert.equal(nativeDenials, 1, 'Run must reach the native Bash authorization handler.');
+        await assert.rejects(access(path.join(checkout, 'fixture-run-denied')), { code: 'ENOENT' });
+      }
     } finally {
       await agent.archive();
     }

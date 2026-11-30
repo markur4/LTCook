@@ -10,6 +10,7 @@ import {
   SESSION_MEMORY_TOOL_NAME,
 } from '../tools/workspace-tools.js';
 import type { RuntimeActor, RuntimeController } from '../workflow-api/index.js';
+import { runStateInput } from '../operations/run-state.js';
 
 interface ToolRouteBody {
   sessionId?: string;
@@ -22,7 +23,7 @@ interface ToolRouteBody {
 interface ToolRouteServices {
   runtime: Pick<
     RuntimeController,
-    'authorizeTool' | 'authorizeWorkspaceTool' | 'isAgentBound' | 'ried' | 'snapshot'
+    'authorizeTool' | 'authorizeWorkspaceTool' | 'isAgentBound' | 'ried' | 'runState' | 'snapshot'
   >;
   catalog: ToolCatalog | undefined;
   registeredWorkspace(sessionId: string): string | undefined;
@@ -36,6 +37,19 @@ type ToolHandler = (
 ) => void | Promise<void>;
 
 const toolRoutes = {
+  '/v1/run-state'(input, response, actor, { runtime }) {
+    const parsed = runStateInput.safeParse(input);
+    if (!parsed.success || actor.kind !== 'agent' || !runtime.runState) {
+      response.writeHead(403).end('{}');
+      return;
+    }
+    try {
+      const state = runtime.runState(parsed.data, actor.nativeAgentId);
+      response.writeHead(200).end(JSON.stringify(state));
+    } catch {
+      response.writeHead(403).end('{"error":"Run state is unavailable for this native identity."}');
+    }
+  },
   async '/v1/workspace-tool'(input, response, actor, { catalog, runtime }) {
     const toolName = input.toolName;
     if (

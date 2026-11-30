@@ -24,6 +24,7 @@ import { openRepositoryWorkspace, repositoryWorkspaceIdentity } from '../reposit
 import type { RepositoryIndexService } from '../services/repository-index.js';
 import type { WebToolService } from '../tools/web.js';
 import { DELIVER_TOOL_NAME } from '../tools/deliver.js';
+import { RUN_TOOL_NAME } from '../tools/run.js';
 import { readInspectGuidance } from './native-guidance.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
 
@@ -68,6 +69,7 @@ const RESTART_TOOL: Tool = {
 };
 
 function allowsWorkspaceTool(grant: Grant, name: string): boolean {
+  if (name === RUN_TOOL_NAME) return false;
   if (grant.deliveryOnly) return name === DELIVER_TOOL_NAME;
   if (name === INSPECT_TOOL_NAME) return grant.inspectAccess;
   if (isRepositoryTool(name) || name === WORKTREE_TOOL_NAME) return grant.repositorySearchAccess;

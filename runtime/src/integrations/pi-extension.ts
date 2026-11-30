@@ -17,6 +17,8 @@ import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository
 import type { RiedRequest } from '../repository/requests.js';
 import { createInspectTool } from '../tools/inspect.js';
 import { DELIVER_TOOL_NAME, deliverInput, isDeliverEnabled } from '../tools/deliver.js';
+import { isRunEnabled } from '../tools/run.js';
+import { activatePiRun } from './run-pi.js';
 import { createRepoSearchTool } from '../tools/repo-search.js';
 import { createRepoLocateTool } from '../tools/repo-locate.js';
 import { repositoryEvidenceText } from '../tools/repository-evidence-text.js';
@@ -427,6 +429,8 @@ export default async function activate(
     }
   });
   const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
+  if (isRunEnabled() && passWorktree && !member.readOnly && !bugScan && !evaluation)
+    await activatePiRun(pi, { sessionId, nativeAgentId, passWorktree, rpc });
   pi.on('tool_call', async (event, ctx) => {
     if (passWorktree && path.resolve(ctx.cwd) !== passWorktree)
       return { block: true, reason: 'The native session is outside its assigned Pass checkout.' };

@@ -9,9 +9,15 @@ export type OperationalCommandInput = {
   env?: NodeJS.ProcessEnv;
   timeout?: number;
   maxOutputBytes?: number;
+  capturePartial?(output: { stdout: string; stderr: string }): void;
 };
 
-export type OperationalCommandResult = { code: number; stdout: string; stderr: string };
+export type OperationalCommandResult = {
+  code: number;
+  stdout: string;
+  stderr: string;
+  truncated?: boolean;
+};
 export type OperationalCommandRunner = (
   input: OperationalCommandInput,
 ) => Promise<OperationalCommandResult>;
@@ -22,6 +28,7 @@ const messages = {
   timeout: 'The operation process exceeded its execution deadline.',
   'output-limit': 'The operation process exceeded its combined output limit.',
   interrupted: 'The operation process ended without a confirmed exit code.',
+  'permission-denied': 'The native execution authority denied the command.',
 } as const;
 
 export class OperationalCommandError extends Error {
@@ -44,6 +51,7 @@ export const runOperationalCommand: OperationalCommandRunner = async ({
   env = {},
   timeout = 30_000,
   maxOutputBytes = 4_194_304,
+  capturePartial,
 }) => {
   if (signal.aborted) throw new OperationalCommandError('cancelled');
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)
@@ -94,9 +102,12 @@ export const runOperationalCommand: OperationalCommandRunner = async ({
 
     const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
       if (failure) return;
+      const remaining = maxOutputBytes - bytes;
       bytes += chunk.length;
-      if (bytes > maxOutputBytes) stop('output-limit');
-      else chunks.push(chunk);
+      if (bytes > maxOutputBytes) {
+        if (capturePartial && remaining > 0) chunks.push(chunk.subarray(0, remaining));
+        stop('output-limit');
+      } else chunks.push(chunk);
     };
 
     child.stdout.on('data', collect(stdout)).on('error', pipeFailed);
@@ -106,6 +117,14 @@ export const runOperationalCommand: OperationalCommandRunner = async ({
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
       if (failure || code === null) {
+        try {
+          capturePartial?.({
+            stdout: Buffer.concat(stdout).toString(),
+            stderr: Buffer.concat(stderr).toString(),
+          });
+        } catch {
+          // > The original process outcome still applies if the caller cannot retain its output.
+        }
         reject(failure ?? new OperationalCommandError('interrupted'));
         return;
       }

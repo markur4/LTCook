@@ -75,6 +75,8 @@ import type {
   DeliverMutation,
   DeliverRecord,
 } from '../operations/deliver-service.js';
+import { sameRunOwner, type RunBinding, type RunRecord } from '../operations/run-service.js';
+import type { RunStateReply, RunStateRequest } from '../operations/run-state.js';
 import {
   DeliverApprovalRequired,
   validDeliverInput,
@@ -92,6 +94,7 @@ type RuntimeOptions = {
   memory?: ConversationRecords;
   memoryDelegation?: boolean;
   deliverEnabled?: boolean;
+  runEnabled?: boolean;
   onEvent?: (event: RuntimeEvent) => void;
   evaluation?: { sessionId: string; toolBudget?: number };
 };
@@ -102,6 +105,7 @@ const passWorktreeRecords = 'pass-worktree';
 const passAgentRecords = 'pass-agent';
 const deliverRecords = 'deliver-operation';
 const deliverIntegrationRecords = 'deliver-integration';
+const runRecords = 'native-run';
 const deliverReadActions = new Set<DeliverAction>([
   'status',
   'diff',
@@ -231,6 +235,135 @@ export class RuntimeController implements RuntimeControllerContract {
 
   isAgentBound(sessionId: string, nativeAgentId: string): boolean {
     return this.boundAgent(sessionId, nativeAgentId) !== undefined;
+  }
+
+  private runBinding(sessionId: string, agentId: string): RunBinding {
+    const binding = this.boundAgent(sessionId, agentId);
+    const session = this.session(sessionId);
+    if (
+      !binding ||
+      !this.initializedSessions.has(sessionId) ||
+      session.teamId === bugHunterTeamId ||
+      sessionId === this.evaluationSessionId
+    )
+      throw new Error('Run requires a reconciled managed execution Task.');
+    const shell = this.authorizeToolCall(sessionId, agentId, 'bash', { command: 'true' });
+    if (!shell.allowed) throw new Error('The active native command route is unavailable.');
+
+    const assignments = this.store
+      .listAssignments(sessionId)
+      .filter(
+        (item) =>
+          item.nativeAgentId === agentId && (item.status === 'sending' || item.status === 'sent'),
+      );
+    const tasks = assignments
+      .map(({ taskId }) => this.store.getTask(sessionId, taskId))
+      .filter(
+        ({ workType, status, passId }) =>
+          workType === 'task.execute' && status === 'running' && passId !== undefined,
+      );
+    const [task] = tasks;
+    if (
+      tasks.length !== 1 ||
+      !task?.passId ||
+      !this.executionAllowed(sessionId, task.passId) ||
+      taskGateBlockers(this.store, sessionId, task).length
+    )
+      throw new Error('Run requires an authorized execution Task.');
+    const checkout = this.checkoutRecord(sessionId, task.passId);
+    if (
+      checkout?.state !== 'ready' ||
+      !checkout.incarnation ||
+      shell.workspaceRoot !== checkout.intent.path ||
+      worktreeIncarnation(checkout.intent.path) !== checkout.incarnation
+    )
+      throw new Error('Run cannot resolve the currently authorized checkout.');
+    return {
+      sessionId,
+      agentId,
+      taskId: task.id,
+      passId: task.passId,
+      worktree: checkout.intent.path,
+      worktreeIncarnation: checkout.incarnation,
+    };
+  }
+
+  runState(request: RunStateRequest, nativeAgentId: string): RunStateReply {
+    this.assertOpen();
+    const { stateDirectory } = this.options;
+    const { sessionId } = request;
+    if (!this.options.runEnabled || !stateDirectory || request.nativeAgentId !== nativeAgentId)
+      throw new Error('Run requires an opt-in authenticated native session.');
+    if (request.operation !== 'save') {
+      const binding = this.runBinding(sessionId, nativeAgentId);
+      if (request.operation === 'authorize') return { binding, stateDirectory };
+      if (request.run) {
+        const record = this.store.record<RunRecord>(sessionId, runRecords, request.run);
+        return { records: record && sameRunOwner(binding, record.binding) ? [record] : [] };
+      }
+      return {
+        records: this.store
+          .records<RunRecord>(sessionId, runRecords)
+          .filter((record) => sameRunOwner(binding, record.binding))
+          .slice(-100),
+      };
+    }
+
+    const next = request.record;
+    if (
+      next.binding.sessionId !== sessionId ||
+      next.binding.agentId !== nativeAgentId ||
+      !this.boundAgent(sessionId, nativeAgentId)
+    )
+      throw new Error('The Run record is outside the authorized owner scope.');
+    const prior = this.store.record<RunRecord>(sessionId, runRecords, next.id);
+    if (prior) {
+      if (
+        !sameRunOwner(prior.binding, next.binding) ||
+        prior.binding.taskId !== next.binding.taskId ||
+        prior.state !== 'running' ||
+        next.state === 'running' ||
+        next.state === 'pending' ||
+        !next.finishedAt ||
+        JSON.stringify(next.result ?? {}).length > 16_384
+      )
+        throw new Error('The Run result cannot update this journal entry.');
+      this.store.putRecord(sessionId, runRecords, {
+        ...prior,
+        state: next.state,
+        finishedAt: next.finishedAt,
+        result: redact(next.result ?? {}),
+      });
+    } else {
+      const binding = this.runBinding(sessionId, nativeAgentId);
+      if (
+        !sameRunOwner(binding, next.binding) ||
+        binding.taskId !== next.binding.taskId ||
+        next.state !== 'running' ||
+        next.finishedAt ||
+        next.result
+      )
+        throw new Error('Run start authorization changed.');
+      if (
+        next.mutationKey &&
+        this.store
+          .listSessions()
+          .some(({ id }) =>
+            this.store
+              .records<RunRecord>(id, runRecords)
+              .some(
+                (item) =>
+                  item.mutationKey === next.mutationKey &&
+                  (item.state === 'running' || item.state === 'unknown'),
+              ),
+          )
+      )
+        throw new Error(
+          'The requested physical execution environment already has an unsettled preparation.',
+        );
+      this.store.putRecord(sessionId, runRecords, next);
+    }
+    return { saved: true };
   }
 
   /** Resolve the active Pass from a native assignment, independent of the selected workspace. */

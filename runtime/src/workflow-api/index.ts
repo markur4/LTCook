@@ -6,6 +6,7 @@ export {
   isRuntimeCommand,
 } from './commands.js';
 import type { TeamDefinition, TeamMember } from '../team-api/index.js';
+import type { RunStateReply, RunStateRequest } from '../operations/run-state.js';
 export type { TeamDefinition, TeamMember, TeamPackage, ModelAlias } from '../team-api/index.js';
 /** Public, versioned contract shared by native hosts and interchangeable teams. */
 export type {
@@ -244,6 +245,7 @@ export type PassWorktreeResolution =
   | { kind: 'pending' | 'invalid' | 'ambiguous' | 'unavailable'; reason: string; passId?: string };
 
 export interface RuntimeController {
+  runState?(request: RunStateRequest, nativeAgentId: string): RunStateReply;
   managedSessionForAgent(nativeAgentId: string): string | undefined;
   isAgentBound(sessionId: string, nativeAgentId: string): boolean;
   resolvePassWorktree(

@@ -10,6 +10,7 @@ import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
 import { DELIVER_TOOL_NAME, isDeliverEnabled } from './tools/deliver.js';
+import { isRunEnabled } from './tools/run.js';
 import { managedDeliverTool } from './integrations/deliver-runtime.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
@@ -575,6 +576,7 @@ async function run(): Promise<void> {
       agents: backend,
       memory,
       deliverEnabled: Boolean(deliver),
+      runEnabled: isRunEnabled(),
       memoryDelegation: process.env.LTCOOK_SESSION_MEMORY_DELEGATION === 'true',
       onEvent(event) {
         if (
