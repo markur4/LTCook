@@ -15,9 +15,6 @@ import type { EvalRunService } from '../evals/service.js';
 import type { PaseoHost } from './paseo.js';
 import type { PaseoWorkspaceServices } from './paseo-workspace-services.js';
 import type { ConversationRecords } from '../session-memory/conversation.js';
-import type { ConversationInference } from '../session-memory/inference.js';
-import type { TrackerService } from '../session-memory/tracker.js';
-import { trackerModifyRpc, trackerSelection } from '../paseo-plugin/shared/tracker.js';
 import {
   subagentLifecycleArchiveRequest,
   subagentLifecycleListRequest,
@@ -103,9 +100,6 @@ interface RuntimeApiServices {
 export class RuntimeApi {
   private server: Server | undefined;
   private memory?: ConversationRecords;
-  private conversationInference?: ConversationInference;
-  private tracker?: TrackerService;
-  private readonly localTurns = new Map<string, string>();
   private memoryContext?: (
     agentId: string,
   ) => { scope?: MemoryScope; task?: MemoryTaskContext } | undefined;
@@ -154,20 +148,6 @@ export class RuntimeApi {
     this.memoryContext = context;
   }
 
-  setConversationInference(inference: ConversationInference): void {
-    this.conversationInference = inference;
-  }
-
-  setTracker(service: TrackerService): void {
-    this.tracker = service;
-  }
-
-  private endLocalTurn(agentId: string, turnId?: string) {
-    const active = this.localTurns.get(agentId);
-    if (!active || (turnId !== undefined && turnId !== active)) return;
-    this.localTurns.delete(agentId);
-    this.conversationInference?.foregroundEnded(JSON.stringify([agentId, active]));
-  }
   setPastedDocuments(documents: PastedDocuments): void {
     this.pastedDocuments = documents;
   }
@@ -372,8 +352,6 @@ export class RuntimeApi {
         '/v1/diagnostics/paseo',
         '/v1/session-memory/observe',
         '/v1/session-memory/paste',
-        '/v1/tracker/snapshot',
-        '/v1/tracker/modify',
         '/v1/mcp/grant',
         '/v1/mcp/revoke',
         '/v1/evaluation/observe',
@@ -608,38 +586,6 @@ export class RuntimeApi {
         );
         return;
       }
-      if (request.url === '/v1/tracker/snapshot' || request.url === '/v1/tracker/modify') {
-        if (!isUser) {
-          response.writeHead(403).end('{}');
-          return;
-        }
-        if (!this.tracker || !this.conversationInference) {
-          response.writeHead(503).end('{"error":"Tracker is unavailable."}');
-          return;
-        }
-        const change =
-          request.url === '/v1/tracker/modify' ? trackerModifyRpc.input.parse(parsed) : undefined;
-        const { agentId } = change ?? trackerSelection.parse(parsed);
-        if (change) {
-          const { modification } = change;
-          if (modification.type === 'pause') this.tracker.setPaused(modification.paused);
-          else if (modification.type === 'item')
-            this.tracker.editItem(
-              agentId,
-              modification.trackerId,
-              modification.itemId,
-              modification.text,
-            );
-          else if (modification.type === 'retry' || modification.type === 'skip')
-            this.tracker.recover(agentId, modification);
-          else this.tracker.configure(agentId, modification);
-        }
-        const snapshot = await this.tracker.snapshot(agentId);
-        response
-          .writeHead(200)
-          .end(JSON.stringify({ ...snapshot, mode: this.conversationInference.selection() }));
-        return;
-      }
       if (request.url === '/v1/session/worktrees') {
         if (!isUser) {
           response.writeHead(403).end('{}');
@@ -725,7 +671,6 @@ export class RuntimeApi {
         }
         const outcome = input.outcome;
         if (actor.kind === 'user' && input.closed === true) {
-          this.endLocalTurn(id);
           this.memory?.agentClosed(id);
         } else if (
           actor.kind === 'user' &&
@@ -736,15 +681,6 @@ export class RuntimeApi {
             outcome === 'failed' ||
             outcome === 'canceled')
         ) {
-          if (outcome === 'running') {
-            this.endLocalTurn(id);
-            if (input.local === true) {
-              this.localTurns.set(id, input.turnId);
-              this.conversationInference?.foregroundStarted(JSON.stringify([id, input.turnId]));
-            }
-          } else {
-            this.endLocalTurn(id, input.turnId);
-          }
           this.memory?.turn(id, { turnId: input.turnId, outcome, ...this.memoryContext?.(id) });
         } else {
           this.memory?.observe(id, actor.kind === 'user' && input.force === true);

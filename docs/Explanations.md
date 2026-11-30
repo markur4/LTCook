@@ -23,7 +23,7 @@
   - [Interchangeable teams](#interchangeable-teams)
   - [Guidance and planning](#guidance-and-planning)
     - [Instruction sources in Codex and Pi](#instruction-sources-in-codex-and-pi)
-  - [Tracker and conversation evidence](#tracker-and-conversation-evidence)
+  - [Session Memory and conversation evidence](#session-memory-and-conversation-evidence)
   - [Coordination and recovery](#coordination-and-recovery)
   - [Workspace Organizer](#workspace-organizer)
   - [Web services and diagnostics](#web-services-and-diagnostics)
@@ -232,7 +232,7 @@ binding.
 | --- | --- | --- |
 | Team coordination | Hierarchy, delegation policy, Plans, Passes, Tasks, approvals, authorization and execution guarantees. | Native identities, parent relationships, message delivery, turn observation, and verified archive operations. |
 | Workspace and checkout | Workspace classification and naming policy, Git and worktree workflow, chosen checkout, and directory preservation. | Paseo workspace records, labels, worktree primitives, and checkout-aware presentation where it can follow the LTCook selection. |
-| Conversation evidence | Session Memory, Tracker, handoff, and evidence requirements. | Canonical native timeline and the runtime observations LTCook checks before accepting evidence. |
+| Conversation evidence | Session Memory, handoff, and evidence requirements. | Canonical native timeline and the runtime observations LTCook checks before accepting evidence. |
 | Models and guidance | Model aliases, user instruction management, effective guidance, and Agent Evaluations. | Provider and model discovery, native tool catalogs, skill loading, and diagnostics surfaces. |
 | Repository tools and services | RIED, Search, Locate, Lookup, Explore, BugHunter, BugFix, internal services, and harness-independent tools. | Native process and agent execution, host-local UI and transport, and deployable plugin surfaces. |
 
@@ -291,9 +291,6 @@ Paseo or AppRC; their meanings differ as described [below](#paseo-and-apprc-term
 | Project | A logical collection of declared roots, repositories, Sessions, and Goals. It is not a filesystem sandbox. |
 | Session | A user-facing chat with its own native conversation history and bindings. |
 | Discussion | A conversation between a user and an agent within a Session. |
-| Agent>User Message Pair (AUMP) | A user message and, where available, the agent reply it follows. The user message triggers Tracker. Earlier originals can supply evidence for explicit references. |
-| Tracker | An enabled or disabled natural-language instruction for maintaining a collection of Tracked Items in a Discussion. |
-| Tracked Item | A concise statement maintained by a Tracker or edited by the user. It can cite original conversation evidence. |
 | User>Agent Message Pair (UAMP) | A user message and its corresponding completed agent response. Native steering messages are additional sources. |
 | Agent Action (AA) | An operation performed by an agent and recorded as an Action by native Pi or Paseo history. |
 | Agent Action Batch (AAB) | Related AAs grouped for deterministic recording. Known Plan, Pass, Task, and Step identifiers apply to the AAB. |
@@ -596,7 +593,7 @@ remain separate from coordination state.
 
 <a id="context-aware-session-memory"></a>
 
-## Tracker and conversation evidence
+## Session Memory and conversation evidence
 
 Paseo owns the original conversation. LTCook reads its canonical timeline and
 records deterministic Agent Action Batches (AABs) with Task scope, tool
@@ -604,31 +601,6 @@ outcomes, and references to originals. AAB recording and authorized source
 retrieval work independently of inference. The opt-in delegation handoff uses
 bounded original evidence and reports when access is partial. Evidence links
 identify the conversation epoch and original sequence.
-
-**Tracker** processes genuine user messages in order for each conversation.
-An AUMP can provide the preceding agent reply. Bounded earlier evidence
-helps resolve explicit references, and a decision accepted by reference cites
-both the acceptance and the proposal. Each enabled Tracker receives the new
-message and its active items. An inference result can add, update, or retire
-items, or leave them as they are. The runtime reports incomplete coverage
-when an affected Tracker's evidence exceeds the input budget. Attachment
-references are available while attached document contents stay out of Tracker
-requests.
-
-Tracker revisions let LTCook reverse conversation-derived changes on rewind.
-Manual deletions survive replay. A manually edited item's text survives as a
-manual item if its original evidence disappears. **Tracker** has a full tab
-bound to its agent conversation, with collection navigation, current items,
-sources, editing, and processing coverage. Switching agents does not change
-the conversation represented by an open Tracker tab. **Activity → Services**
-provides a compact Tracker entry and opens that tab. Extraction state and
-recorded coverage are separate: waiting, pausing, or processing a later message
-does not make an earlier incomplete, failed, paused, or skipped event disappear.
-
-Tracker's Hosted inference uses the Codex subscription and `@tiny`, which
-defaults to GPT-6 Luna with low reasoning. Hosted requests can run during an
-agent turn. Local requests yield to foreground Local work. See
-[Use Tracked Items](How-To-User-Guides.md#use-tracked-items).
 
 ## Workspace Organizer
 

@@ -89,7 +89,6 @@ type Options = {
   source: MemorySource;
   threshold?: number;
   peers?(agentId: string, workspaceRoot: string): readonly string[];
-  onObserved?(agentId: string): void;
   onFailure?(failure: {
     agentId: string;
     category: 'history-unavailable' | 'unexpected-update';
@@ -349,8 +348,6 @@ export class ConversationRecords {
     this.revision(id);
     const pending = this.pending.get(id);
     this.pending.set(id, { ...pending, force: force || pending?.force === true });
-    if (this.observationsSuspended) return;
-    this.options.onObserved?.(id);
     this.startDrain();
   }
 

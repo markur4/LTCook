@@ -22,10 +22,8 @@ import { ActivityButton, ActivityStatus, ActivityText } from '../components/Acti
 import { ActivityAgentCard } from '../components/ActivityAgentCard';
 import { ActivityServices, BugHunterActivity } from '../components/ActivityServices';
 import { WorkspaceServices } from '../components/WorkspaceServices';
-import { TrackerService } from '../components/TrackerService';
 import type { Theme } from '../components/PanelChrome';
 import { useFocusedAgent } from '../explorer-panels';
-import { openTracker } from '../tracker-navigation';
 import { openSkillDocument } from './SkillDocument';
 import { openRepositoryQuery } from './RepositoryQuery';
 import { BUG_HUNTER_PANEL_ID } from './BugHunter';
@@ -188,18 +186,6 @@ function ObservedActivity(
         agentId={selectedAgentId}
         scan={unavailable ? undefined : snapshot?.bugScan}
         onOpen={openBugHunter}
-      />
-      <TrackerService
-        theme={theme}
-        agentId={selectedAgentId}
-        scopeLabel={snapshot?.agent.name ?? 'Selected conversation'}
-        onOpen={() => {
-          try {
-            openTracker(client, selectedWorkspaceId, selectedAgentId);
-          } catch {
-            toast.error('Could not open Tracker.');
-          }
-        }}
       />
       {!snapshot ? (
         <ActivityText theme={theme} tone={unavailable ? 'warning' : 'muted'}>

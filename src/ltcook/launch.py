@@ -316,15 +316,6 @@ def resolve_launch(
     environment["LTCOOK_SUMMARIZER_GENERATION"] = (
         global_config.runtime.summarizer_generation
     )
-    environment["LTCOOK_CONVERSATION_LOCAL_MODEL"] = (
-        global_config.runtime.conversation_local_model
-    )
-    environment["LTCOOK_CONVERSATION_INFERENCE"] = (
-        global_config.runtime.conversation_inference
-    )
-    environment["LTCOOK_CONVERSATION_INPUT_TOKENS"] = str(
-        global_config.runtime.conversation_input_tokens
-    )
     environment["LTCOOK_SESSION_MEMORY_DELEGATION"] = str(
         global_config.runtime.session_memory_delegation
     ).lower()
