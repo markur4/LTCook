@@ -672,7 +672,16 @@ try {
       optedOut,
       `${harness}_inspect_opt_out`,
       { location: { path: retryPath, line: 3 } },
-      (content) => assert.match(content, /^3 \|   if \(channel === 'preview'\) return 48;$/m),
+      (content) => {
+        if (harness === 'pi') {
+          assert.match(content, /^3 \|   if \(channel === 'preview'\) return 48;$/m);
+          return;
+        }
+        const result: unknown = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+        assert(Value.Check(RepositoryLocateOutputSchema, result));
+        assert.equal(result.source?.anchorLine, 3);
+        assert.match(result.source?.excerpt ?? '', /^  if \(channel === 'preview'\) return 48;$/m);
+      },
       false,
     );
   }
