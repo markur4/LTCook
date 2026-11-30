@@ -269,6 +269,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- **Breaking:** 💥 The Terra model alias is now `@mid`. Update launch and custom
+  Team selections that use `@medium`, and start a new LTCook Session for any
+  saved `@medium` choice. AppRC still uses `runtime.medium_model`.
+
 - Classify GitHub issues with priority, effort, and type labels. Backlog links
   keep a stable issue-number anchor when classifications change.
 

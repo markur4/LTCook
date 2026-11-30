@@ -16,7 +16,7 @@ const coordinator: TeamMember = {
   key: 'leader',
   name: 'BugHunter Coordinator',
   lifetime: 'persistent',
-  modelAlias: 'medium',
+  modelAlias: 'mid',
   thinking: 'high',
   readOnly: true,
   roles: ['leader'],
@@ -53,7 +53,7 @@ export const bugHunterTeam: TeamPackage = {
           name:
             kind === 'proper-fix' ? 'BugHunter Proper Fix Worker' : 'BugHunter Workaround Worker',
           lifetime: 'temporary',
-          modelAlias: kind === 'proper-fix' ? 'medium' : 'smol',
+          modelAlias: kind === 'proper-fix' ? 'mid' : 'smol',
           thinking: kind === 'proper-fix' ? 'high' : 'xhigh',
           readOnly: false,
           roles: ['worker'],

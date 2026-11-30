@@ -35,6 +35,7 @@ import {
   repositoryQueryWorkspaceSubscription,
 } from './shared/repository-query';
 import {
+  ModelAliasSchema,
   ModelCatalogRequestSchema,
   ModelCatalogResponseSchema,
   ResolvedModelDtoSchema,
@@ -735,7 +736,15 @@ export default function contribute(server: PluginServerContext) {
     }),
     server.addHook('agent.open.before', async ({ request }) => {
       if (request.purpose !== 'interactive') return;
-      if (request.provider !== 'ltcook') {
+      const isLtcook = request.provider === 'ltcook';
+      const isManagedPi = request.provider === 'pi' && Boolean(request.labels['ltcook.session']);
+      const savedModel =
+        isLtcook || isManagedPi
+          ? ResolvedModelDtoSchema.safeParse(request.metadata[RESOLVED_MODEL_METADATA_KEY])
+          : undefined;
+      if (savedModel?.success && savedModel.data.alias === 'medium')
+        throw new Error('The saved @medium model alias is now @mid. Start a new Session.');
+      if (!isLtcook) {
         if (!['pi', 'codex'].includes(request.provider) || request.labels['ltcook.session']) return;
         const { token } = z.object({ token: z.string() }).parse(
           await runtimeJson('/v1/mcp/grant', {
@@ -774,12 +783,9 @@ export default function contribute(server: PluginServerContext) {
         workspaceRoot: request.cwd,
         teamSelection,
       };
-      const savedModel = ResolvedModelDtoSchema.safeParse(
-        request.metadata[RESOLVED_MODEL_METADATA_KEY],
-      );
-      if (!savedModel.success)
+      if (!savedModel?.success || !ModelAliasSchema.safeParse(savedModel.data.alias).success)
         throw new Error(
-          'This conversation has no saved LTCook model selection. Start a new Session.',
+          'This conversation has no supported saved LTCook model selection. Start a new Session.',
         );
       await runtimeJson('/v1/session/open', identity);
       const prepared = preparedSession.parse(

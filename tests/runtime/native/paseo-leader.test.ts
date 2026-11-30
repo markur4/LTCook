@@ -34,11 +34,11 @@ function hooks() {
   return <Name extends keyof PluginHooks>(name: Name) => registered.get(name) as Hook<Name>;
 }
 const savedModel = {
-  alias: 'plan',
+  alias: 'mid',
   provider: 'openai-codex',
-  model: 'gpt-6.2-sol',
+  model: 'gpt-6.1-terra',
   reasoning: 'high',
-  preset: 'xhigh',
+  preset: 'high',
   reasoningSource: 'team',
 } as const;
 const openRequest = {
@@ -85,7 +85,39 @@ test('adopts the actual Leader before obtaining scoped environment without creat
   expect(result?.env.LTCOOK_NATIVE_AGENT_ID).toBe('native-leader');
   expect(result?.title).toBe('Work title');
 });
-test('ordinary Pi, Codex, and history access never activate a Team', async () => {
+
+test.each(['ltcook', 'pi'])(
+  'applies the retired @medium check only to interactive %s opens',
+  async (provider) => {
+    const hook = hooks()('agent.open.before');
+    process.env.LTCOOK_RUNTIME_API_URL = 'http://runtime.invalid';
+    process.env.LTCOOK_RUNTIME_USER_TOKEN = 'server-secret';
+    let runtimeCalls = 0;
+    globalThis.fetch = (() => {
+      runtimeCalls++;
+      throw new Error('Unexpected runtime call');
+    }) as unknown as typeof fetch;
+    const labels: Record<string, string> =
+      provider === 'pi' ? { 'ltcook.session': 'managed-session' } : {};
+    const request = {
+      ...openRequest,
+      provider,
+      labels,
+      reason: 'resume' as const,
+      metadata: {
+        ...openRequest.metadata,
+        'ltcook.resolved-model': { ...savedModel, alias: 'medium' },
+      },
+    };
+    expect(await hook({ request: { ...request, purpose: 'history' } })).toBeUndefined();
+    await expect(hook({ request })).rejects.toThrow(
+      'The saved @medium model alias is now @mid. Start a new Session.',
+    );
+    expect(runtimeCalls).toBe(0);
+  },
+);
+
+test('native Pi, Codex, and history access never activate a Team', async () => {
   const hook = hooks()('agent.open.before');
   process.env.LTCOOK_RUNTIME_API_URL = 'http://runtime.invalid';
   process.env.LTCOOK_RUNTIME_USER_TOKEN = 'server-secret';
@@ -106,6 +138,16 @@ test('ordinary Pi, Codex, and history access never activate a Team', async () =>
     });
     expect(JSON.stringify(prepared)).not.toContain('server-secret');
   }
+  expect(
+    await hook({
+      request: {
+        ...openRequest,
+        provider: 'pi',
+        labels: { 'ltcook.session': 'managed-session' },
+        metadata: {},
+      },
+    }),
+  ).toBeUndefined();
   expect(await hook({ request: { ...openRequest, purpose: 'history' } })).toBeUndefined();
   expect(calls).toEqual(Array(2).fill('http://runtime.invalid/v1/mcp/grant'));
 });
