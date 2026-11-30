@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -25,15 +25,18 @@ import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-lo
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
-import { isInspectEnabled } from '../../../runtime/src/tools/workspace-tools.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const fixture = process.argv[2];
 assert(fixture, 'An isolated fixture directory is required.');
 const workspace = path.join(fixture, 'workspace');
+const optOutWorkspace = path.join(fixture, 'opt-out');
 const deployment = path.join(fixture, 'deployment');
 const pi = path.join(fixture, 'pi');
-await Promise.all([workspace, deployment, pi].map((dir) => mkdir(dir, { recursive: true })));
+await Promise.all(
+  [workspace, optOutWorkspace, deployment, pi].map((dir) => mkdir(dir, { recursive: true })),
+);
+const canonicalOptOut = await realpath(optOutWorkspace);
 const hostDir = path.join(deployment, 'paseo');
 const model = 'gpt-5.4';
 const material = 'Release R-17 passed 42 checks but did not deploy. The cause is uncertain.';
@@ -58,6 +61,7 @@ const checksumSource =
   'export function computeReleaseChecksum(value: number) { return value % 65521; }\n';
 await writeFile(path.join(workspace, 'checksum.ts'), checksumSource);
 await writeFile(path.join(workspace, retryPath), retrySource);
+await writeFile(path.join(optOutWorkspace, retryPath), retrySource);
 await writeFile(path.join(workspace, 'notes.txt'), material);
 await writeFile(path.join(workspace, 'settings.json'), '{"profiles":[{"name":"fixture"}]}');
 await writeFile(path.join(workspace, 'profiles.csv'), 'name,score\nfixture,7\n');
@@ -81,6 +85,7 @@ function toolNames(tools: FixtureTool[]) {
   );
 }
 let marker = '';
+let inspectExpected = true;
 let calls = 0;
 let providerError: unknown;
 let verifyRepositoryResult: ((content: string) => void) | undefined;
@@ -177,9 +182,10 @@ const provider = createServer(async (request, response) => {
     assert.match(instructions, /Locate location/);
     assert.match(instructions, /prefer ltcook_web_search for web searches/);
     assert.match(instructions, /ltcook_web_fetch to read sources/);
-    assert(
+    assert.equal(
       /ltcook_inspect[^.]*workspace-relative JSON, TOML/.test(instructions),
-      `${marker} needs the eligible Inspect cue in model instructions.`,
+      inspectExpected,
+      `${marker} needs the Inspect cue to match the workspace setting.`,
     );
     const result = messages?.findLast((item: Record<string, unknown>) =>
       codex
@@ -217,6 +223,12 @@ const provider = createServer(async (request, response) => {
       const tools = input.tools as FixtureTool[];
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
+      if (!inspectExpected) {
+        assert(
+          !names.some((name) => name?.endsWith('__ltcook_inspect')),
+          `${marker} must not expose Inspect after opt-out.`,
+        );
+      }
       namespace = available.find(
         (candidate) =>
           candidate.name === 'mcp__ltcook_workspace' &&
@@ -414,7 +426,7 @@ async function start() {
     undefined,
     colgrep,
     createSessionWorktreeTool(worktrees),
-    isInspectEnabled() ? createInspectTool() : undefined,
+    createInspectTool(),
   );
   if (liveModel) {
     tools = new ToolCatalog(
@@ -445,7 +457,14 @@ async function start() {
     );
   }
   api.setWorkspaceMcp(
-    new WorkspaceMcp(tools, authority, undefined, undefined, colgrep.indexService),
+    new WorkspaceMcp(
+      tools,
+      authority,
+      undefined,
+      undefined,
+      colgrep.indexService,
+      async (workspaceRoot) => workspaceRoot !== canonicalOptOut,
+    ),
   );
   await api.listen();
   host = await startPaseoHost({
@@ -560,6 +579,7 @@ async function exercise(
     | { query: string; mode?: 'exact' | 'semantic'; filter?: RepositoryFilterInput }
     | { operation: 'use' | 'release'; path: string },
   verifyResult?: (content: string) => void,
+  expectInspect = true,
 ) {
   tool =
     toolInput && 'operation' in toolInput
@@ -575,6 +595,7 @@ async function exercise(
               : 'ltcook_ried';
   argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
+  inspectExpected = expectInspect;
   verifyRepositoryResult = verifyResult;
   const before = calls;
   let outcome = await agent.run(`Call ${tool}. Fixture phase ${phase}.`, {
@@ -639,6 +660,22 @@ try {
   await exercise(ordinaryPi, 'pi_fresh');
   await exerciseInspect(ordinaryPi, 'pi_inspects_file');
   await exerciseInspect(ordinaryPi, 'pi_inspects_csv', 'profiles.csv', "$['rows'][0]['name']");
+  for (const [harness, provider] of [
+    ['pi', `pi/fixture/${model}`],
+    ['codex', `codex/${model}`],
+  ] as const) {
+    const optedOut = await active.api.agents.create({
+      cwd: optOutWorkspace,
+      config: { provider, systemPrompt: agentPrompt },
+    });
+    await exercise(
+      optedOut,
+      `${harness}_inspect_opt_out`,
+      { location: { path: retryPath, line: 3 } },
+      (content) => assert.match(content, /^3 \|   if \(channel === 'preview'\) return 48;$/m),
+      false,
+    );
+  }
   await exercise(
     ordinaryPi,
     'pi_locate_block',

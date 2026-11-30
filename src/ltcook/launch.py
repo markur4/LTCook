@@ -489,6 +489,15 @@ def environment_command(
     )
 
 
+@launch_cli.command("inspect-enabled", hidden=True)
+def inspect_enabled_command(
+    workspace: Annotated[Path, typer.Option("--workspace")],
+) -> None:
+    """Report the resolved Inspect setting without emitting native credentials."""
+    resolved = resolve_config(workspace, environment=_shell_environment(os.environ))
+    typer.echo(json.dumps(resolved.build(LtcookConfig).runtime.inspect_enabled))
+
+
 @launch_cli.command("model", context_settings={"allow_extra_args": True})
 def launch_model(
     ctx: typer.Context,

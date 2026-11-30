@@ -44,6 +44,10 @@ not reach both harnesses. The Pass also updates
 and `paseo-patches/idle-restart/patch.mjs` to deliver the authorized cue through
 Paseo's existing launch instructions for new and resumed sessions.
 
+Combined review found that a host-wide catalog could ignore a workspace AppRC
+override. The Pass also updates `runtime/src/main.ts` and `src/ltcook/launch.py`
+so the authenticated MCP grant resolves Inspect for the selected workspace.
+
 ## Tasks and acceptance
 
 ### T1. Establish fixture and processing evidence

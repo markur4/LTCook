@@ -32,6 +32,7 @@ type Grant = {
   workspaceIdentity: string;
   workspaceFileAccess: boolean;
   repositorySearchAccess: boolean;
+  inspectAccess: boolean;
   token: string;
   stopIndexing?: () => void;
 };
@@ -64,7 +65,7 @@ const RESTART_TOOL: Tool = {
 };
 
 function allowsWorkspaceTool(grant: Grant, name: string): boolean {
-  if (name === INSPECT_TOOL_NAME) return grant.workspaceFileAccess;
+  if (name === INSPECT_TOOL_NAME) return grant.inspectAccess;
   if (isRepositoryTool(name) || name === WORKTREE_TOOL_NAME) return grant.repositorySearchAccess;
   return true;
 }
@@ -89,6 +90,7 @@ export class WorkspaceMcp {
     private readonly web?: WebToolService,
     private readonly requestRestart?: (update: boolean) => Promise<Record<string, unknown>>,
     private readonly repositoryIndex?: Pick<RepositoryIndexService, 'activate'>,
+    private readonly resolveInspectEnabled?: (workspaceRoot: string) => Promise<boolean>,
   ) {
     this.descriptors = tools.definitions.map(({ name, description, inputSchema, outputSchema }) =>
       ToolSchema.parse({
@@ -112,12 +114,17 @@ export class WorkspaceMcp {
     if (!isAbsolute(cwd)) throw new Error('MCP requires an absolute workspace directory.');
     const workspaceRoot = realpathSync(cwd);
     const workspaceIdentity = directoryIdentity(workspaceRoot);
+    const inspectAccess =
+      workspaceFileAccess &&
+      this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
+      ((await this.resolveInspectEnabled?.(workspaceRoot).catch(() => false)) ?? true);
     const existing = this.grants.get(agentId);
     if (
       existing?.workspaceRoot === workspaceRoot &&
       existing.workspaceIdentity === workspaceIdentity &&
       existing.workspaceFileAccess === workspaceFileAccess &&
-      existing.repositorySearchAccess === repositorySearchAccess
+      existing.repositorySearchAccess === repositorySearchAccess &&
+      existing.inspectAccess === inspectAccess
     ) {
       await this.activateIndex(existing);
       return existing.token;
@@ -129,6 +136,7 @@ export class WorkspaceMcp {
       workspaceIdentity,
       workspaceFileAccess,
       repositorySearchAccess,
+      inspectAccess,
       token: randomBytes(32).toString('base64url'),
     };
     this.grants.set(agentId, grant);
@@ -275,15 +283,11 @@ export class WorkspaceMcp {
   }
 
   private async inspectAvailable(grant: Grant): Promise<boolean> {
-    return (
-      grant.workspaceFileAccess &&
-      this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
-      Boolean(await this.workspaceForGrant(grant))
-    );
+    return grant.inspectAccess && Boolean(await this.workspaceForGrant(grant));
   }
 
-  async inspectGuidance(agentId: string): Promise<string | undefined> {
-    const grant = this.grants.get(agentId);
+  async inspectGuidance(token: string): Promise<string | undefined> {
+    const grant = this.tokens.get(token);
     if (grant && (await this.inspectAvailable(grant))) return readInspectGuidance();
   }
 
