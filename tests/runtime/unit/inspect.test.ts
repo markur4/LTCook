@@ -48,6 +48,23 @@ test('the packaged parser enforces response budgets and binds cursors to the fil
       diagnostics: [expect.objectContaining({ code: 'result-budget' })],
     });
     expect(Buffer.byteLength(JSON.stringify(small))).toBeLessThanOrEqual(1024);
+
+    await writeFile(path.join(workspaceRoot, 'multiple.yaml'), 'name: first\n---\nname: second\n');
+    expect(await tool.invoke({ file: 'multiple.yaml' }, context)).toMatchObject({
+      documentCount: 2,
+      entries: [
+        { path: '$', document: 0 },
+        { path: '$', document: 1 },
+      ],
+    });
+    expect(
+      await tool.invoke(
+        { file: 'multiple.yaml', mode: 'get', paths: ["$['name']"], options: { document: 1 } },
+        context,
+      ),
+    ).toMatchObject({
+      entries: [{ path: "$['name']", document: 1, value: 'second' }],
+    });
   } finally {
     await rm(workspaceRoot, { recursive: true, force: true });
   }

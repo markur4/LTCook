@@ -194,7 +194,7 @@ export function createInspectTool(
           file: source.path,
           format,
           mode: input.mode ?? 'auto',
-          paths: input.paths ?? ['$'],
+          paths: input.paths,
           document: input.options?.document,
           depth: input.depth,
           limit: input.limit,
