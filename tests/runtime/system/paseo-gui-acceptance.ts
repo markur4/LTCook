@@ -366,6 +366,7 @@ const environment = {
   LTCOOK_MODEL_MEDIUM: 'fixture/test',
   LTCOOK_MODEL_SMART: 'fixture/test',
   LTCOOK_MODEL_SMOL: 'fixture/test',
+  LTCOOK_MODEL_PLAN: 'fixture/test',
   LTCOOK_MODEL_EXPENSIVE: 'fixture/test',
   LTCOOK_MODEL_TINY_LOCAL: 'fixture-model',
   LTCOOK_MODEL_LOCAL_CPU: 'fixture-cpu',
@@ -416,6 +417,7 @@ await api.listen();
 let host: Awaited<ReturnType<typeof startPaseoHost>> | undefined;
 let services: PaseoWorkspaceServices | undefined;
 let memory: ConversationRecords | undefined;
+let cleanupMemory: ConversationRecords | undefined;
 let products: ReturnType<typeof openConversationProductStore> | undefined;
 let inference: ConversationInference | undefined;
 let tracker: TrackerService | undefined;
@@ -462,8 +464,18 @@ try {
     activityRequests++;
     return host!.listProviderSubagents(agentId);
   });
+  const nativeHost = host;
+  api.setSubagentWorkspaceLookup(async (agentId) => {
+    const parent = (await nativeHost.api.agents.ref(agentId).refresh())?.agent;
+    return parent && !parent.archivedAt ? (parent.workspaceId ?? null) : null;
+  });
+  cleanupMemory = new ConversationRecords({
+    databasePath: path.join(directory, 'cleanup-memory.sqlite'),
+    source: createPaseoMemorySource(host.api),
+  });
   const backend = await createPaseoAgentBackend({
     api: host.api,
+    listProviderSubagents: host.listProviderSubagents,
     python: 'unused-prepared-environment',
     runtimeApiUrl: endpoint,
     piHome,
@@ -485,6 +497,7 @@ try {
       team,
       teams,
       agents: backend,
+      memory: cleanupMemory,
     });
   runtime = createController();
   api.setRuntime(runtime);
@@ -806,6 +819,25 @@ try {
     'Activity opens in Explorer',
   );
   await inspectStage('native-activity-explorer');
+  await browser(
+    'wait',
+    '--fn',
+    `[...document.querySelectorAll('[aria-label^="Adjutant,"]')].some(
+      (button) => button.getAttribute('aria-label').includes('Persistent')
+    )`,
+  );
+  await browser('click', '[aria-label^="Adjutant,"][aria-label*="Persistent"]');
+  assert.equal(
+    (await browser('get', 'count', '[aria-label="Archive Adjutant"]')).trim(),
+    '0',
+    'Activity cannot archive the managed persistent Adjutant',
+  );
+  await browser('click', '[aria-label^="Adjutant,"][aria-label*="Persistent"]');
+  assert.equal(
+    (await browser('get', 'count', '[aria-label="Archive eligible subagents"]')).trim(),
+    '0',
+    'An unrelated native child does not enable bulk Team archive',
+  );
 
   await host.api.agents.ref(mobileSession.id).send('Exercise Activity tools');
   await browser('wait', '--text', 'Activity fixture done.');
@@ -1382,6 +1414,41 @@ try {
     environment.LTCOOK_MODEL_MEDIUM = 'fixture/test';
   }
 
+  stage = 'native-team-temporary-archive';
+  await clickButton('Teams');
+  await clickTeamAction('Default', 'New Session');
+  const cleanupDeadline = Date.now() + 20_000;
+  let cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
+  while (!cleanupSession) {
+    if (Date.now() >= cleanupDeadline) throw new Error('The cleanup Team Session did not open');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
+  }
+  const cleanupLeader = (await host.api.agents.ref(cleanupSession.id).refresh())?.agent;
+  assert(cleanupLeader, 'The cleanup Team Leader has a native binding');
+  await waitForComposer(cleanupLeader.title ?? undefined);
+  const spawn = await runtime.execute(
+    cleanupSession.id,
+    { kind: 'user' },
+    { type: 'team.spawn', memberKey: 'explorer-tmp' },
+  );
+  assert(
+    spawn &&
+      typeof spawn === 'object' &&
+      'nativeAgentId' in spawn &&
+      typeof spawn.nativeAgentId === 'string',
+    'The packaged Team temporary Explorer has a native binding',
+  );
+  const temporaryId = spawn.nativeAgentId;
+  await openActivityPanel();
+  const explorerCard = '[aria-label^="Explorer (temporary),"][aria-label*="Reusable"]';
+  await browser('wait', explorerCard);
+  await browser('click', explorerCard);
+  await browser('wait', '[aria-label="Archive Explorer (temporary)"]');
+  await browser('click', '[aria-label="Archive Explorer (temporary)"]');
+  await browser('wait', '--text', '1 archived');
+  assert((await host.api.agents.ref(temporaryId).refresh())?.agent.archivedAt);
+
   stage = 'native-idle-restart';
   const rejected = await fetch(`http://${host.listen}/api/ltcook/idle-restart`, {
     method: 'POST',
@@ -1448,6 +1515,7 @@ try {
   await inference?.close();
   products?.close();
   await memory?.close();
+  await cleanupMemory?.close();
   await services?.close();
   await host?.close();
   await runtime?.close();

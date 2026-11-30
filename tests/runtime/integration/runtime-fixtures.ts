@@ -4,8 +4,10 @@ import type {
   AgentBackend,
   CreateAgentOptions,
   NativeAgent,
+  NativeLifecycleObservation,
 } from '../../../runtime/src/workflow-api/index.js';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { ConversationRecords } from '../../../runtime/src/session-memory/conversation.js';
 
 export const reviewRequiredTeam = {
   ...defaultTeam,
@@ -72,6 +74,52 @@ export class FakeAgents implements AgentBackend {
     this.closes += 1;
     this.agents.delete(id);
   }
+}
+
+export class LifecycleAgents extends FakeAgents {
+  readonly observations = new Map<string, NativeLifecycleObservation>();
+  readonly archiveStarted = new Gate();
+  archiveGate?: Gate;
+  loseArchiveReceipt = false;
+
+  override async create(options: CreateAgentOptions) {
+    const agent = await super.create(options);
+    this.observations.set(agent.id, {
+      state: 'present',
+      id: agent.id,
+      parentAgentId: options.parentAgentId ?? null,
+      workspaceRoot: options.workspaceRoot,
+      pendingWork: false,
+      descendants: 'clear',
+    });
+    return agent;
+  }
+
+  async inspectLifecycle(id: string): Promise<NativeLifecycleObservation> {
+    return this.observations.get(id) ?? { state: 'missing', id };
+  }
+
+  archiveExternally(id: string): void {
+    this.observations.set(id, { state: 'archived', id, archivedAt: '2026-11-30T09:00:00Z' });
+    this.agents.delete(id);
+  }
+
+  override async close(id: string): Promise<void> {
+    this.archiveStarted.resolve();
+    await this.archiveGate?.wait();
+    await super.close(id);
+    this.archiveExternally(id);
+    if (this.loseArchiveReceipt) throw new Error('Archive acknowledgement was lost');
+  }
+}
+
+export function lifecycleMemory() {
+  return new ConversationRecords({
+    databasePath: ':memory:',
+    source: {
+      read: async () => ({ epoch: 'fixture', latest: -1, through: -1, reset: false, messages: [] }),
+    },
+  });
 }
 
 export async function approveExecutionFixture(

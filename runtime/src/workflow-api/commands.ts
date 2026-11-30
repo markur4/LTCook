@@ -280,7 +280,27 @@ export const RuntimeCommandSchema = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { type: Type.Literal('team.close'), memberKey: Type.String() },
+    {
+      type: Type.Literal('team.close'),
+      memberKey: Type.String(),
+      agentId: Type.Optional(Type.String({ minLength: 1 })),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal('team.release'),
+      memberKey: Type.String(),
+      agentId: Type.String({ minLength: 1 }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal('team.handoff'),
+      assignmentId: Type.String({ minLength: 1 }),
+      summary: Type.String({ minLength: 1, maxLength: 4096 }),
+    },
     { additionalProperties: false },
   ),
 ]);

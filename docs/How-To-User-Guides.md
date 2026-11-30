@@ -215,6 +215,13 @@ beside its agent conversation.
   during a turn also appear in the chat. Select a skill
   for an inline preview or use **Open in new tab** to read the full document.
   The conversation button opens a subagent's native chat.
+  In a managed Leader's Activity panel, verified Team members show their
+  lifetime. Open a temporary member's card to archive that member. Use
+  **Archive eligible** for finished one-shot members and reusable members
+  that have already been released. Persistent members and unrelated native
+  rows keep their existing controls. When cleanup is blocked, follow the
+  reason on the card and retry after resolving it. The **Subagent Management**
+  skill describes coordinator release and durable handoffs.
   For Codex, Activity recognizes successful direct reads of `SKILL.md` with
   `cat`, `head`, or `sed -n` when the returned front matter names a
   skill in the provider's catalog.

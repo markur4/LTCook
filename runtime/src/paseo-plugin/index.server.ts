@@ -6,11 +6,13 @@ import { defineRpc, PluginAttachmentItemSchema } from '@getpaseo/plugin';
 import { EvalRequestSchema, EvalResponseSchema } from './shared/evals';
 import {
   RagIndexActivitySchema,
+  activityArchiveSubagentsRpc,
   activitySkillDocumentRpc,
   activitySubscription,
   activityToggleRpc,
   bugScanActivity,
   bugScanRunRpc,
+  subagentLifecycleResponse,
   TURN_SKILLS_TIMELINE_KIND,
   TurnSkillsTimelineSchema,
 } from './shared/activity';
@@ -351,6 +353,24 @@ export default function contribute(server: PluginServerContext) {
   server.handle(activityToggleRpc, async (input) =>
     activityToggleRpc.output.parse(await runtimeJson('/v1/activity/toggle', input)),
   );
+  server.handle(activityArchiveSubagentsRpc, async (input, { paseo }) => {
+    const parent = (await paseo.agents.ref(input.parentAgentId).refresh())?.agent;
+    if (
+      !parent ||
+      parent.archivedAt ||
+      (parent.provider !== 'ltcook' && !parent.labels['ltcook.session']) ||
+      parent.workspaceId !== input.workspaceId
+    ) {
+      throw new Error('Refresh Activity and select the managed Team Leader to archive subagents.');
+    }
+    const workspace = await paseo.workspaces.ref(input.workspaceId).refresh();
+    if (!workspace || workspace.internal || workspace.archivingAt) {
+      throw new Error('The selected Paseo workspace is unavailable.');
+    }
+    return activityArchiveSubagentsRpc.output.parse(
+      await runtimeJson('/v1/activity/subagent-lifecycle/archive', input, undefined, 30_000),
+    );
+  });
   server.handle(bugHunterSubscription, (input, { paseo, signal, push }) =>
     observeBugHunter(paseo, input, signal, push, async () => {
       if (!input.workspaceId)
@@ -533,18 +553,28 @@ export default function contribute(server: PluginServerContext) {
       async (agent, observerSignal, timelineEpoch) => {
         const sessionId = agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'];
         const { endpoint, headers } = runtimeConfig();
-        const response = await fetch(`${endpoint}/v1/activity/services`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ nativeAgentId: agent.id, sessionId, timelineEpoch }),
-          signal: AbortSignal.any([observerSignal, AbortSignal.timeout(5000)]) as NonNullable<
-            Parameters<typeof fetch>[1]
-          >['signal'],
-        }).catch(() => undefined);
+        const [response, lifecycle] = await Promise.all([
+          fetch(`${endpoint}/v1/activity/services`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ nativeAgentId: agent.id, sessionId, timelineEpoch }),
+            signal: AbortSignal.any([observerSignal, AbortSignal.timeout(5000)]) as NonNullable<
+              Parameters<typeof fetch>[1]
+            >['signal'],
+          }).catch(() => undefined),
+          sessionId && agent.workspaceId
+            ? runtimeJson(
+                '/v1/activity/subagent-lifecycle/list',
+                { parentAgentId: agent.id, workspaceId: agent.workspaceId },
+                observerSignal,
+              ).catch(() => undefined)
+            : undefined,
+        ]);
         const parsed = activityServices.safeParse(
           response?.ok ? await response.json().catch(() => undefined) : undefined,
         );
         const services = parsed.success ? parsed.data : undefined;
+        const subagentLifecycle = subagentLifecycleResponse.safeParse(lifecycle);
         const workspace = services?.workspace;
         const delivery = services?.lastDelivered;
         const source = delivery?.sourceAgentId
@@ -557,6 +587,7 @@ export default function contribute(server: PluginServerContext) {
           : undefined;
         return {
           task: services?.task,
+          subagentLifecycle: subagentLifecycle.success ? subagentLifecycle.data : undefined,
           providerSubagents: (services?.subagents ?? [])
             .filter((child) => child.parentAgentId === agent.id && !child.parentSubagentId)
             .map((child) => ({

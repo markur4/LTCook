@@ -6,8 +6,9 @@ import {
 } from '../paseo-plugin/server/paseo-diagnostics.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
 import { createHostClient } from '@getpaseo/client/node';
+import { getParentAddressFromLabels, PARENT_AGENT_ID_LABEL } from '@getpaseo/protocol/agent-labels';
 import type { ProviderSubagentDescriptorPayload } from '@getpaseo/protocol/messages';
-import { createPaseoApi, type PaseoApi } from '@getpaseo/client';
+import { createPaseoApi, type PaseoAgent, type PaseoApi } from '@getpaseo/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -19,6 +20,7 @@ import type {
   AgentBackend,
   CreateAgentOptions,
   NativeAgent,
+  NativeLifecycleObservation,
   TeamMember,
 } from '../workflow-api/index.js';
 import { resolveModel, type ResolvedModel } from '../models/aliases.js';
@@ -425,9 +427,113 @@ export async function startPaseoHost(input: {
   }
 }
 
+const lifecycleInventoryTimeoutMs = 3000;
+
+function nativeWorkPending(agent: PaseoAgent): boolean {
+  return (
+    (agent.status !== 'idle' && agent.status !== 'closed' && agent.status !== 'error') ||
+    Boolean(agent.providerUnavailable || agent.activeTurn) ||
+    agent.pendingPermissions.length > 0 ||
+    agent.attentionReason === 'permission' ||
+    (agent.backgroundWork?.count ?? 0) > 0
+  );
+}
+
+async function hasManagedChildren(api: PaseoApi, id: string): Promise<boolean> {
+  const expiresAt = Date.now() + lifecycleInventoryTimeoutMs;
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const timeout = expiresAt - Date.now();
+    if (timeout <= 0) throw new Error('Paseo agent inventory exceeded its deadline.');
+    const page = await api.agents.list({
+      filter: {
+        labels: { [PARENT_AGENT_ID_LABEL]: id },
+        includeArchived: false,
+        includeBackground: true,
+      },
+      page: { limit: 200, cursor },
+      timeout,
+    });
+    if (
+      page.entries.some(
+        ({ agent }) => !agent.archivedAt && agent.labels[PARENT_AGENT_ID_LABEL] === id,
+      )
+    )
+      return true;
+    cursor = page.pageInfo.nextCursor ?? undefined;
+    if ((page.pageInfo.hasMore && !cursor) || (cursor && cursors.has(cursor)))
+      throw new Error('Paseo agent inventory has an incomplete cursor.');
+    if (cursor) cursors.add(cursor);
+  } while (cursor);
+  return false;
+}
+
+function subscribeAgentLifecycle(api: PaseoApi, handler: (agentId: string) => void): () => void {
+  const controller = new AbortController();
+  let releaseDirectory: (() => void) | undefined;
+  const providerUpdates = api.observeEvents(['agent.provider_subagents.update'], {
+    signal: controller.signal,
+  });
+  const stopProviderUpdates = providerUpdates.subscribe({
+    snapshot() {},
+    update(message) {
+      if (message.type !== 'agent.provider_subagents.update') return;
+      const update = message.payload;
+      if (update.kind === 'upsert') handler(update.subagent.parentAgentId);
+      else if (update.kind === 'remove') handler(update.parentAgentId);
+    },
+  });
+  const warn = () => {
+    if (!controller.signal.aborted)
+      console.warn('Paseo lifecycle updates are unavailable. Exact lifecycle reads still apply.');
+  };
+  void providerUpdates.ready.catch(warn);
+  void api.agents
+    .list({
+      filter: { includeArchived: true, includeBackground: true },
+      subscribe: {},
+      signal: controller.signal,
+    })
+    .then(({ subscription }) => {
+      if (controller.signal.aborted) {
+        void subscription.release();
+        return;
+      }
+      const stop = subscription.subscribe({
+        snapshot(page) {
+          for (const { agent } of page.entries) handler(agent.id);
+        },
+        update(message) {
+          if (message.type !== 'agent_update') return;
+          const update = message.payload;
+          if (update.kind === 'remove') {
+            handler(update.agentId);
+            return;
+          }
+          handler(update.agent.id);
+          const parent = update.agent.labels[PARENT_AGENT_ID_LABEL];
+          if (parent) handler(parent);
+        },
+      });
+      releaseDirectory = () => {
+        stop();
+        void subscription.release();
+      };
+    })
+    .catch(warn);
+  return () => {
+    controller.abort();
+    stopProviderUpdates();
+    void providerUpdates.release();
+    releaseDirectory?.();
+  };
+}
+
 export async function createPaseoAgentBackend(input: {
   memoryProvenanceSecret?: string;
   api: PaseoApi;
+  listProviderSubagents?: PaseoHost['listProviderSubagents'];
   python: string;
   runtimeApiUrl: string;
   piHome: string;
@@ -666,6 +772,58 @@ export async function createPaseoAgentBackend(input: {
       const result = await input.api.agents.ref(id).refresh();
       return result ? state(result.agent) : null;
     },
+    async inspectLifecycle(id): Promise<NativeLifecycleObservation> {
+      const handle = input.api.agents.ref(id);
+      let agent: PaseoAgent;
+      let descendants: 'clear' | 'active' | 'unknown' = 'unknown';
+      try {
+        const initial = await handle.refresh();
+        if (!initial) return { state: 'missing', id };
+        agent = initial.agent;
+        if (agent.id !== id) return { state: 'unreachable', id };
+        if (agent.archivedAt) return { state: 'archived', id, archivedAt: agent.archivedAt };
+        if (!nativeWorkPending(agent)) {
+          try {
+            if (await hasManagedChildren(input.api, id)) {
+              descendants = 'active';
+            } else if (agent.status === 'closed') {
+              // > Paseo stops provider subagents when closing the runtime. Listing them would reopen it.
+              descendants = 'clear';
+            } else if (input.listProviderSubagents) {
+              const subagents = await input.listProviderSubagents(id);
+              descendants = subagents.some(({ status }) => status === 'running')
+                ? 'active'
+                : 'clear';
+            }
+          } catch {
+            // > Incomplete descendant evidence must block cleanup.
+          }
+          const refreshed = await handle.refresh();
+          if (!refreshed) return { state: 'missing', id };
+          const previous = agent;
+          agent = refreshed.agent;
+          if (agent.id !== id) return { state: 'unreachable', id };
+          if (agent.archivedAt) return { state: 'archived', id, archivedAt: agent.archivedAt };
+          if (agent.updatedAt !== previous.updatedAt || agent.status !== previous.status)
+            descendants = 'unknown';
+        }
+        const serverId = handle.address.serverId;
+        const parent = getParentAddressFromLabels(agent.labels, serverId);
+        return {
+          state: agent.status === 'closed' ? 'closed' : 'present',
+          id,
+          parentAgentId: parent?.serverId === serverId ? parent.agentId : null,
+          workspaceRoot: agent.cwd,
+          pendingWork: nativeWorkPending(agent),
+          descendants,
+        };
+      } catch {
+        return { state: 'unreachable', id };
+      }
+    },
+    subscribeLifecycle(handler) {
+      return subscribeAgentLifecycle(input.api, handler);
+    },
     async send(id: string, message: string) {
       // > Scheduling may hand work back to an agent inside its current tool turn.
       await input.api.agents.ref(id).send(message, {
@@ -676,7 +834,10 @@ export async function createPaseoAgentBackend(input: {
       });
     },
     async close(id: string) {
-      await input.api.agents.ref(id).archive();
+      const { archivedAt } = await input.api.agents.ref(id).archive();
+      if (!archivedAt || !Number.isFinite(Date.parse(archivedAt)))
+        throw new Error('Paseo did not confirm agent archival.');
+      return { archivedAt };
     },
   };
 }

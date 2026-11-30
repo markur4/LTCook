@@ -10,12 +10,22 @@
     "required": true
   },
   {
+    "path": "rules/subagent-lifecycle.md",
+    "kind": "rule",
+    "required": true
+  },
+  {
     "path": "rules/web-research.md",
     "kind": "rule",
     "required": true
   },
   {
     "path": "skills/ltcook-planning/SKILL.md",
+    "kind": "skill",
+    "required": true
+  },
+  {
+    "path": "skills/ltcook-subagent-management/SKILL.md",
     "kind": "skill",
     "required": true
   },

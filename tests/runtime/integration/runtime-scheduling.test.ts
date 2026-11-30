@@ -601,6 +601,58 @@ describe('approved Pass scheduling', () => {
     }
   });
 
+  test('a one-shot member cannot receive another scheduled Task after an early report', async () => {
+    const f = await fixture({
+      ...defaultTeam,
+      definition: {
+        ...defaultTeam.definition,
+        members: defaultTeam.definition.members.map((member) =>
+          member.key === 'junior-tmp' ? { ...member, temporaryMode: 'one-shot' } : member,
+        ),
+      },
+    });
+    const sent = new Gate();
+    const acknowledgement = new Gate();
+    try {
+      const first = await f.create('first-one-shot', { assigneeKey: 'junior-tmp' });
+      const second = await f.create('second-one-shot', {
+        assigneeKey: 'junior-tmp',
+        dependencyIds: [first.id],
+      });
+      const send = f.agents.send.bind(f.agents);
+      spyOn(f.agents, 'send').mockImplementation(async (id, message) => {
+        if (message.includes(`Scheduled Task ${first.id}`)) {
+          sent.resolve();
+          await acknowledgement.wait();
+        }
+        await send(id, message);
+      });
+      await f.runtime.execute(
+        f.id,
+        { kind: 'user' },
+        { type: 'team.spawn', memberKey: 'junior-tmp' },
+      );
+      const releasing = f.release();
+      await sent.wait();
+      const reporting = f.report(first.id);
+      await Promise.resolve();
+      expect(
+        f.runtime.snapshot(f.id).assignments.find(({ taskId }) => taskId === first.id)?.status,
+      ).toBe('reported');
+      acknowledgement.resolve();
+      await Promise.all([releasing, reporting]);
+      expect(f.runtime.snapshot(f.id).assignments.some(({ taskId }) => taskId === second.id)).toBe(
+        false,
+      );
+      expect(
+        f.agents.sends.filter(({ message }) => message.includes(`Scheduled Task ${first.id}`)),
+      ).toHaveLength(1);
+    } finally {
+      acknowledgement.resolve();
+      await f.runtime.close();
+    }
+  });
+
   test('requested changes retry the same Pass-wide review gate after linked correction', async () => {
     const f = await fixture();
     try {

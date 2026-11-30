@@ -569,6 +569,7 @@ async function run(): Promise<void> {
     const backend = await createPaseoAgentBackend({
       telemetry,
       api: host.api,
+      listProviderSubagents: host.listProviderSubagents,
       memoryProvenanceSecret: apiToken,
       python,
       runtimeApiUrl: apiUrl,
@@ -601,6 +602,13 @@ async function run(): Promise<void> {
       },
     });
     runtime = runtimeController;
+    const nativeApi = host.api;
+    api.setSubagentWorkspaceLookup(async (id) => {
+      const result = await nativeApi.agents.ref(id).refresh();
+      return result && !result.agent.archivedAt && result.agent.workspaceId
+        ? result.agent.workspaceId
+        : null;
+    });
     const disconnectPlanning = connectPlanningDialogs(host, runtimeController);
     const disconnectRestartApproval = requestRestart
       ? host.subscribePlanningDialogs(async (event) => workspaceMcp.observeRestartApproval(event))
@@ -610,6 +618,7 @@ async function run(): Promise<void> {
       disconnectPlanning();
     };
     api.setRuntime(runtimeController);
+    runtimeController.recoverSubagentCleanup();
     if (process.env.LTCOOK_BUGHUNTER_ENABLED === 'true') {
       try {
         const configuredWorkspace = process.env.LTCOOK_BUGHUNTER_WORKSPACE || undefined;

@@ -25,7 +25,7 @@ type AgentEvents = Pick<AgentActivity, 'tools' | 'skills'> & {
   generation: number;
   toolsPartial: boolean;
 };
-type Services = Pick<ActivitySnapshot, 'rag' | 'lastHandoff' | 'bugScan'> & {
+type Services = Pick<ActivitySnapshot, 'rag' | 'lastHandoff' | 'bugScan' | 'subagentLifecycle'> & {
   providerSubagents: AgentActivity[];
   task?: string;
 };

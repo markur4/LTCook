@@ -1,21 +1,24 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState, View } from 'react-native';
 import {
   useAgent,
   useHosts,
+  useRpc,
   useSubscription,
   type PluginWorkspacePanelProps,
   type PluginClientContext,
 } from '@getpaseo/plugin/client';
 import { ScrollView, useToast } from '@getpaseo/plugin/client/ui';
 import {
+  activityArchiveSubagentsRpc,
   activitySubscription,
   type ActivityAnchor,
   type ActivitySnapshot,
   type AgentActivity,
   type SkillLoad,
+  type SubagentLifecycleStatus,
 } from '../../shared/activity';
-import { ActivityStatus, ActivityText } from '../components/ActivityCard';
+import { ActivityButton, ActivityStatus, ActivityText } from '../components/ActivityCard';
 import { ActivityAgentCard } from '../components/ActivityAgentCard';
 import { ActivityServices, BugHunterActivity } from '../components/ActivityServices';
 import { WorkspaceServices } from '../components/WorkspaceServices';
@@ -85,6 +88,10 @@ function ObservedActivity(
     props;
   const toast = useToast();
   const [snapshot, setSnapshot] = useState<ActivitySnapshot>();
+  const archiveSubagents = useRpc(activityArchiveSubagentsRpc);
+  const archivePending = useRef(false);
+  const [archiving, setArchiving] = useState(false);
+  const [archiveResult, setArchiveResult] = useState<SubagentLifecycleStatus[]>();
   const stream = useSubscription(activitySubscription, { agentId: selectedAgentId }, (next) => {
     if (next.selectedAgentId !== selectedAgentId || next.agent.id !== selectedAgentId) return;
     setSnapshot((current) => (!current || next.revision > current.revision ? next : current));
@@ -99,6 +106,47 @@ function ObservedActivity(
         a.id.localeCompare(b.id),
     );
   const runningCount = subagents?.filter((agent) => agent.status === 'running').length ?? 0;
+  const lifecycle = new Map(
+    snapshot?.subagentLifecycle?.members.map((member) => [member.agentId, member]),
+  );
+  const eligible = [...lifecycle.values()].some((member) => member.canArchiveInBulk);
+  const displayedNativeIds = new Set(
+    subagents?.filter((agent) => agent.canOpenConversation).map((agent) => agent.id),
+  );
+  const unavailableMembers = [...lifecycle.values()].filter(
+    (member) => (member.blocker || member.canArchive) && !displayedNativeIds.has(member.agentId),
+  );
+  const completedArchives = archiveResult?.filter(({ state }) => state === 'archived').length ?? 0;
+  const unresolvedArchives = (archiveResult?.length ?? 0) - completedArchives;
+  const archiveMessage = archiveResult?.length
+    ? [
+        `${completedArchives} archived`,
+        unresolvedArchives ? `${unresolvedArchives} unresolved` : undefined,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : 'No eligible subagents';
+
+  async function archive(agentId?: string) {
+    if (unavailable || archivePending.current) return;
+    archivePending.current = true;
+    setArchiving(true);
+    setArchiveResult(undefined);
+    try {
+      const result = await archiveSubagents({
+        parentAgentId: selectedAgentId,
+        workspaceId: selectedWorkspaceId,
+        ...(agentId ? { agentIds: [agentId] } : {}),
+      });
+      setArchiveResult(result.members);
+    } catch {
+      toast.error('Could not confirm archival. Refresh Activity before trying again.');
+    } finally {
+      archivePending.current = false;
+      setArchiving(false);
+    }
+  }
+
   const openConversation = navigation
     ? (agentId: string) => navigation.openAgent({ agentId, serverId: host.id })
     : undefined;
@@ -192,19 +240,71 @@ function ObservedActivity(
               ) : undefined
             }
           />
-          {subagents?.map((agent) => (
-            <ActivityAgentCard
-              key={agent.id}
-              theme={theme}
-              agent={agent}
-              onOpenConversation={openConversation}
-              onShowInChat={showInChat && ((target) => showInChat(agent.id, target))}
-              onOpenSkill={
-                agent.canOpenConversation
-                  ? (skill) => openSkill(agent, agent.worktree?.id, skill)
-                  : undefined
-              }
-            />
+          {eligible && !archiving && !unavailable && (
+            <View style={{ alignSelf: 'flex-start' }}>
+              <ActivityButton
+                theme={theme}
+                label="Archive eligible subagents"
+                onPress={() => void archive()}
+                compact
+              >
+                <ActivityText theme={theme}>Archive eligible</ActivityText>
+              </ActivityButton>
+            </View>
+          )}
+          {archiving && (
+            <ActivityText theme={theme} tone="muted">
+              Archiving…
+            </ActivityText>
+          )}
+          {archiveResult && (
+            <ActivityText theme={theme} tone="muted">
+              {archiveMessage}
+            </ActivityText>
+          )}
+          {subagents?.map((agent) => {
+            const managed = agent.canOpenConversation ? lifecycle.get(agent.id) : undefined;
+            return (
+              <ActivityAgentCard
+                key={agent.id}
+                theme={theme}
+                agent={agent}
+                lifecycle={managed}
+                onArchive={
+                  managed?.canArchive && !archiving && !unavailable
+                    ? () => void archive(agent.id)
+                    : undefined
+                }
+                onOpenConversation={openConversation}
+                onShowInChat={showInChat && ((target) => showInChat(agent.id, target))}
+                onOpenSkill={
+                  agent.canOpenConversation
+                    ? (skill) => openSkill(agent, agent.worktree?.id, skill)
+                    : undefined
+                }
+              />
+            );
+          })}
+          {unavailableMembers.map((member) => (
+            <View key={member.agentId} style={{ gap: 4 }}>
+              {member.blocker && (
+                <ActivityText theme={theme} tone="warning">
+                  {member.name ?? member.agentId}. {member.blocker}
+                </ActivityText>
+              )}
+              {member.canArchive && !archiving && !unavailable && (
+                <View style={{ alignSelf: 'flex-start' }}>
+                  <ActivityButton
+                    theme={theme}
+                    label={`Retry archive ${member.name ?? member.agentId}`}
+                    onPress={() => void archive(member.agentId)}
+                    compact
+                  >
+                    <ActivityText theme={theme}>Retry archive</ActivityText>
+                  </ActivityButton>
+                </View>
+              )}
+            </View>
           ))}
           {!subagents?.length && (
             <ActivityText theme={theme} tone="muted">
