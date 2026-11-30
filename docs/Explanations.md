@@ -660,8 +660,9 @@ in effect.
 
 Renamer names a workspace from its first accepted user prompt and names each
 agent tab from that tab's own first accepted user prompt. It starts while the
-agent works and uses a short prompt-based title if inference fails. It limits
-workspace names to 20 visible characters and agent-tab names to 15.
+agent works and uses a short prompt-based title if inference fails. It asks for
+complete words and limits workspace names to 25 visible characters and agent-tab
+names to 20.
 
 In the bundled Paseo web app, **Auto-rename** in the workspace menu defaults
 to on. Turning it off pauses naming for the workspace and its agent tabs. A
@@ -674,10 +675,10 @@ Tagger and Renamer ask the configured `@tiny` model with low reasoning for
 bounded proposals without project file contents or a persistent helper chat.
 A failed classification leaves the current labels in place.
 
-Workspace Organizer can archive a workspace after 14 days without meaningful
-use. A workspace first discovered by the service, or restored after archival,
-gets a fresh 14-day observation period. Conversation activity, observed Git
-revisions and tracked or untracked file changes, and interaction in LTCook's
+Workspace Organizer defaults to archiving after 7 days without meaningful use.
+A workspace first discovered by the service, or restored after archival,
+gets a fresh observation period at the configured length. Conversation activity,
+observed Git revisions and tracked or untracked file changes, and interaction in LTCook's
 bundled Paseo web app count as use. External-only edits in ordinary-directory
 projects, changes only to ignored files, and service-generated labels and titles
 do not. Other Paseo clients do not report focus-only use to this service. Pin a
@@ -702,10 +703,11 @@ Archived conversations remain accessible through **History**. See the
 for restoring a conversation and changing the service settings.
 
 Open **Services → Workspace Organizer** in the sidebar for recent checks and
-diagnostics, including reasons workspaces are protected from archival. The
-read-only view also appears in **Activity → Services** and **Workspace Services**
-in the Explorer. The private `workspace-organizer.json` under
-`LTCOOK_RUNTIME_STATE_DIR` holds classification and archive schedules. Paseo
+diagnostics, including reasons workspaces are protected from archival, and
+change the inactivity period under **Auto-archive**. The same controls also
+appear in **Activity → Services** and **Workspace Services** in the Explorer.
+The private `workspace-organizer.json` under `LTCOOK_RUNTIME_STATE_DIR` holds the
+inactivity setting and the activity records used to apply it. Paseo
 holds first-prompt naming state with its workspace and agent records.
 
 ## Web services and diagnostics

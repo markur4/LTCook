@@ -633,6 +633,19 @@ try {
   await browser('click', `${group} [aria-label^="Workspace Organizer,"]`);
   await browser('click', `${group} [aria-label^="Renamer,"]`);
   await browser('wait', '--text', 'On the first prompt');
+  await browser('wait', '--text', 'On · maximum 25 characters');
+  await browser('wait', '--text', 'On · maximum 20 characters');
+  const archiveDaysInput = `${group} [aria-label="Days of inactivity before archiving"]`;
+  await browser('click', `${group} [aria-label^="Auto-archive,"]`);
+  await browser('wait', archiveDaysInput);
+  assert.equal((await browser('get', 'value', archiveDaysInput)).trim(), '7');
+  await browser('fill', archiveDaysInput, '12');
+  await clickButton('Save inactivity period');
+  await browser(
+    'wait',
+    '--fn',
+    `document.querySelector('${group} [aria-label="Save inactivity period"]')?.getAttribute('aria-disabled') === 'true'`,
+  );
   await clickButton('Services');
 
   stage = 'native-turn-speed-breakdown';
@@ -820,6 +833,8 @@ try {
   const archive = `${group} [aria-label^="Auto-archive,"]`;
   await clickDrawerControl(archive);
   await browser('wait', '--text', 'Unarchive or Restore');
+  await browser('wait', archiveDaysInput);
+  assert.equal((await browser('get', 'value', archiveDaysInput)).trim(), '12');
   await clickDrawerControl(archive);
   await clickDrawerControl(mobileServices);
   await clickButton('Close sidebar');
@@ -1464,7 +1479,17 @@ try {
       (error: unknown) => error,
     );
   try {
+    await clickButton('Services');
+    await browser('wait', `${group} [aria-label="BugHunter controls"]`);
+    await clickButton('Services');
     await openActivityPanel();
+    assert.equal(
+      (
+        await browser('get', 'count', `${explorer} [role="button"]:has(:text-is("BugHunter"))`)
+      ).trim(),
+      '1',
+      'Activity displays only one BugHunter row',
+    );
     await clickButton('Open BugHunter');
     await browser('wait', '--text', 'Fixture lease remains held after a refresh error.');
     assert((await browser('snapshot')).includes('repository-index'));

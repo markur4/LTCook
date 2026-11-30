@@ -295,7 +295,7 @@ apply when the runtime next starts. The typed bundle exposes
 | `LTCOOK_BUGHUNTER_MODE` | `runtime.services.bughunter.mode` | `dev` for editable installations, `user` otherwise | Override the startup mode. Scoped BugFix work in `dev` requires a standing grant. |
 | `LTCOOK_BUGHUNTER_ACTIVE_MINUTES` | `runtime.services.bughunter.active_minutes` | `45` | Active time shared by investigation and repair. |
 | `LTCOOK_BUGHUNTER_MANUAL_MODEL_REQUESTS` | `runtime.services.bughunter.manual_model_requests` | `12` | Provider request ceiling for a manual investigation without a Dev grant. |
-| `LTCOOK_WORKSPACE_ORGANIZER_AUTO_ARCHIVE` | `runtime.services.workspace_organizer.auto_archive` | `true` | Enable the 14-day inactivity archive policy while Workspace Organizer is enabled. |
+| `LTCOOK_WORKSPACE_ORGANIZER_AUTO_ARCHIVE` | `runtime.services.workspace_organizer.auto_archive` | `true` | Enable automatic archival while Workspace Organizer is enabled. Set the inactivity period under **Services → Workspace Organizer → Auto-archive**. The default is 7 days. |
 | `LTCOOK_RENAMER_ENABLED` | `runtime.services.renamer.enabled` | `true` | Enable first-prompt naming. |
 | `LTCOOK_RENAMER_WORKSPACES` | `runtime.services.renamer.workspaces` | `true` | Allow workspace titles of at most 20 Unicode grapheme clusters. |
 | `LTCOOK_RENAMER_TABS` | `runtime.services.renamer.tabs` | `true` | Allow agent-session titles of at most 15 Unicode grapheme clusters. |

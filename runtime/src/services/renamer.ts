@@ -1,5 +1,9 @@
 import { ServiceInferenceError } from './inference-recovery.js';
 import {
+  AGENT_TAB_TITLE_LIMIT,
+  WORKSPACE_TITLE_LIMIT,
+} from '../paseo-plugin/shared/workspace-service-policy.js';
+import {
   boundedWorkspaceTitle,
   RenameProposalSchema,
   type WorkspaceMetadataGenerator,
@@ -8,9 +12,6 @@ import {
   type WorkspaceNamingTitles,
   type WorkspaceServiceStatus,
 } from './workspace-metadata.js';
-
-export const WORKSPACE_TITLE_LIMIT = 20;
-export const AGENT_TAB_TITLE_LIMIT = 15;
 
 interface RenamerOptions {
   host?: WorkspaceNamingHost;

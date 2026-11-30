@@ -54,7 +54,11 @@ export interface WorkspaceMetadataHost {
     signal: AbortSignal,
   ): Promise<boolean>;
   /** Recheck activity, agent state, and filesystem preservation immediately before archive. */
-  archive(expected: WorkspaceMetadataSnapshot, signal: AbortSignal): Promise<boolean>;
+  archive(
+    expected: WorkspaceMetadataSnapshot,
+    signal: AbortSignal,
+    stillEligible: () => boolean,
+  ): Promise<boolean>;
 }
 
 export const WorkspaceNamingJobSchema = z.strictObject({
@@ -158,17 +162,21 @@ export function sameWorkspaceContent(
   );
 }
 
-/** Count displayed Unicode characters without cutting an emoji or combining sequence in half. */
+/** Fit a title within the visible character limit using whole words and graphemes. */
 export function boundedWorkspaceTitle(value: string, limit: number): string {
   const clean = value
     .replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim();
-  return Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(clean))
-    .slice(0, limit)
-    .map(({ segment }) => segment)
-    .join('')
-    .trim();
+  const firstExcluded = Array.from(
+    new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(clean),
+  )[limit];
+  if (!firstExcluded) return clean;
+  const cut = firstExcluded.index;
+  const word = new Intl.Segmenter(undefined, { granularity: 'word' })
+    .segment(clean)
+    .containing(cut);
+  return clean.slice(0, word?.isWordLike ? word.index : cut).trimEnd();
 }
 
 export const workspaceInferenceState = z.strictObject({

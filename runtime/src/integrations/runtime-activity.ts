@@ -232,12 +232,13 @@ const activityRoutes = {
     response.writeHead(200).end(JSON.stringify({ recorded: true }));
   },
   '/v1/activity/workspace-services'(parsed, response, dependencies) {
-    workspaceServicesRpc.input.parse(parsed);
+    const { archiveAfterDays } = workspaceServicesRpc.input.parse(parsed);
     const service = dependencies.workspaceServices;
     if (!service) {
       response.writeHead(503).end('{"error":"Workspace Services are unavailable."}');
       return;
     }
+    if (archiveAfterDays !== undefined) service.setArchiveAfterDays(archiveAfterDays);
     response
       .writeHead(200)
       .end(JSON.stringify(workspaceServicesRpc.output.parse(service.status())));

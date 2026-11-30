@@ -509,9 +509,9 @@ comparisons keep their assigned models and inference settings.
 
 The built-in native agent cases in `ltcook eval run` require local Bonsai.
 On a host without a usable GPU, use an authorized equivalent hosted route
-when available and leave the case pending otherwise. For the Renamer's
-workspace title instruction, `bun evals/renamer.ts` runs one synthetic case
-through hosted `@tiny` with GPT-6 Luna at low reasoning.
+when available and leave the case pending otherwise. For Renamer's workspace
+and agent-tab title instructions, `bun evals/renamer.ts` runs one synthetic
+case through hosted `@tiny` with GPT-6 Luna at low reasoning.
 
 ### Paseo tool and instruction comparison
 

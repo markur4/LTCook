@@ -1,5 +1,6 @@
 import { defineRpc } from '@getpaseo/plugin';
 import { z } from 'zod';
+import { archiveAfterDaysSchema } from './workspace-service-policy.js';
 
 const timestamp = z.number().int().nonnegative().max(8_640_000_000_000_000);
 const serviceStatus = z.object({
@@ -24,6 +25,7 @@ export const WorkspaceServicesStatusSchema = z.object({
   organizer: serviceStatus,
   renamer: serviceStatus,
   autoArchive: z.boolean(),
+  archiveAfterDays: archiveAfterDaysSchema,
   renameWorkspaces: z.boolean(),
   renameTabs: z.boolean(),
   archiveBlocked: z.array(z.object({ workspaceId: z.string().min(1), reason: z.string() })),
@@ -38,7 +40,7 @@ export const workspaceActivityRpc = defineRpc({
 
 export const workspaceServicesRpc = defineRpc({
   name: 'ltcook.workspace.services',
-  input: z.strictObject({}),
+  input: z.strictObject({ archiveAfterDays: archiveAfterDaysSchema.optional() }),
   output: WorkspaceServicesStatusSchema,
 });
 

@@ -13,15 +13,13 @@ import {
   type WorkspaceNamingTitles,
 } from '../../../runtime/src/services/workspace-metadata.js';
 import {
-  WORKSPACE_ARCHIVE_AFTER_MS,
   WORKSPACE_CLASSIFICATION_INTERVAL_MS,
   WorkspaceOrganizer,
 } from '../../../runtime/src/services/workspace-organizer.js';
-import {
-  AGENT_TAB_TITLE_LIMIT,
-  WORKSPACE_TITLE_LIMIT,
-  Renamer,
-} from '../../../runtime/src/services/renamer.js';
+import { Renamer } from '../../../runtime/src/services/renamer.js';
+
+const day = 24 * 60 * 60 * 1000;
+const WORKSPACE_ARCHIVE_AFTER_MS = 7 * day;
 
 const roots: string[] = [];
 afterEach(() => {
@@ -149,7 +147,7 @@ test('Organizer seeds the catalog without inventing intent for an empty workspac
   expect(f.inferred).toEqual(['classify']);
 });
 
-test('Organizer gives an old inventory fourteen days and maintenance changes do not extend it', async () => {
+test('Organizer gives an old inventory seven days and maintenance changes do not extend it', async () => {
   const f = fixture();
   const organizer = f.organizer();
   await organizer.tick(f.snapshots(), f.signal);
@@ -165,7 +163,21 @@ test('Organizer gives an old inventory fourteen days and maintenance changes do 
   expect(f.writes.filter((value) => value === 'archive')).toHaveLength(1);
 });
 
-test('An externally archived workspace gets a fresh fourteen days when it reappears unchanged', async () => {
+test('A saved inactivity period applies immediately and survives restart', async () => {
+  const f = fixture();
+  const organizer = f.organizer();
+  await organizer.tick(f.snapshots(), f.signal);
+  organizer.setArchiveAfterDays(10);
+  f.advance(7 * day);
+  await organizer.tick(f.snapshots(), f.signal);
+  await f.organizer().tick(f.snapshots(), f.signal);
+  expect(f.writes).not.toContain('archive');
+  f.advance(3 * day);
+  await f.organizer().tick(f.snapshots(), f.signal);
+  expect(f.writes).toContain('archive');
+});
+
+test('An externally archived workspace gets a fresh seven days when it reappears unchanged', async () => {
   const f = fixture();
   const organizer = f.organizer();
   await organizer.tick(f.snapshots(), f.signal);
@@ -407,20 +419,28 @@ test('Renamer names the first prompt and names a later tab without a workspace c
   ]);
 });
 
-test('Renamer limits displayed characters without splitting graphemes', async () => {
+test('Renamer limits displayed characters without splitting words or graphemes', async () => {
   const f = namingFixture();
   const emoji = '👨‍👩‍👧‍👦';
   f.generator.rename = async () => ({
-    workspaceTitle: `${emoji.repeat(21)} trailing`,
+    workspaceTitle: `${emoji.repeat(26)} trailing`,
     agents: [{ id: f.job.agentId, title: '  Investigate\nlogin crash  ' }],
   });
   await f.renamer.visit(f.job.workspaceId, 'LTCook', f.signal);
-  expect(f.writes).toEqual([
-    { workspaceTitle: emoji.repeat(WORKSPACE_TITLE_LIMIT), agentTitle: 'Investigate log' },
-  ]);
-  expect(boundedWorkspaceTitle('e\u0301'.repeat(16), AGENT_TAB_TITLE_LIMIT)).toBe(
-    'e\u0301'.repeat(15),
-  );
+  expect(f.writes).toEqual([{ workspaceTitle: emoji.repeat(25), agentTitle: 'Investigate login' }]);
+  expect(boundedWorkspaceTitle('Cafe\u0301 review', 4)).toBe('Cafe\u0301');
+});
+
+test('Renamer keeps complete model titles within the expanded limits', async () => {
+  const f = namingFixture();
+  const workspaceTitle = 'Investigate login failure';
+  const agentTitle = 'Inspect login errors';
+  f.generator.rename = async () => ({
+    workspaceTitle,
+    agents: [{ id: f.job.agentId, title: agentTitle }],
+  });
+  await f.renamer.visit(f.job.workspaceId, 'LTCook', f.signal);
+  expect(f.writes).toEqual([{ workspaceTitle, agentTitle }]);
 });
 
 test('Renamer falls back to the first prompt when a proposal names an unexpected tab', async () => {
@@ -431,7 +451,7 @@ test('Renamer falls back to the first prompt when a proposal names an unexpected
   });
   await f.renamer.visit(f.job.workspaceId, 'LTCook', f.signal);
   expect(f.writes).toEqual([
-    { workspaceTitle: 'Repair the login cra', agentTitle: 'Repair the logi' },
+    { workspaceTitle: 'Repair the login crash.', agentTitle: 'Repair the login' },
   ]);
   expect(f.renamer.status().diagnostic).toContain('fallback');
 });

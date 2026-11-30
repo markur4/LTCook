@@ -194,6 +194,7 @@ export class PaseoWorkspaceServices implements WorkspaceMetadataHost {
       organizer: this.organizer.status(),
       renamer: this.renamer.status(),
       autoArchive: this.settings.autoArchive,
+      archiveAfterDays: this.organizer.archiveAfterDays,
       renameWorkspaces: this.settings.workspaces,
       renameTabs: this.settings.tabs,
       archiveBlocked: [...this.archiveBlocked].map(([workspaceId, reason]) => ({
@@ -202,6 +203,11 @@ export class PaseoWorkspaceServices implements WorkspaceMetadataHost {
       })),
       ...(this.diagnostic ? { diagnostic: this.diagnostic } : {}),
     };
+  }
+
+  setArchiveAfterDays(days: number): void {
+    this.organizer.setArchiveAfterDays(days);
+    this.schedule(0);
   }
 
   start(): void {
@@ -562,7 +568,11 @@ export class PaseoWorkspaceServices implements WorkspaceMetadataHost {
     return true;
   }
 
-  async archive(expected: WorkspaceMetadataSnapshot, signal: AbortSignal): Promise<boolean> {
+  async archive(
+    expected: WorkspaceMetadataSnapshot,
+    signal: AbortSignal,
+    stillEligible: () => boolean = () => true,
+  ): Promise<boolean> {
     if (!this.options.listProviderSubagents || !this.options.archiveWorkspacePreservingFiles)
       return false;
     for (const agent of expected.agents) {
@@ -578,7 +588,8 @@ export class PaseoWorkspaceServices implements WorkspaceMetadataHost {
       current.busy ||
       current.awaitingInput ||
       (current.activityAt ?? 0) > (expected.activityAt ?? 0) ||
-      (this.touches.get(expected.id) ?? 0) > (expected.activityAt ?? 0)
+      (this.touches.get(expected.id) ?? 0) > (expected.activityAt ?? 0) ||
+      !stillEligible()
     )
       return false;
     signal.throwIfAborted();
