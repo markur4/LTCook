@@ -54,6 +54,10 @@ export class InstructionAuditMonitor {
 
   notify(id: string): void {
     this.invalidate(id);
+    this.queue(id);
+  }
+
+  queue(id: string): void {
     // Process sustained writes at bounded intervals instead of pushing the deadline back.
     if (this.pending.has(id)) return;
     this.pending.set(
@@ -63,6 +67,10 @@ export class InstructionAuditMonitor {
         this.changed(id);
       }, this.debounceMs),
     );
+  }
+
+  queued(id: string): boolean {
+    return this.pending.has(id);
   }
 
   forget(id: string): void {

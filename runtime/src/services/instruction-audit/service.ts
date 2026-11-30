@@ -695,7 +695,7 @@ export class InstructionAuditService {
       .finally(() => {
         this.observations.delete(id);
         if (this.observationRevision.get(id) !== revision && this.enrolled.has(id))
-          this.observeRevision(id);
+          this.monitor.queue(id);
         this.schedule();
       });
     this.observations.set(id, work);
@@ -845,7 +845,7 @@ export class InstructionAuditService {
     const parked: number[] = [];
     const ready: string[] = [];
     for (const [id, identity] of this.enrolled) {
-      if (this.active.has(id) || this.observations.has(id)) continue;
+      if (this.active.has(id) || this.observations.has(id) || this.monitor.queued(id)) continue;
       const automatic = this.options.state.workspace(id, identity).automatic;
       if (this.unavailableWatchers.has(id)) {
         if ((automatic.retryAt ?? 0) <= this.now()) this.observeRevision(id);
@@ -1136,6 +1136,21 @@ export class InstructionAuditService {
         this.options.state.update(workspace.id, workspace.identity, (state) => {
           state.automatic.retryAt = reason.retryAt;
         });
+        void this.options
+          .record?.({
+            code: 'instruction-audit.run.deferred',
+            component: 'instruction-audit',
+            severity: 'info',
+            outcome: 'incomplete',
+            operation: mode,
+            operationId: id,
+            durationMs: this.now() - startedAt,
+            context: {
+              requestCount: requests,
+              usage: { input: inputTokens, output: outputTokens },
+            },
+          })
+          .catch(() => undefined);
         return;
       }
       detail = errorDetail(error);
