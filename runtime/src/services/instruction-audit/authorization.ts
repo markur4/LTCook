@@ -28,6 +28,7 @@ export interface PreparedAuditModel {
   identity: string;
   label: string;
   local: boolean;
+  inputCeiling?: number;
   boundary: Omit<AuditProviderBoundary, 'revision' | 'sources'>;
   complete(
     request: AuditCompletion,
@@ -109,6 +110,7 @@ export async function prepareAuditModel(
     label: `${selection.provider}/${selection.model} · ${preference.reasoning}`,
     boundary,
     local,
+    inputCeiling: model.contextWindow,
     async complete({ systemPrompt, userPrompt }, signal, limits) {
       // > Count UTF-8 bytes conservatively and reserve space for the provider envelope.
       const inputBound = Math.min(limits.inputTokens, model.contextWindow);

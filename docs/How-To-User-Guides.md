@@ -455,6 +455,15 @@ when you want to inspect locally. Static-only and other partial reports identify
 the analysis they could complete. You can revoke remembered authorization from
 the model settings.
 
+**Continuous Audit** is off by default. It uses `@smol` at high reasoning by
+default. Turn it on for the selected Paseo workspace to establish a conflict
+baseline. Hosted models require a separate approval for recurring analysis.
+Subsequent changes to covered instructions trigger targeted conflict checks.
+Foreground agent work, Manual Audit, cooldowns and request budgets can delay
+automatic checks. The sidebar shows pending and incomplete analysis.
+Turning Continuous Audit off preserves existing findings and leaves Manual Audit
+available.
+
 Expand **Instruction conflicts** and select an evidence reference to open the
 underlying file at its verified line. LTCook rechecks access and evidence
 against the current checkout. A deleted or ambiguous source shows as unavailable.

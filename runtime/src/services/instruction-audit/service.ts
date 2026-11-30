@@ -14,6 +14,9 @@ import {
 } from '../../paseo-plugin/shared/instruction-audit.js';
 import {
   analyzeInstructions,
+  automaticPromptBytes,
+  InstructionAnalysisDeferred,
+  instructionAnalyzerVersion,
   type InstructionAnalysis,
   type InstructionFinding,
 } from './analyzer.js';
@@ -37,6 +40,14 @@ import {
   type InstructionSeed,
   type InstructionSource,
 } from './inventory.js';
+import { InstructionAuditMonitor } from './monitor.js';
+import {
+  automaticAuditAdmission,
+  continuousAuditLimitsSchema,
+  pruneAutomaticAuditDispatches,
+  selectAutomaticAudit,
+  type ContinuousAuditLimits,
+} from './scheduler.js';
 import {
   InstructionAuditState,
   type StoredAuditEvidence,
@@ -64,6 +75,10 @@ interface AuditOptions {
   analyze?: typeof analyzeInstructions;
   record?(event: DiagnosticEvent): Promise<void>;
   now?: () => number;
+  continuous?: Partial<ContinuousAuditLimits>;
+  foregroundAllowed?: () => Promise<boolean>;
+  observeFiles?: boolean;
+  debounceMs?: number;
 }
 
 type AuditApproval = NonNullable<AuditStatus['approval']>;
@@ -137,7 +152,7 @@ function storedFinding(
   inventory: InstructionInventory,
   workspace: AuditWorkspace,
   mode: AuditMode,
-  model: string | null,
+  model: PreparedAuditModel | undefined,
 ): StoredAuditFinding | undefined {
   const sourcesById = new Map(inventory.sources.map((source) => [source.id, source]));
   const evidence: StoredAuditEvidence[] = [];
@@ -160,24 +175,70 @@ function storedFinding(
       label: `${path}:${anchor.startLine}–${anchor.endLine}`,
     })),
     lastMode: mode,
-    lastModel: model,
+    lastModel: model?.label ?? null,
+    modelIdentity: model?.identity,
   };
 }
 
-function staleEvidence(finding: StoredAuditFinding, inventory: InstructionInventory): boolean {
+function staleEvidence(
+  finding: StoredAuditFinding,
+  workspace: AuditWorkspace,
+  inventory: InstructionInventory,
+): boolean {
   return finding.evidence.some((evidence) => {
     const source = inventory.sources.find(({ id }) => id === evidence.sourceId);
     return (
       !source ||
+      !hasEvidenceRoot(workspace, evidence) ||
       source.hash !== evidence.anchor.fileHash ||
       sourceScopeHash(source) !== evidence.scopeHash
     );
   });
 }
 
-/** Owns user-triggered runs, immutable snapshots and verified findings for the single LTCook runtime. */
+function hasEvidenceRoot(workspace: AuditWorkspace, evidence: StoredAuditEvidence): boolean {
+  return workspace.roots.some(
+    (root) => root.id === evidence.rootId && root.workspace.cacheIdentity === evidence.rootIdentity,
+  );
+}
+
+function sourceFingerprints(inventory: InstructionInventory) {
+  return inventory.sources.map((source) => ({
+    id: source.id,
+    hash: instructionHash(
+      JSON.stringify([source.hash, sourceScopeHash(source), source.observations]),
+    ),
+  }));
+}
+
+class AutomaticAuditDeferred extends InstructionAnalysisDeferred {
+  constructor(
+    message: string,
+    readonly retryAt?: number,
+  ) {
+    super(message);
+  }
+}
+
+/** Owns audit admission, immutable snapshots and verified findings for this LTCook runtime. */
 export class InstructionAuditService {
-  private active?: ActiveAudit;
+  private readonly active = new Map<string, ActiveAudit>();
+  private pendingManual?: string;
+  private readonly limits: ContinuousAuditLimits;
+  private readonly monitor: InstructionAuditMonitor;
+  private readonly enrolled = new Map<string, string>();
+  private readonly observationRevision = new Map<string, number>();
+  private nextObservationRevision = 0;
+  private readonly observations = new Map<string, Promise<void>>();
+  private readonly observationRetries = new Set<string>();
+  private readonly foregroundAllowed: () => Promise<boolean>;
+  private foregroundBusy = false;
+  private foregroundRevision = 0;
+  private foregroundCheck?: Promise<boolean>;
+  private admission?: Promise<void>;
+  private timer?: ReturnType<typeof setTimeout>;
+  private timerAt = 0;
+  private afterWorkspaceId?: string;
   private closed = false;
   private readonly approvals = new Map<string, PendingAuditApproval>();
   private readonly listeners = new Set<(workspaceId?: string) => void>();
@@ -192,6 +253,18 @@ export class InstructionAuditService {
     this.analyze = options.analyze ?? analyzeInstructions;
     this.model = options.model ?? ((config) => prepareAuditModel(config, options.environment));
     this.now = options.now ?? Date.now;
+    this.limits = continuousAuditLimitsSchema.parse(options.continuous ?? {});
+    this.foregroundAllowed = options.foregroundAllowed ?? (async () => true);
+    this.afterWorkspaceId = options.state.dispatches().at(-1)?.workspaceId;
+    this.monitor = new InstructionAuditMonitor(
+      (id) => this.invalidate(id),
+      (id) => this.observeRevision(id),
+      (id) => {
+        this.observationRetries.add(id);
+        this.workspaceChanged(id);
+      },
+      options.debounceMs ?? 250,
+    );
     this.choices = MODEL_ALIASES.flatMap((model) => {
       try {
         const selection = resolveModel(model, options.environment);
@@ -216,10 +289,18 @@ export class InstructionAuditService {
         this.options.state.update(workspace.id, workspace.identity, (state) => {
           state.settings[command.mode] = command.model;
           state.generation[command.mode]++;
+          if (command.mode === 'continuous') {
+            state.automatic = { dirty: state.settings.enabled };
+            if (state.settings.enabled) {
+              state.baseline = false;
+              state.partial = true;
+            }
+          }
         });
         if (this.approvals.get(workspace.id)?.approval.mode === command.mode)
           this.approvals.delete(workspace.id);
         this.abort(workspace, command.mode);
+        if (command.mode === 'continuous') this.workspaceChanged(workspace.id);
         this.emit(workspace.id);
         break;
       }
@@ -230,15 +311,20 @@ export class InstructionAuditService {
         this.options.state.update(workspace.id, workspace.identity, (state) => {
           delete state.grants[command.mode];
           state.authorizationRevision[command.mode]++;
-          if (command.mode === 'continuous') state.settings.enabled = false;
+          if (command.mode === 'continuous') {
+            state.settings.enabled = false;
+            state.generation.continuous++;
+            state.automatic = { dirty: false };
+          }
         });
         if (this.approvals.get(workspace.id)?.approval.mode === command.mode)
           this.approvals.delete(workspace.id);
         this.abort(workspace, command.mode);
+        if (command.mode === 'continuous') this.unenroll(workspace.id);
         this.emit(workspace.id);
         break;
       case 'continuous':
-        if (command.enabled) throw new Error('Continuous Audit is unavailable in this build.');
+        await this.setContinuous(workspace, command.enabled, command.boundaryRevision);
         break;
     }
     return this.snapshot(workspace);
@@ -281,8 +367,12 @@ export class InstructionAuditService {
 
   async close(): Promise<void> {
     this.closed = true;
-    this.active?.controller.abort();
-    await this.active?.done;
+    this.monitor.close();
+    clearTimeout(this.timer);
+    for (const run of this.active.values()) run.controller.abort();
+    await Promise.all([...this.active.values()].map(({ done }) => done));
+    await this.admission;
+    await Promise.all(this.observations.values());
     for (const listener of this.listeners) listener();
     this.listeners.clear();
   }
@@ -300,8 +390,10 @@ export class InstructionAuditService {
 
   private snapshot(workspace: AuditWorkspace): AuditStatus {
     const state = this.state(workspace);
-    const running =
-      this.active?.workspaceId === workspace.id && this.active.identity === workspace.identity;
+    const active = this.active.get(workspace.id);
+    const running = active?.identity === workspace.identity;
+    const manualRunning =
+      (running && active.mode === 'manual') || this.pendingManual === workspace.id;
     const approval = this.pendingApproval(workspace);
     const latest = state.reports.find(({ mode }) => mode === 'manual');
     const full = state.reports.find(
@@ -312,23 +404,22 @@ export class InstructionAuditService {
     const conflicts = state.findings
       .filter(({ category, status }) => category === 'contradiction' && status !== 'resolved')
       .map((finding) => auditFindingSchema.parse(finding));
-    const phase = running
-      ? 'auditing'
-      : latest?.status === 'failed'
-        ? 'error'
-        : state.partial || latest?.status === 'incomplete'
-          ? 'incomplete'
-          : 'idle';
+    const periodic = running
+      ? { phase: 'auditing' as const }
+      : this.automaticStatus(workspace, state);
+    const phase =
+      periodic?.phase ??
+      (latest?.status === 'failed' ? 'error' : state.partial ? 'incomplete' : 'idle');
     return {
       workspaceId: workspace.id,
       settings: state.settings,
-      continuousAvailable: false,
+      continuousAvailable: true,
       phase,
-      manualRunning: running,
+      manualRunning,
       conflictCount: conflicts.length || state.baseline ? conflicts.length : null,
       partial: state.partial,
       conflicts,
-      detail: latest?.detail,
+      detail: periodic?.detail ?? (state.settings.enabled ? undefined : latest?.detail),
       grant: { manual: Boolean(state.grants.manual), continuous: Boolean(state.grants.continuous) },
       approval: approval?.approval ?? null,
       modelChoices: this.choices,
@@ -347,19 +438,39 @@ export class InstructionAuditService {
     for (const listener of this.listeners) listener(id);
   }
 
-  private activeIn(workspace: AuditWorkspace): boolean {
-    const run = this.active;
-    return run?.workspaceId === workspace.id && run.identity === workspace.identity;
+  private hasManual(): boolean {
+    return [...this.active.values()].some(({ mode }) => mode === 'manual');
   }
 
   private abort(workspace: AuditWorkspace, mode: AuditMode) {
-    const active = this.active;
-    if (
-      active?.workspaceId === workspace.id &&
-      active.identity === workspace.identity &&
-      active.mode === mode
-    )
-      active.controller.abort();
+    const active = this.active.get(workspace.id);
+    if (active?.identity === workspace.identity && active.mode === mode) active.controller.abort();
+  }
+
+  private begin(
+    workspace: AuditWorkspace,
+    mode: AuditMode,
+    generation: StoredAuditWorkspace,
+    model?: PreparedAuditModel,
+    modelError?: string,
+  ): void {
+    const controller = new AbortController();
+    const run: ActiveAudit = {
+      workspaceId: workspace.id,
+      identity: workspace.identity,
+      mode,
+      controller,
+      done: Promise.resolve(),
+    };
+    this.active.set(workspace.id, run);
+    run.done = this.runAudit(workspace, generation, mode, controller.signal, model, modelError)
+      .catch((error: unknown) => this.backgroundError(workspace.id, error))
+      .finally(() => {
+        this.active.delete(workspace.id);
+        this.emit(workspace.id);
+        this.schedule();
+      });
+    this.emit(workspace.id);
   }
 
   private async startManual(
@@ -368,8 +479,9 @@ export class InstructionAuditService {
     approvedRevision: string | undefined,
   ) {
     if (this.closed) throw new Error('Instruction Audit is stopping.');
-    if (this.activeIn(workspace)) return;
-    if (this.active) throw new Error('Another Manual Audit is active.');
+    if (this.active.get(workspace.id)?.mode === 'manual' || this.pendingManual === workspace.id)
+      return;
+    if (this.hasManual() || this.pendingManual) throw new Error('Another Manual Audit is active.');
     const original = this.state(workspace);
     let model: PreparedAuditModel | undefined;
     let modelError: string | undefined;
@@ -381,8 +493,10 @@ export class InstructionAuditService {
       }
     }
     // > An awaited catalog lookup must not admit a second request or apply a stale click.
-    if (this.activeIn(workspace)) return;
-    if (this.active || this.closed) throw new Error('Manual Audit is unavailable.');
+    if (this.active.get(workspace.id)?.mode === 'manual' || this.pendingManual === workspace.id)
+      return;
+    if (this.hasManual() || this.pendingManual || this.closed)
+      throw new Error('Manual Audit is unavailable.');
     const current = this.state(workspace);
     if (
       current.generation.manual !== original.generation.manual ||
@@ -425,36 +539,484 @@ export class InstructionAuditService {
         }
       }
     }
+    const accepted = this.state(workspace);
     this.approvals.delete(workspace.id);
-    const generation = this.options.state.update(workspace.id, workspace.identity, (state) => {
-      state.generation.manual++;
+    this.pendingManual = workspace.id;
+    this.emit(workspace.id);
+    try {
+      const busy =
+        this.active.get(workspace.id) ??
+        (this.active.size >= this.limits.concurrentRequests
+          ? this.active.values().next().value
+          : undefined);
+      if (busy?.mode === 'continuous') {
+        busy.controller.abort(new AutomaticAuditDeferred('Manual Audit is queued.'));
+        await busy.done;
+      }
+      const latest = await this.requireWorkspace(workspace.id);
+      const state = this.state(workspace);
+      if (
+        this.closed ||
+        this.active.has(workspace.id) ||
+        latest.identity !== workspace.identity ||
+        rootRevision(latest) !== rootRevision(workspace) ||
+        state.generation.manual !== accepted.generation.manual ||
+        state.authorizationRevision.manual !== accepted.authorizationRevision.manual
+      )
+        throw new Error('Audit scope, authorization or settings changed. Run the audit again.');
+      const generation = this.options.state.update(workspace.id, workspace.identity, (next) => {
+        next.generation.manual++;
+      });
+      this.begin(workspace, 'manual', generation, model, modelError);
+    } finally {
+      this.pendingManual = undefined;
+      this.emit(workspace.id);
+      this.schedule();
+    }
+  }
+
+  /** Reconcile approved workspaces at runtime start, before admitting buffered work. */
+  start(): void {
+    for (const { id, identity } of this.options.state.identities()) {
+      if (!this.options.state.workspace(id, identity).settings.enabled) continue;
+      this.enrolled.set(id, identity);
+      this.workspaceChanged(id);
+    }
+  }
+
+  workspaceChanged(id?: string): void {
+    if (this.closed) return;
+    if (id === undefined) {
+      for (const enrolled of this.enrolled.keys()) this.monitor.notify(enrolled);
+    } else if (this.enrolled.has(id)) this.monitor.notify(id);
+  }
+
+  foregroundChanged(): void {
+    if (this.closed || !this.enrolled.size) return;
+    this.foregroundRevision++;
+    void this.checkForeground().then(() => {
+      for (const id of this.enrolled.keys()) this.emit(id);
+      this.schedule();
     });
-    const controller = new AbortController();
-    const run: ActiveAudit = {
-      workspaceId: workspace.id,
-      identity: workspace.identity,
-      mode: 'manual',
-      controller,
-      done: Promise.resolve(),
-    };
-    this.active = run;
-    run.done = this.runManual(workspace, generation, controller.signal, model, modelError).finally(
-      () => {
-        if (this.active === run) this.active = undefined;
-        this.emit(workspace.id);
-      },
+  }
+
+  private continuousBoundary(model: PreparedAuditModel, workspace: AuditWorkspace) {
+    return auditProviderBoundary(
+      model,
+      workspace.id,
+      rootRevision(workspace),
+      'continuous',
+      workspace.roots.map(({ kind, id }) => `${kind} (${id})`),
     );
+  }
+
+  private unenroll(id: string): void {
+    this.monitor.forget(id);
+    this.enrolled.delete(id);
+    this.observationRevision.delete(id);
+    this.observationRetries.delete(id);
+    this.schedule();
+  }
+
+  private async setContinuous(
+    workspace: AuditWorkspace,
+    enabled: boolean,
+    approvedRevision: string | undefined,
+  ): Promise<void> {
+    if (this.closed) throw new Error('Instruction Audit is stopping.');
+    const original = this.state(workspace);
+    if (!enabled) {
+      this.options.state.update(workspace.id, workspace.identity, (state) => {
+        state.settings.enabled = false;
+        state.generation.continuous++;
+        state.automatic = { dirty: false };
+      });
+      if (this.approvals.get(workspace.id)?.approval.mode === 'continuous')
+        this.approvals.delete(workspace.id);
+      this.abort(workspace, 'continuous');
+      this.unenroll(workspace.id);
+      this.emit(workspace.id);
+      return;
+    }
+    if (original.settings.enabled) return;
+    const model = await this.model(original.settings.continuous);
+    const actual = await this.requireWorkspace(workspace.id);
+    const current = this.state(workspace);
+    if (
+      this.closed ||
+      actual.identity !== workspace.identity ||
+      rootRevision(actual) !== rootRevision(workspace) ||
+      current.generation.continuous !== original.generation.continuous ||
+      current.authorizationRevision.continuous !== original.authorizationRevision.continuous
+    )
+      throw new Error('Audit scope, authorization or settings changed. Try again.');
+    const boundary = this.continuousBoundary(model, workspace);
+    if (!model.local && current.grants.continuous !== boundary.revision) {
+      const pending = this.pendingApproval(workspace);
+      const matching =
+        pending?.approval.mode === 'continuous' && pending.boundaryRevision === boundary.revision;
+      if (!matching || approvedRevision !== pending?.approval.boundary.revision) {
+        if (!matching) {
+          this.approvals.set(workspace.id, {
+            identity: workspace.identity,
+            boundaryRevision: boundary.revision,
+            expiresAt: this.now() + approvalLifetimeMs,
+            approval: { mode: 'continuous', boundary: { ...boundary, revision: randomUUID() } },
+          });
+          this.emit(workspace.id);
+        }
+        return;
+      }
+    }
+    this.options.state.update(workspace.id, workspace.identity, (state) => {
+      if (!model.local && state.grants.continuous !== boundary.revision) {
+        state.grants.continuous = boundary.revision;
+        state.authorizationRevision.continuous++;
+      }
+      state.settings.enabled = true;
+      state.generation.continuous++;
+      state.automatic = { dirty: true };
+      state.partial = true;
+    });
+    this.approvals.delete(workspace.id);
+    this.enrolled.set(workspace.id, workspace.identity);
+    this.workspaceChanged(workspace.id);
     this.emit(workspace.id);
   }
 
-  private async runManual(
+  private invalidate(id: string): void {
+    const identity = this.enrolled.get(id);
+    if (!identity || this.closed) return;
+    this.observationRevision.set(id, ++this.nextObservationRevision);
+    try {
+      const state = this.options.state.workspace(id, identity);
+      if (!state.automatic.dirty) {
+        this.options.state.update(id, identity, (next) => {
+          next.automatic.dirty = true;
+        });
+        this.emit(id);
+      }
+    } catch (error) {
+      this.backgroundError(id, error);
+    }
+  }
+
+  private observeRevision(id: string): void {
+    const identity = this.enrolled.get(id);
+    if (this.closed || !identity || this.observations.has(id)) return;
+    const revision = this.observationRevision.get(id);
+    const work = this.reconcileRevision(id, revision)
+      .catch((error: unknown) => {
+        if (
+          this.closed ||
+          this.enrolled.get(id) !== identity ||
+          this.observationRevision.get(id) !== revision
+        )
+          return;
+        this.observationRetries.add(id);
+        this.backgroundError(id, error);
+      })
+      .finally(() => {
+        this.observations.delete(id);
+        if (this.observationRevision.get(id) !== revision && this.enrolled.has(id))
+          this.monitor.queue(id);
+        this.schedule();
+      });
+    this.observations.set(id, work);
+  }
+
+  private async reconcileRevision(id: string, stamp: number | undefined): Promise<void> {
+    const expected = this.enrolled.get(id);
+    const workspace = await this.options.workspace(id);
+    if (
+      this.closed ||
+      !expected ||
+      this.enrolled.get(id) !== expected ||
+      this.observationRevision.get(id) !== stamp
+    )
+      return;
+    if (!workspace) {
+      this.monitor.forget(id);
+      throw new Error('The selected Paseo workspace is unavailable.');
+    }
+    if (workspace.identity !== expected) {
+      this.unenroll(id);
+      return;
+    }
+    const directories = workspace.roots.map(({ workspace: root }) => root.root);
+    const watching = this.options.observeFiles === false || this.monitor.follow(id, directories);
+    const inventory = await this.load(workspace);
+    const config = this.state(workspace);
+    const model = await this.model(config.settings.continuous);
+    if (
+      this.closed ||
+      this.enrolled.get(id) !== expected ||
+      this.observationRevision.get(id) !== stamp ||
+      this.state(workspace).authorizationRevision.continuous !==
+        config.authorizationRevision.continuous ||
+      this.state(workspace).generation.continuous !== config.generation.continuous
+    )
+      return;
+    if (
+      !model.local &&
+      config.grants.continuous !== this.continuousBoundary(model, workspace).revision
+    ) {
+      this.requireNewContinuousGrant(workspace);
+      return;
+    }
+    const recovered = watching && this.observationRetries.delete(id);
+    if (!watching) this.observationRetries.add(id);
+    this.options.state.update(id, workspace.identity, (state) => {
+      if (!state.settings.enabled) return;
+      for (const finding of state.findings)
+        if (finding.status !== 'resolved' && staleEvidence(finding, workspace, inventory))
+          finding.status = 'stale';
+      if (state.snapshotRevision !== inventory.revision) state.partial = true;
+      state.automatic.dirty =
+        state.automatic.checked?.revision !== inventory.revision ||
+        state.automatic.checked?.modelKey !== this.automaticModelKey(workspace, model);
+      if (recovered) {
+        state.automatic.pause = undefined;
+        state.automatic.retryAt = undefined;
+      }
+      if (!watching) {
+        state.automatic.pause = 'Source monitoring is unavailable.';
+        state.automatic.retryAt = this.now() + 60_000;
+      }
+    });
+    this.emit(id);
+  }
+
+  private schedulingContext() {
+    return {
+      now: this.now(),
+      dispatches: this.options.state.dispatches(),
+      limits: this.limits,
+      foregroundActive: this.foregroundBusy,
+      manualPending: Boolean(this.pendingManual),
+    };
+  }
+
+  private automaticStatus(
+    workspace: AuditWorkspace,
+    state: StoredAuditWorkspace,
+  ): { phase: AuditStatus['phase']; detail?: string } | undefined {
+    if (!state.settings.enabled)
+      return state.automatic.pause ? { phase: 'paused', detail: state.automatic.pause } : undefined;
+    if (state.automatic.pause && (state.automatic.retryAt ?? Infinity) > this.now())
+      return { phase: 'paused', detail: state.automatic.pause };
+    if (!state.automatic.dirty)
+      return state.automatic.checked?.complete && !state.partial
+        ? { phase: 'monitoring' }
+        : { phase: 'incomplete', detail: 'Some instruction comparisons were not assessed.' };
+    const admission = automaticAuditAdmission({
+      ...this.schedulingContext(),
+      workspaceId: workspace.id,
+    });
+    if (admission.kind === 'paused')
+      return {
+        phase: 'paused',
+        detail:
+          admission.reason === 'foreground'
+            ? 'Foreground work is active.'
+            : 'Manual Audit is queued.',
+      };
+    if (admission.kind === 'deferred' && admission.reason === 'budget')
+      return {
+        phase: 'budget-limited',
+        detail: 'Pending changes will resume when the inference budget renews.',
+      };
+    return { phase: 'queued' };
+  }
+
+  private checkForeground(): Promise<boolean> {
+    if (this.foregroundCheck) return this.foregroundCheck;
+    this.foregroundCheck = this.readForegroundAdmission()
+      .then((allowed) => {
+        this.foregroundBusy = !allowed;
+        if (!allowed)
+          for (const run of this.active.values())
+            if (run.mode === 'continuous')
+              run.controller.abort(new AutomaticAuditDeferred('Foreground work is active.'));
+        return this.foregroundBusy;
+      })
+      .finally(() => {
+        this.foregroundCheck = undefined;
+      });
+    return this.foregroundCheck;
+  }
+
+  private async readForegroundAdmission(): Promise<boolean> {
+    while (!this.closed) {
+      const revision = this.foregroundRevision;
+      const allowed = await this.foregroundAllowed().catch(() => false);
+      if (!allowed || revision === this.foregroundRevision) return allowed;
+    }
+    return false;
+  }
+
+  private schedule(at = this.now()): void {
+    if (this.closed || (!this.enrolled.size && !this.timer)) return;
+    if (!this.enrolled.size) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      return;
+    }
+    if (this.timer && this.timerAt <= at && this.timerAt > this.now()) return;
+    clearTimeout(this.timer);
+    this.timerAt = at;
+    this.timer = setTimeout(
+      () => {
+        this.timer = undefined;
+        if (this.closed || this.admission) return;
+        this.admission = this.admitAutomatic()
+          .catch((error: unknown) => {
+            this.backgroundError(undefined, error);
+            this.schedule(this.now() + 60_000);
+          })
+          .finally(() => {
+            this.admission = undefined;
+          });
+      },
+      Math.min(2_147_483_647, Math.max(0, at - this.now())),
+    );
+  }
+
+  private async admitAutomatic(): Promise<void> {
+    if (this.active.size >= this.limits.concurrentRequests || this.pendingManual) return;
+    const parked: number[] = [];
+    const ready: string[] = [];
+    for (const [id, identity] of this.enrolled) {
+      if (this.active.has(id) || this.observations.has(id) || this.monitor.queued(id)) continue;
+      const automatic = this.options.state.workspace(id, identity).automatic;
+      if (this.observationRetries.has(id)) {
+        if ((automatic.retryAt ?? 0) <= this.now()) this.observeRevision(id);
+        else parked.push(automatic.retryAt!);
+        continue;
+      }
+      if (!automatic.dirty) continue;
+      if (automatic.retryAt && automatic.retryAt > this.now()) parked.push(automatic.retryAt);
+      else ready.push(id);
+    }
+    if (parked.length) this.schedule(Math.min(...parked));
+    if (!ready.length || this.closed) return;
+    if (await this.checkForeground()) {
+      this.schedule(this.now() + 5_000);
+      return;
+    }
+    const selected = selectAutomaticAudit({
+      ...this.schedulingContext(),
+      workspaceIds: ready,
+      afterWorkspaceId: this.afterWorkspaceId,
+    });
+    if (selected.kind === 'deferred') this.schedule(selected.retryAt);
+    if (selected.kind !== 'ready') return;
+    const id = selected.workspaceId;
+    this.afterWorkspaceId = id;
+    const identity = this.enrolled.get(id);
+    const workspace = await this.options.workspace(id);
+    if (!workspace) {
+      this.observeRevision(id);
+      return;
+    }
+    if (workspace.identity !== identity) {
+      if (this.enrolled.get(id) === identity) this.unenroll(id);
+      return;
+    }
+    const original = this.state(workspace);
+    try {
+      if (!original.settings.enabled || !original.automatic.dirty) return;
+      const model = await this.model(original.settings.continuous);
+      const current = this.state(workspace);
+      if (
+        this.closed ||
+        this.pendingManual ||
+        this.active.has(id) ||
+        this.observations.has(id) ||
+        this.monitor.queued(id) ||
+        this.observationRetries.has(id) ||
+        this.active.size >= this.limits.concurrentRequests ||
+        this.enrolled.get(id) !== identity ||
+        !current.settings.enabled ||
+        !current.automatic.dirty ||
+        current.generation.continuous !== original.generation.continuous ||
+        current.authorizationRevision.continuous !== original.authorizationRevision.continuous
+      )
+        return;
+      if (
+        !model.local &&
+        current.grants.continuous !== this.continuousBoundary(model, workspace).revision
+      ) {
+        this.requireNewContinuousGrant(workspace);
+        return;
+      }
+      const generation = this.options.state.update(id, workspace.identity, (state) => {
+        state.generation.continuous++;
+        state.automatic.retryAt = undefined;
+        state.automatic.pause = undefined;
+      });
+      this.begin(workspace, 'continuous', generation, model);
+    } catch (error) {
+      this.backgroundError(id, error);
+    } finally {
+      this.schedule();
+    }
+  }
+
+  private requireNewContinuousGrant(workspace: AuditWorkspace): void {
+    this.options.state.update(workspace.id, workspace.identity, (state) => {
+      state.settings.enabled = false;
+      state.generation.continuous++;
+      state.automatic = {
+        dirty: true,
+        pause: 'The hosted boundary changed. Approve it before enabling Continuous Audit.',
+      };
+    });
+    this.abort(workspace, 'continuous');
+    this.unenroll(workspace.id);
+    this.emit(workspace.id);
+  }
+
+  private backgroundError(id: string | undefined, error: unknown): void {
+    const detail = errorDetail(error);
+    const identity = id && this.enrolled.get(id);
+    if (id && identity && !this.closed) {
+      try {
+        this.options.state.update(id, identity, (state) => {
+          state.automatic.dirty = true;
+          state.automatic.pause = detail;
+          state.automatic.retryAt = this.now() + 60_000;
+        });
+      } catch {
+        // > A durable state error must not fall through to inference.
+        this.unenroll(id);
+      }
+      this.emit(id);
+    }
+    void this.options
+      .record?.({
+        code: 'instruction-audit.background.error',
+        component: 'instruction-audit',
+        severity: 'warn',
+        outcome: 'failure',
+        context: { message: detail },
+      })
+      .catch(() => undefined);
+  }
+
+  private async runAudit(
     workspace: AuditWorkspace,
     generation: StoredAuditWorkspace,
+    mode: AuditMode,
     outerSignal: AbortSignal,
     model?: PreparedAuditModel,
     modelError?: string,
   ) {
     const signal = AbortSignal.any([outerSignal, AbortSignal.timeout(20 * 60_000)]);
+    const automatic = mode === 'continuous';
+    const limits = automatic
+      ? { inputTokens: this.limits.maxInputTokens, outputTokens: this.limits.maxOutputTokens }
+      : manualLimits;
     const startedAt = this.now();
     const id = randomUUID();
     let status: RunStatus = 'incomplete';
@@ -466,78 +1028,194 @@ export class InstructionAuditService {
     let requests = 0;
     let inputTokens = 0;
     let outputTokens = 0;
+    let verifiedObservation: number | undefined;
     const current = () => {
       const state = this.state(workspace);
       return (
-        state.generation.manual === generation.generation.manual &&
-        state.authorizationRevision.manual === generation.authorizationRevision.manual
+        state.generation[mode] === generation.generation[mode] &&
+        state.authorizationRevision[mode] === generation.authorizationRevision[mode] &&
+        (!automatic || state.settings.enabled)
       );
     };
+    const automaticModelKey = model && this.automaticModelKey(workspace, model);
     try {
       inventory = await this.load({ ...workspace, signal });
+      const snapshot = inventory;
+      const checked = generation.automatic.checked;
       const previous = generation.findings
-        .filter(({ status }) => status !== 'resolved')
+        .filter(
+          ({ status, category, evidence }) =>
+            status !== 'resolved' &&
+            (!automatic || category === 'contradiction') &&
+            evidence.every((entry) => hasEvidenceRoot(workspace, entry)),
+        )
         .map(({ id, category, explanation, evidence }) => ({
           id,
           category,
           explanation,
           evidence,
         }));
-      analysis = await this.analyze({
+      const sourceHashes = sourceFingerprints(inventory);
+      const changedSourceIds =
+        automatic && checked?.complete && checked.modelKey === automaticModelKey
+          ? new Set([
+              ...sourceHashes
+                .filter(
+                  ({ id, hash }) => checked.sources.find((item) => item.id === id)?.hash !== hash,
+                )
+                .map(({ id }) => id),
+              ...checked.sources
+                .filter(({ id }) => !sourceHashes.some((source) => source.id === id))
+                .map(({ id }) => id),
+            ])
+          : undefined;
+      const checkpointKey =
+        automatic &&
+        instructionHash(
+          JSON.stringify([
+            automaticModelKey,
+            workspace.identity,
+            snapshot.revision,
+            generation.authorizationRevision.continuous,
+            limits,
+            checked,
+            previous,
+          ]),
+        );
+      const cache =
+        checkpointKey && generation.automatic.checkpoint?.key === checkpointKey
+          ? generation.automatic.checkpoint.batches
+          : {};
+      const analysisOptions: Parameters<typeof analyzeInstructions>[0] = {
         inventory,
         previous,
-        facts: await verifyInstructionFacts(inventory, workspace.roots, this.options.tools, signal),
+        changedSourceIds,
+        conflictOnly: automatic,
+        ...(automatic && {
+          maxPromptBytes: automaticPromptBytes(
+            Math.min(limits.inputTokens, model?.inputCeiling ?? Infinity),
+          ),
+        }),
+        ...(checkpointKey && {
+          checkpoint: {
+            read: (key) => cache[key],
+            write: (key, value) => {
+              if (cache[key]) return;
+              signal.throwIfAborted();
+              if (!current()) throw new Error('Audit authorization or settings changed.');
+              cache[key] = value;
+              this.options.state.update(workspace.id, workspace.identity, (state) => {
+                state.automatic.checkpoint = { key: checkpointKey, batches: cache };
+              });
+            },
+          },
+        }),
+        ...(!automatic && {
+          facts: await verifyInstructionFacts(
+            inventory,
+            workspace.roots,
+            this.options.tools,
+            signal,
+          ),
+        }),
         ...(model && {
           complete: async (request, callSignal) => {
             signal.throwIfAborted();
             if (!current()) throw new Error('Audit authorization or settings changed.');
+            const prepared = await this.model(generation.settings[mode]);
+            const foregroundRevision = this.foregroundRevision;
+            if (automatic) await this.checkForeground();
             const latest = await this.requireWorkspace(workspace.id);
             if (
               latest.identity !== workspace.identity ||
               rootRevision(latest) !== rootRevision(workspace)
             )
               throw new Error('The authorized source scope changed during Instruction Audit.');
-            const prepared = await this.model(generation.settings.manual);
             signal.throwIfAborted();
+            if (automatic && this.foregroundRevision !== foregroundRevision)
+              throw new AutomaticAuditDeferred('Foreground admission changed.');
             if (!current() || prepared.identity !== model.identity)
               throw new Error('Audit authorization or provider changed.');
+            if (
+              automatic &&
+              !prepared.local &&
+              this.state(workspace).grants.continuous !==
+                this.continuousBoundary(prepared, latest).revision
+            )
+              throw new Error('Recurring authorization is no longer valid.');
+            const dispatchId = automatic ? this.chargeAutomatic(workspace.id) : undefined;
             requests++;
-            const result = await prepared.complete(request, callSignal, manualLimits);
-            inputTokens += result.usage?.inputTokens ?? 0;
-            outputTokens += result.usage?.outputTokens ?? 0;
+            const result = await prepared.complete(request, callSignal, limits);
+            const usage = result.usage;
+            if (usage) {
+              inputTokens += usage.inputTokens;
+              outputTokens += usage.outputTokens;
+              if (dispatchId)
+                this.options.state.updateDispatches((entries) =>
+                  entries.map((entry) =>
+                    entry.id === dispatchId
+                      ? {
+                          ...entry,
+                          usage: { input: usage.inputTokens, output: usage.outputTokens },
+                        }
+                      : entry,
+                  ),
+                );
+            }
             return result.output;
           },
         }),
         maxRequests: manualMaxRequests,
         signal,
-      });
+      };
+      analysis = await this.analyze(analysisOptions);
       signal.throwIfAborted();
       status = analysis.complete && inventory.complete && model ? 'complete' : 'incomplete';
-      if (model && (await this.model(generation.settings.manual)).identity !== model.identity)
+      if (status === 'incomplete' && !detail)
+        detail = 'Some instruction comparisons were not assessed.';
+      if (model && (await this.model(generation.settings[mode])).identity !== model.identity)
         status = 'outdated';
       actual = await this.requireWorkspace(workspace.id);
+      verifiedObservation = this.observationRevision.get(workspace.id);
       const verified = await this.load({ ...actual, signal });
       if (
         !current() ||
         actual.identity !== workspace.identity ||
         rootRevision(actual) !== rootRevision(workspace) ||
-        verified.revision !== inventory.revision
+        verified.revision !== inventory.revision ||
+        this.observationRevision.get(workspace.id) !== verifiedObservation
       )
         status = 'outdated';
     } catch (error) {
+      const reason = signal.aborted ? signal.reason : error;
+      if (automatic && reason instanceof AutomaticAuditDeferred && current()) {
+        this.options.state.update(workspace.id, workspace.identity, (state) => {
+          state.automatic.retryAt = reason.retryAt;
+        });
+        void this.options
+          .record?.({
+            code: 'instruction-audit.run.deferred',
+            component: 'instruction-audit',
+            severity: 'info',
+            outcome: 'incomplete',
+            operation: mode,
+            operationId: id,
+            durationMs: this.now() - startedAt,
+            context: {
+              requestCount: requests,
+              usage: { input: inputTokens, output: outputTokens },
+            },
+          })
+          .catch(() => undefined);
+        return;
+      }
       detail = errorDetail(error);
       status = signal.aborted ? 'cancelled' : 'failed';
     }
     const evidence =
       inventory && analysis
         ? analysis.findings.flatMap((finding) => {
-            const result = storedFinding(
-              finding,
-              inventory!,
-              workspace,
-              'manual',
-              model?.label ?? null,
-            );
+            const result = storedFinding(finding, inventory!, workspace, mode, model);
             return result ? [result] : [];
           })
         : [];
@@ -550,8 +1228,12 @@ export class InstructionAuditService {
     }
     if (actual?.identity === workspace.identity) {
       if (signal.aborted) status = 'cancelled';
+      // > No awaited operation separates this fence from the synchronous publication transaction.
       if (
-        (!current() || rootRevision(actual) !== rootRevision(workspace)) &&
+        (!current() ||
+          rootRevision(actual) !== rootRevision(workspace) ||
+          ((status === 'complete' || status === 'incomplete') &&
+            this.observationRevision.get(workspace.id) !== verifiedObservation)) &&
         status !== 'cancelled'
       )
         status = 'outdated';
@@ -560,7 +1242,7 @@ export class InstructionAuditService {
         id,
         startedAt,
         finishedAt: this.now(),
-        mode: 'manual',
+        mode,
         status,
         model: model?.label ?? null,
         detail,
@@ -570,7 +1252,7 @@ export class InstructionAuditService {
             status: state,
             detail: reason ?? 'Verified within the declared audit scope.',
           })),
-          ...(inventory?.sources ?? [])
+          ...(automatic ? [] : (inventory?.sources ?? []))
             .filter(({ text }) => instructionWordCount(text) > instructionResourceWarningWords)
             .map(({ rootId, path }) => ({
               category: `${rootId}/${path}`,
@@ -593,23 +1275,35 @@ export class InstructionAuditService {
       };
       try {
         this.options.state.update(workspace.id, workspace.identity, (state) => {
-          const reports = [report, ...state.reports];
-          const kept = reports.slice(0, reportLimit);
-          const lastFull = reports.find(
-            ({ mode, status }) => mode === 'manual' && status === 'complete',
-          );
-          if (lastFull && !kept.includes(lastFull)) kept[kept.length - 1] = lastFull;
-          state.reports = kept;
+          state.reports = this.keepRecentReports([report, ...state.reports]);
+          if (automatic && current()) {
+            if (authoritative && inventory && automaticModelKey) {
+              state.automatic = {
+                dirty: false,
+                checked: {
+                  revision: inventory.revision,
+                  modelKey: automaticModelKey,
+                  complete: status === 'complete',
+                  sources: sourceFingerprints(inventory),
+                },
+              };
+            } else if (status === 'failed' || (!this.closed && status === 'cancelled')) {
+              state.automatic.retryAt = this.now() + 60_000;
+              state.automatic.pause =
+                detail ?? 'Automatic analysis did not finish. Retrying later.';
+            }
+          }
           if (!authoritative || !inventory || !analysis) return;
-          this.publish(state, inventory, analysis, evidence, model?.label ?? null);
+          this.publish(state, workspace, inventory, analysis, evidence, model, mode);
           state.baseline =
             status === 'complete' ||
             (state.baseline && state.snapshotRevision === inventory.revision);
           state.snapshotRevision = inventory.revision;
-          state.partial = status !== 'complete';
+          state.partial = !state.baseline;
         });
       } catch {
         status = 'failed';
+        throw new Error('Could not commit the audit result.');
       }
     }
     const outcome =
@@ -626,34 +1320,91 @@ export class InstructionAuditService {
         component: 'instruction-audit',
         severity: outcome === 'failure' ? 'warn' : 'info',
         outcome,
-        operation: 'manual',
+        operation: mode,
         operationId: id,
         durationMs: this.now() - startedAt,
-        context: { requestCount: requests, inputTokens, outputTokens },
+        context: { requestCount: requests, usage: { input: inputTokens, output: outputTokens } },
       })
       .catch(() => undefined);
   }
 
+  private automaticModelKey(workspace: AuditWorkspace, model: PreparedAuditModel): string {
+    return instructionHash(
+      JSON.stringify([instructionAnalyzerVersion, rootRevision(workspace), model.identity]),
+    );
+  }
+
+  private chargeAutomatic(workspaceId: string): string {
+    const context = this.schedulingContext();
+    const admission = automaticAuditAdmission({ ...context, workspaceId });
+    if (admission.kind === 'deferred')
+      throw new AutomaticAuditDeferred(
+        'Automatic inference is waiting for its next dispatch window.',
+        admission.retryAt,
+      );
+    if (admission.kind === 'paused')
+      throw new AutomaticAuditDeferred('Automatic inference is paused.');
+    const id = randomUUID();
+    this.options.state.updateDispatches((entries) => [
+      ...pruneAutomaticAuditDispatches(entries, context.now, this.limits),
+      { id, workspaceId, dispatchedAt: context.now },
+    ]);
+    return id;
+  }
+
+  private keepRecentReports(reports: StoredAuditReport[]): StoredAuditReport[] {
+    const pinned = (['manual', 'continuous'] as const).flatMap((mode) => {
+      const last = reports.find((report) => report.mode === mode);
+      const full = reports.find((report) => report.mode === mode && report.status === 'complete');
+      return [last, full].filter((report): report is StoredAuditReport => Boolean(report));
+    });
+    const kept = new Set(pinned);
+    for (const item of reports) {
+      if (kept.size >= reportLimit) break;
+      kept.add(item);
+    }
+    return reports.filter((report) => kept.has(report));
+  }
+
   private publish(
     state: StoredAuditWorkspace,
+    workspace: AuditWorkspace,
     inventory: InstructionInventory,
     analysis: InstructionAnalysis,
     evidence: StoredAuditFinding[],
-    model: string | null,
+    model: PreparedAuditModel | undefined,
+    mode: AuditMode,
   ) {
+    const old = new Map(state.findings.map((finding) => [finding.id, finding]));
+    for (const finding of evidence) {
+      const previous = old.get(finding.id);
+      if (previous?.status === 'disputed' && !staleEvidence(previous, workspace, inventory))
+        finding.status = 'disputed';
+    }
     const currentIds = new Set(evidence.map(({ id }) => id));
     const resolved = new Set(analysis.resolutions);
     const prior = state.findings.filter(({ id }) => !currentIds.has(id));
     for (const finding of prior) {
-      if (finding.status === 'resolved') continue;
-      if (resolved.has(finding.id) && analysis.complete) {
+      if (
+        finding.status === 'resolved' ||
+        (mode === 'continuous' && finding.category !== 'contradiction')
+      )
+        continue;
+      const removed =
+        inventory.complete &&
+        finding.evidence.some(
+          (entry) =>
+            hasEvidenceRoot(workspace, entry) &&
+            !inventory.sources.some(({ id }) => id === entry.sourceId),
+        );
+      if (analysis.complete && (removed || resolved.has(finding.id))) {
         finding.status =
-          finding.lastMode === 'manual' &&
-          finding.lastModel !== model &&
-          !staleEvidence(finding, inventory)
+          !removed &&
+          (finding.modelIdentity ?? finding.lastModel) !== (model?.identity ?? model?.label) &&
+          !staleEvidence(finding, workspace, inventory)
             ? 'disputed'
             : 'resolved';
-      } else if (staleEvidence(finding, inventory)) finding.status = 'stale';
+      } else if (staleEvidence(finding, workspace, inventory)) finding.status = 'stale';
     }
     state.findings = [...evidence, ...prior];
   }

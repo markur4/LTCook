@@ -83,6 +83,12 @@ const firstReply = Promise.withResolvers<void>();
 const bugHunterReply = Promise.withResolvers<void>();
 const bugHunterPrompt = 'Investigate native BugHunter browser fixture.';
 const bugHunterResponse = 'BugHunter is following the indexing investigation.';
+const auditRequirements = [
+  'Publish the release brief before gathering any approvals.',
+  'Wait for written approval before publishing the release brief.',
+];
+const baselineExplanation = 'Publishing the brief is required both before and after approval.';
+const auditRequests: string[] = [];
 let modelCalls = 0;
 let providerError: unknown;
 const provider = createHttpServer(async (request, response) => {
@@ -564,18 +570,57 @@ try {
         roots: [{ id: 'workspace', kind: 'workspace', workspace: checkout }],
       };
     },
-    async model() {
+    async model({ model }) {
       return {
-        identity: 'hosted-fixture',
-        label: 'fixture/model',
+        identity: `hosted-fixture/${model}`,
+        label: `fixture/${model}`,
         local: false,
         boundary: {
           provider: 'fixture',
           endpoint: 'https://fixture.invalid/api',
           dataHandling: 'Hosted fixture',
         },
-        async complete() {
-          throw new Error('Static GUI fixture must never dispatch inference.');
+        async complete({ userPrompt }) {
+          auditRequests.push(model);
+          const { cases, sources } = JSON.parse(userPrompt) as {
+            cases: { caseId: string; parts: string[] }[];
+            sources: {
+              partId: string;
+              sourceId: string;
+              lines: { line: number; text: string }[];
+            }[];
+          };
+          const source = sources.find(({ lines }) =>
+            auditRequirements.every((text) => lines.some((entry) => entry.text === text)),
+          );
+          const evidence = source
+            ? source.lines
+                .filter(({ text }) => auditRequirements.includes(text))
+                .map(({ line, text }) => ({
+                  sourceId: source.sourceId,
+                  startLine: line,
+                  endLine: line,
+                  quote: text,
+                }))
+            : [];
+          return {
+            output: {
+              results: cases.map(({ caseId, parts }) => ({
+                caseId,
+                findings:
+                  model === 'smol' && parts.length === 1 && parts[0] === source?.partId
+                    ? [
+                        {
+                          category: 'contradiction',
+                          explanation: baselineExplanation,
+                          evidence,
+                        },
+                      ]
+                    : [],
+              })),
+            },
+            usage: { inputTokens: 256, outputTokens: 100 },
+          };
         },
       };
     },
@@ -682,6 +727,7 @@ try {
     })()`,
   );
   stage = 'instruction-audit-sidebar';
+  await writeFile(path.join(workspace, 'AGENTS.md'), auditRequirements.join('\n'));
   await clickButton('Audit workspace: Select workspace');
   await browser('find', 'text', `Manual fixture name · ${workspace}`, 'click', '--exact');
   const manualSettings = `${group} [aria-label="Manual model settings, @mid · high"]`;
@@ -690,6 +736,14 @@ try {
   const manualModel = `${group} [aria-label^="Manual model:"]`;
   const automaticModel = `${group} [aria-label^="Continuous model:"]`;
   const staticControl = `${group} [aria-label="Run local static checks"]`;
+  const continuousSwitch = `${group} [role="switch"][aria-label="Continuous Audit"]`;
+  const waitForContinuous = (enabled: boolean) =>
+    browser(
+      'wait',
+      '--fn',
+      `document.querySelector(${JSON.stringify(continuousSwitch)})?.getAttribute('aria-checked') === '${enabled}'`,
+    );
+  await waitForContinuous(false);
   for (const selector of [manualSettings, continuousSettings, conflicts])
     await browser('wait', selector);
   assert.equal((await browser('get', 'count', manualModel)).trim(), '0');
@@ -703,7 +757,55 @@ try {
   await browser('wait', '--text', 'Allow hosted Manual Audit?');
   await clickButton('Run local static checks');
   await browser('wait', '--text', 'Latest audit report');
+  assert.deepEqual(auditRequests, [], 'Static checks do not dispatch hosted inference');
   assert(!(await browser('snapshot')).includes('No complete conflict baseline yet.'));
+
+  await clickButton('Run Manual Audit');
+  await browser('wait', '--text', 'Allow hosted Manual Audit?');
+  await clickButton('Remember for this workspace and source scope');
+  await browser('wait', `${group} [aria-label="Open last full audit"]`);
+  assert(auditRequests.includes('mid'), 'Manual Audit dispatches its default model');
+  assert(!auditRequests.includes('smol'), 'Manual consent leaves Continuous Audit off');
+
+  stage = 'continuous-instruction-audit-sidebar';
+  await browser('click', continuousSwitch);
+  await browser('wait', '--text', 'Allow recurring hosted Continuous Audit?');
+  await waitForContinuous(false);
+  assert(
+    !auditRequests.includes('smol'),
+    'Accepting Manual consent cannot start automatic analysis',
+  );
+  await clickButton('Cancel recurring authorization');
+  await waitForContinuous(false);
+  await browser('click', continuousSwitch);
+  await browser('wait', '--text', 'Allow recurring hosted Continuous Audit?');
+  await clickButton('Allow recurring hosted audits');
+  await waitForContinuous(true);
+  await browser('wait', `${group} [aria-label="Instruction conflicts, Instruction conflicts · 1"]`);
+  assert(auditRequests.includes('smol'), 'The authorized baseline dispatches the automatic model');
+  assert(!(await browser('snapshot')).includes(baselineExplanation), 'Findings stay collapsed');
+  await browser('click', conflicts);
+  await browser('wait', '--text', baselineExplanation);
+  await browser('wait', `${group} [aria-label="Open source AGENTS.md:1–1"]`);
+  await browser('click', continuousSwitch);
+  await waitForContinuous(false);
+  await browser('wait', '--text', baselineExplanation);
+  await browser('click', continuousSettings);
+  await clickButton('Revoke hosted Continuous Audit access');
+  await browser('click', continuousSettings);
+  const automaticRequests = auditRequests.filter((model) => model === 'smol').length;
+  assert.equal(
+    (await browser('get', 'count', `${group} [aria-label="Open latest audit report"]`)).trim(),
+    '0',
+  );
+  await browser('click', manualSettings);
+  await clickButton('Run local static checks');
+  await browser('wait', `${group} [aria-label="Open latest audit report"]`);
+  assert.equal(
+    auditRequests.filter((model) => model === 'smol').length,
+    automaticRequests,
+    'Disabling Continuous Audit preserves Manual Audit and stops automatic inference',
+  );
   await clickButton('Services');
 
   stage = 'native-turn-speed-breakdown';
