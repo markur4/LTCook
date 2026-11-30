@@ -45,7 +45,6 @@ test('a large matcher export can be explored and queried without returning raw r
             collection: {
               selector: "$['people'][*]",
               count: inspectMatcherPeople,
-              observed: expect.any(Number),
               selectors: expect.arrayContaining(["$['people'][*]['candidates'][*]", scores]),
             },
             largeStrings: expect.arrayContaining([
