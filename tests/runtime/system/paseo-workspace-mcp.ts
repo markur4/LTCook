@@ -703,7 +703,14 @@ async function exerciseManagedDeliver(
         targetBranch: 'main',
       },
     });
-    const coordinator = { kind: 'agent' as const, nativeAgentId: execution.handoff.nativeAgentId };
+    const scheduled = runtime.snapshot(sessionId);
+    const handoffTask = scheduled.tasks.find(({ requestId }) =>
+      requestId?.endsWith(':execution-handoff'),
+    );
+    assert(handoffTask);
+    const handoff = scheduled.assignments.find(({ taskId }) => taskId === handoffTask.id);
+    assert(handoff);
+    const coordinator = { kind: 'agent' as const, nativeAgentId: handoff.nativeAgentId };
     const task = (await runtime.execute(sessionId, coordinator, {
       type: 'task.create',
       passId: execution.id,
@@ -713,13 +720,13 @@ async function exerciseManagedDeliver(
     })) as Task;
     await runtime.execute(sessionId, coordinator, {
       type: 'report.create',
-      assignmentId: execution.handoff.id,
+      assignmentId: handoff.id,
       summary: 'Scheduled',
       evidence: 'Fixture Task is ready',
     });
     await runtime.execute(sessionId, coordinator, {
       type: 'task.update',
-      taskId: execution.schedulingTaskId,
+      taskId: handoffTask.id,
       status: 'completed',
     });
     const assigned = runtime
