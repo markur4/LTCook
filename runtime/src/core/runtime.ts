@@ -1464,6 +1464,11 @@ Task to register: ${input.description}`,
     }
   }
 
+  private loadOrCreateSession(id: string, workspaceRoot: string, teamId: string): Session {
+    const existing = this.store.listSessions().find((session) => session.id === id);
+    return existing ?? this.store.createSession({ id, teamId, workspaceRoot });
+  }
+
   snapshot(sessionId: string): SessionSnapshot {
     this.assertOpen();
     const session = this.session(sessionId);
