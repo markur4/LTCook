@@ -106,7 +106,9 @@ function createApi() {
   return instance;
 }
 let api = createApi();
+let apiListening = false;
 await api.listen();
+apiListening = true;
 let host: Awaited<ReturnType<typeof startPaseoHost>> | undefined;
 try {
   host = await startPaseoHost({
@@ -253,10 +255,17 @@ try {
   await assertBadge(2);
   await openTree();
   await api.close();
+  apiListening = false;
   await browser('wait', '--text', 'Checkout selection is stale');
-  await browser('wait', firstFile);
+  assert(
+    (await browser('get', 'text', '[data-testid="changes-worktree-status"]')).includes(
+      first.checkout,
+    ),
+    'The interrupted observation must retain the verified checkout.',
+  );
   api = createApi();
   await api.listen();
+  apiListening = true;
   await browser('wait', '[data-testid="changes-worktree-status"]', '--state', 'hidden');
   await clickButton('Worktree fixture first');
   await assertBadge(2);
@@ -283,5 +292,5 @@ try {
 } finally {
   await browser('close').catch(() => undefined);
   await host?.close();
-  await api.close();
+  if (apiListening) await api.close();
 }
