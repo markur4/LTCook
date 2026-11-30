@@ -627,6 +627,22 @@ try {
   await browser('click', `${group} [aria-label^="Workspace Organizer,"]`);
   await browser('click', `${group} [aria-label^="Renamer,"]`);
   await browser('wait', '--text', 'On the first prompt');
+  await browser('wait', '--text', 'On · maximum 25 characters');
+  await browser('wait', '--text', 'On · maximum 20 characters');
+  const archiveDaysInput = `${group} [aria-label="Days of inactivity before archiving"]`;
+  await browser('click', `${group} [aria-label^="Auto-archive,"]`);
+  await browser('wait', archiveDaysInput);
+  assert.equal((await browser('get', 'value', archiveDaysInput)).trim(), '7');
+  await browser('fill', archiveDaysInput, '12');
+  await clickButton('Save inactivity period');
+  await browser(
+    'wait',
+    '--fn',
+    `(() => {
+      const button = document.querySelector('${group} [aria-label="Save inactivity period"]');
+      return button?.getAttribute('aria-disabled') === 'true' && button.textContent === 'Save';
+    })()`,
+  );
   await clickButton('Services');
 
   stage = 'native-turn-speed-breakdown';
@@ -814,6 +830,8 @@ try {
   const archive = `${group} [aria-label^="Auto-archive,"]`;
   await clickDrawerControl(archive);
   await browser('wait', '--text', 'Unarchive or Restore');
+  await browser('wait', archiveDaysInput);
+  assert.equal((await browser('get', 'value', archiveDaysInput)).trim(), '12');
   await clickDrawerControl(archive);
   await clickDrawerControl(mobileServices);
   await clickButton('Close sidebar');
@@ -1406,7 +1424,24 @@ try {
       (error: unknown) => error,
     );
   try {
+    await clickButton('Services');
+    const installationBugHunter = '[aria-label="Installation BugHunter controls"]';
+    await browser('wait', `${group} ${installationBugHunter}`);
+    await clickButton('Services');
     await openActivityPanel();
+    const workspaceBugHunter = '[aria-label="Open BugHunter"]';
+    await browser('wait', `${explorer} ${workspaceBugHunter}`);
+    assert.equal(
+      (
+        await browser(
+          'get',
+          'count',
+          `${explorer} :is(${workspaceBugHunter}, ${installationBugHunter})`,
+        )
+      ).trim(),
+      '1',
+      'Activity displays only one BugHunter row',
+    );
     await clickButton('Open BugHunter');
     await browser('wait', '--text', 'Fixture lease remains held after a refresh error.');
     assert((await browser('snapshot')).includes('repository-index'));

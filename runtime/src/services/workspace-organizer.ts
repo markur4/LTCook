@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { ServiceInferenceError } from './inference-recovery.js';
 import {
+  archiveAfterDaysSchema,
+  DEFAULT_ARCHIVE_AFTER_DAYS,
+} from '../paseo-plugin/shared/workspace-service-policy.js';
+import {
   ClassificationSchema,
   WORKSPACE_LABELS,
   WorkspaceInferenceRecovery,
@@ -15,7 +19,7 @@ import {
 } from './workspace-metadata.js';
 
 export const WORKSPACE_CLASSIFICATION_INTERVAL_MS = 12 * 60 * 60 * 1000;
-export const WORKSPACE_ARCHIVE_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
+const millisecondsPerDay = 24 * 60 * 60 * 1000;
 const initialClassificationRetryDelay = 60_000;
 
 const timestamp = z.number().finite().nonnegative();
@@ -30,6 +34,7 @@ const workspaceState = z.strictObject({
 });
 const organizerState = z.strictObject({
   version: z.literal(1),
+  archiveAfterDays: archiveAfterDaysSchema.optional(),
   workspaces: z.record(z.string(), workspaceState),
   inference: workspaceInferenceState.optional(),
   labelsFailed: z.boolean().optional(),
@@ -67,6 +72,17 @@ export class WorkspaceOrganizer {
       () => this.save(),
     );
     this.archiveFailures = new Set(this.state.archivesFailed);
+  }
+
+  get archiveAfterDays(): number {
+    return this.state.archiveAfterDays ?? DEFAULT_ARCHIVE_AFTER_DAYS;
+  }
+
+  setArchiveAfterDays(days: number): void {
+    archiveAfterDaysSchema.parse(days);
+    if (days === this.archiveAfterDays) return;
+    writeMetadataState(this.options.stateFile, { ...this.state, archiveAfterDays: days });
+    this.state.archiveAfterDays = days;
   }
 
   status(): WorkspaceServiceStatus {
@@ -201,7 +217,7 @@ export class WorkspaceOrganizer {
       !snapshot.busy &&
       !snapshot.awaitingInput &&
       snapshot.archiveSafe &&
-      this.now() - lastMeaningfulAt >= WORKSPACE_ARCHIVE_AFTER_MS
+      this.now() - lastMeaningfulAt >= this.archiveAfterDays * millisecondsPerDay
     );
   }
 
@@ -247,7 +263,9 @@ export class WorkspaceOrganizer {
           if (
             sameWorkspaceContent(snapshot, current) &&
             this.eligible(current, latest.lastMeaningfulAt) &&
-            (await this.options.host.archive(current, signal))
+            (await this.options.host.archive(current, signal, () =>
+              this.eligible(current, latest.lastMeaningfulAt),
+            ))
           ) {
             signal.throwIfAborted();
             latest.archived = true;

@@ -260,6 +260,11 @@ export function BugHunterActivity({
 }) {
   const [open, setOpen] = useState(false);
   const blocker = scan?.diagnostics?.blocker;
+  const label = installation
+    ? 'Installation BugHunter controls'
+    : onOpen
+      ? 'Open BugHunter'
+      : 'BugHunter controls';
   function toggle() {
     setOpen((value) => !value);
   }
@@ -277,7 +282,7 @@ export function BugHunterActivity({
       >
         <ActivityButton
           theme={theme}
-          label={onOpen ? 'Open BugHunter' : 'BugHunter controls'}
+          label={label}
           onPress={onOpen ?? toggle}
           expanded={onOpen ? undefined : open}
           header

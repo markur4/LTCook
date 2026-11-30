@@ -178,6 +178,7 @@ export function ActivityButton({
   selected,
   header,
   compact,
+  disabled,
 }: {
   theme: Theme;
   label: string;
@@ -187,13 +188,15 @@ export function ActivityButton({
   selected?: boolean;
   header?: boolean;
   compact?: boolean;
+  disabled?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ expanded, selected }}
+      accessibilityState={{ expanded, selected, disabled }}
+      disabled={disabled}
       onPress={onPress}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
@@ -201,6 +204,7 @@ export function ActivityButton({
         flex: header ? 1 : undefined,
         minWidth: 0,
         maxWidth: '100%',
+        opacity: disabled ? 0.6 : 1,
         flexDirection: 'row',
         alignItems: 'center',
         gap: header ? 7 : 4,

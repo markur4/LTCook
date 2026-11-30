@@ -4,7 +4,10 @@ import {
   boundedWorkspaceTitle,
   RenameProposalSchema,
 } from '../runtime/src/services/workspace-metadata.js';
-import { WORKSPACE_TITLE_LIMIT } from '../runtime/src/services/renamer.js';
+import {
+  AGENT_TAB_TITLE_LIMIT,
+  WORKSPACE_TITLE_LIMIT,
+} from '../runtime/src/paseo-plugin/shared/workspace-service-policy.js';
 
 const model = resolveModel('tiny', process.env);
 if (model.provider !== 'openai-codex' || model.model !== 'gpt-6-luna' || model.reasoning !== 'low')
@@ -20,7 +23,7 @@ const proposal = RenameProposalSchema.parse(
       workspaceId: 'fixture-workspace',
       agentId: 'fixture-agent',
       nameWorkspace: true,
-      nameTab: false,
+      nameTab: true,
       projectName: 'LTCook',
       workspaceTitle: 'LTCook login issue',
       agentTitle: '',
@@ -29,22 +32,27 @@ const proposal = RenameProposalSchema.parse(
     AbortSignal.timeout(60_000),
   ),
 );
-const proposedTitle = proposal.workspaceTitle ?? '';
-const title = boundedWorkspaceTitle(proposedTitle, WORKSPACE_TITLE_LIMIT);
+const workspaceTitle = proposal.workspaceTitle ?? '';
+const agentTitle = proposal.agents[0]?.title ?? '';
+const fitsLoginTask = (title: string, limit: number) =>
+  title === boundedWorkspaceTitle(title, limit) && /(login|sign[ -]?in|auth)/i.test(title);
 if (
-  /ltcook/i.test(proposedTitle) ||
-  !/(login|sign[ -]?in|auth)/i.test(title) ||
-  proposal.agents.length
+  /ltcook/i.test(workspaceTitle) ||
+  !fitsLoginTask(workspaceTitle, WORKSPACE_TITLE_LIMIT) ||
+  !fitsLoginTask(agentTitle, AGENT_TAB_TITLE_LIMIT) ||
+  proposal.agents.length !== 1 ||
+  proposal.agents[0]?.id !== 'fixture-agent'
 )
   throw new Error(
-    `Expected a workspace title that identifies the login task and omits the project name. Proposal was ${JSON.stringify(proposedTitle)}.`,
+    `Expected complete titles within their limits that identify the login task. Proposal was ${JSON.stringify(proposal)}.`,
   );
 
 console.log(
   JSON.stringify({
     model: model.model,
     reasoning: model.reasoning,
-    title,
+    workspaceTitle,
+    agentTitle,
     elapsedMs: Math.round(performance.now() - started),
   }),
 );

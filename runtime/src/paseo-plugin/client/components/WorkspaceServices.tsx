@@ -1,12 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useRpc, useSubscription } from '@getpaseo/plugin/client';
+import { TextInput } from '@getpaseo/plugin/client/ui';
+import {
+  AGENT_TAB_TITLE_LIMIT,
+  archiveAfterDaysSchema,
+  WORKSPACE_TITLE_LIMIT,
+} from '../../shared/workspace-service-policy';
 import { bugHunterSubscription, type BugHunterSnapshot } from '../../shared/bughunter';
 import {
   workspaceServicesRpc,
   type WorkspaceServicesStatus,
 } from '../../shared/workspace-services';
-import { ActivityCard, ActivityField, ActivityText } from './ActivityCard';
+import { ActivityButton, ActivityCard, ActivityField, ActivityText } from './ActivityCard';
 import { BugHunterActivity } from './ActivityServices';
 import type { Theme } from './PanelChrome';
 
@@ -81,7 +87,7 @@ function ServiceObservations({
   );
 }
 
-function InstallationBugHunter({ theme }: { theme: Theme }) {
+export function InstallationBugHunter({ theme }: { theme: Theme }) {
   const [snapshot, setSnapshot] = useState<BugHunterSnapshot>();
   const stream = useSubscription(bugHunterSubscription, {}, setSnapshot);
   const diagnostic =
@@ -107,13 +113,17 @@ function InstallationBugHunter({ theme }: { theme: Theme }) {
 
 /** Host-wide service status and controls use the authenticated host connection. */
 export function WorkspaceServices({ theme }: { theme: Theme }) {
-  const readStatus = useRpc(workspaceServicesRpc);
+  const workspaceServices = useRpc(workspaceServicesRpc);
   const [status, setStatus] = useState<WorkspaceServicesStatus>();
   const [error, setError] = useState<string>();
   const [organizerOpen, setOrganizerOpen] = useState(false);
   const [renamerOpen, setRenamerOpen] = useState(false);
   const [taggerOpen, setTaggerOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveDaysDraft, setArchiveDaysDraft] = useState<string>();
+  const [archiveSaveError, setArchiveSaveError] = useState<string>();
+  const [savingArchiveDays, setSavingArchiveDays] = useState(false);
+  const archiveSave = useRef({ revision: 0, pending: false });
 
   useEffect(() => {
     let disposed = false;
@@ -121,13 +131,15 @@ export function WorkspaceServices({ theme }: { theme: Theme }) {
     setStatus(undefined);
     setError(undefined);
     const refresh = async () => {
+      const { revision, pending } = archiveSave.current;
       try {
-        const next = await readStatus({});
-        if (disposed) return;
+        if (pending) return;
+        const next = await workspaceServices({});
+        if (disposed || revision !== archiveSave.current.revision) return;
         setStatus(next);
         setError(undefined);
       } catch (cause) {
-        if (disposed) return;
+        if (disposed || revision !== archiveSave.current.revision) return;
         setStatus(undefined);
         setError(cause instanceof Error ? cause.message : 'Workspace Services are unavailable.');
       } finally {
@@ -139,7 +151,34 @@ export function WorkspaceServices({ theme }: { theme: Theme }) {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [readStatus]);
+  }, [workspaceServices]);
+
+  const archiveDaysText = archiveDaysDraft ?? status?.archiveAfterDays.toString() ?? '';
+  const archiveDays = archiveAfterDaysSchema.safeParse(
+    /^\d+$/.test(archiveDaysText) ? Number(archiveDaysText) : undefined,
+  );
+  const changedArchiveDays =
+    status && archiveDays.success && archiveDays.data !== status.archiveAfterDays
+      ? archiveDays.data
+      : undefined;
+
+  async function saveArchiveDays() {
+    if (changedArchiveDays === undefined || archiveSave.current.pending) return;
+    archiveSave.current.revision++;
+    archiveSave.current.pending = true;
+    setSavingArchiveDays(true);
+    setArchiveSaveError(undefined);
+    try {
+      setStatus(await workspaceServices({ archiveAfterDays: changedArchiveDays }));
+      setArchiveDaysDraft(undefined);
+      setError(undefined);
+    } catch {
+      setArchiveSaveError('Could not save the inactivity period. Try again.');
+    } finally {
+      archiveSave.current.pending = false;
+      setSavingArchiveDays(false);
+    }
+  }
 
   const diagnostic = error ?? status?.diagnostic;
   const organizer = servicePresentation(status?.organizer, diagnostic);
@@ -149,7 +188,7 @@ export function WorkspaceServices({ theme }: { theme: Theme }) {
     blocked.set(item.reason, (blocked.get(item.reason) ?? 0) + 1);
   }
 
-  const organizerCard = (
+  return (
     <ActivityCard
       theme={theme}
       title="Workspace Organizer"
@@ -198,14 +237,14 @@ export function WorkspaceServices({ theme }: { theme: Theme }) {
             {!status
               ? 'Unavailable'
               : status.renamer.enabled && status.renameWorkspaces
-                ? 'On · maximum 20 characters'
+                ? `On · maximum ${WORKSPACE_TITLE_LIMIT} characters`
                 : 'Off'}
           </ActivityField>
           <ActivityField theme={theme} label="Agent tab names">
             {!status
               ? 'Unavailable'
               : status.renamer.enabled && status.renameTabs
-                ? 'On · maximum 15 characters'
+                ? `On · maximum ${AGENT_TAB_TITLE_LIMIT} characters`
                 : 'Off'}
           </ActivityField>
           <ServiceObservations theme={theme} service={status?.renamer} diagnostic={diagnostic} />
@@ -222,13 +261,52 @@ export function WorkspaceServices({ theme }: { theme: Theme }) {
           open={archiveOpen}
           onToggle={() => setArchiveOpen((open) => !open)}
         >
-          <ActivityField theme={theme} label="Archive">
-            {!status
-              ? 'Unavailable'
-              : status.organizer.enabled && status.autoArchive
-                ? 'After 14 inactive days'
-                : 'Off'}
-          </ActivityField>
+          {status && (
+            <>
+              <ActivityText theme={theme} strong>
+                Days of inactivity before archiving
+              </ActivityText>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <TextInput
+                  accessibilityLabel="Days of inactivity before archiving"
+                  keyboardType="number-pad"
+                  editable={!savingArchiveDays}
+                  value={archiveDaysText}
+                  onChangeText={(value) => {
+                    setArchiveDaysDraft(value);
+                    setArchiveSaveError(undefined);
+                  }}
+                  onSubmitEditing={() => void saveArchiveDays()}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    color: theme.colors.foreground,
+                    backgroundColor: theme.colors.surface1,
+                    borderColor: theme.colors.border,
+                    borderWidth: 1,
+                    borderRadius: 4,
+                    padding: 5,
+                    fontSize: 12,
+                  }}
+                />
+                <ActivityButton
+                  theme={theme}
+                  label="Save inactivity period"
+                  onPress={() => void saveArchiveDays()}
+                  disabled={savingArchiveDays || changedArchiveDays === undefined}
+                >
+                  <ActivityText theme={theme}>
+                    {savingArchiveDays ? 'Saving…' : 'Save'}
+                  </ActivityText>
+                </ActivityButton>
+              </View>
+              {(!archiveDays.success || archiveSaveError) && (
+                <ActivityText theme={theme} tone="warning">
+                  {archiveSaveError ?? 'Enter a positive whole number of days.'}
+                </ActivityText>
+              )}
+            </>
+          )}
           <ActivityField theme={theme} label="Recovery">
             Paseo History → open conversation → Unarchive or Restore
           </ActivityField>
@@ -240,12 +318,5 @@ export function WorkspaceServices({ theme }: { theme: Theme }) {
         </ActivityCard>
       </View>
     </ActivityCard>
-  );
-
-  return (
-    <>
-      <InstallationBugHunter theme={theme} />
-      {organizerCard}
-    </>
   );
 }

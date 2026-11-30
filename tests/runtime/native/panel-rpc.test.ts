@@ -60,6 +60,7 @@ describe('Paseo Team RPC', () => {
       organizer: service,
       renamer: service,
       autoArchive: true,
+      archiveAfterDays: 7,
       renameWorkspaces: true,
       renameTabs: true,
       archiveBlocked: [],

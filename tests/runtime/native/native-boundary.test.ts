@@ -404,6 +404,7 @@ describe('native runtime boundary', () => {
       organizer: serviceStatus,
       renamer: serviceStatus,
       autoArchive: true,
+      archiveAfterDays: 7,
       renameWorkspaces: false,
       renameTabs: true,
       archiveBlocked: [{ workspaceId: 'protected', reason: 'Checkout has unpreserved files.' }],
@@ -418,6 +419,9 @@ describe('native runtime boundary', () => {
       async recordActivity(workspaceId: string) {
         await Promise.resolve();
         activity.push(workspaceId);
+      },
+      setArchiveAfterDays(days: number) {
+        status.archiveAfterDays = days;
       },
       status: () => status,
     } as unknown as PaseoWorkspaceServices);
@@ -460,6 +464,21 @@ describe('native runtime boundary', () => {
       expect(await read.json()).toEqual(status);
       expect(activity).toEqual(['workspace-1']);
       expect((await post('workspace-services', secret, { enabled: false })).status).toBe(400);
+      expect(
+        (
+          await post('workspace-services', agentBearer(secret, nativeAgentId), {
+            nativeAgentId,
+            archiveAfterDays: 12,
+          })
+        ).status,
+      ).toBe(403);
+      for (const archiveAfterDays of [0, -1, 0.5, '12']) {
+        expect((await post('workspace-services', secret, { archiveAfterDays })).status).toBe(400);
+      }
+      expect(status.archiveAfterDays).toBe(7);
+      const saved = await post('workspace-services', secret, { archiveAfterDays: 12 });
+      expect(saved.status).toBe(200);
+      expect(await saved.json()).toMatchObject({ archiveAfterDays: 12 });
     } finally {
       await api.close();
     }

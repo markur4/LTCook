@@ -24,7 +24,9 @@ class WorkspaceOrganizerSettings(rc.Config):
         "LTCOOK_WORKSPACE_ORGANIZER_AUTO_ARCHIVE",
         default=True,
         title="Archive inactive workspaces",
-        explanation_short="Archive eligible workspaces after 14 days without use.",
+        explanation_short=(
+            "Set the period in Services → Workspace Organizer → Auto-archive."
+        ),
     )
 
 
@@ -47,13 +49,13 @@ class RenamerSettings(rc.Config):
         "LTCOOK_RENAMER_WORKSPACES",
         default=True,
         title="Rename workspaces",
-        explanation_short="Keep workspace titles within 20 visible characters.",
+        explanation_short="Name workspaces from their first user prompt.",
     )
     tabs: bool = rc.field(
         "LTCOOK_RENAMER_TABS",
         default=True,
         title="Rename agent tabs",
-        explanation_short="Keep agent-session titles within 15 visible characters.",
+        explanation_short="Name agent tabs from their first user prompt.",
     )
 
 

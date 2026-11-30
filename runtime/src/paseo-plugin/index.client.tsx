@@ -15,7 +15,7 @@ import {
   RepositoryQuery,
   WorkspaceRepositoryQuery,
 } from './client/screens/RepositoryQuery';
-import { WorkspaceServices } from './client/components/WorkspaceServices';
+import { InstallationBugHunter, WorkspaceServices } from './client/components/WorkspaceServices';
 import { ActivityText } from './client/components/ActivityCard';
 import {
   clearPendingSkillDocuments,
@@ -58,6 +58,7 @@ function ServicesSidebar({ theme, layout }: PluginSidebarItemProps) {
           style={layout.compact ? { maxHeight: Math.floor(height * 0.4) } : undefined}
           nestedScrollEnabled
         >
+          <InstallationBugHunter theme={theme} />
           <WorkspaceServices theme={theme} />
         </ScrollView>
       )}

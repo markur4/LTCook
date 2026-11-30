@@ -40,7 +40,8 @@ All notable changes to `ltcook` will be documented in this file.
   Session Memory checkpoint. Activity shows lifetime, eligible archive
   actions, and cleanup blockers.
 - BugHunter opens from the Activity sidebar into a workspace tab with hunt
-  history, findings, repair progress, and live agent conversations.
+  history, findings, repair progress, and live agent conversations. The left
+  sidebar's Services menu contains the installation-wide BugHunter controls.
 
 - When enabled, BugHunter automatically queues read-only investigations for
   critical failures, repeated errors, and a single repository indexing stall.
@@ -76,17 +77,20 @@ All notable changes to `ltcook` will be documented in this file.
   labels in blue, red, amber, and violet. It classifies new workspaces and
   rechecks changed workspaces every 12 hours, preserving other labels, with one
   bounded retry when content changes during the first classification.
-  Its optional 14-day archive policy protects pinned workspaces, active or
-  pending work, and incomplete activity. Automatic archival preserves working
-  directories and skips project teardown, including for Paseo-owned worktrees.
+  Its configurable archive policy defaults to 7 days of inactivity and
+  protects pinned workspaces, active or pending work, and incomplete activity.
+  Automatic archival preserves working directories and skips project
+  teardown, including for Paseo-owned worktrees.
 
 - Workspace Organizer now groups **Tagger**, **Renamer**, and **Auto-archive**
-  under **Services** in the Paseo sidebar. Renamer names the workspace and each
-  agent tab from their first user prompts, using a short prompt-based fallback
-  when inference is unavailable. The bundled Paseo workspace menu includes
-  **Auto-rename**, on by default. A manual workspace rename turns it off, and a
-  manual agent-tab rename protects that tab. The first-prompt behavior replaces
-  periodic refresh.
+  under **Services** in the Paseo sidebar, with an inactivity setting under
+  **Auto-archive**. Renamer names the workspace and each agent tab from
+  their first user prompts, using a short prompt-based fallback when
+  inference is unavailable. Names use complete words, up to 25 visible
+  characters for workspaces and 20 for agent tabs. The bundled Paseo
+  workspace menu includes **Auto-rename**, on by default. A manual
+  workspace rename turns it off, and a manual agent-tab rename protects
+  that tab. The first-prompt behavior replaces periodic refresh.
 
 - The glossary and shared agent instructions distinguish Paseo projects,
   workspaces, sessions, tabs, and AppRC workspaces. The documented default is one

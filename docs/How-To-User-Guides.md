@@ -229,6 +229,8 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   agent tab when the conversation is available. The tab keeps messages it
   already received after the session ends. Open the native chat for available
   archived history.
+  The left sidebar's **Services → BugHunter** row contains installation-wide
+  controls when BugHunter is enabled for the installation.
 - **Team** shows the focused LTCook Session's Leader, persistent and temporary
   members, available temporary roles, active Passes, progress, and blockers.
   **Agent Focus** shows role settings, assignments, handoffs, and reports.
@@ -784,9 +786,10 @@ Use Paseo's native label filters to narrow the workspace list. The native defaul
 creation time, newest first; an existing display preference is preserved.
 
 Renamer names each Paseo workspace and agent tab after its first user prompt.
-Workspace names have a 20-visible-character limit and agent-tab names have a
-15-character limit. Renamer uses the configured `@tiny` model with low
-reasoning. If the model is unavailable, it uses a short title from the prompt.
+Workspace names have a 25-visible-character limit and agent-tab names have a
+20-character limit. Renamer asks the configured `@tiny` model for complete words
+within those limits using low reasoning. If the model is unavailable, it uses
+a short title from the prompt.
 
 In the bundled Paseo web app, open the workspace’s three-dot menu and turn off
 **Auto-rename** to pause naming for that workspace and its agent tabs. The switch
@@ -797,7 +800,9 @@ or tabs still waiting for their first prompt. Existing titles are preserved.
 Open **Services → Workspace Organizer** in the left sidebar and expand
 **Tagger**, **Renamer**, or **Auto-archive** for status. The same information is
 available in **Explorer → + → Workspace Services** and **Activity → Services**.
-For host-wide settings, use AppRC as described below.
+Under **Auto-archive**, enter the number of inactive days and choose **Save**.
+The new period applies across that host's Paseo workspaces, with no restart
+required. Use AppRC for the service switches described below.
 
 ### Find and restore archived conversations
 
@@ -809,7 +814,7 @@ folder to organize or synchronize. The host must be connected to read them.
 History lists agent conversations, so a workspace that never had an agent has
 no conversation entry there.
 
-Workspace Organizer's automatic archive waits for 14 days without meaningful
+Workspace Organizer's automatic archive defaults to 7 days without meaningful
 use. Conversation activity, observed Git revisions and tracked or untracked file
 changes, and interaction in LTCook's bundled Paseo web app reset the inactivity
 period. External-only edits in ordinary-directory projects and changes only to
@@ -819,7 +824,8 @@ not observe.
 Running or queued work, a pending request for your input, live terminals,
 incomplete activity information, or unavailable archive support prevents archival.
 Empty workspaces remain active. First discovery and restoration each start a
-fresh 14-day observation period. Automatic relabeling and renaming do not reset it.
+fresh observation period based on the saved setting. Automatic relabeling and
+renaming do not reset it.
 
 Automatic archive keeps the entire working directory, including modified,
 untracked, and ignored files, and skips project teardown commands. This includes
