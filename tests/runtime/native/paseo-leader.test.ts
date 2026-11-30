@@ -87,7 +87,7 @@ test('adopts the actual Leader before obtaining scoped environment without creat
 });
 
 test.each(['ltcook', 'pi'])(
-  'a saved @medium choice for %s leaves history accessible and blocks interactive activation',
+  'applies the retired @medium check only to interactive %s opens',
   async (provider) => {
     const hook = hooks()('agent.open.before');
     process.env.LTCOOK_RUNTIME_API_URL = 'http://runtime.invalid';

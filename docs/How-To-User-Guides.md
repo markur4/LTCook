@@ -639,7 +639,9 @@ controls updates the settings shown in the running conversation.
 
 Use `@mid` wherever you previously selected `@medium`. Custom Team definitions
 use `mid` as their `modelAlias` value. Start a new LTCook Session if an existing
-one has a saved `@medium` selection. The reasoning level is still named `medium`.
+one has a saved `@medium` selection. The alias change leaves saved conversation
+data in place. Paseo may be unable to display that history if it needs to reopen
+the saved model selection. The reasoning level is still named `medium`.
 
 Use the terminal launcher to start a new native conversation:
 
