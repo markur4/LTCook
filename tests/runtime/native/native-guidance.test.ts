@@ -253,6 +253,13 @@ test('production workspace terminology enters managed standing context from its 
     kind: 'rule',
     loaded: true,
   });
+  const inspect = path.join(core, 'rules/structured-file-inspection.md');
+  expect(managed.inspection.resources.find((item) => item.path === inspect)).toMatchObject({
+    scope: 'core',
+    applicable: false,
+    loaded: false,
+  });
+  expect(loader.getAgentsFiles().agentsFiles.some((item) => item.path === inspect)).toBe(false);
 });
 
 test('User clear writing and shared named skills load independently of Core methods', async () => {

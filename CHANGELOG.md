@@ -33,6 +33,8 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- The opt-in Inspect tool gives agents a compact overview of JSON, TOML, and
+  YAML, with reusable paths for exact values.
 - RIED's host inventory reports whether `jq` and `yq` are available on the
   session's `PATH`.
 - Agent Evals compares the tools and instructions visible to isolated Paseo

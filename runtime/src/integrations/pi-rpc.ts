@@ -4,6 +4,7 @@ import {
   NativeGuidanceError,
   capturePaseoInstructions,
   coreGuidanceDirectory,
+  readInspectGuidance,
   readPaseoInstructionEvaluation,
 } from './native-guidance.js';
 import { loadTeam } from './team-loader.js';
@@ -23,7 +24,8 @@ import { piThinking } from '../models/adapters.js';
 import { useCodexOpenAiAuth } from './codex-auth.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import { WORKSPACE_MCP_SERVER } from '../paseo-plugin/shared/workspace-tools.js';
-import { REPO_SEARCH_TIMEOUT_MS } from '../tools/workspace-tools.js';
+import { isInspectEnabled, REPO_SEARCH_TIMEOUT_MS } from '../tools/workspace-tools.js';
+import { openRepositoryWorkspace } from '../repository/workspace.js';
 import type { ModelsRequestTransforms } from '@earendil-works/pi-ai';
 import {
   createAgentSessionFromServices,
@@ -285,6 +287,15 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       : (parsed.projectTrustOverride ??
         trustStore.get(cwd) ??
         !hasTrustRequiringProjectResources(cwd));
+    const inspectWorkspace =
+      !managed &&
+      !injectedWorkspaceTools &&
+      projectTrusted &&
+      !parsed.noExtensions &&
+      !process.env.LTCOOK_EVAL_ARM &&
+      isInspectEnabled()
+        ? await openRepositoryWorkspace(cwd).catch(() => undefined)
+        : undefined;
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
     const modelRuntime = await ModelRuntime.create({
       authPath,
@@ -404,6 +415,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                   );
                   const {
                     default: activate,
+                    activateStandaloneInspect,
                     activateStandaloneRied,
                     activateStandaloneRepoSearch,
                   } = (await import(
@@ -414,6 +426,8 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                     const sessionId = sessionManager.getSessionId();
                     activateStandaloneRied(pi, cwd, sessionId);
                     activateStandaloneRepoSearch(pi, cwd, sessionId);
+                    if (inspectWorkspace)
+                      activateStandaloneInspect(pi, inspectWorkspace, sessionId);
                   }
                 },
               ]
@@ -429,7 +443,9 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         noThemes: parsed.noThemes,
         noContextFiles: parsed.noContextFiles,
         systemPrompt: parsed.systemPrompt,
-        appendSystemPrompt: parsed.appendSystemPrompt,
+        appendSystemPrompt: inspectWorkspace
+          ? [...(parsed.appendSystemPrompt ?? []), readInspectGuidance()]
+          : parsed.appendSystemPrompt,
       },
     });
     const diagnostics = [

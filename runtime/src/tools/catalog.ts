@@ -37,12 +37,14 @@ export function createTools(
   memory?: ConversationRecords,
   colgrep?: ReturnType<typeof createColgrepProvider>,
   worktree?: ToolDefinition,
+  inspect?: ToolDefinition,
 ): ToolCatalog {
   const repoSearch = createRepoSearchTool(colgrep);
   return new ToolCatalog([
     createRiedTool(ried),
     repoSearch,
     createRepoLocateTool(repoSearch),
+    ...(inspect ? [inspect] : []),
     ...(worktree ? [worktree] : []),
     ...(ollama ? [createSummarizeTool(ollama)] : []),
     ...(memory ? [createSessionMemoryTool(memory)] : []),

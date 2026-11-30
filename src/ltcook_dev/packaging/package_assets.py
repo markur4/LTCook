@@ -22,6 +22,7 @@ REQUIRED_RUNTIME_ENTRIES = (
     "dist/tools/web-mcp.js",
     "dist/tools/pi-web-access.LICENSE",
     "dist/evals/worker.js",
+    "dist/repository/inspect/worker.js",
     "resources/evals/manifest.json",
     "resources/evals/verify.cjs",
     "dist/integrations/pi-rpc.js",
