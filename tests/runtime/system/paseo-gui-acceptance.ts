@@ -551,7 +551,13 @@ try {
       LTCOOK_MODEL_SMOL: 'openai-codex/gpt-6-luna',
     },
     async workspace(id) {
-      if (id !== audited.id) return;
+      const selected = await host?.api.workspaces.ref(id).refresh();
+      if (
+        id !== audited.id &&
+        selected?.projectRootPath !== workspace &&
+        selected?.workspaceDirectory !== workspace
+      )
+        return;
       return {
         id,
         identity: checkout.cacheIdentity,
@@ -676,6 +682,8 @@ try {
     })()`,
   );
   stage = 'instruction-audit-sidebar';
+  await clickButton('Audit workspace: Select workspace');
+  await browser('find', 'text', `Manual fixture name · ${workspace}`, 'click', '--exact');
   const manualSettings = `${group} [aria-label="Manual model settings, @mid · high"]`;
   const continuousSettings = `${group} [aria-label="Continuous model settings, @smol · high"]`;
   const conflicts = `${group} [aria-label^="Instruction conflicts,"]`;

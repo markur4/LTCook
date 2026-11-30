@@ -364,7 +364,7 @@ export default function contribute(server: PluginServerContext) {
         workspaces.push({
           id: workspace.id,
           directory,
-          label: workspace.name || path.basename(directory),
+          label: workspace.title || workspace.name || path.basename(directory),
         });
       }
       cursor = page.pageInfo.nextCursor ?? undefined;
