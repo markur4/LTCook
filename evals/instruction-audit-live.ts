@@ -7,7 +7,9 @@ if (selected !== 'mid' && selected !== 'smol') throw new Error('Choose mid or sm
 const { inventory, expected } = instructionAuditFixture();
 const model = await prepareAuditModel({ model: selected, reasoning: 'high' }, process.env);
 const started = Date.now();
-const limit = 24;
+const limit = Number(process.argv[3] ?? '24');
+if (!Number.isSafeInteger(limit) || limit < 1 || limit > 24)
+  throw new Error('Choose a qualification request limit from 1 through 24.');
 const limits = { inputTokens: 16_384, outputTokens: 4_096 };
 const signal = AbortSignal.timeout(20 * 60_000);
 let requestCount = 0;

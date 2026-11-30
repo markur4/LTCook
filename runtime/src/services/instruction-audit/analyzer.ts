@@ -524,28 +524,31 @@ export async function analyzeInstructions({
     });
     let batch: Comparison[] = [];
     const limit = Number.isSafeInteger(maxRequests) && maxRequests > 0 ? maxRequests : 0;
-    const consume = async () => {
-      signal.throwIfAborted();
-      const reply = decodeReply(
-        await complete({ systemPrompt, userPrompt: batchPrompt(batch) }, signal),
-      );
-      signal.throwIfAborted();
-      const expected = new Map(batch.map((comparison) => [comparison.caseId, comparison]));
-      if (!reply) {
+    async function consume(comparisons: readonly Comparison[], retry = true): Promise<void> {
+      if (!comparisons.length) return;
+      if (requests >= limit) {
         omitted = true;
         return;
       }
-      const cases = new Map<string, (typeof reply.results)[number][]>();
-      for (const item of reply.results) {
+      requests++;
+      signal.throwIfAborted();
+      const reply = decodeReply(
+        await complete!({ systemPrompt, userPrompt: batchPrompt(comparisons) }, signal),
+      );
+      signal.throwIfAborted();
+      const expected = new Map(comparisons.map((comparison) => [comparison.caseId, comparison]));
+      const cases = new Map<string, NonNullable<typeof reply>['results']>();
+      for (const item of reply?.results ?? []) {
+        if (!expected.has(item.caseId)) continue;
         const matches = cases.get(item.caseId) ?? [];
         matches.push(item);
         cases.set(item.caseId, matches);
-        if (!expected.has(item.caseId)) omitted = true;
       }
+      const unchecked: Comparison[] = [];
       for (const [caseId, comparison] of expected) {
         const responses = cases.get(caseId);
         if (responses?.length !== 1) {
-          omitted = true;
+          unchecked.push(comparison);
           continue;
         }
         const response = responses[0]!;
@@ -561,7 +564,11 @@ export async function analyzeInstructions({
         if (comparison.prior && response.resolved === true && response.findings.length === 0)
           resolutions.add(comparison.prior.id);
       }
-    };
+      if (unchecked.length) {
+        if (retry) await consume(unchecked, false);
+        else omitted = true;
+      }
+    }
     function* work() {
       yield* targeted;
       yield* comparisonsFor(parts, changedSourceIds);
@@ -580,15 +587,13 @@ export async function analyzeInstructions({
           batch = [];
           break;
         }
-        requests++;
-        await consume();
+        await consume(batch);
         batch = [];
       }
       batch.push(item);
     }
     if (batch.length && requests < limit) {
-      requests++;
-      await consume();
+      await consume(batch);
     } else if (batch.length) omitted = true;
   }
   const coverage = instructionCategories.map((category): InstructionAssessment => {
