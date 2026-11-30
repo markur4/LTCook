@@ -430,7 +430,9 @@ export default async function activate(
   });
   const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
   if (isRunEnabled() && passWorktree && !member.readOnly && !bugScan && !evaluation)
-    await activatePiRun(pi, { sessionId, nativeAgentId, passWorktree, rpc });
+    await activatePiRun(pi, { sessionId, nativeAgentId, passWorktree, rpc }).catch(() => {
+      console.warn('Run is unavailable for this managed Pi session.');
+    });
   pi.on('tool_call', async (event, ctx) => {
     if (passWorktree && path.resolve(ctx.cwd) !== passWorktree)
       return { block: true, reason: 'The native session is outside its assigned Pass checkout.' };

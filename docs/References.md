@@ -261,6 +261,9 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_RIED_CACHE_DIR` | Launch-derived `<AppRC cache>/projects`, holding the single versioned RIED cache. |
 | `LTCOOK_INSPECT_ENABLED` | `runtime.inspect_enabled`. Enables structured file inspection for agents with an existing workspace file-read grant. Defaults to `true`. Set `false` to opt out. |
 | `LTCOOK_DELIVER_ENABLED` | `runtime.deliver_enabled`. Enables Deliver for Core-authorized managed Passes. Defaults to `false`. |
+| `LTCOOK_RUN_ENABLED` | `runtime.run_enabled`. Opts into Run on an eligible native execution route. Defaults to `false`. |
+| `LTCOOK_RUN_PROFILES` | `runtime.run_profiles`. Private JSON object keyed by execution profile name. |
+| `LTCOOK_RUN_RECIPES` | `runtime.run_recipes`. Private JSON array of explicit task names and argument vectors. |
 | `LTCOOK_COLGREP_CACHE_DIR` | Launch-derived `<AppRC cache>/colgrep`, holding workspace-scoped ColGREP indexes. |
 | `LTCOOK_COLGREP_DEPLOYMENT` | Launch-derived `<global AppRC appdata>/deployment/colgrep`, holding the verified ColGREP executable, ONNX Runtime, and model snapshot. |
 | `LTCOOK_OLLAMA_ENDPOINT` | Global `runtime.ollama_endpoint`. Ollama loopback HTTP URL with a port, default `http://127.0.0.1:11434`. Used by local model launchers, summarization, and summarizer readiness. |
@@ -721,6 +724,33 @@ the exact candidate attestation required before integration. The stock GitHub
 route can observe a merge and refuses unattended integration that requires an
 exact target guard the server cannot provide. Use Core's authenticated
 approval channel for these scopes.
+
+#### Run
+
+`ltcook_run` uses native Pi Bash during an authorized managed Task. The calling
+session must have the built-in Bash tool active, the approved checkout and Run
+enabled. Codex lacks an equivalent command authority at the pinned integration.
+
+Use `{"action":"tasks"}` to see task names and available profiles. Use a qualified
+name such as `just:check` when runners share a name.
+`{"task":"check","profile":"py312"}` and `{"argv":["ruff","check","src/"]}` use
+literal argument vectors. `prepare_env` prepares a selected environment explicitly.
+Ordinary project execution disables LTCook-owned dependency synchronization.
+
+A Run ID refers to the authenticated agent, Pass and checkout. Use `status`,
+`wait` and `logs` for current outcomes or detail. Native Pi can run a single
+authorized command with `"background":true`. Run returns the ID once Bash
+starts. A wait deadline preserves execution state, and `cancel` requests native
+process termination. Log selection supports separate streams, line ranges,
+and bounded regex matches with context. An unconfirmed result requires
+reconciliation before repeating a command. Run results provide diagnostic evidence.
+
+Configure profiles with `LTCOOK_RUN_PROFILES`. For example,
+`{"py312":{"python":"3.12","dependencyPolicy":"locked"}}` uses a version-specific
+Python environment. Explicit recipes in `LTCOOK_RUN_RECIPES` take precedence
+over inferred task names. Use `[{"name":"checks","argv":["just","check"]}]`
+for a repository recipe with a stable command. Supply transient credentials
+through the authorized environment.
 
 #### Structured file inspection
 

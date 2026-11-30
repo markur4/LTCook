@@ -1,6 +1,5 @@
 import type { ExtensionAPI, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import { createHash } from 'node:crypto';
-import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { RiedService } from '../repository/discovery.js';
 import { readGit } from '../repository/providers/git.js';
@@ -18,7 +17,7 @@ import { createRunService, type RunBinding } from '../operations/run-service.js'
 import type { RunStateReply } from '../operations/run-state.js';
 import { createRunTool, RUN_TOOL_NAME } from '../tools/run.js';
 import type { ToolContext } from '../tools/types.js';
-import { createPiRunExecutor } from './run-pi-exec.js';
+import { assertPiRunHost, createPiRunExecutor } from './run-pi-exec.js';
 
 type PiRunOptions = {
   sessionId: string;
@@ -37,14 +36,7 @@ function nativeBashAvailable(pi: ExtensionAPI): boolean {
 }
 
 export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Promise<void> {
-  if (!['linux', 'darwin'].includes(process.platform)) return;
-  const nativeTools = await Promise.all(
-    ['/bin/bash', '/usr/bin/head', '/bin/cat', '/usr/bin/mkfifo'].map((file) => access(file)),
-  ).then(
-    () => true,
-    () => false,
-  );
-  if (!nativeTools) return;
+  await assertPiRunHost();
   const configuration = parseRunSettings({
     enabled: true,
     profiles: process.env.LTCOOK_RUN_PROFILES ?? '{}',
@@ -102,7 +94,7 @@ export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Pr
       const binding = await scope(native.cwd);
       return {
         binding,
-        foregroundOnly: true,
+        nativeAdmission: true,
         execute: createPiRunExecutor(native, stateDirectory!),
       };
     },

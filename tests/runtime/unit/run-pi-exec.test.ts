@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPiRunExecutor } from '../../../runtime/src/integrations/run-pi-exec.js';
@@ -34,6 +34,16 @@ function bashArgs(input: unknown) {
   return { command: input.command, timeout: input.timeout };
 }
 
+function runBash(command: string, signal?: AbortSignal): Promise<number> {
+  return new Promise((resolve, reject) => {
+    execFile('/bin/bash', ['-c', command], { signal }, (error) => {
+      if (!error) resolve(0);
+      else if (typeof error.code === 'number') resolve(error.code);
+      else reject(error);
+    });
+  });
+}
+
 async function fixture(executeTool: ExecuteTool, available = true) {
   const root = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-run-pi-test-'));
   const cwd = path.join(root, 'worktree');
@@ -64,14 +74,7 @@ test.skipIf(!supported)(
       expect(name).toBe('bash');
       expect(args.command).not.toContain(secret);
       expect(args.command).toContain('exec --');
-      const code = await new Promise<number>((resolve, reject) => {
-        execFile('/bin/bash', ['-c', args.command], { signal: options?.signal }, (error) => {
-          if (!error) resolve(0);
-          else if (typeof error.code === 'number') resolve(error.code);
-          else reject(error);
-        });
-      });
-      return nativeOutcome(args, code);
+      return nativeOutcome(args, await runBash(args.command, options?.signal));
     });
     try {
       const controller = new AbortController();
@@ -112,31 +115,95 @@ test.skipIf(!supported)(
   },
 );
 
-test.skipIf(!supported)('Pi Run never treats a denied native call as a process exit', async () => {
-  let calls = 0;
-  const authorize: ExecuteTool = async (_name, input) => {
-    calls++;
-    return nativeOutcome(bashArgs(input), undefined);
-  };
-  for (const available of [false, true]) {
-    const holder = await fixture(authorize, available);
+test.skipIf(!supported)(
+  'Pi Run never admits a denied native call or reports a process exit',
+  async () => {
+    let calls = 0;
+    let admissions = 0;
+    const authorize: ExecuteTool = async (_name, input) => {
+      calls++;
+      return nativeOutcome(bashArgs(input), undefined);
+    };
+    for (const available of [false, true]) {
+      const holder = await fixture(authorize, available);
+      try {
+        const request = {
+          command: 'true',
+          args: [],
+          cwd: holder.cwd,
+          signal: new AbortController().signal,
+          onStarted: () => admissions++,
+        };
+        await expect(holder.execute(request)).rejects.toMatchObject({
+          code: available ? 'interrupted' : 'spawn-failed',
+        });
+        expect(await readdir(holder.state)).toEqual([]);
+      } finally {
+        await holder.close();
+      }
+    }
+    expect(calls).toBe(1);
+    expect(admissions).toBe(0);
+  },
+);
+
+test.skipIf(!supported)(
+  'Pi Run admits a live wrapper only after native authorization',
+  async () => {
+    const nativeCall = Promise.withResolvers<void>();
+    const allow = Promise.withResolvers<void>();
+    const admitted = Promise.withResolvers<void>();
+    let admissions = 0;
+    let nativeFinished = false;
+    const holder = await fixture(async (_name, input, options) => {
+      const args = bashArgs(input);
+      nativeCall.resolve();
+      await allow.promise;
+      const code = await runBash(args.command, options?.signal);
+      nativeFinished = true;
+      return nativeOutcome(args, code);
+    });
+    const stop = path.join(holder.cwd, 'stop');
+    const controller = new AbortController();
+    const execution = holder.execute({
+      command: process.execPath,
+      args: [
+        '-e',
+        'const { existsSync } = require("node:fs"); const timer = setInterval(() => { if (existsSync(process.argv[1])) clearInterval(timer); }, 10);',
+        stop,
+      ],
+      cwd: holder.cwd,
+      env: { ...process.env, PI_RUN_TEST_VALUE: 'admission-fixture' },
+      signal: controller.signal,
+      timeout: 5000,
+      onStarted() {
+        admissions++;
+        admitted.resolve();
+      },
+    });
     try {
-      const request = {
-        command: 'true',
-        args: [],
-        cwd: holder.cwd,
-        signal: new AbortController().signal,
-      };
-      await expect(holder.execute(request)).rejects.toMatchObject({
-        code: available ? 'interrupted' : 'spawn-failed',
-      });
+      await Promise.race([nativeCall.promise, execution]);
+      expect(admissions).toBe(0);
+      allow.resolve();
+      await Promise.race([admitted.promise, execution]);
+      expect(admissions).toBe(1);
+      expect(nativeFinished).toBe(false);
+      const [scratch] = await readdir(holder.state);
+      expect(scratch).toBeDefined();
+      expect(await readdir(path.join(holder.state, scratch!))).not.toContain('environment');
+      await writeFile(stop, '');
+      expect(await execution).toMatchObject({ code: 0 });
+      expect(admissions).toBe(1);
       expect(await readdir(holder.state)).toEqual([]);
     } finally {
+      allow.resolve();
+      await writeFile(stop, '').catch(() => undefined);
+      controller.abort();
+      await execution.catch(() => undefined);
       await holder.close();
     }
-  }
-  expect(calls).toBe(1);
-});
+  },
+);
 
 test.skipIf(!supported)(
   'Pi Run keeps execution deadlines separate from caller cancellation',

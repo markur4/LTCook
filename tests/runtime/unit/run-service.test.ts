@@ -115,6 +115,41 @@ test('a caller wait timeout preserves the background run and cancellation record
   });
 });
 
+test('native background Run reports running only after the native admission receipt', async () => {
+  const accept = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const waitingForAdmission = Promise.withResolvers<void>();
+  const service = fixture({
+    authorize() {
+      return {
+        binding,
+        nativeAdmission: true,
+        async execute({ onStarted }) {
+          waitingForAdmission.resolve();
+          await accept.promise;
+          onStarted?.();
+          await finish.promise;
+          return { code: 0, stdout: '', stderr: '' };
+        },
+      };
+    },
+  });
+  let answered = false;
+  const launch = service.invoke({ action: 'exec', task: 'lint', background: true }, context);
+  void launch.then(() => {
+    answered = true;
+  });
+  try {
+    await waitingForAdmission.promise;
+    expect(answered).toBe(false);
+    accept.resolve();
+    expect(await launch).toMatchObject({ status: 'running' });
+  } finally {
+    accept.resolve();
+    finish.resolve();
+  }
+});
+
 test('only explicit retryable declarations with a known unchanged invocation can retry', async () => {
   let contextFingerprint = 'initial';
   let runs = 0;
@@ -180,6 +215,22 @@ test('restart reconciliation preserves uncertainty and retains bounded interrupt
   expect(await restarted.invoke({ action: 'retry', run: observed.id }, context)).toMatchObject({
     status: 'blocked',
     code: 'RUN_RETRY_NOT_ALLOWED',
+  });
+});
+
+test('bounded retained output preserves an independently confirmed exit', async () => {
+  const service = fixture({
+    authorize: () => ({
+      binding,
+      async execute() {
+        return { code: 0, stdout: 'bounded prefix', stderr: '', truncated: true };
+      },
+    }),
+  });
+  expect(await service.invoke({ action: 'exec', argv: ['fixture'] }, context)).toMatchObject({
+    status: 'success',
+    exitCode: 0,
+    outputTruncated: true,
   });
 });
 

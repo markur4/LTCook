@@ -129,6 +129,7 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     agents: new CheckoutAgents(),
     team,
     deliverEnabled: true,
+    runEnabled: true,
   });
   const authority = await localAuthority();
   const api = new RuntimeApi(runtime, secret, authority, new SessionActivation());
@@ -291,6 +292,16 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
         })
       ).status,
     ).toBe(403);
+    const runState = (nativeId: string) =>
+      post('/v1/run-state', agentBearer(secret, nativeId), {
+        operation: 'authorize',
+        sessionId,
+        nativeAgentId: nativeId,
+      });
+    expect(await (await runState(agent)).json()).toMatchObject({
+      binding: { agentId: agent, sessionId, passId: execution.id, worktree: checkout },
+    });
+    expect((await runState('ordinary-codex')).status).toBe(403);
     expect(
       (await bound.callTool({ name: DELIVER_TOOL_NAME, arguments: { action: 'status' } }))
         .structuredContent,
@@ -324,6 +335,7 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
       },
     );
     expect((await statusCall(agent)).status).toBe(403);
+    expect((await runState(agent)).status).toBe(403);
     expect((await bound.listTools()).tools.map(({ name }) => name)).not.toContain(
       DELIVER_TOOL_NAME,
     );

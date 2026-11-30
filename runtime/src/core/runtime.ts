@@ -2026,6 +2026,16 @@ Task to register: ${input.description}`,
 
   private async passCanRelease(sessionId: string, passId: string): Promise<boolean> {
     if (!this.passAssignmentsSettled(sessionId, passId)) return false;
+    if (
+      this.store
+        .records<RunRecord>(sessionId, runRecords)
+        .some(
+          ({ binding, state }) =>
+            binding.passId === passId &&
+            (state === 'pending' || state === 'running' || state === 'unknown'),
+        )
+    )
+      return false;
     const bindings = this.passAgents(sessionId).filter(
       (binding) => binding.passId === passId && binding.state !== 'closed',
     );

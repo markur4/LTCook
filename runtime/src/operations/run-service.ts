@@ -51,7 +51,7 @@ export interface RunRecord {
 type AuthorizedRun = {
   binding: RunBinding;
   execute: OperationalCommandRunner;
-  foregroundOnly?: boolean;
+  nativeAdmission?: true;
 };
 
 interface RunServiceOptions {
@@ -141,6 +141,7 @@ export function createRunService(options: RunServiceOptions) {
     plan: PlannedRun,
     execution: AuthorizedRun,
     signal: AbortSignal,
+    started?: () => void,
   ): Promise<RunRecord> {
     let stdout = '';
     let stderr = '';
@@ -168,6 +169,7 @@ export function createRunService(options: RunServiceOptions) {
           ),
           timeout: remaining,
           signal,
+          onStarted: started,
           capturePartial(output) {
             stdout += output.stdout;
             stderr += output.stderr;
@@ -176,11 +178,7 @@ export function createRunService(options: RunServiceOptions) {
         stdout += result.stdout;
         stderr += result.stderr;
         exitCode = result.code;
-        if (result.truncated) {
-          truncated = true;
-          code = 'RUN_OUTPUT_LIMIT';
-          break;
-        }
+        truncated ||= result.truncated === true;
         if (exitCode !== 0) break;
       }
     } catch (error) {
@@ -226,6 +224,7 @@ export function createRunService(options: RunServiceOptions) {
         ...options.summarize(argv, output),
         ...(exitCode !== undefined && !code && { exitCode }),
         ...(code && { code }),
+        ...(output.truncated && { outputTruncated: true }),
         ...(savedLogs && { logs: record.id }),
         ...(!savedLogs && { logsUnavailable: true }),
       },
@@ -242,8 +241,6 @@ export function createRunService(options: RunServiceOptions) {
     previous?: RunRecord,
   ): Promise<RunResult> {
     const { binding } = authorized;
-    if (authorized.foregroundOnly && request.background)
-      return failure('RUN_BACKGROUND_UNAVAILABLE');
     const plan = await options.plan(binding, request, context.signal);
     const execution = await options.authorize(context, request.action);
     context.signal.throwIfAborted();
@@ -253,6 +250,8 @@ export function createRunService(options: RunServiceOptions) {
       return request.action === 'prepare_env'
         ? { status: 'success', profile: plan.profile, alreadyPrepared: true }
         : failure('RUN_PLAN_UNAVAILABLE');
+    if (execution.nativeAdmission && request.background && plan.steps.length !== 1)
+      return failure('RUN_BACKGROUND_REQUIRES_ONE_NATIVE_INVOCATION');
     if (previous && !plan.retryable) return failure('RUN_RETRY_NO_LONGER_ALLOWED');
     if (plan.mutationKey && mutations.has(plan.mutationKey)) return failure('RUN_ENVIRONMENT_BUSY');
 
@@ -287,6 +286,7 @@ export function createRunService(options: RunServiceOptions) {
     };
     const controller = new AbortController();
     const resolved = Promise.withResolvers<RunRecord>();
+    const admitted = Promise.withResolvers<void>();
     const job = { binding, controller, result: resolved.promise };
     if (plan.mutationKey) mutations.add(plan.mutationKey);
     live.set(id, job);
@@ -297,7 +297,9 @@ export function createRunService(options: RunServiceOptions) {
       if (plan.mutationKey) mutations.delete(plan.mutationKey);
       throw error;
     }
-    void complete(record, plan, execution, controller.signal)
+    const admission =
+      request.background && execution.nativeAdmission ? () => admitted.resolve() : undefined;
+    void complete(record, plan, execution, controller.signal, admission)
       .then(resolved.resolve, () =>
         resolved.resolve({
           ...record,
@@ -310,12 +312,16 @@ export function createRunService(options: RunServiceOptions) {
         if (plan.mutationKey) mutations.delete(plan.mutationKey);
       });
 
-    if (request.background) return report(record);
+    if (request.background && !execution.nativeAdmission) return report(record);
     const cancel = () => controller.abort(new OperationalCommandError('cancelled'));
     context.signal.addEventListener('abort', cancel, { once: true });
     if (context.signal.aborted) cancel();
     try {
-      if (execution.foregroundOnly) return report(await job.result);
+      if (request.background) {
+        const result = await Promise.race([admitted.promise.then(() => record), job.result]);
+        return report(result);
+      }
+      if (execution.nativeAdmission) return report(await job.result);
       const result = await waitFor(job, context.signal, 25_000);
       return report(result ?? record);
     } finally {

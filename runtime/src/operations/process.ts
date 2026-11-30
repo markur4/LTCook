@@ -10,6 +10,7 @@ export type OperationalCommandInput = {
   timeout?: number;
   maxOutputBytes?: number;
   capturePartial?(output: { stdout: string; stderr: string }): void;
+  onStarted?(): void;
 };
 
 export type OperationalCommandResult = {
@@ -52,6 +53,7 @@ export const runOperationalCommand: OperationalCommandRunner = async ({
   timeout = 30_000,
   maxOutputBytes = 4_194_304,
   capturePartial,
+  onStarted,
 }) => {
   if (signal.aborted) throw new OperationalCommandError('cancelled');
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)
@@ -113,6 +115,14 @@ export const runOperationalCommand: OperationalCommandRunner = async ({
     child.stdout.on('data', collect(stdout)).on('error', pipeFailed);
     child.stderr.on('data', collect(stderr)).on('error', pipeFailed);
     child.once('error', () => stop('spawn-failed'));
+    if (onStarted)
+      child.once('spawn', () => {
+        try {
+          onStarted();
+        } catch {
+          stop('interrupted');
+        }
+      });
     child.once('close', (code) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', cancel);

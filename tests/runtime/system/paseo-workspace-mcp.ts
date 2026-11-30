@@ -608,7 +608,8 @@ async function exercise(
   toolInput?:
     | { path: string }
     | { action: 'status' }
-    | { argv: string[] }
+    | { argv: string[]; background?: boolean }
+    | { action: 'wait' | 'cancel'; run: string; timeout?: number }
     | { text: string }
     | { file: string; mode: 'get'; paths: string[] }
     | { symbol: string; filter?: RepositoryFilterInput }
@@ -621,7 +622,7 @@ async function exercise(
   expectRun = false,
 ) {
   tool =
-    toolInput && 'argv' in toolInput
+    toolInput && ('argv' in toolInput || 'run' in toolInput)
       ? RUN_TOOL_NAME
       : toolInput && 'action' in toolInput
         ? DELIVER_TOOL_NAME
@@ -846,6 +847,44 @@ async function exerciseManagedDeliver(
         );
         assert.equal(nativeDenials, 1, 'Run must reach the native Bash authorization handler.');
         await assert.rejects(access(path.join(checkout, 'fixture-run-denied')), { code: 'ENOENT' });
+        let run = '';
+        await exercise(
+          agent,
+          'pi_managed_run_background',
+          { argv: ['sleep', '20'], background: true },
+          (content) => {
+            const result = JSON.parse(content);
+            assert.equal(result.status, 'running');
+            assert.match(result.run, /^run-/);
+            run = result.run;
+          },
+          false,
+          true,
+        );
+        await exercise(
+          agent,
+          'pi_managed_run_wait',
+          { action: 'wait', run, timeout: 1 },
+          (content) => {
+            const result = JSON.parse(content);
+            assert.equal(result.status, 'running');
+            assert.equal(result.code, 'RUN_WAIT_DEADLINE');
+          },
+          false,
+          true,
+        );
+        await exercise(
+          agent,
+          'pi_managed_run_cancel',
+          { action: 'cancel', run },
+          (content) => {
+            const result = JSON.parse(content);
+            assert.equal(result.status, 'failure');
+            assert.equal(result.code, 'RUN_CANCELLED');
+          },
+          false,
+          true,
+        );
       }
     } finally {
       await agent.archive();

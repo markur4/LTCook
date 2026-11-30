@@ -45,6 +45,8 @@ All notable changes to `ltcook` will be documented in this file.
   The discovery cue follows tool availability, with examples in tool help.
 - Opt-in Deliver scopes Git and GitHub operations to an authorized managed
   Pass and records evidence for reconciliation after interrupted operations.
+- Opt-in Run discovers repository tasks and supervises authorized commands in
+  managed Pi, with AppRC profiles, bounded diagnostics, and protected logs.
 - RIED's host inventory reports whether `jq` and `yq` are available on the
   session's `PATH`.
 - Agent Evals compares the tools and instructions visible to isolated Paseo

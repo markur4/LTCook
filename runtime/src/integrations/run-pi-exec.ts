@@ -1,6 +1,6 @@
 import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent';
-import { access, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { access, lstat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { constants, watch } from 'node:fs';
 import path from 'node:path';
 import { OperationalCommandError, type OperationalCommandRunner } from '../operations/process.js';
 import { readBoundedFile } from '../repository/filesystem.js';
@@ -10,8 +10,20 @@ type PiRunContext = Pick<ExtensionToolContext, 'cwd' | 'executeTool' | 'tools'>;
 const captureHead = '/usr/bin/head';
 const captureDrain = '/bin/cat';
 const createPipe = '/usr/bin/mkfifo';
+const removeFile = '/bin/rm';
 const maxEnvironmentBytes = 256 * 1024;
 const maxCaptureBytes = 16 * 1024 * 1024;
+const startMarker = 'started';
+
+export async function assertPiRunHost(): Promise<void> {
+  if (!['linux', 'darwin'].includes(process.platform))
+    throw new OperationalCommandError('spawn-failed');
+  await Promise.all(
+    ['/bin/bash', captureHead, captureDrain, createPipe, removeFile].map((file) =>
+      access(file, constants.X_OK),
+    ),
+  );
+}
 
 function shellWord(value: string): string {
   if (value.includes('\0')) throw new OperationalCommandError('spawn-failed');
@@ -39,7 +51,13 @@ function environmentPatch(environment: NodeJS.ProcessEnv | undefined): string {
   return patch;
 }
 
-function bashCommand(cwd: string, argv: string[], directory: string, maxBytes: number): string {
+function bashCommand(
+  cwd: string,
+  argv: string[],
+  directory: string,
+  maxBytes: number,
+  reportStart: boolean,
+): string {
   const file = (name: string) => shellWord(path.join(directory, name));
   const drain = (name: string) =>
     `(${captureHead} -c ${maxBytes + 1} >| ${file(name)} && ${captureDrain} >/dev/null) < ${file(`${name}.pipe`)} &`;
@@ -53,20 +71,62 @@ function bashCommand(cwd: string, argv: string[], directory: string, maxBytes: n
     drain('stderr'),
     'ltcook_pi_run_stderr_pid=$!',
     'if (',
-    "  while IFS= read -r -d '' ltcook_pi_run_key; do",
-    "    IFS= read -r -d '' ltcook_pi_run_value || exit 125",
+    `  exec 5< ${file('environment')} || exit 125`,
+    `  ${removeFile} ${file('environment')} || exit 125`,
+    "  while IFS= read -r -d '' ltcook_pi_run_key <&5; do",
+    "    IFS= read -r -d '' ltcook_pi_run_value <&5 || exit 125",
     '    if [[ "$ltcook_pi_run_key" == -* ]]; then',
     '      unset -v -- "${ltcook_pi_run_key:1}" || exit 125',
     '    else',
     '      export -- "$ltcook_pi_run_key=$ltcook_pi_run_value" || exit 125',
     '    fi',
-    `  done < ${file('environment')}`,
+    '  done',
+    '  exec 5<&-',
+    ...(reportStart ? [`  (umask 077; set -C; : > ${file(startMarker)}) || exit 125`] : []),
     `  exec -- ${argv.map(shellWord).join(' ')}`,
     `) > ${file('stdout.pipe')} 2> ${file('stderr.pipe')}; then ltcook_pi_run_status=0; else ltcook_pi_run_status=$?; fi`,
     'wait "$ltcook_pi_run_stdout_pid" && wait "$ltcook_pi_run_stderr_pid" || exit 125',
     `printf '%s\\n' "$ltcook_pi_run_status" >| ${file('exit-code')} || exit 125`,
     'exit "$ltcook_pi_run_status"',
   ].join('\n');
+}
+
+function observeNativeStart(directory: string, signal: AbortSignal, onStarted: () => void) {
+  const marker = path.join(directory, startMarker);
+  let armed = false;
+  let reported = false;
+  const refresh = async () => {
+    if (!armed || reported || signal.aborted) return;
+    const observed = await readBoundedFile(marker, 0).catch(() => undefined);
+    if (observed && armed && !reported && !signal.aborted) {
+      reported = true;
+      watcher.close();
+      onStarted();
+    }
+  };
+  // > Subscribe before dispatch. The authorized wrapper creates the marker with one open.
+  const watcher = watch(directory, { persistent: false }, (_event, file) => {
+    if (file === startMarker || file === null) void refresh().catch(() => undefined);
+  });
+  watcher.on('error', () => watcher.close());
+  return {
+    async arm() {
+      const alreadyExists = await lstat(marker).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return false;
+        },
+      );
+      if (alreadyExists) throw new OperationalCommandError('interrupted');
+      armed = true;
+    },
+    refresh,
+    close() {
+      armed = false;
+      watcher.close();
+    },
+  };
 }
 
 function nativeExitCode(structured: unknown): number | undefined {
@@ -112,10 +172,10 @@ export function createPiRunExecutor(
     timeout = 30_000,
     maxOutputBytes = 4_194_304,
     capturePartial,
+    onStarted,
   }) => {
     if (signal.aborted) throw new OperationalCommandError('cancelled');
     if (
-      !['linux', 'darwin'].includes(process.platform) ||
       !context.tools.some(({ name }) => name === 'bash') ||
       !path.isAbsolute(stateDirectory) ||
       !path.isAbsolute(cwd) ||
@@ -134,14 +194,10 @@ export function createPiRunExecutor(
       kind: 'directory',
       allowRoot: true,
     });
-    await Promise.all([
-      access('/bin/bash', constants.X_OK),
-      access(captureHead, constants.X_OK),
-      access(captureDrain, constants.X_OK),
-      access(createPipe, constants.X_OK),
-    ]);
+    await assertPiRunHost();
     const environment = environmentPatch(env);
     const directory = await mkdtemp(path.join(await realpath(stateDirectory), 'run-pi-'));
+    let admission: ReturnType<typeof observeNativeStart> | undefined;
     try {
       await Promise.all(
         Object.entries({ environment, stdout: '', stderr: '' }).map(([name, text]) =>
@@ -152,16 +208,23 @@ export function createPiRunExecutor(
       if (signal.aborted) throw new OperationalCommandError('cancelled');
       const deadline = AbortSignal.timeout(timeout);
       const nativeSignal = AbortSignal.any([signal, deadline]);
+      if (onStarted) {
+        admission = observeNativeStart(directory, nativeSignal, onStarted);
+        await admission.arm();
+      }
+      if (nativeSignal.aborted)
+        throw new OperationalCommandError(signal.aborted ? 'cancelled' : 'timeout');
       const native = await context
         .executeTool(
           'bash',
           {
-            command: bashCommand(cwd, [command, ...args], directory, maxOutputBytes),
+            command: bashCommand(cwd, [command, ...args], directory, maxOutputBytes, !!admission),
             timeout: timeout / 1000,
           },
           { signal: nativeSignal },
         )
         .catch(() => undefined);
+      await admission?.refresh();
       const capture = await output(directory, maxOutputBytes);
       if (signal.aborted || deadline.aborted) {
         if (capture) capturePartial?.(capture);
@@ -183,6 +246,7 @@ export function createPiRunExecutor(
       await workspace.assertUnchanged();
       return { code, ...capture };
     } finally {
+      admission?.close();
       await rm(directory, { recursive: true, force: true });
     }
   };
