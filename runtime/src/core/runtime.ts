@@ -1546,13 +1546,14 @@ Task to register: ${input.description}`,
         if (this.member(session, command.memberKey).lifetime !== 'temporary')
           throw new Error('Only explicitly temporary members may be spawned on demand');
         return this.ensureMember(session, command.memberKey);
-      case 'team.close':
+      case 'team.close': {
         this.requireLeader(actor, leader);
-        return this.subagents.archive(
-          session,
-          this.subagentBinding(session, command.memberKey, command.agentId),
-          true,
-        );
+        const binding = this.subagentBinding(session, command.memberKey, command.agentId);
+        const result = await this.subagents.archive(session, binding, true);
+        if (result.state !== 'archived')
+          throw new Error(result.blocker ?? 'Paseo has not confirmed agent archival');
+        return this.subagentBinding(session, command.memberKey, binding.nativeAgentId);
+      }
       case 'team.release':
         this.requireLeader(actor, leader);
         return this.subagents.release(

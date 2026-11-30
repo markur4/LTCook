@@ -767,6 +767,7 @@ try {
   await browser('set', 'viewport', '1440', '1000');
   await waitForComposer();
   const mobileLeader = await host.api.agents.ref(mobileSession.id).refresh();
+  const mobileWorkspaceUrl = (await browser('get', 'url')).trim();
   assert(mobileLeader?.agent.title);
   const adjutantId = runtime
     .snapshot(mobileSession.id)
@@ -1415,6 +1416,8 @@ try {
   }
 
   stage = 'native-team-temporary-archive';
+  await browser('open', mobileWorkspaceUrl);
+  await waitForComposer();
   await clickButton('Teams');
   await clickTeamAction('Default', 'New Session');
   const cleanupDeadline = Date.now() + 20_000;

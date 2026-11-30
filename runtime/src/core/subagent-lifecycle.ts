@@ -153,11 +153,6 @@ export class SubagentLifecycle {
     if (!this.agents.inspectLifecycle) return 'Paseo lifecycle evidence is unavailable';
     if (this.messages.has(binding.nativeAgentId)) return 'Wait for the in-flight message';
     const assignments = this.assignments(session, binding.nativeAgentId);
-    if (
-      !assignments.length &&
-      lifetime(this.dependencies.member(session, binding.memberKey)) === 'one-shot'
-    )
-      return 'The one-shot member still needs its assignment';
     const handoffs = this.handoffs(session.id);
     for (const assignment of assignments) {
       if (assignment.status !== 'reported')
@@ -196,7 +191,8 @@ export class SubagentLifecycle {
       canArchiveInBulk:
         canArchive &&
         state === 'available' &&
-        (kind === 'one-shot' || (kind === 'reusable' && record?.released === true)),
+        ((kind === 'one-shot' && this.assignments(session, binding.nativeAgentId).length > 0) ||
+          (kind === 'reusable' && record?.released === true)),
       ...(blocker ? { blocker } : {}),
     };
   }
@@ -379,7 +375,10 @@ export class SubagentLifecycle {
       current.state = 'bound';
     }
     if (kind === 'persistent') return;
-    const eligible = explicit || kind === 'one-shot' || previous?.released;
+    const eligible =
+      explicit ||
+      (kind === 'one-shot' && this.assignments(session, id).length > 0) ||
+      previous?.released;
     if (!eligible) return;
     const blocker = this.localBlocker(session, current) ?? this.nativeBlocker(session, observed);
     if (blocker) {
