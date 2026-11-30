@@ -36,6 +36,11 @@ import { decisionTitle, readPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
 import { EVAL_MODEL, EVALUATION_EXECUTION_CONTEXT } from '../evals/setup.js';
 import { ollamaCoordinationPayload } from '../evals/ollama-schema.js';
+import {
+  matchesPaseoHostedModel,
+  matchesPaseoHostedResponse,
+  readPaseoHostedModel,
+} from '../evals/paseo-hosted.js';
 const require = createRequire(import.meta.url);
 async function activateOptionalBrowser(pi: ExtensionAPI): Promise<void> {
   if (process.env.LTCOOK_BROWSER_ENABLED !== 'true') return;
@@ -100,6 +105,9 @@ export default async function activate(
       body: JSON.stringify({ sessionId, nativeAgentId, ...payload }),
     });
   const evaluation = Boolean(process.env.LTCOOK_EVAL_ARM);
+  const hostedEvaluation = evaluation
+    ? readPaseoHostedModel(process.env.LTCOOK_EVAL_HOSTED)
+    : undefined;
   const memoryEnabled = !evaluation && !bugScan;
   if (memoryEnabled) {
     pi.on('session_before_compact', () => {
@@ -113,6 +121,7 @@ export default async function activate(
   if (evaluation) {
     let compacting = false;
     let providerStreamError: string | undefined;
+    let hostedResponseModelMatches: boolean | undefined;
     pi.on('session_before_compact', async (event) => {
       compacting = true;
       await observe({
@@ -173,20 +182,32 @@ export default async function activate(
       await observe({ kind: 'agent.settled' });
     });
     pi.on('before_provider_request', async (event, context) => {
-      if (
-        context.model?.id !== EVAL_MODEL ||
-        context.model.provider !== 'ollama' ||
-        context.model.baseUrl !== `${process.env.LTCOOK_EVAL_ENDPOINT}/v1`
-      )
-        throw new Error('Evaluation model pin violation');
+      const pinnedModel = hostedEvaluation
+        ? matchesPaseoHostedModel(context.model, hostedEvaluation)
+        : context.model?.id === EVAL_MODEL &&
+          context.model.provider === 'ollama' &&
+          context.model.baseUrl === `${process.env.LTCOOK_EVAL_ENDPOINT}/v1`;
+      if (!pinnedModel) throw new Error('Evaluation model pin violation');
       if (!compacting) {
         const payload = event.payload && typeof event.payload === 'object' ? event.payload : {};
-        const effort = 'reasoning_effort' in payload ? payload.reasoning_effort : undefined;
+        const reasoning = 'reasoning' in payload ? payload.reasoning : undefined;
+        const effort = hostedEvaluation
+          ? reasoning && typeof reasoning === 'object' && 'effort' in reasoning
+            ? reasoning.effort
+            : undefined
+          : 'reasoning_effort' in payload
+            ? payload.reasoning_effort
+            : undefined;
         const outputLimit = 'max_tokens' in payload ? payload.max_tokens : undefined;
         const tools =
           'tools' in payload && Array.isArray(payload.tools) ? payload.tools : undefined;
-        const messages =
-          'messages' in payload && Array.isArray(payload.messages) ? payload.messages : undefined;
+        const messages = hostedEvaluation
+          ? 'input' in payload && Array.isArray(payload.input)
+            ? payload.input
+            : undefined
+          : 'messages' in payload && Array.isArray(payload.messages)
+            ? payload.messages
+            : undefined;
         await observe({
           kind: 'model.start',
           reasoningEffort:
@@ -200,28 +221,37 @@ export default async function activate(
           ...(messages ? { messageCount: messages.length } : {}),
         });
       }
-      return ollamaCoordinationPayload(event.payload);
+      if (!hostedEvaluation) return ollamaCoordinationPayload(event.payload);
     });
     pi.on('before_provider_headers', (event) => {
       providerStreamError = undefined;
+      hostedResponseModelMatches = undefined;
       event.headers['x-ltcook-member'] = memberKey;
     });
     pi.on('after_provider_response', async (event) => {
       await observe({ kind: 'model.response', status: event.status });
     });
     pi.on('provider_stream_event', async (event) => {
+      if (hostedEvaluation) {
+        const matches = matchesPaseoHostedResponse(event.data, hostedEvaluation);
+        if (matches !== undefined) hostedResponseModelMatches = matches;
+      }
       if (!event.data || typeof event.data !== 'object') return;
       const data = event.data as Record<string, unknown>;
       let streamError: string | undefined;
       if (data.error) {
         const error = data.error;
-        streamError = sanitizeEvaluationText(
-          typeof error === 'string'
-            ? error
-            : typeof error === 'object' && 'message' in error && typeof error.message === 'string'
-              ? error.message
-              : 'Provider stream returned an error without a message',
-        );
+        streamError = hostedEvaluation
+          ? 'Hosted Codex stream reported an error.'
+          : sanitizeEvaluationText(
+              typeof error === 'string'
+                ? error
+                : typeof error === 'object' &&
+                    'message' in error &&
+                    typeof error.message === 'string'
+                  ? error.message
+                  : 'Provider stream returned an error without a message',
+            );
         providerStreamError = streamError;
       }
       const choice = Array.isArray(data.choices) ? data.choices[0] : undefined;
@@ -252,20 +282,26 @@ export default async function activate(
       });
     });
     pi.on('message_end', async (event) => {
-      if (event.message.role === 'assistant')
+      if (event.message.role === 'assistant') {
         await observe({
           kind: 'model.end',
           usage: event.message.usage,
           stopReason: event.message.stopReason,
           rawStopReason: event.message.rawStopReason,
+          ...(hostedEvaluation
+            ? { hostedResponseModelMatches: hostedResponseModelMatches ?? null }
+            : {}),
           ...(event.message.errorMessage
             ? {
-                error: sanitizeEvaluationText(
-                  `${event.message.errorMessage}${providerStreamError ? `; provider stream: ${providerStreamError}` : ''}`,
-                ),
+                error: hostedEvaluation
+                  ? (providerStreamError ?? 'Hosted Codex inference failed.')
+                  : sanitizeEvaluationText(
+                      `${event.message.errorMessage}${providerStreamError ? `; provider stream: ${providerStreamError}` : ''}`,
+                    ),
               }
             : {}),
         });
+      }
     });
     const fixtureVerifications = new Set<string>();
     pi.on('tool_execution_start', async (event) => {

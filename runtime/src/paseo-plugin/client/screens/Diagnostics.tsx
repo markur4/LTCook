@@ -20,6 +20,8 @@ const evalLabels: Record<string, string> = {
   bottlenecks: 'Bottleneck Attribution',
   summarization: 'Summarization evaluations',
   'paseo-comparison': 'Paseo tool and instruction comparison',
+  'paseo-instruction-audit': 'Instruction Audit · Paseo comparison',
+  'paseo-behavior': 'Behavior Evaluation · Paseo comparison',
 };
 function hostedComparisonStatus(value: { liveStatus?: string; hostedAttempts?: number }): string {
   const attempts = value.hostedAttempts ?? 0;
@@ -309,6 +311,40 @@ export function Diagnostics({
                   <Label theme={theme} muted>
                     Instruction Audit · {value.findings?.length ?? 0} findings
                   </Label>
+                  {value.hostedModel && (
+                    <Label theme={theme} muted>
+                      {value.hostedModel.provider}/{value.hostedModel.model} ·{' '}
+                      {value.hostedModel.reasoning} reasoning
+                    </Label>
+                  )}
+                  {(['A', 'B', 'C', 'D'] as const).map((arm) => {
+                    const result = value.arms?.[arm];
+                    if (!result) return null;
+                    return (
+                      <Label key={arm} theme={theme} muted>
+                        {arm} · {result.audit?.manifests?.length ?? 0} manifests
+                        {result.behavior &&
+                          ` · Behavior Evaluation ${result.behavior.success ? 'passed' : (result.behavior.failureCategory ?? 'failed')}`}
+                      </Label>
+                    );
+                  })}
+                  {(value.findings ?? []).map(
+                    (
+                      finding: {
+                        kind: string;
+                        arm?: string;
+                        detail: string;
+                        action: string;
+                      },
+                      index: number,
+                    ) => (
+                      <Label key={index} theme={theme} muted>
+                        {finding.arm ? `${finding.arm} · ` : ''}
+                        {finding.kind === 'potential-conflict' ? 'Potential conflict. ' : ''}
+                        {finding.detail} {finding.action}
+                      </Label>
+                    ),
+                  )}
                   {(value.limitations ?? []).map((limitation: string, index: number) => (
                     <Label key={index} theme={theme} muted>
                       {limitation}

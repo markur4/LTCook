@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runDecisionTrackerCase } from '../../../runtime/src/evals/decision-tracker.js';
+import { runTask } from '../../../runtime/src/evals/runner.js';
+import { PASEO_EVAL_WRAPPER_STATUS_TOOL } from '../../../runtime/src/guidance-api/index.js';
 import team from '@ltcook/team-default-minimal';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import type { AgentBackend, Assignment, Task } from '../../../runtime/src/workflow-api/index.js';
@@ -186,6 +188,73 @@ describe('evaluation execution scope', () => {
 });
 
 const nativeFixtureRoot = path.resolve(import.meta.dir, '../../..');
+test.skipIf(
+  process.platform !== 'linux' ||
+    !Bun.which('bwrap') ||
+    !Bun.which('node') ||
+    !existsSync(path.join(nativeFixtureRoot, 'runtime/dist/evals/worker.js')),
+)(
+  'qualifies disposable Pi catalogs and the restricted Paseo status wrapper without inference',
+  async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'paseo-comparison-native-'));
+    try {
+      await mkdir(path.join(directory, 'workspace'));
+      await mkdir(path.join(directory, 'guidance'));
+      const result = await runTask(
+        {
+          directory,
+          appRoot: nativeFixtureRoot,
+          nodeExecutable: Bun.which('node')!,
+          teamSelection: 'default',
+          arm: 'complete',
+          scenario: 'read-only',
+          thinking: 'low',
+          endpoint: 'http://127.0.0.1:1',
+          timeoutMs: 45_000,
+          webConfiguration: {},
+          comparison: { arm: 'D', mode: 'capture' },
+        },
+        AbortSignal.timeout(45_000),
+      );
+      const comparison = result.comparison;
+      expect(result.failure).toBeUndefined();
+      expect(result.success).toBe(true);
+      expect(comparison).toBeDefined();
+      expect(result.instructions.effectivePrompt).toBeUndefined();
+      const stages = new Set(comparison?.manifests.map(({ actor, phase }) => `${actor}:${phase}`));
+      expect([...stages].sort()).toEqual([
+        'leader:fresh',
+        'leader:resumed',
+        'member:fresh',
+        'member:resumed',
+        'ordinary-pi:fresh',
+        'ordinary-pi:resumed',
+      ]);
+      expect(
+        comparison?.manifests.every(
+          ({ actor, tools }) =>
+            tools.some(({ name }) => name === PASEO_EVAL_WRAPPER_STATUS_TOOL) ===
+            (actor !== 'ordinary-pi'),
+        ),
+      ).toBe(true);
+      expect(comparison?.observations).toEqual(
+        expect.arrayContaining(
+          [
+            'workspace',
+            'approval-boundary',
+            'scoped-agent-status',
+            'wrapper-cleanup',
+            'temporary-cleanup',
+          ].map((id) => expect.objectContaining({ id, verdict: 'passed' })),
+        ),
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  55_000,
+);
+
 test.skipIf(!existsSync(path.join(nativeFixtureRoot, 'runtime/dist/integrations/pi-rpc.js')))(
   'Decision Tracker persists a decision sourced from a native Pi/Paseo timeline offline',
   async () => {

@@ -1,9 +1,37 @@
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { Skill, ResourceDiagnostic } from '@earendil-works/pi-coding-agent';
-import type { GuidanceInspection, GuidanceResource, GuidanceScope } from '../guidance-api/index.js';
+import type {
+  AgentSession,
+  ModelRuntime,
+  ResourceDiagnostic,
+  ResourceLoader,
+  Skill,
+} from '@earendil-works/pi-coding-agent';
+import {
+  getCurrentSystemPrompt,
+  getCurrentTools,
+  normalizeContext,
+  type Tool,
+} from '@earendil-works/pi-ai';
+import {
+  PASEO_EVAL_READ_ONLY_TOOLS,
+  PASEO_EVAL_WRAPPER_STATUS_TOOL,
+  type GuidanceInspection,
+  type GuidanceResource,
+  type GuidanceScope,
+  type NativeInstructionManifest,
+} from '../guidance-api/index.js';
 import type { TeamPackage } from '../team-api/index.js';
+import { isWithin } from '../path-containment.js';
 
 /** Safe resource diagnostics contain only resource identity and failure reason. */
 export class NativeGuidanceError extends Error {}
@@ -218,4 +246,203 @@ export function coreGuidanceDirectory(): string {
   return process.env.LTCOOK_JS_ROOT
     ? path.join(process.env.LTCOOK_JS_ROOT, 'runtime', 'resources')
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../resources');
+}
+
+export const paseoEvaluationEnvironment = {
+  arm: 'LTCOOK_PASEO_EVAL_ARM',
+  capture: 'LTCOOK_PASEO_EVAL_CAPTURE',
+  education: 'LTCOOK_PASEO_EVAL_EDUCATION',
+  reference: 'LTCOOK_PASEO_EVAL_REFERENCE',
+  referenceDigest: 'LTCOOK_PASEO_EVAL_REFERENCE_DIGEST',
+} as const;
+
+export function readPaseoInstructionEvaluation() {
+  const arm = process.env[paseoEvaluationEnvironment.arm];
+  if (!arm) return undefined;
+  const captureDirectory = process.env[paseoEvaluationEnvironment.capture];
+  const agentId = process.env.PASEO_AGENT_ID;
+  if (
+    (arm !== 'A' && arm !== 'B' && arm !== 'C' && arm !== 'D') ||
+    !captureDirectory ||
+    !path.isAbsolute(captureDirectory)
+  )
+    throw new Error('Paseo instruction evaluation configuration is invalid.');
+  return {
+    arm,
+    agentId,
+    captureDirectory,
+    education: process.env[paseoEvaluationEnvironment.education],
+    referencePath: process.env[paseoEvaluationEnvironment.reference],
+    referenceDigest: process.env[paseoEvaluationEnvironment.referenceDigest],
+  };
+}
+
+function digest(value: string | Buffer) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function catalogIdentity(tools: NativeInstructionManifest['tools']) {
+  return digest(
+    JSON.stringify(tools, (_key, value: unknown) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      return Object.fromEntries(
+        Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
+      );
+    }),
+  );
+}
+
+/** Record launch evidence, then verify the actual catalog before any model turn. */
+export function capturePaseoInstructions(input: {
+  evaluation: NonNullable<ReturnType<typeof readPaseoInstructionEvaluation>> & { agentId: string };
+  runtime: ModelRuntime;
+  session: AgentSession;
+  loader: ResourceLoader;
+  inspection?: GuidanceInspection;
+  phase: NativeInstructionManifest['phase'];
+  cwd: string;
+  projectTrusted: boolean;
+}) {
+  const { evaluation, runtime, session, loader, inspection, phase, cwd, projectTrusted } = input;
+  const managed = Boolean(inspection);
+  const memberKey = managed ? process.env.LTCOOK_MEMBER_KEY : undefined;
+  const harness = managed ? 'managed' : 'ordinary-pi';
+  const normalize = (value: string) => {
+    const deployment = path.dirname(evaluation.captureDirectory);
+    const app = process.env.LTCOOK_JS_ROOT;
+    const scoped = value
+      .replaceAll(cwd, '<workspace>')
+      .replaceAll(deployment, '<deployment>')
+      .replaceAll(path.dirname(deployment), '<execution>');
+    return app ? scoped.replaceAll(app, '<app>') : scoped;
+  };
+  const scopeOf = (file: string): GuidanceScope =>
+    inspection?.resources.find((resource) => resource.path === file)?.scope ??
+    (isWithin(cwd, file) ? 'project' : 'user');
+  const sorted = (left: { name: string }, right: { name: string }) =>
+    left.name.localeCompare(right.name);
+  const expectedNative =
+    evaluation.arm === 'B' || evaluation.arm === 'C' ? [...PASEO_EVAL_READ_ONLY_TOOLS] : [];
+  const expectedWrapper = evaluation.arm === 'D' && managed;
+  let expectedCatalogs: Set<string> | undefined;
+  if (evaluation.referencePath) {
+    const saved = readFileSync(evaluation.referencePath);
+    if (digest(saved) !== evaluation.referenceDigest)
+      throw new Error('Paseo instruction catalog reference changed before launch.');
+    const references: unknown = JSON.parse(saved.toString('utf8'));
+    if (!Array.isArray(references))
+      throw new Error('Paseo instruction catalog reference is malformed.');
+    expectedCatalogs = new Set(
+      references
+        .filter(
+          (reference): reference is NativeInstructionManifest =>
+            reference?.stage === 'request' &&
+            reference.harness === harness &&
+            reference.memberKey === memberKey &&
+            reference.phase === phase &&
+            Array.isArray(reference.tools),
+        )
+        .map(({ tools }) => catalogIdentity([...tools].sort(sorted))),
+    );
+  }
+  const recorded = new Set<string>();
+  const record = (
+    stage: NativeInstructionManifest['stage'],
+    prompt: string,
+    tools: Tool[],
+    model = session.model,
+  ) => {
+    const observedTools = tools
+      .map(({ name, description, parameters, constrainedSampling }) => ({
+        name,
+        description: normalize(description),
+        schema: JSON.parse(
+          JSON.stringify(parameters, (_key, value: unknown) =>
+            typeof value === 'string' ? normalize(value) : value,
+          ),
+        ) as unknown,
+        ...(constrainedSampling !== undefined && { constrainedSampling }),
+      }))
+      .sort(sorted);
+    const registeredTools = session
+      .getAllTools()
+      .map(({ name }) => name)
+      .sort();
+    const education = evaluation.education;
+    const manifest: NativeInstructionManifest = {
+      agentId: evaluation.agentId,
+      harness,
+      ...(memberKey ? { memberKey } : {}),
+      phase,
+      stage,
+      promptSha256: digest(normalize(prompt)),
+      ...(education && prompt.includes(education) ? { educationSha256: digest(education) } : {}),
+      tools: observedTools,
+      registeredTools,
+      skills: loader
+        .getSkills()
+        .skills.map(({ name, filePath, disableModelInvocation }) => ({
+          name,
+          scope: scopeOf(filePath),
+          explicitOnly: Boolean(disableModelInvocation),
+          sha256: digest(readFileSync(filePath)),
+        }))
+        .sort(sorted),
+      rules: loader
+        .getAgentsFiles()
+        .agentsFiles.map(({ path: file, content }) => ({
+          name: path.basename(file),
+          scope: scopeOf(file),
+          sha256: digest(normalize(content)),
+        }))
+        .sort(sorted),
+      ...(model
+        ? { model: { provider: model.provider, id: model.id, reasoning: session.thinkingLevel } }
+        : {}),
+      permissions: {
+        projectTrusted,
+        managed,
+        ...(managed && { readOnly: process.env.LTCOOK_READONLY === '1' }),
+      },
+    };
+    const serialized = JSON.stringify(manifest);
+    const identity = digest(serialized);
+    if (!recorded.has(identity)) {
+      const temporary = path.join(evaluation.captureDirectory, `.${randomUUID()}.tmp`);
+      writeFileSync(temporary, serialized, { mode: 0o600, flag: 'wx' });
+      renameSync(temporary, path.join(evaluation.captureDirectory, `observation-${identity}.json`));
+      recorded.add(identity);
+    }
+    if (stage === 'request') {
+      const nativeTools = observedTools
+        .filter(({ name }) => name.startsWith('mcp__paseo__'))
+        .map(({ name }) => name);
+      if (
+        nativeTools.join('\n') !== expectedNative.join('\n') ||
+        registeredTools.some(
+          (name) =>
+            name.startsWith('mcp__paseo__') &&
+            !expectedNative.some((expected) => expected === name),
+        ) ||
+        observedTools.some(({ name }) => name === PASEO_EVAL_WRAPPER_STATUS_TOOL) !==
+          expectedWrapper
+      )
+        throw new Error('Paseo instruction evaluation observed an unexpected native tool catalog.');
+      if (evaluation.arm === 'C' && !manifest.educationSha256)
+        throw new Error('Selected Paseo education did not reach the model prompt.');
+      if (expectedCatalogs && !expectedCatalogs.has(catalogIdentity(observedTools)))
+        throw new Error(
+          'Paseo instruction evaluation does not match the model-free catalog for this launch.',
+        );
+    }
+  };
+  record('launch', session.systemPrompt, session.state.tools);
+  const stream = runtime.streamSimple.bind(runtime);
+  runtime.streamSimple = (model, context, options) => {
+    if (options?.sessionId === session.sessionId) {
+      const { messages } = normalizeContext(context);
+      record('request', getCurrentSystemPrompt(messages), getCurrentTools(messages), model);
+    }
+    return stream(model, context, options);
+  };
 }

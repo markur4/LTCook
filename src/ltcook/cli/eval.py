@@ -43,6 +43,8 @@ EVAL_LABELS = {
     "summarization": "Summarization evaluations",
     "decision-tracker": "Hosted Decision Tracker",
     "paseo-comparison": "Paseo tool and instruction comparison",
+    "paseo-instruction-audit": "Instruction Audit · Paseo comparison",
+    "paseo-behavior": "Behavior Evaluation · Paseo comparison",
 }
 EVAL_LABELS.update(
     {
@@ -234,11 +236,27 @@ def _print_report(report: dict) -> None:
     if table.row_count:
         console.print(table)
     comparison = result.get("results", {}).get("paseo-comparison", {})
+    if model := comparison.get("hostedModel"):
+        console.print(
+            f"Hosted · {model['provider']}/{model['model']} · {model['reasoning']} reasoning",
+            markup=False,
+        )
+    for arm, recorded in comparison.get("arms", {}).items():
+        if behavior := recorded.get("behavior"):
+            label = (
+                "passed"
+                if behavior.get("success")
+                else behavior.get("failureCategory", "failed")
+            )
+            console.print(f"Behavior Evaluation · {arm} · {label}", markup=False)
     for limitation in comparison.get("limitations", []):
         console.print(f"Paseo comparison · {limitation}", markup=False)
     for finding in comparison.get("findings", []):
-        detail = finding if isinstance(finding, str) else json.dumps(finding)
-        console.print(f"Instruction Audit · {detail}", markup=False)
+        context = ("Instruction Audit", finding.get("arm"), finding.get("context"))
+        label = " · ".join(part for part in context if part)
+        console.print(
+            f"{label} · {finding['detail']} {finding['action']}", markup=False
+        )
     tracker = result.get("results", {}).get("decision-tracker", {})
     if audit := tracker.get("instructionAudit"):
         console.print(f"Instruction Audit · {audit['status'].upper()}", markup=False)

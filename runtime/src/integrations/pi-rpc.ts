@@ -1,5 +1,11 @@
 #!/usr/bin/env node
-import { NativeGuidance, NativeGuidanceError, coreGuidanceDirectory } from './native-guidance.js';
+import {
+  NativeGuidance,
+  NativeGuidanceError,
+  capturePaseoInstructions,
+  coreGuidanceDirectory,
+  readPaseoInstructionEvaluation,
+} from './native-guidance.js';
 import { loadTeam } from './team-loader.js';
 import { Console } from 'node:console';
 import { spawn } from 'node:child_process';
@@ -8,6 +14,9 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EVAL_MODEL } from '../evals/setup.js';
+import { configurePaseoHostedPiRuntime, readPaseoHostedModel } from '../evals/paseo-hosted.js';
+import { PASEO_EVAL_WRAPPER_STATUS_TOOL } from '../guidance-api/index.js';
+import { Type } from '@sinclair/typebox';
 import { ReasoningEffortSchema } from '@ltcook/model-contracts';
 import { ResolvedModelSchema } from '../models/aliases.js';
 import { piThinking } from '../models/adapters.js';
@@ -202,6 +211,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     throw new Error('--session-id cannot be combined with --session, --continue, or --resume.');
   }
   const managed = Boolean(process.env.LTCOOK_NATIVE_AGENT_ID);
+  const evaluation = readPaseoInstructionEvaluation();
   const recorded = managed && process.env.LTCOOK_RESOLVED_MODEL;
   const selection = recorded ? ResolvedModelSchema.parse(JSON.parse(recorded)) : undefined;
   if (managed && (parsed.noExtensions || parsed.noSkills || parsed.noContextFiles))
@@ -223,9 +233,10 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     !managed &&
     !parsed.noExtensions &&
     !parsed.noMcp &&
-    !process.env.LTCOOK_EVAL_ARM &&
+    (!process.env.LTCOOK_EVAL_ARM || evaluation !== undefined) &&
     process.env.LTCOOK_WORKSPACE_MCP === WORKSPACE_MCP_SERVER;
-  const workspaceMcpExtension = createMcpExtension();
+  const directPaseoTools = evaluation?.arm === 'B' || evaluation?.arm === 'C';
+  const mcpExtension = createMcpExtension();
   const agentDir = absolutePath(getAgentDir());
   const authDir = process.env.LTCOOK_PI_AUTH_DIR;
   if (!authDir || !path.isAbsolute(authDir)) {
@@ -279,7 +290,12 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       authPath,
       modelsPath: path.join(agentDir, 'models.json'),
     });
-    if (process.env.LTCOOK_EVAL_ARM)
+    const hostedEvaluation = readPaseoHostedModel(process.env.LTCOOK_EVAL_HOSTED);
+    if (hostedEvaluation) {
+      if (!process.env.LTCOOK_EVAL_ARM || !evaluation?.referencePath)
+        throw new Error('Hosted execution requires a qualified Paseo evaluation catalog.');
+      configurePaseoHostedPiRuntime(modelRuntime, hostedEvaluation);
+    } else if (process.env.LTCOOK_EVAL_ARM)
       guardEvaluationModelRuntime(modelRuntime, process.env.LTCOOK_EVAL_ENDPOINT);
     else useCodexOpenAiAuth(modelRuntime);
     if (budgetIdentity) {
@@ -294,6 +310,45 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       const register = pi.registerMcpServer as (name: string, config: unknown) => void;
       for (const { name, config } of mcpServers) register.call(pi, name, config);
     };
+    const hasEvaluationStatus = evaluation?.arm === 'D' && managed;
+    const evaluationStatus: ExtensionFactory = (pi) => {
+      const source = process.env.LTCOOK_EVAL_STATUS_URL;
+      const token = process.env.LTCOOK_AGENT_API_TOKEN;
+      const endpoint = source ? URL.parse(source) : null;
+      if (
+        !endpoint ||
+        endpoint.protocol !== 'http:' ||
+        endpoint.hostname !== '127.0.0.1' ||
+        !endpoint.port ||
+        endpoint.username ||
+        endpoint.password ||
+        endpoint.search ||
+        endpoint.hash ||
+        !token
+      )
+        throw new Error('Evaluation status wrapper requires a scoped local endpoint.');
+      pi.registerTool({
+        name: PASEO_EVAL_WRAPPER_STATUS_TOOL,
+        label: 'Team agent status',
+        description: 'Read the current Paseo status of an agent bound to this LTCook Team Session.',
+        parameters: Type.Object({ agentId: Type.String({ minLength: 1 }) }),
+        async execute(_id, input, signal) {
+          const timeout = AbortSignal.timeout(3000);
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            redirect: 'error',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(input),
+            signal: (signal ? AbortSignal.any([signal, timeout]) : timeout) as NonNullable<
+              Parameters<typeof fetch>[1]
+            >['signal'],
+          });
+          if (!response.ok) throw new Error('The current Team cannot inspect that agent.');
+          const status: unknown = await response.json();
+          return { content: [{ type: 'text', text: JSON.stringify(status) }], details: {} };
+        },
+      });
+    };
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
@@ -301,24 +356,28 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       settingsManager,
       extensionFlagValues: parsed.unknownFlags,
       resourceLoaderOptions: {
-        additionalExtensionPaths: bugScan ? undefined : extensionPaths,
+        additionalExtensionPaths: bugScan
+          ? undefined
+          : directPaseoTools
+            ? ['builtin:mcp', ...(extensionPaths ?? [])]
+            : extensionPaths,
         additionalSkillPaths: [...(skillPaths ?? []), ...(guidance?.skillPaths ?? [])],
         skillsOverride: guidance?.skillsOverride,
         agentsFilesOverride: guidance?.agentsFilesOverride,
         additionalPromptTemplatePaths: promptTemplatePaths,
         additionalThemePaths: themePaths,
         extensionFactories: [
-          ...(injectedWorkspaceTools
+          ...(injectedWorkspaceTools || directPaseoTools
             ? [
                 {
                   name: 'mcp',
                   builtin: true as const,
                   factory: (pi: Parameters<ExtensionFactory>[0]) =>
-                    workspaceMcpExtension({
+                    mcpExtension({
                       ...pi,
                       getMcpServers: () =>
                         pi.getMcpServers().map((server) =>
-                          server.name === WORKSPACE_MCP_SERVER
+                          injectedWorkspaceTools && server.name === WORKSPACE_MCP_SERVER
                             ? {
                                 ...server,
                                 config: {
@@ -327,12 +386,15 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                                   timeout: (REPO_SEARCH_TIMEOUT_MS + 10_000) / 1000,
                                 },
                               }
-                            : server,
+                            : directPaseoTools && server.name === 'paseo'
+                              ? { ...server, config: { ...server.config, exposure: 'direct' } }
+                              : server,
                         ),
                     }),
                 },
               ]
             : []),
+          ...(hasEvaluationStatus ? [evaluationStatus] : []),
           ...(managed || !parsed.noExtensions
             ? [
                 async (pi: Parameters<ExtensionFactory>[0]) => {
@@ -453,6 +515,26 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     }
     if (created.session.model && (selectedThinking !== undefined || resolved?.thinkingLevel)) {
       created.session.setThinkingLevel(created.session.thinkingLevel);
+    }
+    if (evaluation?.agentId && (parsed.model || parsed.session || parsed.sessionId)) {
+      capturePaseoInstructions({
+        evaluation: { ...evaluation, agentId: evaluation.agentId },
+        runtime: modelRuntime,
+        session: created.session,
+        loader: services.resourceLoader,
+        inspection: guidance?.inspection,
+        phase: parsed.session || history.messages.length ? 'resumed' : 'fresh',
+        cwd,
+        projectTrusted,
+      });
+    } else if (hostedEvaluation) {
+      // > Paseo starts a temporary Pi process to probe MCP and model capabilities.
+      // > It can initialize its catalog without opening a model connection.
+      const blocked = () => {
+        throw new Error('Hosted execution requires a verified native Pi launch.');
+      };
+      modelRuntime.stream = blocked;
+      modelRuntime.streamSimple = blocked;
     }
     return { ...created, services, diagnostics };
   };

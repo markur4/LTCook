@@ -34,6 +34,8 @@ import {
 import { agentEnvironment } from './native-policy.js';
 import { configurePiExtensions } from './pi-settings.js';
 import { isWithin } from '../path-containment.js';
+import { PASEO_EVAL_READ_ONLY_TOOLS } from '../guidance-api/index.js';
+import { paseoEvaluationEnvironment } from './native-guidance.js';
 import { memoryDispatchId } from './paseo-memory.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import { BUG_HUNTER_AGENT_METADATA } from '../paseo-plugin/shared/bughunter.js';
@@ -171,6 +173,48 @@ async function piPackageExtensions(appNodeModules: string, packageName: string):
   );
   return extensions;
 }
+// > The installed Paseo pin accepts a provider-ID denylist. The actual Pi catalog
+// > is checked before requests, so a new native tool cannot silently join an arm.
+const paseoComparisonDenylist = [
+  'archive_agent',
+  'archive_workspace',
+  'cancel_agent',
+  'capture_terminal',
+  'create_agent',
+  'create_heartbeat',
+  'create_schedule',
+  'create_terminal',
+  'create_workspace',
+  'delete_heartbeat',
+  'delete_schedule',
+  'get_agent_activity',
+  'inspect_provider',
+  'inspect_schedule',
+  'kill_agent',
+  'kill_terminal',
+  'list_hosts',
+  'list_models',
+  'list_pending_permissions',
+  'list_profiles',
+  'list_providers',
+  'list_schedules',
+  'list_terminals',
+  'list_workspace_scripts',
+  'pause_schedule',
+  'rename_workspace',
+  'respond_to_permission',
+  'resume_schedule',
+  'run_schedule_once',
+  'schedule_logs',
+  'send_agent_prompt',
+  'send_terminal_keys',
+  'set_agent_mode',
+  'start_workspace_script',
+  'stop_workspace_script',
+  'update_agent',
+  'update_schedule',
+];
+
 /** Start Paseo's supported supervisor and connect with its native host client. */
 export async function startPaseoHost(input: {
   node: string;
@@ -184,6 +228,11 @@ export async function startPaseoHost(input: {
   environment?: NodeJS.ProcessEnv;
   piCommand?: string;
   telemetry?: Telemetry;
+  evaluation?: {
+    arm: 'A' | 'B' | 'C' | 'D';
+    captureDirectory: string;
+    expectedCatalogPath?: string;
+  };
 }): Promise<PaseoHost> {
   const deploymentRoot = await realpath(input.deploymentRoot);
   const home = await resolvedPath(input.home);
@@ -219,6 +268,43 @@ export async function startPaseoHost(input: {
     LTCOOK_RUNTIME_API_URL: input.runtimeApiUrl,
     LTCOOK_RUNTIME_USER_TOKEN: input.userToken,
   };
+  for (const key of Object.values(paseoEvaluationEnvironment)) delete env[key];
+  const enabledNativeTools = input.evaluation?.arm === 'B' || input.evaluation?.arm === 'C';
+  let education: string | undefined;
+  if (input.evaluation) {
+    const { arm, captureDirectory, expectedCatalogPath } = input.evaluation;
+    const capture = await realpath(captureDirectory);
+    if (input.listen !== '127.0.0.1:0' || !isWithin(deploymentRoot, capture))
+      throw new Error('Paseo evaluation capture requires a disposable loopback deployment.');
+    env[paseoEvaluationEnvironment.arm] = arm;
+    env[paseoEvaluationEnvironment.capture] = capture;
+    if (expectedCatalogPath) {
+      const reference = await realpath(expectedCatalogPath);
+      if (!isWithin(capture, reference))
+        throw new Error('Paseo evaluation reference must be in its capture directory.');
+      env[paseoEvaluationEnvironment.reference] = reference;
+      env[paseoEvaluationEnvironment.referenceDigest] = createHash('sha256')
+        .update(await readFile(reference))
+        .digest('hex');
+    }
+    if (arm === 'C') {
+      const skill = await readFile(
+        path.join(serverRoot, 'dist/server/skills/paseo/SKILL.md'),
+        'utf8',
+      );
+      const guidance = skill
+        .split(/\r?\n(?:\r?\n)+/)
+        .filter((paragraph) =>
+          PASEO_EVAL_READ_ONLY_TOOLS.some((name) =>
+            paragraph.startsWith(`**\`${name.slice('mcp__paseo__'.length)}\`**`),
+          ),
+        );
+      if (guidance.length < 2)
+        throw new Error('The installed Paseo skill lacks the selected read-only guidance.');
+      education = ['# Selected guidance from the installed Paseo skill', ...guidance].join('\n\n');
+      env[paseoEvaluationEnvironment.education] = education;
+    }
+  }
   delete env.LTCOOK_API_TOKEN;
   delete env.LTCOOK_BACKEND_LOG_PATH;
   delete env.LTCOOK_PASEO_PASSWORD;
@@ -252,14 +338,25 @@ export async function startPaseoHost(input: {
         `When you switch to a task worktree or remove it, report the path with ${WORKTREE_TOOL_NAME} so Changes follows your session.` +
         (input.password
           ? ' When the user requests an idle LTCook restart, discover ltcook_restart if available. Paseo asks the user to approve the request.'
-          : ''),
-      mcp: { enabled: false, injectIntoAgents: false },
+          : '') +
+        (education ? `\n\n${education}` : ''),
+      mcp: { enabled: enabledNativeTools, injectIntoAgents: enabledNativeTools },
       ...(input.password ? { auth: { password: hashDaemonPassword(input.password) } } : {}),
     },
     agents: {
       providers: {
-        pi: { enabled: true, env: { PI_COMMAND: piCommand } },
-        ltcook: { enabled: true, extends: 'pi', label: 'LTCook', env: { PI_COMMAND: piCommand } },
+        pi: {
+          enabled: true,
+          env: { PI_COMMAND: piCommand },
+          ...(enabledNativeTools && { paseoTools: { disabledTools: paseoComparisonDenylist } }),
+        },
+        ltcook: {
+          enabled: true,
+          extends: 'pi',
+          label: 'LTCook',
+          env: { PI_COMMAND: piCommand },
+          ...(enabledNativeTools && { paseoTools: { disabledTools: paseoComparisonDenylist } }),
+        },
       },
     },
     features: {

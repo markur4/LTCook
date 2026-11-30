@@ -1,5 +1,4 @@
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { loadTeam } from '../integrations/team-loader.js';
@@ -11,10 +10,12 @@ import { resolveModel, type ResolvedModel } from '../models/aliases.js';
 import { captureSummarizationCode, evaluateSummarization } from './summarization.js';
 import type { OllamaSettings } from '../integrations/ollama.js';
 import { staticAudit } from './instruction-audit.js';
+import { evaluatePaseoComparison } from './paseo-comparison.js';
 import { attributeEvaluationTrace } from './attribution.js';
 import { AgentRuntimeCommandInputSchema } from '../workflow-api/commands.js';
 import {
   assertEvaluationSandbox,
+  preparePaseoHostedModel,
   runTask,
   type Scenario,
   type EvaluationResult,
@@ -29,6 +30,7 @@ import {
   EVALUATION_EXECUTION_CONTEXT,
   FIXTURE_REVISION,
   hash,
+  prepareEvaluationCase,
   resolveEvaluationContext,
   snapshotWorkspace,
   type EvaluationContext,
@@ -36,6 +38,7 @@ import {
 
 const SCENARIOS: Scenario[] = ['read-only', 'no-op', 'targeted-fix'];
 const ENDPOINT = 'http://127.0.0.1:11434';
+const PASEO_FIXTURE_REVISION = 'paseo-comparison-v1';
 type EngineOptions = {
   resources: string;
   appRoot?: string;
@@ -81,6 +84,33 @@ function decisionTrackerConfiguration(
   }
 }
 
+function nativeNodeExecutable(configured: string | undefined): string {
+  const executable =
+    configured ??
+    process.env.LTCOOK_NODE_EXECUTABLE ??
+    spawnSync('node', ['-p', 'process.execPath'], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+      timeout: 5000,
+    }).stdout?.trim();
+  if (!executable) throw new Error('The native Node executable is unavailable for evaluation.');
+  return executable;
+}
+
+async function paseoBuildFingerprint(appRoot: string) {
+  const inputs = [
+    'runtime/dist/evals/worker.js',
+    'runtime/dist/integrations/pi-rpc.js',
+    'runtime/dist/paseo-plugin/index.server.ts',
+    'runtime/resources/catalog.json',
+    'node_modules/@getpaseo/server/package.json',
+  ];
+  const digests = await Promise.all(
+    inputs.map(async (file) => hash(await readFile(path.join(appRoot, file)))),
+  );
+  return hash(JSON.stringify(digests));
+}
+
 type EvaluationAttempt = Omit<EvaluationResult, 'trace'> & {
   failureCategory?: string;
   thinking: 'off' | 'low';
@@ -104,7 +134,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
     repetitions = 1,
     scenario: selectedScenario,
     summarizationGrader,
-    deterministicOnly = false,
+    deterministicOnly = preset === 'paseo-comparison',
     checkpoint,
     budget,
     learned,
@@ -126,6 +156,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
       staticOnly,
       repetitions,
       scenario: selectedScenario,
+      deterministicOnly,
     });
     const flush = async () =>
       checkpoint?.({
@@ -221,17 +252,23 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
       const team = await loadTeam(context.teamSelection, options.appRoot);
       const appRoot = options.appRoot ?? path.resolve(options.resources, '../..');
       const endpoint = options.endpoint ?? ENDPOINT;
+      const paseoComparison = preset === 'paseo-comparison';
+      const fixtureRevision = paseoComparison ? PASEO_FIXTURE_REVISION : FIXTURE_REVISION;
       Object.assign(metadata, {
         teamSelection: context.teamSelection,
-        model: EVAL_MODEL,
-        fixtureRevision: FIXTURE_REVISION,
+        ...(paseoComparison ? {} : { model: EVAL_MODEL }),
+        fixtureRevision,
         limitations: [
           ...limitations,
           ...context.limitations,
           'Interactive Plan approval is outside evaluation coverage.',
-          setup === 'current'
-            ? 'Current Setup evaluates the selected configuration under local Bonsai; results do not describe another model.'
-            : 'Synthetic Setup uses the packaged fixture under local Bonsai.',
+          ...(paseoComparison
+            ? ['The comparison uses disposable pinned Paseo hosts and full native Pi instructions.']
+            : [
+                setup === 'current'
+                  ? 'Current Setup evaluates the selected configuration under local Bonsai; results do not describe another model.'
+                  : 'Synthetic Setup uses the packaged fixture under local Bonsai.',
+              ]),
           'Filesystem confinement preserves configured network behavior and does not prevent network side effects.',
           'User executable Pi extensions and authenticated integrations are not exercised.',
           'The snapshot has an independent Git index without original history, remotes or hooks.',
@@ -262,14 +299,14 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
           JSON.stringify({
             team: context.teamSelection,
             web: context.webConfiguration,
-            model: EVAL_MODEL,
+            model: paseoComparison ? (deterministicOnly ? 'scripted' : '@smol') : EVAL_MODEL,
             limits: { timeoutMs: 120000, toolCalls: 64 },
             compaction: EVAL_COMPACTION,
             modelCompat: EVAL_MODEL_COMPAT,
             maxOutputTokens: EVAL_MAX_OUTPUT_TOKENS,
           }),
         ),
-        fixtureRevision: FIXTURE_REVISION,
+        fixtureRevision,
       };
       progress({ event: 'suite.started', suite: 'preparation', completed, total, metadata });
       const inventory = await staticAudit({
@@ -278,6 +315,84 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         guidance,
         resources: options.resources,
       });
+      if (paseoComparison) {
+        results.static = inventory;
+        await flush();
+        assertEvaluationSandbox();
+        const nodeExecutable = nativeNodeExecutable(options.nodeExecutable);
+        const buildSha256 = await paseoBuildFingerprint(appRoot);
+        metadata.provenance.paseoBuildSha256 = buildSha256;
+        const report = await evaluatePaseoComparison({
+          deterministicOnly,
+          signal,
+          traceEvents,
+          budget,
+          progress(event) {
+            if (event.completed !== undefined) completed = event.completed;
+            progress({ ...event, total });
+          },
+          async checkpoint(candidate) {
+            results['paseo-comparison'] = candidate;
+            metadata.paseoComparisonQualification = candidate.verdict;
+            if (candidate.hostedModel)
+              metadata.model = `${candidate.hostedModel.provider}/${candidate.hostedModel.model}`;
+            await flush();
+          },
+          prepareHosted(attemptSignal) {
+            const smol = resolveModel(
+              'smol',
+              {
+                LTCOOK_MODEL_SMOL:
+                  context.smolModel ??
+                  (setup === 'synthetic' ? process.env.LTCOOK_MODEL_SMOL : undefined),
+              },
+              { sessionReasoning: 'high' },
+            );
+            return preparePaseoHostedModel(smol, attemptSignal);
+          },
+          async run({ arm, mode, timeoutMs, signal: attemptSignal, hosted, expectedManifests }) {
+            const started = performance.now();
+            if ((await paseoBuildFingerprint(appRoot)) !== buildSha256)
+              throw new Error('The installed evaluation build changed during this comparison.');
+            const remainingMs = () => timeoutMs - (performance.now() - started);
+            const directory = await mkdtemp(path.join(temporary, `paseo-${arm.toLowerCase()}-`));
+            try {
+              await prepareEvaluationCase({
+                source,
+                guidance,
+                directory,
+                signal: attemptSignal,
+                remainingMs,
+              });
+              return await runTask(
+                {
+                  directory,
+                  appRoot,
+                  nodeExecutable,
+                  teamSelection: context.teamSelection,
+                  arm: 'complete',
+                  scenario: 'read-only',
+                  thinking: 'off',
+                  endpoint,
+                  webConfiguration: context.webConfiguration,
+                  timeoutMs: Math.max(1, remainingMs()),
+                  comparison: { arm, mode, ...(expectedManifests ? { expectedManifests } : {}) },
+                },
+                attemptSignal,
+                hosted,
+              );
+            } finally {
+              await rm(directory, { recursive: true, force: true });
+            }
+          },
+        });
+        metadata.limitations.push(...report.limitations);
+        return {
+          result: { preset, setup, repetitions, results },
+          trace: { traceEvents },
+          metadata,
+        };
+      }
       if (['audit', 'full', 'quick'].includes(preset)) {
         progress({ event: 'suite.started', suite: 'instruction-static', completed, total });
         results.static = inventory;
@@ -326,16 +441,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
           `The local Bonsai model must be configured for ${EVAL_CONTEXT_WINDOW} context tokens.`,
         );
       assertEvaluationSandbox();
-      const nodeExecutable =
-        options.nodeExecutable ??
-        process.env.LTCOOK_NODE_EXECUTABLE ??
-        spawnSync('node', ['-p', 'process.execPath'], {
-          encoding: 'utf8',
-          env: { PATH: process.env.PATH },
-          timeout: 5000,
-        }).stdout?.trim();
-      if (!nodeExecutable)
-        throw new Error('The native Node executable is unavailable for evaluation.');
+      const nodeExecutable = nativeNodeExecutable(options.nodeExecutable);
       const modelDigest = catalog.models?.find(({ name }) => name === EVAL_MODEL)?.digest;
       const provenanceKey = `${timingHardware && modelDigest ? '' : 'unverified:'}${hash(
         JSON.stringify({
@@ -377,30 +483,13 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         const directory = await mkdtemp(path.join(temporary, 'case-'));
         let value: EvaluationResult & { failureCategory?: string };
         try {
-          // > Reflinks preserve independent writes and fall back to copying when unsupported.
-          const copyOptions = { recursive: true, mode: constants.COPYFILE_FICLONE };
-          await cp(source, path.join(directory, 'workspace'), copyOptions);
-          await cp(guidance, path.join(directory, 'guidance'), copyOptions);
-          attemptSignal.throwIfAborted();
-          const git = (args: string[]) =>
-            spawnSync('git', ['-C', path.join(directory, 'workspace'), ...args], {
-              encoding: 'utf8',
-              timeout: Math.max(1, Math.ceil(allowance.timeoutMs - (performance.now() - started))),
-              env: {
-                PATH: process.env.PATH,
-                HOME: directory,
-                GIT_CONFIG_NOSYSTEM: '1',
-                GIT_CONFIG_GLOBAL: '/dev/null',
-              },
-            });
-          for (const args of [
-            ['init', '-q'],
-            ['add', '.'],
-          ]) {
-            const result = git(args);
-            if (result.status !== 0) throw new Error('Evaluation workspace Git preparation failed');
-          }
-          attemptSignal.throwIfAborted();
+          await prepareEvaluationCase({
+            source,
+            guidance,
+            directory,
+            signal: attemptSignal,
+            remainingMs: () => allowance.timeoutMs - (performance.now() - started),
+          });
           value = await runTask(
             {
               directory,

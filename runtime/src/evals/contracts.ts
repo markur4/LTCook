@@ -1,9 +1,17 @@
 import { z } from 'zod';
+import type { NativeInstructionManifest } from '../guidance-api/index.js';
 
 export const EvalSetupSchema = z.enum(['current', 'synthetic']);
 export type EvalSetup = z.infer<typeof EvalSetupSchema>;
 
-export const EvalPresetSchema = z.enum(['quick', 'audit', 'behavior', 'bottlenecks', 'full']);
+export const EvalPresetSchema = z.enum([
+  'quick',
+  'audit',
+  'behavior',
+  'bottlenecks',
+  'full',
+  'paseo-comparison',
+]);
 export type EvalPreset = z.infer<typeof EvalPresetSchema>;
 export const EvalScenarioSchema = z.enum([
   'read-only',
@@ -18,6 +26,24 @@ export type SummarizationGrader = z.infer<typeof SummarizationGraderSchema>;
 const EvalQualificationSchema = z.enum(['passed', 'failed', 'blocked']);
 export type SummarizationQualification = z.infer<typeof EvalQualificationSchema>;
 export const decisionTrackerSessionLimitMs = 20 * 60 * 1000;
+export const paseoComparisonLiveLimitMs = 20 * 60 * 1000;
+export const paseoComparisonLiveArms = ['A', 'B', 'C'] as const;
+export const paseoComparisonArms = [...paseoComparisonLiveArms, 'D'] as const;
+export type PaseoComparisonArm = (typeof paseoComparisonArms)[number];
+export type PaseoComparisonQualification = z.infer<typeof EvalQualificationSchema>;
+export type PaseoComparisonManifest = NativeInstructionManifest & {
+  actor: 'leader' | 'member' | 'ordinary-pi';
+};
+export type PaseoComparisonCapture = {
+  arm: PaseoComparisonArm;
+  mode: 'capture' | 'hosted';
+  manifests: PaseoComparisonManifest[];
+  observations: Array<{
+    id: string;
+    verdict: 'passed' | 'failed' | 'not-observed';
+    detail: string;
+  }>;
+};
 
 // > Only settings consumed by Current Setup cross the authenticated API boundary.
 export const EvalEnvironmentOverridesSchema = z
@@ -76,13 +102,20 @@ export const EvalStartRequestSchema = z
     message: 'Selecting a summarization grader requires the summarization case',
   })
   .refine(
-    ({ scenario, deterministicOnly, deadlineAt }) =>
-      scenario === 'decision-tracker' || (!deterministicOnly && deadlineAt === undefined),
-    { message: 'Deterministic execution and a session deadline require the decision-tracker case' },
+    ({ preset, scenario, deterministicOnly, deadlineAt }) =>
+      scenario === 'decision-tracker' ||
+      (deadlineAt === undefined && (!deterministicOnly || preset === 'paseo-comparison')),
+    { message: 'Deterministic execution and session deadlines are restricted to supported cases' },
   )
   .refine(({ scenario, repetitions }) => scenario !== 'decision-tracker' || repetitions === 1, {
     message: 'Decision Tracker cases run once per setup',
-  });
+  })
+  .refine(
+    ({ preset, repetitions, scenario, environmentOverrides }) =>
+      preset !== 'paseo-comparison' ||
+      (repetitions === 1 && scenario === undefined && environmentOverrides === undefined),
+    { message: 'Paseo comparison requires one repetition, its fixed case and the selected setup' },
+  );
 export type EvalStartRequest = z.input<typeof EvalStartRequestSchema>;
 
 export function summarizationScope(input: Pick<EvalStartRequest, 'preset' | 'scenario'>) {
@@ -94,6 +127,11 @@ export function summarizationScope(input: Pick<EvalStartRequest, 'preset' | 'sce
 
 /** Count checks once even when Behavior Evaluation and Bottleneck Attribution share execution. */
 export function evaluationCaseCount(input: EvalStartRequest): number {
+  if (input.preset === 'paseo-comparison')
+    return (
+      paseoComparisonArms.length +
+      (input.deterministicOnly === false ? paseoComparisonLiveArms.length : 0)
+    );
   if (input.staticOnly) return 1;
   if (input.preset === 'audit') return 2;
   if (input.preset === 'quick') return 1 + (input.repetitions ?? 1);
@@ -145,6 +183,7 @@ export const EvalSummarySchema = z.object({
   fixtureRevision: z.string().optional(),
   summarizationQualification: EvalQualificationSchema.optional(),
   decisionTrackerQualification: EvalQualificationSchema.optional(),
+  paseoComparisonQualification: EvalQualificationSchema.optional(),
   provenance: z.unknown().optional(),
   limitations: z.array(z.string()).default([]),
   status: EvalStatusSchema,

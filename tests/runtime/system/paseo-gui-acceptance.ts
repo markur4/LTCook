@@ -389,6 +389,27 @@ const api = new RuntimeApi(undefined, secret, listen, activation, environment, t
   worktrees: { store: worktrees, resolveScope },
 });
 const evals = new EvalRunService(path.join(directory, 'eval-state'), async (request) => {
+  if (request.preset === 'paseo-comparison') {
+    assert.equal(request.setup, 'synthetic');
+    assert.equal(request.repetitions, 1);
+    assert.equal(request.deterministicOnly, true);
+    assert.equal(request.scenario, undefined, 'The fixed comparison ignores the selected case');
+    return {
+      metadata: { paseoComparisonQualification: 'passed' },
+      result: {
+        results: {
+          'paseo-comparison': {
+            verdict: 'passed',
+            liveStatus: 'not-requested',
+            hostedAttempts: 0,
+            findings: [],
+            limitations: ['Fixture Codex instruction coverage is unavailable.'],
+          },
+        },
+      },
+      trace: null,
+    };
+  }
   assert.equal(request.preset, 'full');
   assert.equal(request.setup, 'synthetic');
   assert.equal(request.scenario, 'summarization');
@@ -1310,6 +1331,10 @@ try {
   await clickButton('Summarization only');
   await clickButton('Run full qualification');
   await browser('wait', '--text', 'Summarization qualification · failed');
+  await clickButton('Compare tools and guidance');
+  await browser('wait', '--text', 'Model-free checks only');
+  await browser('wait', '--text', 'Fixture Codex instruction coverage is unavailable.');
+  await browser('wait', '[aria-label="Run hosted A/B/C"]');
   await inspectStage('contextual-diagnostics');
   await clickButton('Team Overview');
   await browser('wait', '--text', 'Persistent members');
