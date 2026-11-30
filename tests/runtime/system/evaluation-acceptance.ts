@@ -114,7 +114,14 @@ const server = createServer(async (request, response) => {
       response.setHeader('content-type', 'application/json');
       if (scenario === 'audit-error')
         response.writeHead(500).end(JSON.stringify({ error: 'semantic fixture error' }));
-      else response.end(JSON.stringify({ message: { content: '{"findings":[]}' } }));
+      else {
+        const prompt = JSON.parse(input.messages.find(({ role }) => role === 'user')!.content);
+        const results = (prompt.cases as { caseId: string }[]).map(({ caseId }) => ({
+          caseId,
+          findings: [],
+        }));
+        response.end(JSON.stringify({ message: { content: JSON.stringify({ results }) } }));
+      }
       return;
     }
     for (const message of input.messages)

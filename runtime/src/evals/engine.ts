@@ -9,6 +9,7 @@ import { resolveModel } from '../models/aliases.js';
 import { captureSummarizationCode, evaluateSummarization } from './summarization.js';
 import type { OllamaSettings } from '../integrations/ollama.js';
 import { staticAudit } from './instruction-audit.js';
+import { analyzeInstructions } from '../services/instruction-audit/analyzer.js';
 import { evaluatePaseoComparison } from './paseo-comparison.js';
 import { attributeEvaluationTrace } from './attribution.js';
 import { AgentRuntimeCommandInputSchema } from '../workflow-api/commands.js';
@@ -492,8 +493,8 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         const effectivePrompt = sample.instructions.effectivePrompt;
         if (!effectivePrompt)
           throw new Error('Native Pi did not expose an effective prompt for semantic audit.');
-        const chunks = effectivePrompt.match(/[\s\S]{1,12000}/g) ?? [];
-        const findings: unknown[] = [];
+        const promptSha256 = hash(effectivePrompt);
+        let findings: unknown[] = [];
         const semanticTrace = path.join(temporary, 'semantic.trace.json');
         const semanticTelemetry = new Telemetry(
           path.join(temporary, 'semantic.jsonl'),
@@ -508,102 +509,129 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
           budget: { timeoutMs: number; referenceRuns: string[]; expectedMs: number | null };
         }> = [];
         let exportedEvents = 0;
-        for (const [index, chunk] of chunks.entries()) {
-          signal.throwIfAborted();
-          const identity = {
-            scenario: `instruction-semantic:${index + 1}`,
-            thinking: 'off' as const,
-            provenanceKey,
-          };
-          const allowance = budget?.(identity) ?? {
-            timeoutMs: 120000,
-            referenceRuns: [],
-            expectedMs: null,
-          };
-          const attempt: (typeof attempts)[number] = {
-            chunk: index + 1,
-            thinking: 'off',
-            elapsedMs: 0,
-            success: false,
-            budget: allowance,
-          };
-          attempts.push(attempt);
-          const started = performance.now();
-          const span = semanticTelemetry.begin('model.semantic-audit');
-          try {
-            const response = await fetch(`${endpoint}/api/chat`, {
-              method: 'POST',
-              signal: AbortSignal.any([
-                signal,
-                AbortSignal.timeout(Math.ceil(allowance.timeoutMs)),
-              ]) as NonNullable<Parameters<typeof fetch>[1]>['signal'],
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                model: EVAL_MODEL,
-                stream: false,
-                think: false,
-                options: { num_ctx: EVAL_CONTEXT_WINDOW },
-                format: 'json',
-                messages: [
-                  {
-                    role: 'user',
-                    content: `Inspect these effective native Pi instructions for ambiguity, overlap and unnecessary work. Return JSON {findings:[{issue,suggestion}]}. Findings are suggestions requiring review.\n\n${chunk}`,
-                  },
-                ],
-              }),
-            });
-            if (!response.ok) {
-              const payload: unknown = await response.json().catch(() => null);
-              const detail =
-                payload &&
-                typeof payload === 'object' &&
-                'error' in payload &&
-                typeof payload.error === 'string'
-                  ? payload.error.slice(0, 500)
-                  : response.statusText;
-              throw new Error(`Local semantic audit failed (${response.status}): ${detail}`);
+        const analysis = await analyzeInstructions({
+          inventory: {
+            revision: promptSha256,
+            complete: true,
+            coverage: [],
+            sources: [
+              {
+                id: 'effective-pi',
+                rootId: 'capture',
+                path: 'Effective Pi instructions',
+                kind: 'rule',
+                scope: { harnesses: ['pi'] },
+                applicability: 'applies',
+                hash: promptSha256,
+                text: effectivePrompt,
+                observations: [],
+              },
+            ],
+          },
+          signal,
+          complete: async ({ systemPrompt, userPrompt }, auditSignal) => {
+            signal.throwIfAborted();
+            const requestNumber = attempts.length + 1;
+            const identity = {
+              scenario: `instruction-semantic:${requestNumber}`,
+              thinking: 'off' as const,
+              provenanceKey,
+            };
+            const allowance = budget?.(identity) ?? {
+              timeoutMs: 120000,
+              referenceRuns: [],
+              expectedMs: null,
+            };
+            const attempt: (typeof attempts)[number] = {
+              chunk: requestNumber,
+              thinking: 'off',
+              elapsedMs: 0,
+              success: false,
+              budget: allowance,
+            };
+            attempts.push(attempt);
+            const started = performance.now();
+            const span = semanticTelemetry.begin('model.semantic-audit');
+            try {
+              const response = await fetch(`${endpoint}/api/chat`, {
+                method: 'POST',
+                signal: AbortSignal.any([
+                  signal,
+                  auditSignal,
+                  AbortSignal.timeout(Math.ceil(allowance.timeoutMs)),
+                ]) as NonNullable<Parameters<typeof fetch>[1]>['signal'],
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  model: EVAL_MODEL,
+                  stream: false,
+                  think: false,
+                  options: { num_ctx: EVAL_CONTEXT_WINDOW },
+                  format: 'json',
+                  messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userPrompt },
+                  ],
+                }),
+              });
+              if (!response.ok) {
+                const payload: unknown = await response.json().catch(() => null);
+                const detail =
+                  payload &&
+                  typeof payload === 'object' &&
+                  'error' in payload &&
+                  typeof payload.error === 'string'
+                    ? payload.error.slice(0, 500)
+                    : response.statusText;
+                throw new Error(`Local semantic audit failed (${response.status}): ${detail}`);
+              }
+              const content = (await response.json()) as { message?: { content?: string } };
+              const generated: unknown = JSON.parse(content.message?.content ?? '{}');
+              if (
+                !generated ||
+                typeof generated !== 'object' ||
+                !('results' in generated) ||
+                !Array.isArray(generated.results)
+              )
+                throw new Error('Semantic audit returned invalid findings');
+              attempt.success = true;
+              return generated;
+            } catch (error) {
+              attempt.failure = error instanceof Error ? error.message : 'Semantic audit failed';
+              throw error;
+            } finally {
+              span.end();
+              attempt.elapsedMs = performance.now() - started;
+              await learned?.(identity, { elapsedMs: attempt.elapsedMs, success: attempt.success });
+              await semanticTelemetry.exportTrace();
+              const events = (
+                JSON.parse(await readFile(semanticTrace, 'utf8')) as { traceEvents: unknown[] }
+              ).traceEvents;
+              traceEvents.push(...events.slice(exportedEvents));
+              exportedEvents = events.length;
+              results.semantic = {
+                capture: sample,
+                attempts,
+                findings,
+                chunkCount: attempts.length,
+                classification: 'suggestions-requiring-review',
+                promptSha256,
+              };
+              await flush();
             }
-            const content = (await response.json()) as { message?: { content?: string } };
-            const generated = JSON.parse(content.message?.content ?? '{}') as {
-              findings?: unknown[];
-            };
-            if (!Array.isArray(generated.findings))
-              throw new Error('Semantic audit returned invalid findings');
-            findings.push(
-              ...generated.findings.map((finding) => ({ suggestion: finding, chunk: index + 1 })),
-            );
-            attempt.success = true;
-          } catch (error) {
-            attempt.failure = error instanceof Error ? error.message : 'Semantic audit failed';
-            throw error;
-          } finally {
-            span.end();
-            attempt.elapsedMs = performance.now() - started;
-            await learned?.(identity, { elapsedMs: attempt.elapsedMs, success: attempt.success });
-            await semanticTelemetry.exportTrace();
-            const events = (
-              JSON.parse(await readFile(semanticTrace, 'utf8')) as { traceEvents: unknown[] }
-            ).traceEvents;
-            traceEvents.push(...events.slice(exportedEvents));
-            exportedEvents = events.length;
-            results.semantic = {
-              capture: sample,
-              attempts,
-              findings,
-              chunkCount: chunks.length,
-              classification: 'suggestions-requiring-review',
-              promptSha256: hash(effectivePrompt),
-            };
-            await flush();
-          }
-        }
+          },
+        });
+        findings = analysis.findings.map(({ category, explanation, evidence }) => ({
+          suggestion: { issue: category, suggestion: explanation },
+          evidence,
+        }));
         results.semantic = {
           capture: sample,
           attempts,
           findings,
-          chunkCount: chunks.length,
+          chunkCount: attempts.length,
           classification: 'suggestions-requiring-review',
-          promptSha256: hash(effectivePrompt),
+          promptSha256,
+          coverage: analysis.coverage,
           coverageComplete: false,
           coverageNote:
             'Effective prompts of agents participating in the runtime capture; inactive members and interactive Plan approval are not covered.',
