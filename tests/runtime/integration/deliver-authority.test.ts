@@ -17,6 +17,7 @@ import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runti
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
 import { DELIVER_TOOL_NAME, validDeliverInput } from '../../../runtime/src/tools/deliver.js';
+import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import type { CreateAgentOptions, Task } from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture, LifecycleAgents } from './runtime-fixtures.js';
 
@@ -132,10 +133,11 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
   const api = new RuntimeApi(runtime, secret, authority, new SessionActivation());
   const catalog = new ToolCatalog([
     managedDeliverTool(() => runtime, path.join(fixture, 'runtime')),
+    createInspectTool(),
   ]);
   api.setWorkspaceTools(catalog);
   api.setWorkspaceMcp(
-    new WorkspaceMcp(catalog, authority, undefined, undefined, undefined, (agentId) =>
+    new WorkspaceMcp(catalog, authority, undefined, undefined, undefined, undefined, (agentId) =>
       runtime.deliverSession(agentId),
     ),
   );
@@ -267,7 +269,12 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
       ).toBe(true);
     }
     const bound = await mcp(agent, 'codex');
-    expect((await bound.listTools()).tools.map(({ name }) => name)).toContain(DELIVER_TOOL_NAME);
+    expect(bound.getInstructions()).toBeUndefined();
+    expect((await bound.listTools()).tools.map(({ name }) => name)).toEqual([DELIVER_TOOL_NAME]);
+    expect(
+      (await bound.callTool({ name: 'ltcook_inspect', arguments: { file: 'fixture.json' } }))
+        .isError,
+    ).toBe(true);
     expect(
       (await bound.callTool({ name: DELIVER_TOOL_NAME, arguments: { action: 'status' } }))
         .structuredContent,

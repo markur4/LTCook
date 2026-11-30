@@ -174,7 +174,7 @@ test('standalone Pi leaves chat available when the managed repository search ass
   }
 });
 
-test('standalone Pi exposes Inspect and its guidance only for opted-in trusted sessions', async () => {
+test('standalone Pi exposes Inspect and its guidance for eligible trusted sessions', async () => {
   const cue =
     'For a structured file overview, call `ltcook_inspect` with a workspace-relative file path.';
   const f = fixture();
@@ -189,7 +189,7 @@ test('standalone Pi exposes Inspect and its guidance only for opted-in trusted s
   } finally {
     await disabled.dispose();
   }
-  process.env.LTCOOK_INSPECT_ENABLED = 'true';
+  delete process.env.LTCOOK_INSPECT_ENABLED;
   const untrusted = await createPiRpcRuntime(['--offline', '--no-session', '--no-approve']);
   try {
     expect(untrusted.session.getToolDefinition('ltcook_inspect')).toBeUndefined();

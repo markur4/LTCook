@@ -33,6 +33,8 @@ type Grant = {
   workspaceIdentity: string;
   workspaceFileAccess: boolean;
   repositorySearchAccess: boolean;
+  inspectAccess: boolean;
+  deliveryOnly: boolean;
   token: string;
   stopIndexing?: () => void;
 };
@@ -66,7 +68,8 @@ const RESTART_TOOL: Tool = {
 };
 
 function allowsWorkspaceTool(grant: Grant, name: string): boolean {
-  if (name === INSPECT_TOOL_NAME) return grant.workspaceFileAccess;
+  if (grant.deliveryOnly) return name === DELIVER_TOOL_NAME;
+  if (name === INSPECT_TOOL_NAME) return grant.inspectAccess;
   if (isRepositoryTool(name) || name === WORKTREE_TOOL_NAME) return grant.repositorySearchAccess;
   return true;
 }
@@ -91,14 +94,14 @@ export class WorkspaceMcp {
     private readonly web?: WebToolService,
     private readonly requestRestart?: (update: boolean) => Promise<Record<string, unknown>>,
     private readonly repositoryIndex?: Pick<RepositoryIndexService, 'activate'>,
+    private readonly resolveInspectEnabled?: (workspaceRoot: string) => Promise<boolean>,
     private readonly deliverSession?: (agentId: string) => string | undefined,
-    inspectGuidance: () => string = readInspectGuidance,
+    private readonly inspectCue: () => string = readInspectGuidance,
   ) {
     this.descriptors = tools.definitions.map(({ name, description, inputSchema, outputSchema }) =>
       ToolSchema.parse({
         name,
-        description:
-          name === INSPECT_TOOL_NAME ? `${inspectGuidance()}\n${description}` : description,
+        description,
         inputSchema,
         outputSchema,
         ...(isRepositoryTool(name) || name === INSPECT_TOOL_NAME
@@ -113,16 +116,24 @@ export class WorkspaceMcp {
     cwd: string,
     workspaceFileAccess: boolean,
     repositorySearchAccess = false,
+    deliveryOnly = false,
   ): Promise<string> {
     if (!isAbsolute(cwd)) throw new Error('MCP requires an absolute workspace directory.');
     const workspaceRoot = realpathSync(cwd);
     const workspaceIdentity = directoryIdentity(workspaceRoot);
+    const inspectAccess =
+      !deliveryOnly &&
+      workspaceFileAccess &&
+      this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
+      ((await this.resolveInspectEnabled?.(workspaceRoot).catch(() => false)) ?? true);
     const existing = this.grants.get(agentId);
     if (
       existing?.workspaceRoot === workspaceRoot &&
       existing.workspaceIdentity === workspaceIdentity &&
       existing.workspaceFileAccess === workspaceFileAccess &&
-      existing.repositorySearchAccess === repositorySearchAccess
+      existing.repositorySearchAccess === repositorySearchAccess &&
+      existing.inspectAccess === inspectAccess &&
+      existing.deliveryOnly === deliveryOnly
     ) {
       await this.activateIndex(existing);
       return existing.token;
@@ -134,6 +145,8 @@ export class WorkspaceMcp {
       workspaceIdentity,
       workspaceFileAccess,
       repositorySearchAccess,
+      inspectAccess,
+      deliveryOnly,
       token: randomBytes(32).toString('base64url'),
     };
     this.grants.set(agentId, grant);
@@ -167,12 +180,7 @@ export class WorkspaceMcp {
   }
 
   private inspectWorkspace(grant: Grant) {
-    if (
-      !grant.workspaceFileAccess ||
-      !this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME)
-    )
-      return undefined;
-    return this.workspaceForGrant(grant);
+    if (grant.inspectAccess) return this.workspaceForGrant(grant);
   }
 
   private async workspaceForGrant(grant: Grant) {
@@ -298,11 +306,19 @@ export class WorkspaceMcp {
     }
   }
 
-  private createConnection(grant: Grant): Connection {
+  async inspectGuidance(token: string): Promise<string | undefined> {
+    const grant = this.tokens.get(token);
+    if (grant && (await this.inspectWorkspace(grant))) return this.inspectCue();
+  }
+
+  private createConnection(grant: Grant, inspectAvailable: boolean): Connection {
     const id = randomUUID();
     const server = new Server(
       { name: 'ltcook', version: '0.1.0' },
-      { capabilities: { tools: { ...(this.deliverSession && { listChanged: true }) } } },
+      {
+        capabilities: { tools: { ...(this.deliverSession && { listChanged: true }) } },
+        ...(inspectAvailable ? { instructions: this.inspectCue() } : {}),
+      },
     );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => id,
@@ -327,7 +343,9 @@ export class WorkspaceMcp {
       });
       return {
         tools:
-          this.requestRestart && server.getClientCapabilities()?.elicitation?.form
+          !grant.deliveryOnly &&
+          this.requestRestart &&
+          server.getClientCapabilities()?.elicitation?.form
             ? [...tools, RESTART_TOOL]
             : tools,
       };
@@ -337,6 +355,7 @@ export class WorkspaceMcp {
         this.assertWorkspaceGrant(grant);
         let output: Record<string, unknown>;
         if (params.name === RESTART_TOOL.name) {
+          if (grant.deliveryOnly) throw new Error('Unknown LTCook tool.');
           output = await this.approveRestart(params.arguments ?? {}, connection, requestId, signal);
         } else {
           if (!allowsWorkspaceTool(grant, params.name)) throw new Error('Unknown LTCook tool.');
@@ -415,6 +434,11 @@ export class WorkspaceMcp {
         isInitializeRequest(body) &&
         this.tokens.get(grant.token) === grant
       ) {
+        const inspectAvailable = Boolean(await this.inspectWorkspace(grant));
+        if (this.tokens.get(grant.token) !== grant) {
+          response.writeHead(401).end();
+          return;
+        }
         const previous = [...this.connections.values()].find(
           (connection) => connection.grant === grant,
         );
@@ -422,7 +446,7 @@ export class WorkspaceMcp {
           response.writeHead(503).end();
           return;
         }
-        const connection = this.createConnection(grant);
+        const connection = this.createConnection(grant, inspectAvailable);
         this.connections.set(connection.id, connection);
         try {
           // > Paseo runs one provider session per agent. A reconnect replaces its old transport.

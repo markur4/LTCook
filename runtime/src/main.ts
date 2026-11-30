@@ -9,13 +9,14 @@ import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
-import { isInspectEnabled } from './tools/workspace-tools.js';
 import { DELIVER_TOOL_NAME, isDeliverEnabled } from './tools/deliver.js';
 import { managedDeliverTool } from './integrations/deliver-runtime.js';
-import { readInspectGuidance } from './integrations/native-guidance.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
-import { nativePiIncludesCoreGuidance } from './integrations/native-guidance.js';
+import {
+  nativePiIncludesCoreGuidance,
+  readInspectGuidance,
+} from './integrations/native-guidance.js';
 import { INSPECT_TOOL_NAME } from './tools/workspace-tools.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
 import { verifyDeployedBuild } from './integrations/deployed-build.js';
@@ -503,7 +504,7 @@ async function run(): Promise<void> {
               );
             })
         : undefined;
-    const inspect = isInspectEnabled() ? createInspectTool({ nodeExecutable: node }) : undefined;
+    const inspect = createInspectTool({ nodeExecutable: node });
     const deliver = isDeliverEnabled()
       ? managedDeliverTool(() => runtime, stateDirectory)
       : undefined;
@@ -523,6 +524,21 @@ async function run(): Promise<void> {
       web,
       requestRestart,
       repositoryIndex,
+      async (workspaceRoot) => {
+        const { stdout } = await promisify(childProcess.execFile)(
+          python,
+          ['-m', 'ltcook.launch', 'inspect-enabled', '--workspace', workspaceRoot],
+          {
+            encoding: 'utf8',
+            env: process.env,
+            signal: nativePreparation.signal,
+            timeout: 2_500,
+            windowsHide: true,
+            maxBuffer: 4096,
+          },
+        );
+        return stdout.trim() === 'true';
+      },
       deliver ? (agentId) => runtime?.deliverSession(agentId) : undefined,
       () => readInspectGuidance(path.join(appRoot, 'runtime', 'resources')),
     );

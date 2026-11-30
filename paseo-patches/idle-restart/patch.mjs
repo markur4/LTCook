@@ -58,6 +58,20 @@ ${source}`;
 
 function patchAgentManager(source, options) {
   const { gateUrl } = options;
+  source = addAtOpening(
+    source,
+    '    resolveProviderLaunchConfig(launchConfig, launchContext)',
+    `        const inspectGuidance = launchContext.mcpServerOwners?.ltcook_workspace === "ltcook"
+            ? launchContext.env.LTCOOK_WORKSPACE_INSPECT_GUIDANCE
+            : "";
+        delete launchContext.env.LTCOOK_WORKSPACE_INSPECT_GUIDANCE;
+        if (inspectGuidance) {
+            launchConfig = {
+                ...launchConfig,
+                daemonAppendSystemPrompt: [launchConfig.daemonAppendSystemPrompt, inspectGuidance].filter(Boolean).join("\\n\\n"),
+            };
+        }`,
+  );
   for (const declaration of [
     '    async createAgent(config, agentId, options)',
     '    createAgentFromRecord(agentId)',

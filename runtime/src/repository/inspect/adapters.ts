@@ -1,4 +1,4 @@
-import { parseTree, type Node as JsonNode, type ParseError as JsonError } from 'jsonc-parser';
+import { visit as visitJson } from 'jsonc-parser';
 import { parseTOML, ParseError as TomlError, type AST } from 'toml-eslint-parser';
 import {
   isAlias,
@@ -28,6 +28,7 @@ type Collection = Extract<InspectNode, { kind: 'array' | 'object' }>;
 
 const MAX_DEPTH = 64;
 const MAX_EXPANDED_NODES = 50_000;
+const MAX_JSON_NODES = 700_000;
 const MAX_YAML_ALIASES = 128;
 const TOML_DUPLICATE_MESSAGE = new TomlError('dupe-keys', 0, 1, 0).message;
 
@@ -56,7 +57,7 @@ function unsupported() {
 }
 
 class NodeBudget {
-  private remaining = MAX_EXPANDED_NODES;
+  constructor(private remaining = MAX_EXPANDED_NODES) {}
 
   take(depth: number) {
     if (depth > MAX_DEPTH || --this.remaining < 0)
@@ -105,54 +106,76 @@ function validateKey(key: string) {
   if (/[\uD800-\uDFFF]/u.test(key)) throw unsupported();
 }
 
-function parseJson(text: string, budget: NodeBudget): InspectNode {
-  const errors: JsonError[] = [];
-  const root = parseTree(text, errors, { disallowComments: true });
-  if (!root || errors.length) throw invalid();
-  const lines = sourceLines(text);
-  function convert(node: JsonNode, depth: number): InspectNode {
-    budget.take(depth);
-    const span = lines(node.offset, node.offset + node.length);
-    switch (node.type) {
-      case 'object': {
-        const seen = new Set<string>();
-        const entries = (node.children ?? []).map(({ children }) => {
-          const key: unknown = children?.[0]?.value;
-          const value = children?.[1];
-          if (typeof key !== 'string' || !value) throw invalid();
-          validateKey(key);
-          if (seen.has(key)) throw duplicate();
-          seen.add(key);
-          return { key, node: convert(value, depth + 1) };
-        });
-        return { kind: 'object', entries, span };
-      }
-      case 'array':
-        return {
-          kind: 'array',
-          items: (node.children ?? []).map((item) => convert(item, depth + 1)),
-          span,
-        };
-      case 'null':
-        return { kind: 'null', span };
-      case 'string':
-        if (typeof node.value !== 'string') throw invalid();
-        return { kind: 'string', value: node.value, span };
-      case 'number':
-        if (typeof node.value !== 'number') throw invalid();
-        return {
-          kind: 'number',
-          value: exactNumber(node.value, text.slice(node.offset, node.offset + node.length)),
-          span,
-        };
-      case 'boolean':
-        if (typeof node.value !== 'boolean') throw invalid();
-        return { kind: 'boolean', value: node.value, span };
-      default:
-        throw invalid();
-    }
+function parseJson(text: string): InspectNode {
+  type Frame =
+    | { node: ObjectNode; seen: Set<string>; key?: string }
+    | { node: Extract<InspectNode, { kind: 'array' }> };
+  const frames: Frame[] = [];
+  const budget = new NodeBudget(MAX_JSON_NODES);
+  let root: InspectNode | undefined;
+
+  function append(node: InspectNode, line: number) {
+    budget.take(frames.length);
+    node.span = { startLine: line + 1, endLine: line + 1 };
+    const parent = frames.at(-1);
+    if (!parent) root = node;
+    else if ('seen' in parent && parent.key !== undefined) {
+      parent.node.entries.push({ key: parent.key, node });
+      parent.key = undefined;
+    } else if (parent.node.kind === 'array') parent.node.items.push(node);
+    else throw invalid();
   }
-  return convert(root, 0);
+
+  function end(_offset: number, _length: number, line: number) {
+    const frame = frames.pop();
+    if (!frame?.node.span) throw invalid();
+    frame.node.span.endLine = line + 1;
+  }
+
+  // > Build the query tree directly from parser events. A separate syntax tree
+  // would retain duplicate objects for every property and value.
+  visitJson(
+    text,
+    {
+      onObjectBegin(_offset, _length, line) {
+        const node: ObjectNode = { kind: 'object', entries: [] };
+        append(node, line);
+        frames.push({ node, seen: new Set<string>() });
+      },
+      onObjectProperty(key) {
+        const frame = frames.at(-1);
+        if (!frame || !('seen' in frame)) throw invalid();
+        validateKey(key);
+        if (frame.seen.has(key)) throw duplicate();
+        frame.seen.add(key);
+        frame.key = key;
+      },
+      onObjectEnd: end,
+      onArrayBegin(_offset, _length, line) {
+        const node: Extract<InspectNode, { kind: 'array' }> = { kind: 'array', items: [] };
+        append(node, line);
+        frames.push({ node });
+      },
+      onArrayEnd: end,
+      onLiteralValue(value: unknown, offset, length, line) {
+        if (value === null) append({ kind: 'null' }, line);
+        else if (typeof value === 'string') append({ kind: 'string', value }, line);
+        else if (typeof value === 'boolean') append({ kind: 'boolean', value }, line);
+        else if (typeof value === 'number')
+          append(
+            { kind: 'number', value: exactNumber(value, text.slice(offset, offset + length)) },
+            line,
+          );
+        else throw invalid();
+      },
+      onError() {
+        throw invalid();
+      },
+    },
+    { disallowComments: true },
+  );
+  if (!root || frames.length) throw invalid();
+  return root;
 }
 
 function parseToml(text: string, budget: NodeBudget): InspectNode {
@@ -358,7 +381,7 @@ export function parseInspectDocuments(
   try {
     switch (format) {
       case 'json':
-        return [parseJson(text, budget)];
+        return [parseJson(text)];
       case 'toml':
         return [parseToml(text, budget)];
       case 'yaml':

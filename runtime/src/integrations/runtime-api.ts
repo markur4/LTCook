@@ -783,14 +783,19 @@ export class RuntimeApi {
           throw new Error('A trusted launch workspace is required.');
         // > The authenticated Paseo launch authorizes LTCook reads in its workspace.
         const provider = 'provider' in parsed ? parsed.provider : undefined;
-        const workspaceFileAccess = provider === 'pi' || provider === 'codex';
+        const deliveryOnly =
+          ('deliveryOnly' in parsed && parsed.deliveryOnly === true) ||
+          Boolean(this.runtime?.managedSessionForAgent(input.nativeAgentId));
+        const workspaceFileAccess = !deliveryOnly && (provider === 'pi' || provider === 'codex');
         const token = await this.workspaceMcp.grant(
           input.nativeAgentId,
           input.workspaceRoot,
           workspaceFileAccess,
           workspaceFileAccess,
+          deliveryOnly,
         );
-        response.writeHead(200).end(JSON.stringify({ token }));
+        const inspectGuidance = await this.workspaceMcp.inspectGuidance(token);
+        response.writeHead(200).end(JSON.stringify({ token, inspectGuidance }));
         return;
       }
       if (request.url === '/v1/evaluation/observe') {

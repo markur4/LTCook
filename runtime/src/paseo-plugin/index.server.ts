@@ -856,25 +856,30 @@ export default function contribute(server: PluginServerContext) {
       if (savedModel?.success && savedModel.data.alias === 'medium')
         throw new Error('The saved @medium model alias is now @mid. Start a new Session.');
       if (!isLtcook) {
+        const managed = Boolean(request.labels['ltcook.session']);
         if (
           !['pi', 'codex'].includes(request.provider) ||
-          (request.labels['ltcook.session'] &&
+          (managed &&
             (request.provider !== 'codex' || process.env.LTCOOK_DELIVER_ENABLED !== 'true'))
         )
           return;
-        const { token } = z.object({ token: z.string() }).parse(
-          await runtimeJson('/v1/mcp/grant', {
-            nativeAgentId: request.agentId,
-            workspaceRoot: request.cwd,
-            provider: request.provider,
-          }),
-        );
+        const { token, inspectGuidance } = z
+          .object({ token: z.string(), inspectGuidance: z.string().optional() })
+          .parse(
+            await runtimeJson('/v1/mcp/grant', {
+              nativeAgentId: request.agentId,
+              workspaceRoot: request.cwd,
+              provider: request.provider,
+              ...(managed && { deliveryOnly: true }),
+            }),
+          );
         const { endpoint } = runtimeConfig();
         return {
           ...request,
           env: {
             ...request.env,
             LTCOOK_WORKSPACE_MCP: WORKSPACE_MCP_SERVER,
+            LTCOOK_WORKSPACE_INSPECT_GUIDANCE: inspectGuidance ?? '',
             LTCOOK_RUNTIME_USER_TOKEN: '',
             LTCOOK_API_TOKEN: '',
           },

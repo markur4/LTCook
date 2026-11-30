@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
+import { createInspectMatcherFixture } from '../tests/fixtures/inspect-matcher.js';
+import type { InspectWorkloadFixture as WorkloadCase } from './inspect-behavior-report.js';
 
 const answerSchema = z.strictObject({ answer: z.string() });
 
@@ -53,9 +55,7 @@ export const inspectPilotFixtures: readonly InspectPilotFixture[] = [
   unusedInspect,
 ];
 
-export type InspectWorkloadFixture = InspectPilotFixture & {
-  workload: 'structural-exploration' | 'targeted-retrieval' | 'recovery' | 'no-use';
-};
+export type InspectWorkloadFixture = InspectPilotFixture & WorkloadCase;
 
 const publicProjectConfig = readFileSync(new URL('../pyproject.toml', import.meta.url), 'utf8');
 const publicRuntimeManifest = readFileSync(
@@ -69,7 +69,7 @@ const runtimeManifest = z
   })
   .parse(JSON.parse(publicRuntimeManifest));
 
-export const inspectWorkloadFixtures: readonly InspectWorkloadFixture[] = [
+const inspectWorkloadFixtures: readonly InspectWorkloadFixture[] = [
   { ...knownJsonValue, workload: 'targeted-retrieval' },
   {
     id: 'unfamiliar-toml',
@@ -247,15 +247,66 @@ export const inspectWorkloadFixtures: readonly InspectWorkloadFixture[] = [
     prompt: 'Is routes.json valid JSON? Answer valid or invalid after looking at the file.',
     answer: 'invalid',
   },
-  { ...unusedInspect, workload: 'no-use' },
 ];
 
-export function gradeInspectPilot(text: string, expected: string): boolean {
+export function createInspectWorkloadFixtures(): readonly InspectWorkloadFixture[] {
+  const matcher = createInspectMatcherFixture();
+  return [
+    ...inspectWorkloadFixtures,
+    {
+      id: 'large-matcher-export',
+      workload: 'structural-exploration',
+      file: matcher,
+      prompt: `I haven't worked with ${matcher.path} before. Which top-level collection holds the person records, how many records are there, and what are the keys for each person's candidate list and each candidate's score? What is the first person's first candidate score? Across all candidates scoring at least 85, how many qualify and what is their mean score? Give the seven answers in that order, separated by vertical bars with no spaces.`,
+      answer: 'people|612|candidates|match_score|92.5|1224|88.75',
+    },
+    {
+      id: 'grouped-json-export',
+      workload: 'bulk-transform',
+      file: {
+        path: 'activity.json',
+        content: JSON.stringify({
+          teams: [
+            {
+              events: [
+                { kind: 'archive', minutes: 12 },
+                { kind: 'restore', minutes: 8 },
+              ],
+            },
+            {
+              events: [
+                { kind: 'restore', minutes: 7 },
+                { kind: 'archive', minutes: 5 },
+                { kind: 'verify', minutes: 9 },
+              ],
+            },
+          ],
+        }),
+      },
+      prompt:
+        'I need a compact export from activity.json. Combine events across all teams, total the minutes by event kind, and sort by kind. Return the rows as kind=total pairs separated by vertical bars, with no spaces.',
+      answer: 'archive=17|restore=15|verify=9',
+    },
+    { ...unusedInspect, workload: 'no-use' },
+  ];
+}
+
+function inspectAnswer(text: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
     const answer = answerSchema.safeParse(parsed);
-    return answer.success && answer.data.answer === expected;
+    if (answer.success) return answer.data.answer;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function gradeInspectPilot(text: string, expected: string): boolean {
+  return inspectAnswer(text) === expected;
+}
+
+export function inspectAnswerPartMatches(text: string, expected: string): boolean[] | null {
+  const parts = inspectAnswer(text)?.split('|');
+  if (!parts) return null;
+  return expected.split('|').map((part, index) => part === parts[index]);
 }

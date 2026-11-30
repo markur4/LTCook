@@ -6,13 +6,17 @@ import { InspectSelectorError } from './selectors.js';
 import { inspectXml } from './xml.js';
 
 // > The supervisor sends one bounded snapshot. The parser never opens the workspace.
-const { text, options, csv } = JSON.parse(readFileSync(0, 'utf8')) as {
-  text: string;
+const input = readFileSync(0, 'utf8');
+const delimiter = input.indexOf('\n');
+const { options, csv } = JSON.parse(input.slice(0, delimiter)) as {
   options: InspectOptions;
   csv?: InspectCsvOptions;
 };
+const text = input.slice(delimiter + 1);
 
 try {
+  if (options.format === 'xml' && options.mode === 'aggregate')
+    throw new InspectQueryError('aggregate-format', 'Aggregation is unavailable for XML.');
   const result =
     options.format === 'xml'
       ? inspectXml(text, options)

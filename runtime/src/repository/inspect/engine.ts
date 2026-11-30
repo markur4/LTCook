@@ -1,6 +1,7 @@
 import type { InspectFormat, InspectNode, InspectSpan } from './adapters.js';
 import {
   compileInspectFilter,
+  InspectAggregate,
   profileInspectNode,
   resolveInspectField,
   type InspectProfile,
@@ -53,7 +54,7 @@ export class InspectQueryError extends Error {
 export interface InspectOptions {
   file: string;
   format: InspectFormat;
-  mode?: 'auto' | 'structure' | 'get' | 'select' | 'find' | 'profile';
+  mode?: 'auto' | 'structure' | 'get' | 'select' | 'find' | 'profile' | 'aggregate';
   fields?: string[];
   match?: string;
   numericColumns?: string[];
@@ -76,6 +77,7 @@ type Entry =
         | { structure: Structure }
         | { row: unknown[]; missing?: number[]; types?: ValueAnnotation[] }
         | { profile: InspectProfile }
+        | { aggregate: ReturnType<InspectAggregate['result']> }
       ));
 type Projection = { selector: string; steps: SingularStep[] };
 type FilterTest = ReturnType<typeof compileInspectFilter>;
@@ -89,6 +91,13 @@ interface Structure {
   observed?: number;
   fields?: Field[];
   variants?: { occurrences: number; example: string; structure: Structure }[];
+  collection?: {
+    selector: string;
+    count: number;
+    observed: number;
+    selectors: string[];
+  };
+  largeStrings?: { selector: string; length: number }[];
 }
 
 interface Field {
@@ -402,6 +411,75 @@ function shape(node: InspectNode, path: string, depth: number, work: SummaryWork
   return { kind: node.kind };
 }
 
+// > Keep the main collection navigable even when the response cannot fit
+// the enclosing shape at enough depth to expose its nested fields.
+function jsonNavigation(node: InspectNode, path: string) {
+  if (node.kind !== 'object') return;
+  let main: { key: string; node: Extract<InspectNode, { kind: 'array' }> } | undefined;
+  for (const { key, node: child } of node.entries) {
+    if (
+      child.kind === 'array' &&
+      child.items.length > (main?.node.items.length ?? MAX_OBSERVED_ITEMS) &&
+      child.items.slice(0, 4).some((item) => item.kind === 'object')
+    )
+      main = { key, node: child };
+  }
+  if (!main) return;
+
+  const selector = boundedMember(path, main.key) + '[*]';
+  if (!reusable(selector)) return;
+  const observed = Math.min(main.node.items.length, 4);
+  const selectors = new Set<string>();
+  const largeStrings: NonNullable<Structure['largeStrings']> = [];
+  let work = 256;
+
+  function collectSelectors(
+    array: Extract<InspectNode, { kind: 'array' }>,
+    parent: string,
+    depth: number,
+  ) {
+    for (const row of array.items.slice(0, 4)) {
+      if (row.kind !== 'object') continue;
+      for (const { key, node: child } of row.entries) {
+        if (--work < 0 || selectors.size >= 16) return;
+        const field = boundedMember(parent, key);
+        if (!reusable(field)) continue;
+        if (child.kind === 'array' && depth > 0) {
+          const members = field + '[*]';
+          if (!reusable(members)) continue;
+          selectors.add(members);
+          collectSelectors(child, members, depth - 1);
+        } else if (child.kind !== 'object') selectors.add(field);
+      }
+    }
+  }
+
+  function collectStrings(value: InspectNode, selector: string, depth: number) {
+    if (--work < 0 || !selector) return;
+    if (value.kind === 'string' && value.value.length > STRING_PREVIEW_LENGTH) {
+      if (!reusable(selector)) return;
+      largeStrings.push({ selector, length: value.value.length });
+      largeStrings.sort((left, right) => right.length - left.length);
+      if (largeStrings.length > 3) largeStrings.pop();
+    } else if (value.kind === 'object' && depth > 0) {
+      for (const { key, node: child } of value.entries) {
+        collectStrings(child, boundedMember(selector, key), depth - 1);
+        if (work < 0) break;
+      }
+    } else if (value.kind === 'array' && depth > 0 && value.items[0]) {
+      collectStrings(value.items[0], boundedIndex(selector, 0), depth - 1);
+    }
+  }
+
+  collectSelectors(main.node, selector, 2);
+  work = 256;
+  collectStrings(node, path, 4);
+  return {
+    collection: { selector, count: main.node.items.length, observed, selectors: [...selectors] },
+    ...(largeStrings.length ? { largeStrings } : {}),
+  };
+}
+
 function evidence(match: Match): Evidence {
   const { node, path, selector, document } = match;
   return {
@@ -521,13 +599,19 @@ function collectMatches(
       : mode === 'profile' && options.format === 'csv'
         ? '$.rows'
         : '$';
+  if (mode === 'aggregate' && options.paths === undefined)
+    throw new InspectQueryError(
+      'paths-required',
+      'Provide a selector for the values to aggregate.',
+    );
   const paths = options.paths ?? [defaultPath];
   const needle = options.match?.toLowerCase();
   if (paths.length === 0 || paths.length > MAX_INSPECT_SELECTORS)
     throw new InspectQueryError('selector-count', 'Supply between one and sixteen selectors.');
   const queries = paths.map((selector) => ({
     selector,
-    steps: parseInspectSelector(selector, mode === 'select'),
+    steps: parseInspectSelector(selector, mode === 'select' || mode === 'aggregate'),
+    aggregate: mode === 'aggregate' ? new InspectAggregate() : undefined,
   }));
   const numericColumns = new Set(options.numericColumns);
   const filters = new Map<InspectFilter, FilterTest>();
@@ -570,10 +654,12 @@ function collectMatches(
       break;
     }
     const document = options.format === 'yaml' ? index : undefined;
-    for (const { selector, steps } of queries) {
+    for (const { selector, steps, aggregate } of queries) {
       let matchedScope = false;
       const report = (node: InspectNode, path: string) => {
-        if (count >= offset && page.length < limit) page.push({ node, path, selector, document });
+        if (aggregate) aggregate.add(node);
+        else if (count >= offset && page.length < limit)
+          page.push({ node, path, selector, document });
         count++;
       };
       walk(root, '$', steps, 0, work, filters, (node, path, key) => {
@@ -595,7 +681,15 @@ function collectMatches(
   }
   if (!work.complete)
     diagnostics.push({ code: 'query-limit', message: 'The query work limit was reached.' });
-  return { page, count, offset, complete: work.complete };
+  const aggregates =
+    mode === 'aggregate' && work.complete
+      ? queries.map(({ selector, aggregate }) => ({
+          path: selector,
+          ...(options.format === 'yaml' ? { document: options.document ?? 0 } : {}),
+          aggregate: aggregate!.result(),
+        }))
+      : [];
+  return { page, count, offset, complete: work.complete, aggregates };
 }
 
 /** Project a bounded, plain JSON response from the parsed snapshot. */
@@ -634,14 +728,18 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
       'A requested CSV numeric column does not exist.',
     );
   const diagnostics: Diagnostic[] = [];
-  const { page, count, offset, complete } = collectMatches(documents, options, diagnostics);
+  const { page, count, offset, complete, aggregates } = collectMatches(
+    documents,
+    options,
+    diagnostics,
+  );
   const entries: Entry[] = [];
   const result: InspectResult = {
     file: options.file,
     format: options.format,
     entries,
     queryComplete: complete,
-    outputOmitted: false,
+    outputOmitted: mode === 'aggregate' && !complete,
     sampled: false,
     returnedMatches: 0,
     ...(complete ? { totalMatches: count } : {}),
@@ -666,6 +764,12 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
     entries.pop();
     return false;
   };
+  for (const aggregate of aggregates) {
+    if (!add(aggregate)) {
+      result.outputOmitted = true;
+      break;
+    }
+  }
   for (const match of page) {
     const { node, path } = match;
     const location = evidence(match);
@@ -738,15 +842,21 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
       continue;
     }
     if (pathFits && !csvOverview && (mode === 'auto' || mode === 'structure' || mode === 'find')) {
+      const navigation =
+        mode === 'auto' && options.format === 'json' && options.paths === undefined
+          ? jsonNavigation(node, path)
+          : undefined;
       for (let level = depth; level >= 0; level--) {
         const work = { remaining: MAX_SUMMARY_NODES, sampled: false, omitted: false };
-        const structure = shape(node, path, level, work);
+        const shapeResult = shape(node, path, level, work);
+        const structure = navigation ? { ...shapeResult, ...navigation } : shapeResult;
         const entry = { ...location, structure };
         if (!add(entry)) {
           fitsEmptyPage ||= emptySize + byteSize(entry) <= entryBudget;
-          continue;
+          if (level !== 0 || !navigation || !add({ ...location, structure: shapeResult })) continue;
+          result.outputOmitted = true;
         }
-        result.sampled ||= work.sampled;
+        result.sampled ||= work.sampled || navigation !== undefined;
         result.outputOmitted ||= level < depth || work.omitted || summaryOmitted(structure);
         break;
       }
@@ -776,7 +886,7 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
     });
   }
   result.returnedMatches = entries.length;
-  if (count > offset + consumed) {
+  if (mode !== 'aggregate' && count > offset + consumed) {
     result.nextOffset = offset + consumed;
     result.outputOmitted = true;
   }

@@ -259,10 +259,10 @@ Inspect shares the workspace tool catalog and bounded repository file reader.
 Its isolated Node parser entry is built by the runtime build and verified
 by asset packaging. JavaScript test commands build the parser entry before
 running the suite. Rebuild it after changing traversal or format adapters.
-Keep temporary parser errors and metrics free of retrieved content. Send the
-one-line Inspect cue with the authorized MCP tool descriptor or through the
-trusted standalone Pi launcher. Put examples in the tool help. Keep the cue
-out of the daemon-wide prompt.
+Keep temporary parser errors and metrics free of retrieved content. Load the
+one-line Core Inspect rule for Paseo sessions with an eligible file-read grant
+and for trusted standalone Pi when Inspect is enabled. Keep usage examples in
+the tool help.
 
 Deliver uses the authenticated managed Task and approved checkout for every
 operation. The repository process primitive owns bounded execution, while
@@ -947,7 +947,7 @@ baseline. Use the no-tool case to measure how much context Inspect's schema
 and Core rule add when the agent has no need for the tool. Behavior Evaluation
 and Bottleneck Attribution use the same executions.
 
-Inspect remains opt-in. In the first full native Pi run with GPT-6 Luna at high
+In the first full native Pi run with GPT-6 Luna at high
 reasoning, A answered 6 of 12 cases correctly, B answered 8, and C answered 7.
 In the two structural cases with correct, measured answers on both sides, C
 used 85% more tokens at the median than the better baseline. Across the six
@@ -958,8 +958,20 @@ to answer the heterogeneous-record case correctly.
 
 Each case ran once per arm. Three baseline attempts reached the tool-call cap,
 and the paired results cover a subset of the workload. The measured structured
-pairs had a net token cost, so this run yields no break-even estimate for
-default availability.
+pairs had a net token cost. Inspect now defaults to enabled in sessions that
+can read workspace files. Follow-up evaluations use these measurements to
+identify improvements to the schema, guidance, and processing path.
+
+The generated matcher fixture exercises a file-only overview, exact record
+counts, sampled field observations, and retrieval and aggregation of nested
+scores. Traditional Tests enforce those outcomes. Behavior Evaluation also
+measures natural prompts for the same export, a transformation suited to
+direct `jq`, and the no-tool control.
+
+Run `bun evals/inspect-behavior-live.ts --case large-matcher-export` to investigate
+that case with the same three arms. The diagnostic report includes selectors,
+result diagnostics, and which answer parts matched. Only full-cohort reports
+enter the timing history.
 
 #### Optional Codex diagnostics
 

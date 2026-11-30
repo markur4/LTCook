@@ -42,7 +42,7 @@ class RuntimeSettings(rc.Config):
     browser_enabled: bool = rc.field("LTCOOK_BROWSER_ENABLED", default=True)
     browser_home: str = rc.field("LTCOOK_BROWSER_HOME", default="")
     codesearch_enabled: bool = rc.field("LTCOOK_CODESEARCH_ENABLED", default=True)
-    inspect_enabled: bool = rc.field("LTCOOK_INSPECT_ENABLED", default=False)
+    inspect_enabled: bool = rc.field("LTCOOK_INSPECT_ENABLED", default=True)
     deliver_enabled: bool = rc.field("LTCOOK_DELIVER_ENABLED", default=False)
     context7_enabled: bool = rc.field("LTCOOK_CONTEXT7_ENABLED", default=False)
     context7_url: str = rc.field(

@@ -313,12 +313,32 @@ def test_markerless_launch_uses_global_app_rc_without_creating_selection_files(
     registry_file = APP_RC.workspaces(environment=environment).registry_path()
     marker_file = project / APP_RC.schema.workspace_dotenv_filename
 
+    def inspect_setting(shell):
+        result = CliRunner().invoke(
+            launch.launch_cli,
+            ["inspect-enabled", "--workspace", str(project)],
+            env={
+                "LTCOOK_INSPECT_ENABLED": "false",
+                "LTCOOK_SHELL_PROVENANCE": json.dumps(shell),
+            },
+        )
+        assert result.exit_code == 0, result.output
+        return result.output
+
     global_launch = launch.resolve_launch(project, original_environment=environment)
 
     assert global_launch.environment["LTCOOK_TEAM"] == "global-team"
     assert global_launch.environment["LTCOOK_MODEL_LOCAL_CPU"] == "lfm3:1.7b-qad-q4_0"
     assert global_launch.environment["LTCOOK_MODEL_LOCAL_EVALS"] == "bonsai-2:27b"
     assert global_launch.environment["LTCOOK_SESSION_MEMORY_DELEGATION"] == "false"
+    assert global_launch.environment["LTCOOK_INSPECT_ENABLED"] == "true"
+    assert inspect_setting(environment) == "true\n"
+
+    opted_out = launch.resolve_launch(
+        project,
+        original_environment={**environment, "LTCOOK_INSPECT_ENABLED": "false"},
+    )
+    assert opted_out.environment["LTCOOK_INSPECT_ENABLED"] == "false"
     assert global_launch.environment["LTCOOK_SHARED_SKILLS_DIR"] == str(
         (user_home / ".agents" / "skills").resolve()
     )
@@ -340,12 +360,17 @@ def test_markerless_launch_uses_global_app_rc_without_creating_selection_files(
         f"LTCOOK_TEAM=project-team\nLTCOOK_PI_AUTH_DIR={tmp_path / 'project-auth'}\n"
         f"LTCOOK_RUNTIME_STATE_DIR={project / 'state'}\n"
         f"LTCOOK_GUIDANCE_DIR={project / 'guidance'}\n"
-        f"LTCOOK_DATABASE={project / 'coordination.sqlite'}\n",
+        f"LTCOOK_DATABASE={project / 'coordination.sqlite'}\n"
+        "LTCOOK_INSPECT_ENABLED=false\n",
         encoding="utf-8",
     )
     project_launch = launch.resolve_launch(project, original_environment=environment)
 
     assert project_launch.environment["LTCOOK_TEAM"] == "project-team"
+    assert inspect_setting(environment) == "false\n"
+    assert (
+        inspect_setting({**environment, "LTCOOK_INSPECT_ENABLED": "true"}) == "true\n"
+    )
     assert project_launch.environment["LTCOOK_PI_AUTH_DIR"] == str(
         global_auth.resolve()
     )
