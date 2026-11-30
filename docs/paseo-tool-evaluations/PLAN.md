@@ -50,6 +50,31 @@ the model-free Instruction Audit verifies the controls.
    Code Review precede merge. Record the exact tested tree and any pending
    behavioral conclusions in the draft PR.
 
+## Observed results
+
+Current Setup used captured global AppRC guidance and the packaged **Default**
+Team, which has a temporary Explorer. Each arm produced six exact Pi manifests
+covering fresh and resumed Leader, Explorer, and ordinary Paseo Pi launches.
+The audit recorded the three selected read-only tools in both B and C. C made
+the selected guidance visible in all six manifests. D qualified the scoped
+status lookup, rejection of an unrelated binding, and verified temporary
+archive through Session Memory.
+
+The Instruction Audit identified two potential conflicts. Native agent status
+does not express LTCook assignment acceptance or cleanup eligibility. A Paseo
+workspace lookup cannot establish the checkout selected for an LTCook Task.
+Both findings describe visible capabilities and policy. They do not establish
+that a model chose an unsafe path.
+
+The hosted route selected GPT-6 Luna with high reasoning. All three authorized
+attempts ended with a hosted inference error before returning a verifiable
+provider identity or observable scenario behavior. The comparison remains
+pending after consuming the authorized attempts. Production tool and skill
+settings remain at their existing defaults. The matched case uses two native
+working directories. Linked checkout navigation was exercised through the
+separate pinned Chromium acceptance test. Exact Codex catalogs, interactive
+Plan consent, and uncertain transport behavior are outside this live case.
+
 ## Delivery
 
 Use the single shared Pass checkout and one draft PR to `main`. Fix and close
