@@ -91,6 +91,16 @@ function bashCommand(
   ].join('\n');
 }
 
+function exists(file: string): Promise<boolean> {
+  return lstat(file).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    },
+  );
+}
+
 function observeNativeStart(directory: string, signal: AbortSignal, onStarted: () => void) {
   const marker = path.join(directory, startMarker);
   let armed = false;
@@ -111,14 +121,7 @@ function observeNativeStart(directory: string, signal: AbortSignal, onStarted: (
   watcher.on('error', () => watcher.close());
   return {
     async arm() {
-      const alreadyExists = await lstat(marker).then(
-        () => true,
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') throw error;
-          return false;
-        },
-      );
-      if (alreadyExists) throw new OperationalCommandError('interrupted');
+      if (await exists(marker)) throw new OperationalCommandError('interrupted');
       armed = true;
     },
     refresh,
@@ -162,6 +165,7 @@ async function output(directory: string, maxBytes: number) {
 export function createPiRunExecutor(
   context: PiRunContext,
   stateDirectory: string,
+  consumePreExecutionDenial?: (nativeToolCallId: string) => boolean,
 ): OperationalCommandRunner {
   return async ({
     command,
@@ -224,16 +228,28 @@ export function createPiRunExecutor(
           { signal: nativeSignal },
         )
         .catch(() => undefined);
+      const denied =
+        native?.toolCall.name === 'bash' && consumePreExecutionDenial?.(native.toolCall.id);
       await admission?.refresh();
       const capture = await output(directory, maxOutputBytes);
+      const code = nativeExitCode(native?.result.structuredContent);
+      const exitFile = path.join(directory, 'exit-code');
+      // > The native gate records denial before Bash executes. The wrapper unlinks its payload before exec.
+      if (
+        denied &&
+        native?.isError &&
+        native.durationMs === undefined &&
+        code === undefined &&
+        !(await exists(exitFile)) &&
+        !(await exists(path.join(directory, startMarker))) &&
+        (await exists(path.join(directory, 'environment')))
+      )
+        throw new OperationalCommandError('permission-denied');
       if (signal.aborted || deadline.aborted) {
         if (capture) capturePartial?.(capture);
         throw new OperationalCommandError(signal.aborted ? 'cancelled' : 'timeout');
       }
-      const code = nativeExitCode(native?.result.structuredContent);
-      const exit = await readBoundedFile(path.join(directory, 'exit-code'), 4).catch(
-        () => undefined,
-      );
+      const exit = await readBoundedFile(exitFile, 4).catch(() => undefined);
       if (
         code === undefined ||
         exit?.toString() !== `${code}\n` ||

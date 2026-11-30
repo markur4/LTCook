@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { RunLogStore } from '../../../runtime/src/operations/run-logs.js';
+import { RunLogCapacityError, RunLogStore } from '../../../runtime/src/operations/run-logs.js';
 
 async function fixture() {
   const state = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-run-logs-'));
@@ -137,6 +137,78 @@ test('Run log pages bound serialized rows without dropping the next line', async
     const next = await store.read('run-3', { cursor: first.nextCursor });
     expect(next.rows[0]?.line).toBe(first.rows.length + 1);
     expect((await store.read('run-3', { pattern: '^(a+)+b$' })).rows).toEqual([]);
+  } finally {
+    await close();
+  }
+});
+
+test('Run log writers compete for the same finite storage capacity', async () => {
+  const { state, close } = await fixture();
+  try {
+    const first = new RunLogStore(state, {}, 2);
+    const second = new RunLogStore(state, {}, 2);
+    const ids = ['one', 'two', 'three', 'four'];
+    const results = await Promise.allSettled(
+      ids.map((id, index) =>
+        (index % 2 === 0 ? first : second).write(id, { stdout: id, stderr: '' }),
+      ),
+    );
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(2);
+    for (const [index, result] of results.entries()) {
+      const id = ids[index]!;
+      if (result.status === 'fulfilled') {
+        expect((await second.read(id)).rows).toEqual([{ stream: 'stdout', line: 1, text: id }]);
+      } else {
+        expect(result.reason).toBeInstanceOf(RunLogCapacityError);
+        await expect(second.read(id)).rejects.toThrow('Run logs are unavailable');
+      }
+    }
+    await expect(first.write('extra', { stdout: '', stderr: '' })).rejects.toThrow(
+      'Run log storage is full',
+    );
+  } finally {
+    await close();
+  }
+});
+
+test('Run log capacity preserves older captures and releases a failed unpublished slot', async () => {
+  const { state, close } = await fixture();
+  try {
+    const directory = path.join(state, 'run-logs');
+    await mkdir(directory, { mode: 0o700 });
+    await writeFile(
+      path.join(directory, 'run-existing.json'),
+      '{"stdout":"preserved","stderr":"","truncated":false}',
+      { mode: 0o600 },
+    );
+    const store = new RunLogStore(state, {}, 2);
+    await expect(store.write('existing', { stdout: 'replacement', stderr: '' })).rejects.toThrow(
+      'could not be stored',
+    );
+    await store.write('new', { stdout: 'new output', stderr: '' });
+    await expect(store.write('excess', { stdout: '', stderr: '' })).rejects.toBeInstanceOf(
+      RunLogCapacityError,
+    );
+    expect((await store.read('existing')).rows[0]?.text).toBe('preserved');
+    expect((await store.read('new')).rows[0]?.text).toBe('new output');
+  } finally {
+    await close();
+  }
+});
+
+test('Run log reservations abandoned by a lost writer remain reserved', async () => {
+  const { state, close } = await fixture();
+  try {
+    const directory = path.join(state, 'run-logs');
+    await mkdir(directory, { mode: 0o700 });
+    await mkdir(path.join(directory, '.slot-0'), { mode: 0o700 });
+    const store = new RunLogStore(state, {}, 2);
+    await store.write('surviving', { stdout: 'still writable', stderr: '' });
+    await expect(store.write('excess', { stdout: '', stderr: '' })).rejects.toBeInstanceOf(
+      RunLogCapacityError,
+    );
+    expect((await stat(path.join(directory, '.slot-0'))).isDirectory()).toBe(true);
+    expect((await store.read('surviving')).rows[0]?.text).toBe('still writable');
   } finally {
     await close();
   }

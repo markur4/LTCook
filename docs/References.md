@@ -742,8 +742,11 @@ A Run ID refers to the authenticated agent, Pass and checkout. Use `status`,
 authorized command with `"background":true`. Run returns the ID once Bash
 starts. A wait deadline preserves execution state, and `cancel` requests native
 process termination. Log selection supports separate streams, line ranges,
-and bounded regex matches with context. An unconfirmed result requires
-reconciliation before repeating a command. Run results provide diagnostic evidence.
+and bounded regex matches with context. Storage retains up to 128 bounded captures
+per runtime state directory. Existing captures stay readable at capacity, and
+new results report unavailable logs. An unconfirmed result after interruption
+retains its preparation and cleanup barriers until the execution can be verified.
+Run results provide diagnostic evidence.
 
 Configure profiles with `LTCOOK_RUN_PROFILES`. For example,
 `{"py312":{"python":"3.12","dependencyPolicy":"locked"}}` uses a version-specific

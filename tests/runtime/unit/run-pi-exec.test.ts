@@ -44,7 +44,11 @@ function runBash(command: string, signal?: AbortSignal): Promise<number> {
   });
 }
 
-async function fixture(executeTool: ExecuteTool, available = true) {
+async function fixture(
+  executeTool: ExecuteTool,
+  available = true,
+  consumePreExecutionDenial?: (nativeToolCallId: string) => boolean,
+) {
   const root = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-run-pi-test-'));
   const cwd = path.join(root, 'worktree');
   const state = path.join(root, 'state');
@@ -57,7 +61,7 @@ async function fixture(executeTool: ExecuteTool, available = true) {
   return {
     cwd,
     state,
-    execute: createPiRunExecutor(context, state),
+    execute: createPiRunExecutor(context, state, consumePreExecutionDenial),
     close: () => rm(root, { force: true, recursive: true }),
   };
 }
@@ -144,6 +148,44 @@ test.skipIf(!supported)(
     }
     expect(calls).toBe(1);
     expect(admissions).toBe(0);
+  },
+);
+
+test.skipIf(!supported)(
+  'Pi Run requires a matching native denial receipt and no evidence of execution',
+  async () => {
+    let response: 'denied' | 'different-id' | 'completed' | 'lost-exit' = 'denied';
+    const holder = await fixture(
+      async (_name, input, options) => {
+        const args = bashArgs(input);
+        const outcome = nativeOutcome(args, undefined);
+        if (response === 'different-id')
+          return { ...outcome, toolCall: { ...outcome.toolCall, id: 'tool/2' } };
+        if (response === 'denied') return outcome;
+        const code = await runBash(args.command, options?.signal);
+        return response === 'completed' ? nativeOutcome(args, code) : outcome;
+      },
+      true,
+      (id) => id === 'tool/1',
+    );
+    try {
+      const request = {
+        command: 'true',
+        args: [],
+        cwd: holder.cwd,
+        signal: new AbortController().signal,
+      };
+      await expect(holder.execute(request)).rejects.toMatchObject({ code: 'permission-denied' });
+      response = 'different-id';
+      await expect(holder.execute(request)).rejects.toMatchObject({ code: 'interrupted' });
+      response = 'completed';
+      expect(await holder.execute(request)).toMatchObject({ code: 0 });
+      response = 'lost-exit';
+      await expect(holder.execute(request)).rejects.toMatchObject({ code: 'interrupted' });
+      expect(await readdir(holder.state)).toEqual([]);
+    } finally {
+      await holder.close();
+    }
   },
 );
 

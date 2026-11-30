@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -106,6 +106,12 @@ const passAgentRecords = 'pass-agent';
 const deliverRecords = 'deliver-operation';
 const deliverIntegrationRecords = 'deliver-integration';
 const runRecords = 'native-run';
+type StoredRunRecord = RunRecord & { settlementDigest: string };
+
+function publicRunRecord(record: StoredRunRecord): RunRecord {
+  const { settlementDigest: _settlement, ...visible } = record;
+  return visible;
+}
 const deliverReadActions = new Set<DeliverAction>([
   'status',
   'diff',
@@ -298,14 +304,17 @@ export class RuntimeController implements RuntimeControllerContract {
       const binding = this.runBinding(sessionId, nativeAgentId);
       if (request.operation === 'authorize') return { binding, stateDirectory };
       if (request.run) {
-        const record = this.store.record<RunRecord>(sessionId, runRecords, request.run);
-        return { records: record && sameRunOwner(binding, record.binding) ? [record] : [] };
+        const record = this.store.record<StoredRunRecord>(sessionId, runRecords, request.run);
+        return {
+          records: record && sameRunOwner(binding, record.binding) ? [publicRunRecord(record)] : [],
+        };
       }
       return {
         records: this.store
-          .records<RunRecord>(sessionId, runRecords)
+          .records<StoredRunRecord>(sessionId, runRecords)
           .filter((record) => sameRunOwner(binding, record.binding))
-          .slice(-100),
+          .slice(-100)
+          .map(publicRunRecord),
       };
     }
 
@@ -316,7 +325,7 @@ export class RuntimeController implements RuntimeControllerContract {
       !this.boundAgent(sessionId, nativeAgentId)
     )
       throw new Error('The Run record is outside the authorized owner scope.');
-    const prior = this.store.record<RunRecord>(sessionId, runRecords, next.id);
+    const prior = this.store.record<StoredRunRecord>(sessionId, runRecords, next.id);
     if (prior) {
       if (
         !sameRunOwner(prior.binding, next.binding) ||
@@ -328,6 +337,16 @@ export class RuntimeController implements RuntimeControllerContract {
         JSON.stringify(next.result ?? {}).length > 16_384
       )
         throw new Error('The Run result cannot update this journal entry.');
+      // > A restarted supervisor may observe uncertainty but cannot clear a live resource barrier.
+      if (next.state === 'unknown' && !request.settlement) return { saved: true };
+      if (
+        !request.settlement ||
+        !timingSafeEqual(
+          Buffer.from(prior.settlementDigest, 'hex'),
+          createHash('sha256').update(request.settlement).digest(),
+        )
+      )
+        throw new Error('Only the original Run supervisor can settle this execution.');
       this.store.putRecord(sessionId, runRecords, {
         ...prior,
         state: next.state,
@@ -361,7 +380,13 @@ export class RuntimeController implements RuntimeControllerContract {
         throw new Error(
           'The requested physical execution environment already has an unsettled preparation.',
         );
-      this.store.putRecord(sessionId, runRecords, next);
+      if (request.settlement) throw new Error('A new Run cannot supply a settlement receipt.');
+      const settlement = randomBytes(32).toString('hex');
+      this.store.putRecord(sessionId, runRecords, {
+        ...next,
+        settlementDigest: createHash('sha256').update(settlement).digest('hex'),
+      });
+      return { saved: true, settlement };
     }
     return { saved: true };
   }

@@ -35,7 +35,7 @@ function nativeBashAvailable(pi: ExtensionAPI): boolean {
   );
 }
 
-export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Promise<void> {
+export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions) {
   await assertPiRunHost();
   const configuration = parseRunSettings({
     enabled: true,
@@ -53,7 +53,12 @@ export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Pr
   const ried = new RiedService('', undefined, () => ({
     PATH: nativeEnvironment.PATH ?? '',
   }));
-  const contexts = new WeakMap<ToolContext, ExtensionToolContext>();
+  const contexts = new WeakMap<
+    ToolContext,
+    { native: ExtensionToolContext; denied: Set<string> }
+  >();
+  const activeCalls = new Map<string, Set<string>>();
+  const settlements = new Map<string, string>();
   let stateDirectory: string | undefined;
   let logs: RunLogStore | undefined;
 
@@ -89,13 +94,14 @@ export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Pr
 
   const service = createRunService({
     async authorize(context) {
-      const native = contexts.get(context);
-      if (!native) throw new Error('Run requires a native Pi tool invocation.');
+      const active = contexts.get(context);
+      if (!active) throw new Error('Run requires a native Pi tool invocation.');
+      const { native, denied } = active;
       const binding = await scope(native.cwd);
       return {
         binding,
         nativeAdmission: true,
-        execute: createPiRunExecutor(native, stateDirectory!),
+        execute: createPiRunExecutor(native, stateDirectory!, (callId) => denied.delete(callId)),
       };
     },
     async tasks(binding, request) {
@@ -126,7 +132,6 @@ export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Pr
               observed.truncated,
             )
           : undefined;
-      if (task && !task.available) throw new Error('The selected task runner is unavailable.');
       const plan = await planRunExecution({
         workspace,
         profile,
@@ -155,12 +160,34 @@ export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Pr
       return response.records;
     },
     async save(_binding, record) {
-      const response = await control({ operation: 'save', record });
+      const settlement = settlements.get(record.id);
+      const response = await control({
+        operation: 'save',
+        record,
+        ...(settlement && { settlement }),
+      });
       if (!('saved' in response)) throw new Error('The Run result could not be recorded.');
+      if (record.state === 'running') {
+        if (!response.settlement) throw new Error('The Run supervisor received no receipt.');
+        settlements.set(record.id, response.settlement);
+      } else {
+        settlements.delete(record.id);
+      }
     },
     writeLogs: (id, output) => logs!.write(id, output),
     readLogs: (id, query) => logs!.read(id, query),
     summarize: (argv, output) => ({ ...summarizeRunOutput(argv, output) }),
+    completed(record) {
+      if (!record.background) return;
+      pi.sendMessage(
+        {
+          customType: 'ltcook-run-completed',
+          content: `Run ${record.id} finished with status ${record.state}.`,
+          display: true,
+        },
+        { triggerTurn: false },
+      );
+    },
   });
   const tool = createRunTool(service.invoke);
   pi.registerTool({
@@ -170,7 +197,7 @@ export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Pr
     parameters: tool.inputSchema,
     reachesTools: () => ['bash'],
     defaultActive: false,
-    async execute(_id, args, signal, _update, native) {
+    async execute(id, args, signal, _update, native) {
       const context: ToolContext = {
         agentId: options.nativeAgentId,
         sessionId: options.sessionId,
@@ -178,12 +205,15 @@ export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Pr
         workspaceFileAccess: false,
         signal: signal ?? new AbortController().signal,
       };
-      contexts.set(context, native);
+      const denied = new Set<string>();
+      activeCalls.set(id, denied);
+      contexts.set(context, { native, denied });
       try {
         const result = await tool.invoke(args, context);
         return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
       } finally {
         contexts.delete(context);
+        activeCalls.delete(id);
       }
     },
   });
@@ -198,4 +228,9 @@ export async function activatePiRun(pi: ExtensionAPI, options: PiRunOptions): Pr
   pi.on('session_shutdown', () => {
     service.cancelWhere(() => true);
   });
+  return {
+    recordDenied(parentId: string, callId: string) {
+      activeCalls.get(parentId)?.add(callId);
+    },
+  };
 }

@@ -298,10 +298,49 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
         sessionId,
         nativeAgentId: nativeId,
       });
-    expect(await (await runState(agent)).json()).toMatchObject({
+    const activeRunScope = (await (await runState(agent)).json()) as {
+      binding: Record<string, unknown>;
+    };
+    expect(activeRunScope).toMatchObject({
       binding: { agentId: agent, sessionId, passId: execution.id, worktree: checkout },
     });
     expect((await runState('ordinary-codex')).status).toBe(403);
+    const runJournal = (request: object) =>
+      post('/v1/run-state', agentBearer(secret, agent), {
+        ...request,
+        sessionId,
+        nativeAgentId: agent,
+      });
+    const run = {
+      id: 'run-00000000-0000-4000-8000-000000000001',
+      binding: activeRunScope.binding,
+      state: 'running',
+      createdAt: new Date().toISOString(),
+      profile: 'default',
+      fingerprint: 'a'.repeat(64),
+      mutationKey: 'b'.repeat(64),
+    };
+    const start = await runJournal({ operation: 'save', record: run });
+    expect(start.status).toBe(200);
+    const { settlement } = (await start.json()) as { settlement: string };
+    expect(settlement).toMatch(/^[a-f0-9]{64}$/);
+    const terminal = { ...run, state: 'success', finishedAt: new Date().toISOString() };
+    expect((await runJournal({ operation: 'save', record: terminal })).status).toBe(403);
+    expect(
+      (
+        await runJournal({
+          operation: 'save',
+          record: terminal,
+          settlement: 'c'.repeat(64),
+        })
+      ).status,
+    ).toBe(403);
+    const visible = await (await runJournal({ operation: 'records', run: run.id })).json();
+    expect(visible).toMatchObject({ records: [{ state: 'running' }] });
+    expect(JSON.stringify(visible)).not.toContain('settlement');
+    expect((await runJournal({ operation: 'save', record: terminal, settlement })).status).toBe(
+      200,
+    );
     expect(
       (await bound.callTool({ name: DELIVER_TOOL_NAME, arguments: { action: 'status' } }))
         .structuredContent,

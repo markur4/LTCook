@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { link, lstat, mkdir, opendir, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RE2JS } from 're2js';
 import { z } from 'zod';
@@ -46,12 +46,56 @@ const storedLog = z.strictObject({
   truncated: z.boolean(),
 });
 const maxRecordBytes = 2 * runStreamBytes * 6 + 512; // < Account for JSON escapes, including lone surrogates.
+const maxCaptures = 128;
 const maxPageBytes = 12 * 1024;
 const maxLineBytes = 1000;
 
 function logName(id: string): string {
   if (!/^[a-z0-9][a-z0-9_-]{0,95}$/.test(id)) throw new Error('Invalid run identifier.');
   return `run-${id}.json`;
+}
+
+export class RunLogCapacityError extends Error {
+  constructor() {
+    super('Run log storage is full. Existing captures have been preserved.');
+    this.name = 'RunLogCapacityError';
+  }
+}
+
+async function reserveCapture(
+  directory: string,
+  capacity: number,
+  assertUnchanged: () => Promise<void>,
+) {
+  // > Flat captures from before slot accounting consume capacity too. A slot-backed
+  // > capture retains its slot hard link for as long as it occupies storage.
+  let available = capacity;
+  for await (const entry of await opendir(directory)) {
+    if (!/^run-[a-z0-9][a-z0-9_-]{0,95}\.json$/.test(entry.name) || !entry.isFile()) continue;
+    const info = await lstat(path.join(directory, entry.name));
+    if (info.nlink === 1 && --available === 0) throw new RunLogCapacityError();
+  }
+  await assertUnchanged();
+  for (let index = 0; index < available; index++) {
+    const slot = path.join(directory, `.slot-${index}`);
+    try {
+      await mkdir(slot, { mode: 0o700 });
+      return slot;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+  throw new RunLogCapacityError();
+}
+
+async function releaseUnpublishedCapture(slot: string, file: string) {
+  const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (info && info.nlink !== 1) return;
+  await rm(file, { force: true });
+  await rmdir(slot);
 }
 
 function numberInRange(value: number | undefined, min: number, max: number, field: string) {
@@ -141,7 +185,15 @@ export class RunLogStore {
   constructor(
     private readonly stateDirectory: string,
     private readonly environment: NodeJS.ProcessEnv = process.env,
-  ) {}
+    private readonly captureCapacity = maxCaptures,
+  ) {
+    if (
+      !Number.isSafeInteger(captureCapacity) ||
+      captureCapacity < 1 ||
+      captureCapacity > maxCaptures
+    )
+      throw new Error('Invalid Run log storage capacity.');
+  }
 
   private async openDirectory(create: boolean) {
     if (!path.isAbsolute(this.stateDirectory)) throw new Error('Invalid Run log state location.');
@@ -190,20 +242,31 @@ export class RunLogStore {
     const { directory, assertUnchanged } = await this.openDirectory(true).catch(() => {
       throw new Error('Run log storage is unavailable or not private.');
     });
-    const temporary = path.join(directory, `.${randomUUID()}.partial`);
+    const slot = await reserveCapture(directory, this.captureCapacity, assertUnchanged).catch(
+      (error: unknown) => {
+        if (error instanceof RunLogCapacityError) throw error;
+        throw new Error('Run log storage is unavailable or not private.');
+      },
+    );
+    const capture = path.join(slot, 'capture.json');
+    let published = false;
     try {
       await assertUnchanged();
-      await writeFile(temporary, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      await writeFile(capture, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       await assertUnchanged();
       // > Publish the fully written capture atomically and never replace evidence for a run ID.
-      await link(temporary, path.join(directory, name));
+      await link(capture, path.join(directory, name));
+      published = true;
       await assertUnchanged();
     } catch {
       throw new Error('Run log capture could not be stored.');
     } finally {
-      await assertUnchanged()
-        .then(() => rm(temporary, { force: true }))
-        .catch(() => undefined);
+      // > A lost writer can strand a slot. Automatically reusing an uncertain slot
+      // > could delete live evidence or admit an extra capture, so leave it reserved.
+      if (!published)
+        await assertUnchanged()
+          .then(() => releaseUnpublishedCapture(slot, capture))
+          .catch(() => undefined);
     }
   }
 

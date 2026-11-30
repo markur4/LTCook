@@ -609,6 +609,7 @@ async function exercise(
     | { path: string }
     | { action: 'status' }
     | { argv: string[]; background?: boolean }
+    | { task: string; profile: string }
     | { action: 'wait' | 'cancel'; run: string; timeout?: number }
     | { text: string }
     | { file: string; mode: 'get'; paths: string[] }
@@ -622,7 +623,7 @@ async function exercise(
   expectRun = false,
 ) {
   tool =
-    toolInput && ('argv' in toolInput || 'run' in toolInput)
+    toolInput && ('argv' in toolInput || 'run' in toolInput || 'task' in toolInput)
       ? RUN_TOOL_NAME
       : toolInput && 'action' in toolInput
         ? DELIVER_TOOL_NAME
@@ -777,6 +778,17 @@ async function exerciseManagedDeliver(
       .assignments.find(({ taskId }) => taskId === task.id);
     assert(assigned);
     assert.equal(runtime.deliverSession(assigned.nativeAgentId), sessionId);
+    const profileBin = path.join(checkout, '.fixture-profile-bin');
+    if (provider === 'pi') {
+      await mkdir(profileBin);
+      await writeFile(
+        path.join(profileBin, 'ltcook-profile-fixture'),
+        '#!/bin/sh\nprintf profile\n',
+        {
+          mode: 0o700,
+        },
+      );
+    }
 
     // > Core dispatch is synchronous in the fixture. The approved identity is
     // > subsequently used by the real provider process for the native call.
@@ -802,6 +814,15 @@ async function exerciseManagedDeliver(
           LTCOOK_MEMBER_KEY: assigned.memberKey,
           LTCOOK_GUIDANCE_DIR: path.join(fixture, 'guidance'),
           LTCOOK_PASS_WORKTREE: checkout,
+          LTCOOK_RUN_PROFILES: JSON.stringify({
+            configured: {
+              environment: 'inherited',
+              env: { PATH: `${profileBin}${path.delimiter}${process.env.PATH ?? ''}` },
+            },
+          }),
+          LTCOOK_RUN_RECIPES: JSON.stringify([
+            { name: 'profile-only', argv: ['ltcook-profile-fixture'] },
+          ]),
         },
       }),
     });
@@ -822,6 +843,18 @@ async function exerciseManagedDeliver(
       if (provider === 'pi') {
         await exercise(
           agent,
+          'pi_managed_run_profile',
+          { task: 'profile-only', profile: 'configured' },
+          (content) => {
+            const result = JSON.parse(content);
+            assert.equal(result.status, 'success');
+            assert.equal(result.exitCode, 0);
+          },
+          false,
+          true,
+        );
+        await exercise(
+          agent,
           'pi_managed_run',
           { argv: ['printf', '%s', 'authorized-run-value'] },
           (content) => {
@@ -839,8 +872,8 @@ async function exerciseManagedDeliver(
           { argv: ['touch', 'fixture-run-denied'] },
           (content) => {
             const result = JSON.parse(content);
-            assert.equal(result.status, 'unknown');
-            assert.equal(result.code, 'RUN_OUTCOME_UNCONFIRMED');
+            assert.equal(result.status, 'failure');
+            assert.equal(result.code, 'RUN_AUTHORIZATION_DENIED');
           },
           false,
           true,

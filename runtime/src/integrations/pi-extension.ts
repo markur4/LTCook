@@ -429,22 +429,27 @@ export default async function activate(
     }
   });
   const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
-  if (isRunEnabled() && passWorktree && !member.readOnly && !bugScan && !evaluation)
-    await activatePiRun(pi, { sessionId, nativeAgentId, passWorktree, rpc }).catch(() => {
-      console.warn('Run is unavailable for this managed Pi session.');
-    });
+  const run =
+    isRunEnabled() && passWorktree && !member.readOnly && !bugScan && !evaluation
+      ? await activatePiRun(pi, { sessionId, nativeAgentId, passWorktree, rpc }).catch(() => {
+          console.warn('Run is unavailable for this managed Pi session.');
+          return undefined;
+        })
+      : undefined;
   pi.on('tool_call', async (event, ctx) => {
+    const block = (reason: string) => {
+      if (event.toolName === 'bash' && event.parentToolCallId)
+        run?.recordDenied(event.parentToolCallId, event.toolCallId);
+      return { block: true, reason };
+    };
     if (passWorktree && path.resolve(ctx.cwd) !== passWorktree)
-      return { block: true, reason: 'The native session is outside its assigned Pass checkout.' };
+      return block('The native session is outside its assigned Pass checkout.');
     if (event.toolName === INSPECT_TOOL_NAME)
-      return { block: true, reason: 'This managed session has no Inspect file-read grant.' };
+      return block('This managed session has no Inspect file-read grant.');
     if (bugScan && !['read', 'write', 'edit', 'ltcook_team'].includes(event.toolName))
-      return {
-        block: true,
-        reason: 'BugHunter permits only its approved source and Task operations.',
-      };
+      return block('BugHunter permits only its approved source and Task operations.');
     if (!nativeToolAllowed(member.readOnly, event.toolName))
-      return { block: true, reason: 'This team member is restricted to read-only exploration.' };
+      return block('This team member is restricted to read-only exploration.');
     // > Repository and web tools use their existing invocation-time authorization.
     if (isWebTool(event.toolName) || isRepositoryTool(event.toolName)) return;
     try {
@@ -461,16 +466,12 @@ export default async function activate(
         toolName: event.toolName,
         input,
       });
-      if (!response.ok)
-        return { block: true, reason: `Runtime authorization unavailable (${response.status}).` };
+      if (!response.ok) return block(`Runtime authorization unavailable (${response.status}).`);
       const authorization = (await response.json()) as { allowed?: boolean; reason?: string };
       if (authorization.allowed !== true)
-        return { block: true, reason: authorization.reason ?? 'Runtime denied tool execution.' };
+        return block(authorization.reason ?? 'Runtime denied tool execution.');
     } catch {
-      return {
-        block: true,
-        reason: 'Runtime authorization unavailable; tool execution is blocked.',
-      };
+      return block('Runtime authorization unavailable. Tool execution is blocked.');
     }
     return undefined;
   });

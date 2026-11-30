@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { RunAction, RunLogQuery, RunRequest, RunResult } from '../tools/run.js';
 import type { ToolContext } from '../tools/types.js';
 import { OperationalCommandError, type OperationalCommandRunner } from './process.js';
+import { RunLogCapacityError } from './run-logs.js';
 
 export interface RunBinding {
   sessionId: string;
@@ -40,6 +41,7 @@ export interface RunRecord {
   createdAt: string;
   finishedAt?: string;
   task?: string;
+  background?: true;
   profile: string;
   fingerprint: string;
   contextFingerprint?: string;
@@ -204,10 +206,12 @@ export function createRunService(options: RunServiceOptions) {
       truncated: truncated || code === 'RUN_OUTPUT_LIMIT',
       environment: plan.env,
     };
-    const savedLogs = await options.writeLogs(record.id, output).then(
-      () => true,
-      () => false,
+    const logState = await options.writeLogs(record.id, output).then(
+      () => 'saved' as const,
+      (error: unknown) =>
+        error instanceof RunLogCapacityError ? ('capacity' as const) : ('unavailable' as const),
     );
+    const savedLogs = logState === 'saved';
     const status =
       code === 'RUN_OUTCOME_UNCONFIRMED'
         ? 'unknown'
@@ -226,11 +230,18 @@ export function createRunService(options: RunServiceOptions) {
         ...(code && { code }),
         ...(output.truncated && { outputTruncated: true }),
         ...(savedLogs && { logs: record.id }),
-        ...(!savedLogs && { logsUnavailable: true }),
+        ...(!savedLogs && {
+          logsUnavailable: true,
+          ...(logState === 'capacity' && { logCapacityReached: true }),
+        }),
       },
     };
     await options.save(record.binding, completed);
-    options.completed?.(completed);
+    try {
+      options.completed?.(completed);
+    } catch {
+      // > A session notification does not change the durable execution outcome.
+    }
     return completed;
   }
 
@@ -271,6 +282,7 @@ export function createRunService(options: RunServiceOptions) {
       state: 'running',
       createdAt: new Date().toISOString(),
       profile: plan.profile,
+      ...(request.background && { background: true as const }),
       fingerprint,
       ...(request.task && { task: request.task }),
       ...(plan.contextFingerprint && { contextFingerprint: plan.contextFingerprint }),

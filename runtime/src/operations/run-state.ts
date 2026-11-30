@@ -19,6 +19,7 @@ const record = z.strictObject({
   createdAt: z.iso.datetime(),
   finishedAt: z.iso.datetime().optional(),
   task: name.optional(),
+  background: z.literal(true).optional(),
   profile: name,
   fingerprint: digest,
   contextFingerprint: digest.optional(),
@@ -40,6 +41,7 @@ export const runStateInput = z.discriminatedUnion('operation', [
     sessionId: name,
     nativeAgentId: name,
     record,
+    settlement: digest.optional(),
   }),
 ]);
 
@@ -47,4 +49,4 @@ export type RunStateRequest = z.output<typeof runStateInput>;
 export type RunStateReply =
   | { binding: RunBinding; stateDirectory: string }
   | { records: readonly RunRecord[] }
-  | { saved: true };
+  | { saved: true; settlement?: string };
