@@ -12,6 +12,8 @@ import { createInspectTool } from './tools/inspect.js';
 import { isInspectEnabled } from './tools/workspace-tools.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
+import { nativePiIncludesCoreGuidance } from './integrations/native-guidance.js';
+import { INSPECT_TOOL_NAME } from './tools/workspace-tools.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
 import { verifyDeployedBuild } from './integrations/deployed-build.js';
 import { PaseoWorkspaceServices } from './integrations/paseo-workspace-services.js';
@@ -568,7 +570,7 @@ async function run(): Promise<void> {
         state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
         environment: process.env,
         tools: new Set([
-          ...tools.definitions.map(({ name }) => name),
+          ...tools.definitions.map(({ name }) => name).filter((name) => name !== INSPECT_TOOL_NAME),
           'ltcook_team',
           ...(requestRestart ? ['ltcook_restart'] : []),
         ]),
@@ -628,7 +630,10 @@ async function run(): Promise<void> {
                     harnesses: ['pi'],
                     precedence: { subjectTo: ['Platform policy', 'Authorized user instructions'] },
                   },
-                  applicability: resource.kind === 'rule' ? 'applies' : 'unknown',
+                  applicability:
+                    resource.kind === 'rule' && nativePiIncludesCoreGuidance(resource.path)
+                      ? 'applies'
+                      : 'unknown',
                 });
             } catch {
               omit(

@@ -35,6 +35,11 @@ import { isWithin } from '../path-containment.js';
 
 const INSPECT_GUIDANCE = 'rules/structured-file-inspection.md';
 
+/** Managed Pi lacks the workspace file-read grant for Inspect. */
+export function nativePiIncludesCoreGuidance(resourcePath: string): boolean {
+  return resourcePath !== INSPECT_GUIDANCE;
+}
+
 /** Safe resource diagnostics contain only resource identity and failure reason. */
 export class NativeGuidanceError extends Error {}
 
@@ -97,7 +102,7 @@ export class NativeGuidance {
       // > Managed Pi has no workspace file-read grant for Inspect.
       const applicable =
         resource.scope === 'core'
-          ? resource.path !== INSPECT_GUIDANCE
+          ? nativePiIncludesCoreGuidance(resource.path)
           : resource.scope !== 'team' ||
             [...member.rules, ...member.skills].includes(resource.path);
       const row = {

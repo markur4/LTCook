@@ -300,3 +300,28 @@ test('file movement keeps finding identity and updates independently navigable r
     expect(current?.lineStart).toBe(2);
   });
 });
+
+test('the last full report remains accessible after partial runs rotate history', async () => {
+  await withService(async ({ service, requestEntered, releaseRequest, settled }) => {
+    const challenge = await service.command({ action: 'run', workspaceId });
+    await service.command({
+      action: 'run',
+      workspaceId,
+      consent: 'once',
+      boundaryRevision: challenge.approval?.boundary.revision,
+    });
+    await requestEntered;
+    releaseRequest();
+    await settled();
+    const full = (await service.command({ action: 'status', workspaceId })).lastAudit;
+    expect(full).not.toBeNull();
+    for (let index = 0; index < 21; index++) {
+      await service.command({ action: 'run', workspaceId, consent: 'static' });
+      await settled();
+    }
+    const status = await service.command({ action: 'status', workspaceId });
+    expect(status.lastAudit).toEqual(full);
+    expect((await service.report(workspaceId, full!.id))?.status).toBe('complete');
+    expect((await service.report(workspaceId, status.latestReport!.id))?.status).toBe('incomplete');
+  });
+});
