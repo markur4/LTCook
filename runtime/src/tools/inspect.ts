@@ -14,17 +14,13 @@ import { defineTool } from './types.js';
 import { INSPECT_TOOL_NAME } from './workspace-tools.js';
 
 const MAX_WORKERS = 4;
+const LARGE_JSON_BYTES = 16 * 1024 * 1024;
+const SMALL_INPUT_BYTES = 2 * 1024 * 1024;
 const WORKER_TIMEOUT_MS = 5_000;
 const MAX_RESPONSE_BYTES = 16_000;
 const CURSOR_SPACE = 128;
 
-const formatSchema = Type.Union([
-  Type.Literal('json'),
-  Type.Literal('toml'),
-  Type.Literal('yaml'),
-  Type.Literal('xml'),
-  Type.Literal('csv'),
-]);
+const formatSchema = Type.Enum(['json', 'toml', 'yaml', 'xml', 'csv'], { type: 'string' });
 const selectorsSchema = Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
   minItems: 1,
   maxItems: 16,
@@ -73,12 +69,18 @@ function runInspectWorker(
   text: string,
   options: InspectOptions,
   csv: InspectCsvOptions | undefined,
+  large: boolean,
   signal: AbortSignal,
 ): Promise<WorkerReply> {
   return new Promise((resolve) => {
     const child = execFile(
       executable,
-      ['--max-old-space-size=96', '--max-semi-space-size=4', '--stack_size=1024', worker],
+      [
+        large ? '--max-old-space-size=224' : '--max-old-space-size=96',
+        '--max-semi-space-size=4',
+        '--stack_size=1024',
+        worker,
+      ],
       {
         cwd: path.dirname(worker),
         env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {},
@@ -106,7 +108,8 @@ function runInspectWorker(
       },
     );
     child.stdin?.on('error', () => undefined);
-    child.stdin?.end(JSON.stringify({ text, options, csv }));
+    child.stdin?.write(JSON.stringify({ options, csv }) + '\n');
+    child.stdin?.end(text);
   });
 }
 
@@ -135,23 +138,20 @@ export function createInspectTool(
 ) {
   const secret = randomBytes(32);
   let active = 0;
+  let largeActive = false;
 
   return defineTool({
     name: INSPECT_TOOL_NAME,
     description:
-      'Inspect JSON, TOML, YAML, XML or CSV. Start with just file for an overview. Reuse paths to get, find, select or profile.',
+      'Explore workspace JSON, TOML, YAML, XML or CSV. Start with {file:"data.json"}. ' +
+      'Reuse selectors, e.g. get paths:["$.items[0].name"] or aggregate paths:["$.items[?(@.active == true)].score"].',
     inputSchema: Type.Object(
       {
         file: Type.String({ minLength: 1, maxLength: 1024 }),
         mode: Type.Optional(
-          Type.Union([
-            Type.Literal('auto'),
-            Type.Literal('structure'),
-            Type.Literal('get'),
-            Type.Literal('select'),
-            Type.Literal('find'),
-            Type.Literal('profile'),
-          ]),
+          Type.Enum(['auto', 'structure', 'get', 'select', 'find', 'profile', 'aggregate'], {
+            type: 'string',
+          }),
         ),
         paths: Type.Optional(selectorsSchema),
         fields: Type.Optional(selectorsSchema),
@@ -167,14 +167,7 @@ export function createInspectTool(
               document: Type.Optional(
                 Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
               ),
-              delimiter: Type.Optional(
-                Type.Union([
-                  Type.Literal(','),
-                  Type.Literal(';'),
-                  Type.Literal('\t'),
-                  Type.Literal('|'),
-                ]),
-              ),
+              delimiter: Type.Optional(Type.Enum([',', ';', '\t', '|'], { type: 'string' })),
               header: Type.Optional(Type.Boolean()),
               numericColumns: Type.Optional(selectorsSchema),
             },
@@ -202,6 +195,7 @@ export function createInspectTool(
       if (!context.workspaceFileAccess) throw new Error('Inspect requires authorized file access.');
       if (active >= MAX_WORKERS) throw new Error('Inspect is busy. Retry the request.');
       active++;
+      let large = false;
       try {
         const workspace =
           context.repositoryWorkspace ?? (await openRepositoryWorkspace(context.workspaceRoot));
@@ -214,17 +208,23 @@ export function createInspectTool(
         const worker = configuration.workerPath ?? packagedWorker();
         if (!node || !path.isAbsolute(node) || !worker)
           throw new Error('The packaged Inspect parser is unavailable.');
+        const format = inspectFormat(input.file, input.options?.format);
+        const maxSourceBytes = format === 'json' ? LARGE_JSON_BYTES : SMALL_INPUT_BYTES;
         const reader = new RepositorySourceReader(workspace, {
           preserveLineEndings: true,
           allowEmpty: true,
+          maxSourceBytes,
         });
         const snapshot = await reader.readSnapshot(input.file, context.signal);
         if (typeof snapshot === 'string')
           throw new Error(
-            'Inspect requires a readable regular UTF-8 file up to 2 MiB in the authorized workspace.',
+            `Inspect requires a readable regular UTF-8 file up to ${maxSourceBytes / 1024 ** 2} MiB in the authorized workspace.`,
           );
         const { source, identity } = snapshot;
-        const format = inspectFormat(source.path, input.options?.format);
+        if (identity.size > BigInt(SMALL_INPUT_BYTES)) {
+          if (largeActive) throw new Error('Large Inspect requests are busy. Retry the request.');
+          large = largeActive = true;
+        }
         const { delimiter, header, numericColumns, document } = input.options ?? {};
         if (format !== 'csv' && (delimiter !== undefined || header !== undefined || numericColumns))
           throw new Error('Delimiter, header, and numeric columns apply only to CSV.');
@@ -267,6 +267,7 @@ export function createInspectTool(
           source.text,
           { ...options, offset },
           csv,
+          large,
           context.signal,
         );
         context.signal.throwIfAborted();
@@ -298,6 +299,7 @@ export function createInspectTool(
           throw new Error('Inspect response exceeds the requested budget.');
         return output;
       } finally {
+        if (large) largeActive = false;
         active--;
       }
     },

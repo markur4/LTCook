@@ -50,6 +50,53 @@ function binary64(value: Decimal): number {
   return Number(sign + value.digits + 'e' + (value.magnitude - BigInt(value.digits.length)));
 }
 
+function representableNumber(value: Decimal | undefined): number | undefined {
+  if (!value) return;
+  const number = binary64(value);
+  if (!Number.isFinite(number) || (Number.isInteger(number) && !Number.isSafeInteger(number)))
+    return;
+  const roundTrip = decimal(String(number), false);
+  if (roundTrip && compareDecimal(value, roundTrip) === 0) return number;
+}
+
+export class InspectAggregate {
+  private count = 0;
+  private numericCount = 0;
+  private min = Infinity;
+  private max = -Infinity;
+  private sum = 0;
+  private skippedNumbers = false;
+
+  add(node: InspectNode) {
+    this.count++;
+    if (node.kind !== 'number') return;
+    const value =
+      typeof node.value === 'number' ? node.value : representableNumber(decimal(node.value, true));
+    if (value === undefined) {
+      this.skippedNumbers = true;
+      return;
+    }
+    this.numericCount++;
+    this.min = Math.min(this.min, value);
+    this.max = Math.max(this.max, value);
+    this.sum += value;
+  }
+
+  result() {
+    const finiteSum = Number.isFinite(this.sum);
+    return {
+      count: this.count,
+      numericCount: this.numericCount,
+      arithmetic: 'binary64' as const,
+      ...(this.numericCount ? { min: this.min, max: this.max } : {}),
+      ...(this.numericCount && finiteSum
+        ? { sum: this.sum, mean: this.sum / this.numericCount }
+        : {}),
+      ...(this.skippedNumbers || !finiteSum ? { numericIncomplete: true } : {}),
+    };
+  }
+}
+
 function lookupMember(node: InspectNode | undefined, step: SingularStep, charge: Charge) {
   if (!node || !charge()) return;
   if (step.kind === 'index' && node.kind === 'array')
@@ -151,16 +198,8 @@ class FieldStatistics {
       node.kind === 'number' || (this.infer && node.kind === 'string')
         ? decimal(String(node.value), node.kind === 'number')
         : undefined;
-    const asNumber = numeric ? binary64(numeric) : undefined;
-    const roundTrip = asNumber !== undefined ? decimal(String(asNumber), false) : undefined;
-    if (
-      asNumber !== undefined &&
-      numeric &&
-      roundTrip &&
-      compareDecimal(numeric, roundTrip) === 0 &&
-      (!Number.isInteger(asNumber) || Number.isSafeInteger(asNumber))
-    )
-      this.numeric.push(asNumber);
+    const asNumber = representableNumber(numeric);
+    if (asNumber !== undefined) this.numeric.push(asNumber);
     else if (numeric || node.kind === 'number') this.skippedNumbers = true;
     const type =
       this.infer && node.kind === 'string' && node.value

@@ -52,7 +52,11 @@ export class RepositorySourceReader {
 
   constructor(
     private readonly workspace: RepositoryWorkspace,
-    private readonly options: { preserveLineEndings?: boolean; allowEmpty?: boolean } = {},
+    private readonly options: {
+      preserveLineEndings?: boolean;
+      allowEmpty?: boolean;
+      maxSourceBytes?: number;
+    } = {},
   ) {}
 
   private async capture(
@@ -63,7 +67,10 @@ export class RepositorySourceReader {
     const file = await open(target.absolute, flags);
     try {
       const identity = await file.stat({ bigint: true });
-      if (!identity.isFile() || identity.size > BigInt(MAX_SOURCE_BYTES))
+      if (
+        !identity.isFile() ||
+        identity.size > BigInt(this.options.maxSourceBytes ?? MAX_SOURCE_BYTES)
+      )
         return 'source-unavailable';
       const size = Number(identity.size);
       if (this.bytesRead + size > MAX_REQUEST_SOURCE_BYTES) return 'source-unavailable';
@@ -85,13 +92,15 @@ export class RepositorySourceReader {
 
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       if ((!text && !this.options.allowEmpty) || text.includes('\0')) return 'source-unavailable';
-      const normalized = text.replaceAll('\r\n', '\n');
-      const lines = normalized.replace(/\n$/, '').split('\n');
+      const sourceText = this.options.preserveLineEndings ? text : text.replaceAll('\r\n', '\n');
+      let lines: string[] | undefined;
       return {
         source: {
           path: target.relative,
-          text: this.options.preserveLineEndings ? text : normalized,
-          lines,
+          text: sourceText,
+          get lines() {
+            return (lines ??= sourceText.replaceAll('\r\n', '\n').replace(/\n$/, '').split('\n'));
+          },
         },
         identity,
       };
