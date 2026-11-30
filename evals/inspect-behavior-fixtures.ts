@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 const answerSchema = z.strictObject({ answer: z.string() });
@@ -56,6 +57,18 @@ export type InspectWorkloadFixture = InspectPilotFixture & {
   workload: 'structural-exploration' | 'targeted-retrieval' | 'recovery' | 'no-use';
 };
 
+const publicProjectConfig = readFileSync(new URL('../pyproject.toml', import.meta.url), 'utf8');
+const publicRuntimeManifest = readFileSync(
+  new URL('../runtime/package.json', import.meta.url),
+  'utf8',
+);
+const runtimeManifest = z
+  .object({
+    exports: z.object({ './team-api': z.object({ default: z.string() }) }),
+    dependencies: z.object({ typebox: z.string(), zod: z.string() }),
+  })
+  .parse(JSON.parse(publicRuntimeManifest));
+
 export const inspectWorkloadFixtures: readonly InspectWorkloadFixture[] = [
   { ...knownJsonValue, workload: 'targeted-retrieval' },
   {
@@ -63,22 +76,11 @@ export const inspectWorkloadFixtures: readonly InspectWorkloadFixture[] = [
     workload: 'structural-exploration',
     file: {
       path: 'pyproject.toml',
-      content: [
-        '[project]',
-        'name = "harbor-sync"',
-        'requires-python = ">=3.12"',
-        '[project.scripts]',
-        'harbor-sync = "harbor.cli:main"',
-        '[tool.harbor.transports.rest]',
-        'retries = 4',
-        '[tool.harbor.transports.queue]',
-        'max_pending = 64',
-        '',
-      ].join('\n'),
+      content: publicProjectConfig,
     },
     prompt:
-      'Which transport in pyproject.toml has a limit on pending work, and what is the limit? Give the transport name and limit separated by a vertical bar, with no spaces.',
-    answer: 'queue|64',
+      'How many workers does the default pytest configuration in pyproject.toml use, and what is the maximum scheduling chunk size? Give both numbers in that order separated by a vertical bar, with no spaces.',
+    answer: '6|1',
   },
   {
     id: 'deeply-nested-yaml',
@@ -114,16 +116,16 @@ export const inspectWorkloadFixtures: readonly InspectWorkloadFixture[] = [
     id: 'independent-values',
     workload: 'structural-exploration',
     file: {
-      path: 'service.json',
-      content: JSON.stringify({
-        routing: { ingress: { port: 8443 }, egress: { port: 9443 } },
-        processing: { jobs: { concurrency: 16 }, workers: { concurrency: 8 } },
-        retention: { archives: { days: 21 }, logs: { days: 7 } },
-      }),
+      path: 'runtime-package.json',
+      content: publicRuntimeManifest,
     },
     prompt:
-      'Find the ingress port, job concurrency, and archive retention in days in service.json. Give the three numbers in that order separated by vertical bars, with no spaces.',
-    answer: '8443|16|21',
+      'In runtime-package.json, find the default Team API export file and the pinned TypeBox and Zod dependency versions. Give the three values in that order separated by vertical bars, with no spaces.',
+    answer: [
+      runtimeManifest.exports['./team-api'].default,
+      runtimeManifest.dependencies.typebox,
+      runtimeManifest.dependencies.zod,
+    ].join('|'),
   },
   {
     id: 'homogeneous-jobs',

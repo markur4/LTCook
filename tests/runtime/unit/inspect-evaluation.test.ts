@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { gradeInspectPilot } from '../../../evals/inspect-behavior-fixtures.js';
+import { inspectArmOrder } from '../../../evals/inspect-behavior-live.js';
 import { repositoryPiUsage } from '../../../evals/repository-behavior-pi.js';
 
 test('Inspect grading accepts the exact answer and rejects unsupported evidence output', () => {
@@ -23,4 +24,14 @@ test('Pi usage counts cached tokens once in the whole-task context', () => {
     outputTokens: 14,
     totalTokens: 182,
   });
+});
+
+test('Inspect rotates full-workload arm positions across all six possible orders', () => {
+  const orders = Array.from({ length: 6 }, (_, index) => inspectArmOrder(index).join(''));
+  expect(new Set(orders).size).toBe(6);
+  for (const position of [0, 1, 2]) {
+    for (const arm of ['A', 'B', 'C'])
+      expect(orders.filter((order) => order[position] === arm)).toHaveLength(2);
+  }
+  expect(inspectArmOrder(6)).toEqual(inspectArmOrder(0));
 });

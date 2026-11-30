@@ -874,6 +874,61 @@ The existing scripted native checks still gate transport correctness. The
 optional live observations are descriptive. Choosing a model here applies only
 to these evaluation turns.
 
+#### Inspect comparison
+
+Build the parser and run the model-free Instruction Audit before the full
+Behavior Evaluation. The default runner invocation is the earlier three-case
+diagnostic pilot.
+
+```shell
+bun run --cwd runtime build:inspect
+bun evals/inspect-behavior-live.ts --audit
+bun evals/inspect-behavior-live.ts --full --cold > inspect-comparison-first.json
+```
+
+Use `--cold` when you have no comparable timing reports. For a follow-up
+comparison, pass retained sanitized reports with setup metadata. Repeat
+`--history` for multiple reports.
+
+```shell
+bun evals/inspect-behavior-live.ts --full \
+  --history inspect-comparison-first.json > inspect-comparison-next.json
+```
+
+Each case and arm uses three times the slowest of its five most recent
+successful timings with the same setup, provider, model, and reasoning level.
+It uses 120 seconds when there are no comparable successes. Failed attempts
+remain visible in reports and do not enter the timing history. The initial
+recorded comparison predates setup metadata. It remains rollout evidence.
+
+The full comparison runs the same cases once per arm through native Pi. Arm A
+uses the existing repository tools and ordinary fixture shell. Arm B adds pinned
+`jq` and `yq`. Arm C keeps B's environment and adds Inspect and its Core rule.
+The workload combines synthetic fixtures and public repository configuration
+files. The fixture shell is read-only and isolated with Bubblewrap.
+The runner writes its report even if incomplete attempts or incorrect answers
+cause it to exit nonzero.
+
+Report actual provider usage separately from tool response bytes and token
+estimates. Compare the matched structural cases with their stronger completed
+baseline. Use the no-tool case to measure how much context Inspect's schema
+and Core rule add when the agent has no need for the tool. Behavior Evaluation
+and Bottleneck Attribution use the same executions.
+
+Inspect remains opt-in. In the first full native Pi run with GPT-6 Luna at high
+reasoning, A answered 6 of 12 cases correctly, B answered 8, and C answered 7.
+In the two structural cases with correct, measured answers on both sides, C
+used 85% more tokens at the median than the better baseline. Across the six
+correct pairs, C used 18,460 more tokens in total and took 30% longer at the
+median. In the no-tool case, the schema and Core rule added 445 starting input
+tokens. C made fewer tool calls across the full matrix and was the only arm
+to answer the heterogeneous-record case correctly.
+
+Each case ran once per arm. Three baseline attempts reached the tool-call cap,
+and the paired results cover a subset of the workload. The measured structured
+pairs had a net token cost, so this run yields no break-even estimate for
+default availability.
+
 #### Optional Codex diagnostics
 
 With the Codex CLI authenticated, use `--codex` to run the two-case guided
