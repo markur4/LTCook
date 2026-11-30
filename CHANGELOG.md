@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Agent Evals compares the tools and instructions visible to isolated Paseo
+  agents across four configurations. Diagnostics and the CLI offer a model-free
+  audit and an opt-in hosted A/B/C Behavior Evaluation.
 - Managed temporary Team agents can archive after a verified handoff and
   Session Memory checkpoint. Activity shows lifetime, eligible archive
   actions, and cleanup blockers.

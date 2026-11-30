@@ -463,6 +463,7 @@ def evaluation_context(
                 "teamSelection": config.app.team,
                 "guidanceDirectory": launch.environment["LTCOOK_GUIDANCE_DIR"],
                 "sharedSkillsDirectory": launch.environment["LTCOOK_SHARED_SKILLS_DIR"],
+                "smolModel": launch.environment["LTCOOK_MODEL_SMOL"],
                 "webConfiguration": web,
                 "summarization": {
                     "endpoint": launch.environment["LTCOOK_OLLAMA_ENDPOINT"],

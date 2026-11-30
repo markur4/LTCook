@@ -42,6 +42,7 @@ EVAL_LABELS = {
     "bottlenecks": "Bottleneck Attribution",
     "summarization": "Summarization evaluations",
     "decision-tracker": "Hosted Decision Tracker",
+    "paseo-comparison": "Paseo tool and instruction comparison",
 }
 EVAL_LABELS.update(
     {
@@ -153,6 +154,7 @@ def _run_verdict(report: dict) -> str:
     qualifications = {
         summary.get("summarizationQualification"),
         summary.get("decisionTrackerQualification"),
+        summary.get("paseoComparisonQualification"),
     }
     if "failed" in qualifications:
         return "failed"
@@ -182,6 +184,14 @@ def _print_report(report: dict) -> None:
         if name == "decision-tracker":
             table.add_row(
                 labels[name], str(value.get("verdict", "blocked")).upper(), ""
+            )
+            continue
+        if name == "paseo-comparison":
+            status = value.get("liveStatus", "pending")
+            table.add_row(
+                labels[name],
+                str(value.get("verdict", "blocked")).upper(),
+                f"Hosted {status} · {value.get('hostedAttempts', 0)}/3 attempts",
             )
             continue
         if name == "summarization":
@@ -223,6 +233,12 @@ def _print_report(report: dict) -> None:
             table.add_row(labels.get(name, name.replace("-", " ")), "Completed", "")
     if table.row_count:
         console.print(table)
+    comparison = result.get("results", {}).get("paseo-comparison", {})
+    for limitation in comparison.get("limitations", []):
+        console.print(f"Paseo comparison · {limitation}", markup=False)
+    for finding in comparison.get("findings", []):
+        detail = finding if isinstance(finding, str) else json.dumps(finding)
+        console.print(f"Instruction Audit · {detail}", markup=False)
     tracker = result.get("results", {}).get("decision-tracker", {})
     if audit := tracker.get("instructionAudit"):
         console.print(f"Instruction Audit · {audit['status'].upper()}", markup=False)
@@ -337,7 +353,7 @@ def _start_and_follow(
     repetitions: int = 1,
     scenario: EvalCase | None = None,
     summarization_grader: SummarizationGrader | None = None,
-    deterministic_only: bool = False,
+    deterministic_only: bool | None = None,
     deadline_at: int | None = None,
     defer_verdict: bool = False,
 ) -> dict | None:
@@ -361,11 +377,15 @@ def _start_and_follow(
             request["summarizationGrader"] = summarization_grader.value
         if workspace is not None:
             request["workspaceRoot"] = str(workspace.root)
-        if deterministic_only:
-            request["deterministicOnly"] = True
+        if deterministic_only or preset == "paseo-comparison":
+            request["deterministicOnly"] = deterministic_only is not False
         if deadline_at is not None:
             request["deadlineAt"] = deadline_at
-        if setup == EvalSetup.current and scenario != EvalCase.decision_tracker:
+        if (
+            setup == EvalSetup.current
+            and scenario != EvalCase.decision_tracker
+            and preset != "paseo-comparison"
+        ):
             overrides = {
                 key: shell[key] for key in _EVALUATION_ENVIRONMENT_KEYS if key in shell
             }
@@ -533,6 +553,22 @@ def audit(
 ):
     """Run the static and semantic Instruction Audit."""
     _start_and_follow("audit", setup=setup, static_only=static_only)
+
+
+@eval_cli.command("paseo-comparison")
+def paseo_comparison(
+    setup: Annotated[
+        EvalSetup, typer.Option("--setup", help="Evaluation setup.")
+    ] = EvalSetup.current,
+    hosted: Annotated[
+        bool,
+        typer.Option(
+            "--hosted", help="Run up to three hosted @smol attempts in 20 minutes."
+        ),
+    ] = False,
+):
+    """Compare exact Paseo tool exposure and instructions in isolated agents."""
+    _start_and_follow("paseo-comparison", setup=setup, deterministic_only=not hosted)
 
 
 @eval_cli.command("analyze")

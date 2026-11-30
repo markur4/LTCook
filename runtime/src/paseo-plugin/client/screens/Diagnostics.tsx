@@ -19,9 +19,18 @@ const evalLabels: Record<string, string> = {
   behavior: 'Behavior Evaluation',
   bottlenecks: 'Bottleneck Attribution',
   summarization: 'Summarization evaluations',
+  'paseo-comparison': 'Paseo tool and instruction comparison',
 };
+function hostedComparisonStatus(value: { liveStatus?: string; hostedAttempts?: number }): string {
+  const attempts = value.hostedAttempts ?? 0;
+  if (value.liveStatus === 'not-requested') return 'Model-free checks only';
+  if (value.liveStatus === 'complete') return `Hosted comparison complete · ${attempts}/3 attempts`;
+  return `Hosted comparison pending · ${attempts}/3 attempts`;
+}
+
 function resultSummary(report: any): string[] {
   return Object.entries(report.result?.results ?? {}).map(([name, value]: [string, any]) => {
+    if (name === 'paseo-comparison') return hostedComparisonStatus(value);
     if (name === 'summarization')
       return `Summarization qualification · ${value?.complete ? value.verdict : 'in progress'}`;
     if (name === 'bottlenecks')
@@ -81,19 +90,24 @@ export function Diagnostics({
     const timer = setInterval(() => void refresh(), 1000);
     return () => clearInterval(timer);
   }, [refresh]);
-  const start = async (preset: 'behavior' | 'audit' | 'bottlenecks' | 'full') => {
+  const start = async (
+    preset: 'behavior' | 'audit' | 'bottlenecks' | 'full' | 'paseo-comparison',
+    hosted = false,
+  ) => {
     try {
       if (currentUnavailable)
         throw new Error('Open an LTCook Leader with a workspace to run Current Setup.');
-      const count = Number(repetitions);
-      if (preset !== 'audit' && (!Number.isSafeInteger(count) || count < 1))
+      const fixedCases = preset === 'audit' || preset === 'paseo-comparison';
+      const count = fixedCases ? 1 : Number(repetitions);
+      if (!Number.isSafeInteger(count) || count < 1)
         throw new Error('Repetitions must be a positive integer.');
       const value = (await call({
         action: 'start',
         preset,
         setup,
-        repetitions: preset === 'audit' ? 1 : count,
-        ...(preset !== 'audit' && scenario ? { scenario } : {}),
+        repetitions: count,
+        ...(!fixedCases && scenario ? { scenario } : {}),
+        ...(preset === 'paseo-comparison' ? { deterministicOnly: !hosted } : {}),
         ...(setup === 'current' && workspaceRoot ? { workspaceRoot } : {}),
         ...(setup === 'current' && sessionId ? { sessionId } : {}),
       })) as { runId: string };
@@ -112,7 +126,7 @@ export function Diagnostics({
         Agent Evals
       </Label>
       <Label theme={theme} muted>
-        Local Bonsai evaluations. Interactive Plan approval is outside evaluation coverage.
+        Interactive Plan approval is outside evaluation coverage.
       </Label>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {(['current', 'synthetic'] as const).map((value) => (
@@ -150,6 +164,27 @@ export function Diagnostics({
         />
         <Action theme={theme} title="Refresh history" onPress={() => void refresh()} />
       </View>
+      <Card theme={theme}>
+        <Label theme={theme}>Paseo tool and instruction comparison</Label>
+        <Label theme={theme} muted>
+          Inspect which tools and guidance the four configurations expose. The optional hosted
+          comparison uses @smol for up to three A/B/C attempts in 20 minutes.
+        </Label>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          <Action
+            theme={theme}
+            title="Compare tools and guidance"
+            disabled={currentUnavailable}
+            onPress={() => void start('paseo-comparison')}
+          />
+          <Action
+            theme={theme}
+            title="Run hosted A/B/C"
+            disabled={currentUnavailable}
+            onPress={() => void start('paseo-comparison', true)}
+          />
+        </View>
+      </Card>
       {currentUnavailable && (
         <Label theme={theme} muted>
           Open an LTCook Leader with a workspace to run Current Setup.
@@ -199,6 +234,9 @@ export function Diagnostics({
             <Label theme={theme}>
               Summarization qualification · {status.summarizationQualification}
             </Label>
+          )}
+          {status.paseoComparisonQualification && (
+            <Label theme={theme}>Paseo comparison · {status.paseoComparisonQualification}</Label>
           )}
           {status.status === 'running' && (
             <Action
@@ -261,6 +299,23 @@ export function Diagnostics({
             </Label>
           ))}
           {Object.entries(report.result?.results ?? {}).map(([name, value]: [string, any]) => {
+            if (name === 'paseo-comparison')
+              return (
+                <View key={name} style={{ gap: 4 }}>
+                  <Label theme={theme}>{evalLabels[name]}</Label>
+                  <Label theme={theme} muted>
+                    {hostedComparisonStatus(value)}
+                  </Label>
+                  <Label theme={theme} muted>
+                    Instruction Audit · {value.findings?.length ?? 0} findings
+                  </Label>
+                  {(value.limitations ?? []).map((limitation: string, index: number) => (
+                    <Label key={index} theme={theme} muted>
+                      {limitation}
+                    </Label>
+                  ))}
+                </View>
+              );
             if (name === 'summarization')
               return (
                 <View key={name} style={{ gap: 4 }}>

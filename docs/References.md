@@ -90,6 +90,7 @@ commands provide launch operations and diagnostics:
 | `ltcook services logs [--workspace ROOT]` | Show recent local service logs. |
 | `ltcook app doctor --json`, `ltcook app paths` | Inspect installation health and recorded resource placement. |
 | `ltcook eval audit [--static-only] [--setup current|synthetic]` | Run Instruction Audit; static-only needs no Ollama. |
+| `ltcook eval paseo-comparison [--setup current\|synthetic] [--hosted]` | Compare effective tool and guidance manifests in isolated Paseo agents. `--hosted` opts into the three-attempt A/B/C Behavior Evaluation. The same preset is available in Diagnostics → Agent Evals. |
 | `ltcook eval run [--quick\|--all] [--setup current\|synthetic] [--case read-only\|no-op\|targeted-fix] [--repetitions N]` | Run full-instruction Behavior Evaluation once by default; `--all` includes Instruction Audit and timings use the same executions. |
 | `ltcook eval analyze [--setup current\|synthetic] [--case read-only\|no-op\|targeted-fix] [--repetitions N]` | Report Bottleneck Attribution from one set of full-instruction case executions by default. |
 | `ltcook eval report RUN_ID` | Show a persisted evaluation report. |
