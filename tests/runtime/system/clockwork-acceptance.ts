@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { fork, type ChildProcess } from 'node:child_process';
+import { execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createServer as createSocketServer } from 'node:net';
@@ -22,6 +22,7 @@ const directory = process.argv[2];
 if (!directory || process.platform !== 'linux')
   throw new Error('Linux and an isolated test directory are required');
 const workspace = path.join(directory, 'workspace');
+const passCheckout = path.join(directory, 'pass-checkout');
 const deployment = path.join(directory, 'deployment');
 const agentHome = path.join(directory, 'pi');
 const authHome = path.join(directory, 'auth');
@@ -238,6 +239,15 @@ function script(
 }
 
 await mkdir(workspace, { recursive: true });
+const git = (...args: string[]) =>
+  execFileSync(
+    'git',
+    ['-c', 'user.name=Clockwork', '-c', 'user.email=fixture@example.test', ...args],
+    { cwd: workspace, encoding: 'utf8', stdio: 'pipe' },
+  ).trim();
+git('init', '-b', 'main');
+git('commit', '--allow-empty', '--no-gpg-sign', '-m', 'Clockwork fixture');
+const startRevision = git('rev-parse', 'HEAD');
 await mkdir(path.join(deployment, 'app/node_modules/.bin'), { recursive: true });
 await mkdir(agentHome, { recursive: true });
 await mkdir(authHome, { recursive: true });
@@ -381,7 +391,7 @@ try {
       const agent = await native.agents.create({
         agentId: id,
         idempotencyKey: id,
-        cwd: workspace,
+        cwd: options.workspaceRoot,
         title: options.member.name,
         config: { provider: `pi/fixture/${options.member.key}`, thinkingOptionId: 'off' },
         env: {
@@ -403,6 +413,7 @@ try {
           LTCOOK_API_TOKEN: '',
           LTCOOK_READONLY: options.member.readOnly ? '1' : '0',
           LTCOOK_BROWSER_ENABLED: 'false',
+          ...(options.passId ? { LTCOOK_PASS_WORKTREE: options.workspaceRoot } : {}),
         },
         labels: {
           'ltcook.session': sessionId,
@@ -411,11 +422,13 @@ try {
           'ltcook.member': options.member.key,
         },
       });
-      return { id: agent.id, status: agent.status ?? 'unknown' };
+      return { id: agent.id, status: agent.status ?? 'unknown', workspaceRoot: agent.cwd };
     },
     async inspect(id) {
       const result = await native.agents.ref(id).refresh();
-      return result ? { id, status: result.agent.status ?? 'unknown' } : null;
+      return result
+        ? { id, status: result.agent.status ?? 'unknown', workspaceRoot: result.agent.cwd }
+        : null;
     },
     async send(id, message) {
       await native.agents.ref(id).send(message);
@@ -527,7 +540,21 @@ try {
         answer: 'Explicit offline fixture authorization',
       },
     );
-  await runtime.execute(sessionId, { kind: 'user' }, { type: 'planning.approve', planId: plan.id });
+  await runtime.execute(
+    sessionId,
+    { kind: 'user' },
+    {
+      type: 'planning.approve',
+      planId: plan.id,
+      checkout: {
+        kind: 'create',
+        path: passCheckout,
+        branch: 'clockwork/verified',
+        startRevision,
+        targetBranch: 'main',
+      },
+    },
+  );
   await waitFor('failed prerequisite', () =>
     runtime
       .snapshot(sessionId)
@@ -573,7 +600,14 @@ try {
     runtime.snapshot(sessionId).passes.some((entry) => entry.status === 'completed'),
   );
   const result = runtime.snapshot(sessionId);
-  assert.equal(await readFile(path.join(workspace, 'repaired.txt'), 'utf8'), 'repaired\n');
+  assert.equal(await readFile(path.join(passCheckout, 'repaired.txt'), 'utf8'), 'repaired\n');
+  await assert.rejects(readFile(path.join(workspace, 'repaired.txt'), 'utf8'), { code: 'ENOENT' });
+  assert.equal(
+    git('worktree', 'list', '--porcelain')
+      .split('\n')
+      .filter((line) => line.startsWith('worktree ')).length,
+    2,
+  );
   assert(
     result.reviews.some((review) => review.kind === 'independent' && review.outcome === 'accepted'),
   );

@@ -271,6 +271,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- **Breaking:** 💥 Managed Git Passes use a checkout confirmed in Plan approval.
+  For an existing Pass without an association, approve its exact checkout
+  through the trusted planning workflow. Use the bundled Paseo plugin with the
+  runtime's updated checkout observation contract.
+
 - **Breaking:** 💥 The Terra model alias is now `@mid`. Update launch and custom
   Team selections that use `@medium`, and start a new LTCook Session for any
   saved `@medium` choice. AppRC still uses `runtime.medium_model`.
@@ -426,6 +431,11 @@ All notable changes to `ltcook` will be documented in this file.
 <br>
 
 ### 🐛 Fixed
+
+- **Follow Worktree** tracks the focused agent's checkout through managed Pass
+  preparation, reconnects, and runtime restarts. The chat diff count uses the
+  checkout and comparison opened in Changes. Unavailable assignments and
+  removed review pins now show explicit status.
 
 - BugHunter displays Paseo diagnostic counts and intake gaps, queues qualifying
   timeouts during foreground work, and exposes read-only scans in installations

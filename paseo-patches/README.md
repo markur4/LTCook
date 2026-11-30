@@ -18,10 +18,12 @@ belongs to a tool group, the call appears as an individual row at its position i
 the transcript. The action resolves after that row comes into view. A replaced
 timeline, unavailable host, or missing event rejects the action with an error.
 
-`session-worktrees.patch` updates **Changes** using the focused conversation's
-worktree subscription from LTCook. The **Worktree** picker lets the user pin a
-checkout or resume following. When the panel shows a linked checkout, the inline
-diff uses its directory and provides read-only controls.
+`session-worktrees.patch` gives **Changes**, the chat diff count, and its review
+view the same focused conversation's checkout and comparison. The **Worktree**
+picker lets the user pin a checkout or resume following. The last verified
+selection is marked stale during transport interruption, and linked checkouts
+keep inline, read-only review controls. A scoped client projection gives
+Activity the review selection for repository browsing.
 
 `workspace-auto-rename.patch` adds **Auto-rename** to the workspace menu in
 the bundled web app. The managed daemon publishes the saved switch state and
