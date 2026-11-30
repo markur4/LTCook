@@ -44,6 +44,9 @@ class RuntimeSettings(rc.Config):
     codesearch_enabled: bool = rc.field("LTCOOK_CODESEARCH_ENABLED", default=True)
     inspect_enabled: bool = rc.field("LTCOOK_INSPECT_ENABLED", default=True)
     deliver_enabled: bool = rc.field("LTCOOK_DELIVER_ENABLED", default=False)
+    run_enabled: bool = rc.field("LTCOOK_RUN_ENABLED", default=False)
+    run_profiles: str = rc.field("LTCOOK_RUN_PROFILES", default="{}", secret=True)
+    run_recipes: str = rc.field("LTCOOK_RUN_RECIPES", default="[]", secret=True)
     context7_enabled: bool = rc.field("LTCOOK_CONTEXT7_ENABLED", default=False)
     context7_url: str = rc.field(
         "LTCOOK_CONTEXT7_URL", default="https://mcp.context7.com/mcp"

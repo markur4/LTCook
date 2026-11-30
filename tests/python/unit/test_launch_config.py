@@ -384,6 +384,64 @@ def test_markerless_launch_uses_global_app_rc_without_creating_selection_files(
         assert project_launch.environment[key] == global_launch.environment[key]
 
 
+def test_run_settings_resolve_the_bound_workspace_and_original_shell(
+    tmp_path: Path,
+) -> None:
+    from ltcook.config.app import APP_RC
+
+    project = tmp_path / "project"
+    project.mkdir()
+    shell = {
+        "HOME": str(tmp_path / "home"),
+        "USERPROFILE": str(tmp_path / "home"),
+        "APPDATA": str(tmp_path / "config"),
+        "LOCALAPPDATA": str(tmp_path / "data"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+    }
+
+    def run_settings(original: dict[str, str]) -> dict[str, object]:
+        result = CliRunner().invoke(
+            launch.launch_cli,
+            ["run-settings", "--workspace", str(project)],
+            env={
+                "LTCOOK_RUN_ENABLED": "true",
+                "LTCOOK_SHELL_PROVENANCE": json.dumps(original),
+            },
+        )
+        assert result.exit_code == 0, result.output
+        return json.loads(result.output)
+
+    assert run_settings(shell) == {"enabled": False, "profiles": "{}", "recipes": "[]"}
+    config = APP_RC.paths(environment=shell).require("config")
+    config.mkdir(parents=True, exist_ok=True)
+    user_profiles = '{"default":{"timeout":20}}'
+    user_recipes = '[{"name":"lint","argv":["just","lint"]}]'
+    (config / APP_RC.schema.user_dotenv_filename).write_text(
+        f"LTCOOK_RUN_PROFILES='{user_profiles}'\nLTCOOK_RUN_RECIPES='{user_recipes}'\n",
+        encoding="utf-8",
+    )
+    assert run_settings(shell) == {
+        "enabled": False,
+        "profiles": user_profiles,
+        "recipes": user_recipes,
+    }
+
+    project_profiles = '{"py312":{"python":"3.12"}}'
+    (project / APP_RC.schema.workspace_dotenv_filename).write_text(
+        f"LTCOOK_RUN_ENABLED=true\nLTCOOK_RUN_PROFILES='{project_profiles}'\n",
+        encoding="utf-8",
+    )
+    assert run_settings(shell) == {
+        "enabled": True,
+        "profiles": project_profiles,
+        "recipes": user_recipes,
+    }
+    assert run_settings({**shell, "LTCOOK_RUN_ENABLED": "false"})["enabled"] is False
+
+
 @pytest.mark.parametrize("connection", [None, "", "named-podman-connection"])
 def test_launch_exports_only_nonempty_podman_connection(tmp_path, connection):
     environment = {

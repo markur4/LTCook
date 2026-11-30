@@ -498,6 +498,27 @@ def inspect_enabled_command(
     typer.echo(json.dumps(resolved.build(LtcookConfig).runtime.inspect_enabled))
 
 
+@launch_cli.command("run-settings", hidden=True)
+def run_settings_command(
+    workspace: Annotated[Path, typer.Option("--workspace")],
+) -> None:
+    """Emit the resolved Run settings for the private runtime adapter.
+
+    :param workspace: The execution workspace supplied by the runtime.
+    """
+    resolved = resolve_config(workspace, environment=_shell_environment(os.environ))
+    runtime = resolved.build(LtcookConfig).runtime
+    typer.echo(
+        json.dumps(
+            {
+                "enabled": runtime.run_enabled,
+                "profiles": runtime.run_profiles,
+                "recipes": runtime.run_recipes,
+            }
+        )
+    )
+
+
 @launch_cli.command("model", context_settings={"allow_extra_args": True})
 def launch_model(
     ctx: typer.Context,
