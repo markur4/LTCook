@@ -30,6 +30,7 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
+   4. [Native Deliver and Run](#native-deliver-and-run)
 2. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
    1. [P2 / E1 \[Code smell\] - *Give managed tool classification and bound-member lookup explicit owners*](#issue-96)
 3. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
@@ -61,6 +62,18 @@ entry to its issue.
 ## Architecture follow-ups
 
 The [CSC report](code-smells.md) has the findings and verification evidence. The Explorer prerequisite shipped in [PR #62](https://github.com/markur4/LTCook/pull/62), and async workspace preparation shipped in [PR #75](https://github.com/markur4/LTCook/pull/75), recorded in [issue #99](https://github.com/markur4/LTCook/issues/99).
+
+## Native Deliver and Run
+
+<a id="issue-144"></a>
+
+### P2 / E1 [Feature] - *Add native Deliver and Run tools*
+- **Issue:** https://github.com/markur4/LTCook/issues/144
+- **Area:** Core, the shared runtime tool catalog, native Pi and Codex adapters, and RIED.
+- **Observed while:** Qualifying routine delivery and verification workflows.
+- **Why not fixed now:** The approved work spans three successive Passes.
+- **Evidence:** Core owns scoped Pass authority. BugFix has bounded delivery primitives, and ordinary workspace MCP grants cover reads.
+- **Suggested next step:** Integrate Deliver and the process primitive, then Run, then trusted evidence and the combined evaluation.
 
 <br>
 

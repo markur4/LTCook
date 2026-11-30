@@ -1,22 +1,28 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Value } from 'typebox/value';
+import team from '@ltcook/team-default-minimal';
 import {
   gradeRepositoryBehavior,
   RepositoryBehaviorAnswer,
 } from '../../../evals/repository-behavior-grade.js';
 import { EVAL_CONTEXT_WINDOW, EVAL_MODEL_COMPAT } from '../../../runtime/src/evals/setup.js';
+import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { managedDeliverTool } from '../../../runtime/src/integrations/deliver-runtime.js';
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
-import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
+import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
+import { readInspectGuidance } from '../../../runtime/src/integrations/native-guidance.js';
 import { ollamaEndpoint } from '../../../runtime/src/integrations/ollama.js';
 import { createTools, ToolCatalog } from '../../../runtime/src/tools/catalog.js';
+import { DELIVER_TOOL_NAME } from '../../../runtime/src/tools/deliver.js';
 import type { RepositoryFilterInput } from '../../../runtime/src/repository/filter.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
 import { createColgrepProvider } from '../../../runtime/src/repository/providers/colgrep.js';
@@ -25,6 +31,8 @@ import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-lo
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
+import type { CreateAgentOptions, Task } from '../../../runtime/src/workflow-api/index.js';
+import { approveExecutionFixture, FakeAgents } from '../integration/runtime-fixtures.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const fixture = process.argv[2];
@@ -156,7 +164,9 @@ const provider = createServer(async (request, response) => {
       );
       return;
     }
-    const servedTool = `mcp__ltcook_workspace__${tool}`;
+    const managedDeliver = tool === DELIVER_TOOL_NAME;
+    const managedPi = managedDeliver && marker === 'call_pi_managed_deliver';
+    const servedTool = managedPi ? tool : `mcp__ltcook_workspace__${tool}`;
     const codex = request.url?.endsWith('/responses') ?? false;
     const messages = codex ? input.input : input.messages;
     const instructions = JSON.stringify([
@@ -165,10 +175,12 @@ const provider = createServer(async (request, response) => {
         ({ role }: { role?: string }) => role === 'system' || role === 'developer',
       ),
     ]);
-    assert(
-      instructions.includes(agentPrompt),
-      `${marker} needs the agent's existing instructions.`,
-    );
+    if (!managedPi) {
+      assert(
+        instructions.includes(agentPrompt),
+        `${marker} needs the agent's existing instructions.`,
+      );
+    }
     assert.match(instructions, /ltcook_repo_locate[^.]*known symbol/);
     assert.match(instructions, /ltcook_repo_search[^.]*semantic mode[^.]*irrelevant matches/);
     assert.match(instructions, /Use hybrid when keyword matches are useful/);
@@ -176,7 +188,11 @@ const provider = createServer(async (request, response) => {
     assert.match(instructions, /Locate location/);
     assert.match(instructions, /prefer ltcook_web_search for web searches/);
     assert.match(instructions, /ltcook_web_fetch to read sources/);
-    assert.match(instructions, /ltcook_inspect[^.]*workspace-relative JSON, TOML/);
+    const inspectCue =
+      /For a structured file overview, call `ltcook_inspect` with a workspace-relative file path\./;
+    assert.doesNotMatch(instructions, inspectCue);
+    if (managedPi) assert.doesNotMatch(JSON.stringify(input.tools), inspectCue);
+    else assert.match(JSON.stringify(input.tools), inspectCue);
     const result = messages?.findLast((item: Record<string, unknown>) =>
       codex
         ? item.type === 'function_call_output' && item.call_id === marker
@@ -213,6 +229,11 @@ const provider = createServer(async (request, response) => {
       const tools = input.tools as FixtureTool[];
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
+      if (!managedDeliver)
+        assert(
+          [...names, ...toolNames(tools)].every((name) => !name?.endsWith(DELIVER_TOOL_NAME)),
+          `${marker} must not expose Deliver to an unmanaged agent.`,
+        );
       namespace = available.find(
         (candidate) =>
           candidate.name === 'mcp__ltcook_workspace' &&
@@ -387,6 +408,7 @@ await new Promise<void>((resolve) => listenProbe.close(() => resolve()));
 const authority = `127.0.0.1:${apiAddress.port}`;
 const secret = 'offline-mcp-runtime';
 let api: RuntimeApi | undefined;
+let deliveryRuntime: ReturnType<typeof createRuntime> | undefined;
 let colgrep: ReturnType<typeof createColgrepProvider> | undefined;
 let host: Awaited<ReturnType<typeof startPaseoHost>> | undefined;
 type LiveSearch = Parameters<typeof gradeRepositoryBehavior>[0]['searches'][number];
@@ -396,7 +418,7 @@ const absentSymbol = 'releaseBackoffWindow';
 async function start() {
   colgrep = createColgrepProvider({ background: true });
   const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-  api = new RuntimeApi(undefined, secret, authority, new SessionActivation(), {}, undefined, {
+  api = new RuntimeApi(deliveryRuntime, secret, authority, new SessionActivation(), {}, undefined, {
     worktrees,
   });
   let tools = createTools(
@@ -411,6 +433,7 @@ async function start() {
     colgrep,
     createSessionWorktreeTool(worktrees),
     createInspectTool(),
+    managedDeliverTool(() => deliveryRuntime),
   );
   if (liveModel) {
     tools = new ToolCatalog(
@@ -441,8 +464,17 @@ async function start() {
     );
   }
   api.setWorkspaceMcp(
-    new WorkspaceMcp(tools, authority, undefined, undefined, colgrep.indexService),
+    new WorkspaceMcp(
+      tools,
+      authority,
+      undefined,
+      undefined,
+      colgrep.indexService,
+      (agentId) => deliveryRuntime?.deliverSession(agentId),
+      () => readInspectGuidance(path.join(root, 'runtime/resources')),
+    ),
   );
+  api.setWorkspaceTools(tools);
   await api.listen();
   host = await startPaseoHost({
     node: process.env.LTCOOK_TEST_NODE ?? 'node',
@@ -460,6 +492,7 @@ async function start() {
       LTCOOK_RIED_CACHE_DIR: path.join(fixture, 'cache'),
       LTCOOK_BRIEF_EXECUTABLE: path.join(fixture, 'unused-brief'),
       LTCOOK_INSPECT_ENABLED: 'true',
+      LTCOOK_DELIVER_ENABLED: 'true',
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
     },
   });
@@ -543,12 +576,15 @@ async function stop() {
   host = undefined;
   await api?.close();
   api = undefined;
+  await deliveryRuntime?.close();
+  deliveryRuntime = undefined;
 }
 async function exercise(
   agent: Awaited<ReturnType<NonNullable<typeof host>['api']['agents']['create']>>,
   phase: string,
   toolInput?:
     | { path: string }
+    | { action: 'status' }
     | { text: string }
     | { file: string; mode: 'get'; paths: string[] }
     | { symbol: string; filter?: RepositoryFilterInput }
@@ -559,17 +595,19 @@ async function exercise(
   verifyResult?: (content: string) => void,
 ) {
   tool =
-    toolInput && 'operation' in toolInput
-      ? 'ltcook_worktree'
-      : toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
-        ? 'ltcook_repo_locate'
-        : toolInput && 'query' in toolInput
-          ? 'ltcook_repo_search'
-          : toolInput && 'file' in toolInput
-            ? 'ltcook_inspect'
-            : toolInput
-              ? 'ltcook_summarize'
-              : 'ltcook_ried';
+    toolInput && 'action' in toolInput
+      ? DELIVER_TOOL_NAME
+      : toolInput && 'operation' in toolInput
+        ? 'ltcook_worktree'
+        : toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
+          ? 'ltcook_repo_locate'
+          : toolInput && 'query' in toolInput
+            ? 'ltcook_repo_search'
+            : toolInput && 'file' in toolInput
+              ? 'ltcook_inspect'
+              : toolInput
+                ? 'ltcook_summarize'
+                : 'ltcook_ried';
   argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
   verifyRepositoryResult = verifyResult;
@@ -615,6 +653,121 @@ async function exerciseInspect(
     'Inspect needs a completed native tool event for Activity.',
   );
 }
+
+class FixtureDeliveryAgents extends FakeAgents {
+  override async create(options: CreateAgentOptions) {
+    const agent = {
+      id: randomUUID(),
+      status: 'ready',
+      workspaceRoot: options.workspaceRoot,
+    };
+    this.agents.set(agent.id, agent);
+    return agent;
+  }
+}
+
+async function exerciseManagedDeliver(
+  active: Awaited<ReturnType<typeof startPaseoHost>>,
+  repository: string,
+  head: string,
+) {
+  const apiOwner = api;
+  assert(apiOwner);
+  const user = { kind: 'user' as const };
+  for (const provider of ['pi', 'codex'] as const) {
+    await deliveryRuntime?.close();
+    const runtime = createRuntime({
+      databasePath: ':memory:',
+      stateDirectory: path.join(fixture, `deliver-core-${provider}`),
+      agents: new FixtureDeliveryAgents(),
+      team,
+      deliverEnabled: true,
+    });
+    deliveryRuntime = runtime;
+    apiOwner.setRuntime(runtime);
+    const sessionId = `fixture-${provider}-delivery`;
+    const checkout = path.join(fixture, `${provider}-delivery`);
+    const branch = `deliver-${provider}`;
+    const snapshot = await runtime.openSession({ id: sessionId, workspaceRoot: repository });
+    const execution = await approveExecutionFixture(runtime, sessionId, false);
+    const plan = runtime.snapshot(sessionId).planning.find(({ passId }) => passId === execution.id);
+    assert(plan);
+    await runtime.execute(sessionId, user, {
+      type: 'planning.approve',
+      planId: plan.id,
+      checkout: {
+        kind: 'create',
+        path: checkout,
+        branch,
+        startRevision: head,
+        targetBranch: 'main',
+      },
+    });
+    const coordinator = { kind: 'agent' as const, nativeAgentId: execution.handoff.nativeAgentId };
+    const task = (await runtime.execute(sessionId, coordinator, {
+      type: 'task.create',
+      passId: execution.id,
+      title: 'Read native Deliver status',
+      description: 'Read the scoped Git status from the approved checkout',
+      acceptance: 'The exact branch and head are returned',
+    })) as Task;
+    await runtime.execute(sessionId, coordinator, {
+      type: 'report.create',
+      assignmentId: execution.handoff.id,
+      summary: 'Scheduled',
+      evidence: 'Fixture Task is ready',
+    });
+    await runtime.execute(sessionId, coordinator, {
+      type: 'task.update',
+      taskId: execution.schedulingTaskId,
+      status: 'completed',
+    });
+    const assigned = runtime
+      .snapshot(sessionId)
+      .assignments.find(({ taskId }) => taskId === task.id);
+    assert(assigned);
+    assert.equal(runtime.deliverSession(assigned.nativeAgentId), sessionId);
+
+    // > Core dispatch is synchronous in the fixture. The approved identity is
+    // > subsequently used by the real provider process for the native call.
+    const agent = await active.api.agents.create({
+      agentId: assigned.nativeAgentId,
+      cwd: checkout,
+      config: {
+        provider: provider === 'pi' ? `pi/fixture/${model}` : `codex/${model}`,
+        systemPrompt: agentPrompt,
+      },
+      labels: { 'ltcook.session': sessionId },
+      ...(provider === 'pi' && {
+        env: {
+          LTCOOK_NATIVE_AGENT_ID: assigned.nativeAgentId,
+          LTCOOK_AGENT_API_TOKEN: agentBearer(secret, assigned.nativeAgentId),
+          LTCOOK_RUNTIME_API_URL: `http://${authority}`,
+          LTCOOK_RUNTIME_USER_TOKEN: '',
+          LTCOOK_API_TOKEN: '',
+          LTCOOK_SESSION_ID: sessionId,
+          LTCOOK_TEAM_INSTANCE_ID: snapshot.session.teamInstanceId,
+          LTCOOK_TEAM_ID: team.definition.id,
+          LTCOOK_TEAM: team.definition.id,
+          LTCOOK_MEMBER_KEY: assigned.memberKey,
+          LTCOOK_GUIDANCE_DIR: path.join(fixture, 'guidance'),
+          LTCOOK_PASS_WORKTREE: checkout,
+        },
+      }),
+    });
+    try {
+      await exercise(agent, `${provider}_managed_deliver`, { action: 'status' }, (content) => {
+        const result = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+        assert.equal(result.status, 'success');
+        assert.equal(result.local.branch, branch);
+        assert.equal(result.local.head, head);
+      });
+    } finally {
+      await agent.archive();
+    }
+  }
+}
+
 try {
   let active = await start();
   const ordinaryPi = await active.api.agents.create({
@@ -718,6 +871,7 @@ try {
     );
   git('init', '-b', 'main');
   git('commit', '--no-gpg-sign', '--allow-empty', '-m', 'Fixture');
+  await exerciseManagedDeliver(active, codexRepository, git('rev-parse', 'HEAD').toString().trim());
   git('worktree', 'add', '-b', 'review', codexWorktree);
   const codexWithWorktree = await active.api.agents.create({
     cwd: codexRepository,

@@ -11,6 +11,7 @@ import { ElicitRequestSchema, type ElicitResult } from '@modelcontextprotocol/sd
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
+import { readInspectGuidance } from '../../../runtime/src/integrations/native-guidance.js';
 import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { WORKSPACE_MCP_SERVER } from '../../../runtime/src/paseo-plugin/shared/workspace-tools.js';
 import {
@@ -201,7 +202,11 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
       createInspectTool(),
     ]);
     api.setWorkspaceTools(tools);
-    api.setWorkspaceMcp(new WorkspaceMcp(tools, authority));
+    api.setWorkspaceMcp(
+      new WorkspaceMcp(tools, authority, undefined, undefined, undefined, undefined, () =>
+        readInspectGuidance(path.resolve(import.meta.dir, '../../../runtime/resources')),
+      ),
+    );
     await api.listen();
     return api;
   };
@@ -331,6 +336,10 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     const piTools = (await one.sdk.listTools()).tools;
     const codexTools = (await two.sdk.listTools()).tools;
     expect(codexTools).toEqual(piTools);
+    expect(piTools.find(({ name }) => name === 'ltcook_inspect')?.description?.split('\n')[0]).toBe(
+      'For a structured file overview, call `ltcook_inspect` with a workspace-relative file path.',
+    );
+    expect(unscoped.sdk.getInstructions()).toBeUndefined();
     expect(codexTools.find(({ name }) => name === 'ltcook_inspect')?.annotations).toMatchObject({
       readOnlyHint: true,
       openWorldHint: false,
@@ -643,6 +652,7 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
         .status,
     ).toBe(401);
     const reduced = await client(unscopedToken);
+    expect(reduced.sdk.getInstructions()).toBeUndefined();
     expect((await reduced.sdk.listTools()).tools.map(({ name }) => name)).not.toContain(
       'ltcook_repo_search',
     );

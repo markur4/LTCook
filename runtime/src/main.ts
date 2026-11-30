@@ -10,6 +10,9 @@ import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
 import { isInspectEnabled } from './tools/workspace-tools.js';
+import { DELIVER_TOOL_NAME, isDeliverEnabled } from './tools/deliver.js';
+import { managedDeliverTool } from './integrations/deliver-runtime.js';
+import { readInspectGuidance } from './integrations/native-guidance.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
 import { nativePiIncludesCoreGuidance } from './integrations/native-guidance.js';
@@ -501,8 +504,26 @@ async function run(): Promise<void> {
             })
         : undefined;
     const inspect = isInspectEnabled() ? createInspectTool({ nodeExecutable: node }) : undefined;
-    const tools = createTools(ried, summarization, web, memory, colgrep, worktreeTool, inspect);
-    const workspaceMcp = new WorkspaceMcp(tools, apiListen, web, requestRestart, repositoryIndex);
+    const deliver = isDeliverEnabled() ? managedDeliverTool(() => runtime) : undefined;
+    const tools = createTools(
+      ried,
+      summarization,
+      web,
+      memory,
+      colgrep,
+      worktreeTool,
+      inspect,
+      deliver,
+    );
+    const workspaceMcp = new WorkspaceMcp(
+      tools,
+      apiListen,
+      web,
+      requestRestart,
+      repositoryIndex,
+      deliver ? (agentId) => runtime?.deliverSession(agentId) : undefined,
+      () => readInspectGuidance(path.join(appRoot, 'runtime', 'resources')),
+    );
     api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(workspaceMcp);
     const backend = await createPaseoAgentBackend({
@@ -535,8 +556,15 @@ async function run(): Promise<void> {
       teams,
       agents: backend,
       memory,
+      deliverEnabled: Boolean(deliver),
       memoryDelegation: process.env.LTCOOK_SESSION_MEMORY_DELEGATION === 'true',
       onEvent(event) {
+        if (
+          event.type === 'assignment.sent' ||
+          event.type === 'assignment.reported' ||
+          event.type === 'worktree.changed'
+        )
+          workspaceMcp.refreshDeliverAvailability();
         if (event.type === 'session.created' || event.type === 'worktree.changed')
           instructionAudit?.workspaceChanged();
         if (event.type === 'worktree.changed') {
@@ -577,7 +605,9 @@ async function run(): Promise<void> {
         foregroundAllowed: () => runtimeController.canStartBackgroundInference(),
         environment: process.env,
         tools: new Set([
-          ...tools.definitions.map(({ name }) => name).filter((name) => name !== INSPECT_TOOL_NAME),
+          ...tools.definitions
+            .map(({ name }) => name)
+            .filter((name) => name !== INSPECT_TOOL_NAME && name !== DELIVER_TOOL_NAME),
           'ltcook_team',
           ...(requestRestart ? ['ltcook_restart'] : []),
         ]),

@@ -856,7 +856,12 @@ export default function contribute(server: PluginServerContext) {
       if (savedModel?.success && savedModel.data.alias === 'medium')
         throw new Error('The saved @medium model alias is now @mid. Start a new Session.');
       if (!isLtcook) {
-        if (!['pi', 'codex'].includes(request.provider) || request.labels['ltcook.session']) return;
+        if (
+          !['pi', 'codex'].includes(request.provider) ||
+          (request.labels['ltcook.session'] &&
+            (request.provider !== 'codex' || process.env.LTCOOK_DELIVER_ENABLED !== 'true'))
+        )
+          return;
         const { token } = z.object({ token: z.string() }).parse(
           await runtimeJson('/v1/mcp/grant', {
             nativeAgentId: request.agentId,

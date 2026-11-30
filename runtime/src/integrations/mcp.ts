@@ -23,6 +23,8 @@ import { repositoryEvidenceText } from '../tools/repository-evidence-text.js';
 import { openRepositoryWorkspace, repositoryWorkspaceIdentity } from '../repository/workspace.js';
 import type { RepositoryIndexService } from '../services/repository-index.js';
 import type { WebToolService } from '../tools/web.js';
+import { DELIVER_TOOL_NAME } from '../tools/deliver.js';
+import { readInspectGuidance } from './native-guidance.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
 
 type Grant = {
@@ -40,6 +42,7 @@ type Connection = {
   grant: Grant;
   server: Server;
   transport: StreamableHTTPServerTransport;
+  deliverAvailable: boolean;
 };
 
 type RestartApproval = {
@@ -88,11 +91,14 @@ export class WorkspaceMcp {
     private readonly web?: WebToolService,
     private readonly requestRestart?: (update: boolean) => Promise<Record<string, unknown>>,
     private readonly repositoryIndex?: Pick<RepositoryIndexService, 'activate'>,
+    private readonly deliverSession?: (agentId: string) => string | undefined,
+    inspectGuidance: () => string = readInspectGuidance,
   ) {
     this.descriptors = tools.definitions.map(({ name, description, inputSchema, outputSchema }) =>
       ToolSchema.parse({
         name,
-        description,
+        description:
+          name === INSPECT_TOOL_NAME ? `${inspectGuidance()}\n${description}` : description,
         inputSchema,
         outputSchema,
         ...(isRepositoryTool(name) || name === INSPECT_TOOL_NAME
@@ -147,6 +153,25 @@ export class WorkspaceMcp {
   async repositorySearchWorkspace(agentId: string) {
     const grant = this.grants.get(agentId);
     if (!grant?.repositorySearchAccess) return undefined;
+    return this.workspaceForGrant(grant);
+  }
+
+  refreshDeliverAvailability(): void {
+    if (!this.deliverSession) return;
+    for (const connection of this.connections.values()) {
+      const available = this.deliverSession(connection.grant.agentId) !== undefined;
+      if (available === connection.deliverAvailable) continue;
+      connection.deliverAvailable = available;
+      void connection.server.sendToolListChanged().catch(() => undefined);
+    }
+  }
+
+  private inspectWorkspace(grant: Grant) {
+    if (
+      !grant.workspaceFileAccess ||
+      !this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME)
+    )
+      return undefined;
     return this.workspaceForGrant(grant);
   }
 
@@ -277,7 +302,7 @@ export class WorkspaceMcp {
     const id = randomUUID();
     const server = new Server(
       { name: 'ltcook', version: '0.1.0' },
-      { capabilities: { tools: {} } },
+      { capabilities: { tools: { ...(this.deliverSession && { listChanged: true }) } } },
     );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => id,
@@ -285,15 +310,21 @@ export class WorkspaceMcp {
     transport.onclose = () => {
       this.connections.delete(id);
     };
-    const connection = { id, server, transport, grant };
+    const connection = {
+      id,
+      server,
+      transport,
+      grant,
+      deliverAvailable: this.deliverSession?.(grant.agentId) !== undefined,
+    };
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const inspectAvailable =
-        grant.workspaceFileAccess &&
-        this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
-        Boolean(await this.workspaceForGrant(grant));
-      const tools = this.descriptors.filter(({ name }) =>
-        name === INSPECT_TOOL_NAME ? inspectAvailable : allowsWorkspaceTool(grant, name),
-      );
+      const inspectAvailable = Boolean(await this.inspectWorkspace(grant));
+      connection.deliverAvailable = this.deliverSession?.(grant.agentId) !== undefined;
+      const tools = this.descriptors.filter(({ name }) => {
+        if (name === INSPECT_TOOL_NAME) return inspectAvailable;
+        if (name === DELIVER_TOOL_NAME) return connection.deliverAvailable;
+        return allowsWorkspaceTool(grant, name);
+      });
       return {
         tools:
           this.requestRestart && server.getClientCapabilities()?.elicitation?.form
@@ -309,12 +340,17 @@ export class WorkspaceMcp {
           output = await this.approveRestart(params.arguments ?? {}, connection, requestId, signal);
         } else {
           if (!allowsWorkspaceTool(grant, params.name)) throw new Error('Unknown LTCook tool.');
+          const deliver = params.name === DELIVER_TOOL_NAME;
+          const sessionId = deliver ? this.deliverSession?.(grant.agentId) : undefined;
+          if (deliver && !sessionId)
+            throw new Error('Deliver requires an authorized managed Pass.');
           const inspect = params.name === INSPECT_TOOL_NAME;
-          const repositoryWorkspace = inspect ? await this.workspaceForGrant(grant) : undefined;
+          const repositoryWorkspace = inspect ? await this.inspectWorkspace(grant) : undefined;
           if (inspect && !repositoryWorkspace)
             throw new Error('The authorized workspace is no longer available.');
           output = await this.tools.invoke(params.name, params.arguments ?? {}, {
             agentId: grant.agentId,
+            ...(sessionId && { sessionId }),
             workspaceRoot: grant.workspaceRoot,
             workspaceFileAccess: grant.workspaceFileAccess,
             repositorySearchAccess: grant.repositorySearchAccess,

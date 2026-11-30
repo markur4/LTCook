@@ -139,7 +139,9 @@ export function createInspectTool(
   return defineTool({
     name: INSPECT_TOOL_NAME,
     description:
-      'Inspect JSON, TOML, YAML, XML or CSV. Start with just file for an overview. Reuse paths to get, find, select or profile.',
+      'Inspect JSON, TOML, YAML, XML or CSV. For an overview, pass {"file":"config.toml"}. ' +
+      'For an exact value, pass {"file":"config.toml","mode":"get","paths":["$.project.version"]}. ' +
+      'Reuse returned selectors for find, select or profile. For YAML, use options.document for the document index.',
     inputSchema: Type.Object(
       {
         file: Type.String({ minLength: 1, maxLength: 1024 }),

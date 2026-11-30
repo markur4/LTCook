@@ -175,6 +175,8 @@ test('standalone Pi leaves chat available when the managed repository search ass
 });
 
 test('standalone Pi exposes Inspect and its guidance only for opted-in trusted sessions', async () => {
+  const cue =
+    'For a structured file overview, call `ltcook_inspect` with a workspace-relative file path.';
   const f = fixture();
   delete process.env.LTCOOK_COLGREP_DEPLOYMENT;
   delete process.env.LTCOOK_COLGREP_CACHE_DIR;
@@ -183,7 +185,7 @@ test('standalone Pi exposes Inspect and its guidance only for opted-in trusted s
   const disabled = await createPiRpcRuntime(['--offline', '--no-session']);
   try {
     expect(disabled.session.getToolDefinition('ltcook_inspect')).toBeUndefined();
-    expect(disabled.session.systemPrompt).not.toContain('# Inspect structured files');
+    expect(disabled.session.systemPrompt).not.toContain(cue);
   } finally {
     await disabled.dispose();
   }
@@ -191,7 +193,7 @@ test('standalone Pi exposes Inspect and its guidance only for opted-in trusted s
   const untrusted = await createPiRpcRuntime(['--offline', '--no-session', '--no-approve']);
   try {
     expect(untrusted.session.getToolDefinition('ltcook_inspect')).toBeUndefined();
-    expect(untrusted.session.systemPrompt).not.toContain('# Inspect structured files');
+    expect(untrusted.session.systemPrompt).not.toContain(cue);
   } finally {
     await untrusted.dispose();
   }
@@ -199,7 +201,7 @@ test('standalone Pi exposes Inspect and its guidance only for opted-in trusted s
   const trusted = await createPiRpcRuntime(['--offline', '--no-session', '--approve']);
   try {
     expect(trusted.session.getActiveToolNames()).toContain('ltcook_inspect');
-    expect(trusted.session.systemPrompt).toContain('# Inspect structured files');
+    expect(trusted.session.systemPrompt).toContain(cue);
     const tool = trusted.session.getToolDefinition('ltcook_inspect');
     if (!tool) throw new Error('Inspect was not registered in native Pi');
     const result = await tool.execute(

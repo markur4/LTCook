@@ -38,6 +38,7 @@ export function createTools(
   colgrep?: ReturnType<typeof createColgrepProvider>,
   worktree?: ToolDefinition,
   inspect?: ToolDefinition,
+  deliver?: ToolDefinition,
 ): ToolCatalog {
   const repoSearch = createRepoSearchTool(colgrep);
   return new ToolCatalog([
@@ -45,6 +46,7 @@ export function createTools(
     repoSearch,
     createRepoLocateTool(repoSearch),
     ...(inspect ? [inspect] : []),
+    ...(deliver ? [deliver] : []),
     ...(worktree ? [worktree] : []),
     ...(ollama ? [createSummarizeTool(ollama)] : []),
     ...(memory ? [createSessionMemoryTool(memory)] : []),

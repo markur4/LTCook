@@ -40,7 +40,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 - The opt-in Inspect tool gives agents compact overviews of JSON, TOML, YAML,
   XML, and CSV with reusable paths. It can retrieve exact values, select and
-  project records, find literal matches, and profile collections.
+  project records, find literal matches, and profile collections. The discovery
+  cue follows tool availability, and examples appear in the tool help.
+- Opt-in Deliver scopes Git and GitHub operations to an authorized managed
+  Pass and records evidence for reconciliation after interrupted operations.
 - RIED's host inventory reports whether `jq` and `yq` are available on the
   session's `PATH`.
 - Agent Evals compares the tools and instructions visible to isolated Paseo
