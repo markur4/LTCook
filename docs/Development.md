@@ -270,6 +270,13 @@ Core records action authorization and recovery. The GitHub adapter requires
 provider enforcement of the exact reviewed head and target before initiating
 an unattended merge. Test that independent of integration observation.
 
+Run shares task discovery with RIED and loads profiles through AppRC. Its
+managed Pi adapter calls the native Bash tool through `ctx.executeTool`,
+so it reaches the same authorization hooks. Keep the tool hidden without a
+qualifying native execution route. A dedicated Core state route records scoped
+diagnostic outcomes without executing commands. Use the offline Paseo fixture
+to verify native admission, denials, and conditional exposure.
+
 ---
 
 <br>
@@ -905,6 +912,28 @@ the evidence for the combined commit-and-push partial response. Both arms
 of that initial run included the same Inspect cue. The pilot setup now keeps
 that cue out of sessions without Inspect. The initial result supports keeping
 Deliver opt-in and precedes the full qualification workload.
+
+#### Run pilot
+
+The model-free audit exercises shell and Run against the same disposable
+Bubblewrap repository, including test recovery and Run log retrieval. Both
+arms use identical instructions and repository recipes. The hosted pilot
+adds Run to one arm and measures one attempt per arm for a routine task,
+failure recovery, and a task requiring neither tool.
+
+```shell
+bun evals/run-behavior-live.ts --audit
+bun evals/run-behavior-live.ts --cold
+```
+
+In the first native Pi pilot with GPT-6 Luna at high reasoning, the shell arm
+passed all three cases. With Run available, the model used Bash for both
+execution cases. It repaired the recovery fixture and passed its tests, then
+missed the final answer check. The comparable routine case used 839 more
+tokens and took 3.04 seconds longer with Run available. The no-tool case
+started with 413 more input tokens. This pilot measured availability overhead.
+Run stays opt-in. The modeled execution port in this pilot is separate from
+the native Paseo authority checks.
 
 #### Inspect comparison
 
