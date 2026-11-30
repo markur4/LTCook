@@ -9,9 +9,14 @@ import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
+import { DELIVER_TOOL_NAME, isDeliverEnabled } from './tools/deliver.js';
+import { managedDeliverTool } from './integrations/deliver-runtime.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
-import { nativePiIncludesCoreGuidance } from './integrations/native-guidance.js';
+import {
+  nativePiIncludesCoreGuidance,
+  readInspectGuidance,
+} from './integrations/native-guidance.js';
 import { INSPECT_TOOL_NAME } from './tools/workspace-tools.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
 import { verifyDeployedBuild } from './integrations/deployed-build.js';
@@ -500,7 +505,19 @@ async function run(): Promise<void> {
             })
         : undefined;
     const inspect = createInspectTool({ nodeExecutable: node });
-    const tools = createTools(ried, summarization, web, memory, colgrep, worktreeTool, inspect);
+    const deliver = isDeliverEnabled()
+      ? managedDeliverTool(() => runtime, stateDirectory)
+      : undefined;
+    const tools = createTools(
+      ried,
+      summarization,
+      web,
+      memory,
+      colgrep,
+      worktreeTool,
+      inspect,
+      deliver,
+    );
     const workspaceMcp = new WorkspaceMcp(
       tools,
       apiListen,
@@ -522,6 +539,8 @@ async function run(): Promise<void> {
         );
         return stdout.trim() === 'true';
       },
+      deliver ? (agentId) => runtime?.deliverSession(agentId) : undefined,
+      () => readInspectGuidance(path.join(appRoot, 'runtime', 'resources')),
     );
     api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(workspaceMcp);
@@ -555,8 +574,15 @@ async function run(): Promise<void> {
       teams,
       agents: backend,
       memory,
+      deliverEnabled: Boolean(deliver),
       memoryDelegation: process.env.LTCOOK_SESSION_MEMORY_DELEGATION === 'true',
       onEvent(event) {
+        if (
+          event.type === 'assignment.sent' ||
+          event.type === 'assignment.reported' ||
+          event.type === 'worktree.changed'
+        )
+          workspaceMcp.refreshDeliverAvailability();
         if (event.type === 'session.created' || event.type === 'worktree.changed')
           instructionAudit?.workspaceChanged();
         if (event.type === 'worktree.changed') {
@@ -597,7 +623,9 @@ async function run(): Promise<void> {
         foregroundAllowed: () => runtimeController.canStartBackgroundInference(),
         environment: process.env,
         tools: new Set([
-          ...tools.definitions.map(({ name }) => name).filter((name) => name !== INSPECT_TOOL_NAME),
+          ...tools.definitions
+            .map(({ name }) => name)
+            .filter((name) => name !== INSPECT_TOOL_NAME && name !== DELIVER_TOOL_NAME),
           'ltcook_team',
           ...(requestRestart ? ['ltcook_restart'] : []),
         ]),

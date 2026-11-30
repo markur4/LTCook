@@ -259,9 +259,16 @@ Inspect shares the workspace tool catalog and bounded repository file reader.
 Its isolated Node parser entry is built by the runtime build and verified
 by asset packaging. JavaScript test commands build the parser entry before
 running the suite. Rebuild it after changing traversal or format adapters.
-Keep temporary parser errors and metrics free of retrieved content. Use the
-Core Inspect rule for guidance. Paseo adds it to the model's launch prompt
-only when the authenticated workspace grant can expose Inspect.
+Keep temporary parser errors and metrics free of retrieved content. Load the
+one-line Core Inspect rule for Paseo sessions with an eligible file-read grant
+and for trusted standalone Pi when Inspect is enabled. Keep usage examples in
+the tool help.
+
+Deliver uses the authenticated managed Task and approved checkout for every
+operation. The repository process primitive owns bounded execution, while
+Core records action authorization and recovery. The GitHub adapter requires
+provider enforcement of the exact reviewed head and target before initiating
+an unattended merge. Test that independent of integration observation.
 
 ---
 
@@ -874,6 +881,30 @@ env -i HOME="$fixture" PATH="$PATH" PI_OFFLINE=1 DO_NOT_TRACK=1 \
 The existing scripted native checks still gate transport correctness. The
 optional live observations are descriptive. Choosing a model here applies only
 to these evaluation turns.
+
+#### Deliver pilot
+
+Use the model-free audit before spending the authorized pilot budget.
+
+```shell
+bun evals/deliver-behavior-live.ts --audit
+bun evals/deliver-behavior-live.ts --cold
+```
+
+Both arms run in the same disposable Bubblewrap Git environment. The native
+arm adds Deliver and a short instruction. The fixture checks the resulting
+Git state for a scoped commit, recovery after a rejected publication, and a
+task requiring neither tool. It uses no production repository.
+
+In the first matched run, all six attempts were correct with native Pi and
+GPT-6 Luna at high reasoning. Deliver cost 4,417 more total tokens for the
+routine case and 6,904 more for recovery. It added 363 starting input tokens
+in the no-tool case. The recovery attempt reached the correct published
+commit. The model chose separate operations, so deterministic checks provide
+the evidence for the combined commit-and-push partial response. Both arms
+of that initial run included the same Inspect cue. The pilot setup now keeps
+that cue out of sessions without Inspect. The initial result supports keeping
+Deliver opt-in and precedes the full qualification workload.
 
 #### Inspect comparison
 

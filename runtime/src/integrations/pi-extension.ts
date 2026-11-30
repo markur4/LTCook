@@ -16,6 +16,7 @@ import { bugHunterTeamId } from '../services/bughunter-team.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
 import type { RiedRequest } from '../repository/requests.js';
 import { createInspectTool } from '../tools/inspect.js';
+import { DELIVER_TOOL_NAME, deliverInput, isDeliverEnabled } from '../tools/deliver.js';
 import { createRepoSearchTool } from '../tools/repo-search.js';
 import { createRepoLocateTool } from '../tools/repo-locate.js';
 import { repositoryEvidenceText } from '../tools/repository-evidence-text.js';
@@ -588,6 +589,40 @@ export default async function activate(
       >['signal'],
     });
   };
+  if (isDeliverEnabled() && !member.readOnly && !bugScan && !evaluation) {
+    pi.registerTool({
+      name: DELIVER_TOOL_NAME,
+      label: 'Deliver',
+      description: 'Deliver changes from an authorized managed Pass. Use status first.',
+      parameters: deliverInput,
+      defaultActive: false,
+      async execute(_id, args, signal) {
+        const reply = await invokeWorkspaceTool(DELIVER_TOOL_NAME, args, signal, 125_000);
+        if (!reply.ok) throw new Error('Deliver is unavailable for the current Pass.');
+        const result: unknown = await reply.json();
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+      },
+    });
+    pi.on('before_agent_start', async () => {
+      const current = pi.getActiveTools().filter((name) => name !== DELIVER_TOOL_NAME);
+      const allowed = await rpc('/v1/tool/authorize', {
+        toolName: DELIVER_TOOL_NAME,
+        input: { action: 'status' },
+      })
+        .then(async (reply) => {
+          if (!reply.ok) return false;
+          const result: unknown = await reply.json();
+          return (
+            typeof result === 'object' &&
+            result !== null &&
+            'allowed' in result &&
+            result.allowed === true
+          );
+        })
+        .catch(() => false);
+      pi.setActiveTools(allowed ? [...current, DELIVER_TOOL_NAME] : current);
+    });
+  }
   if (memoryEnabled) {
     pi.registerTool({
       name: SESSION_MEMORY_TOOL_NAME,

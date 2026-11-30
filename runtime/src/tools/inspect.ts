@@ -144,7 +144,8 @@ export function createInspectTool(
     name: INSPECT_TOOL_NAME,
     description:
       'Explore workspace JSON, TOML, YAML, XML or CSV. Start with {"file":"data.json"}. ' +
-      'Reuse a returned path for mode "get". For aggregates, select numeric leaves, e.g. ' +
+      'For an exact value, pass {"file":"config.toml","mode":"get","paths":["$.project.version"]}. ' +
+      'For aggregates, select numeric leaves, e.g. ' +
       '{"file":"data.json","mode":"aggregate","paths":["$.items[?(@.score >= 85)].score"]}.',
     inputSchema: Type.Object(
       {

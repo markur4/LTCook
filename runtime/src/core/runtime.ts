@@ -69,6 +69,19 @@ import {
 import type { MemoryScope, MemoryTaskContext } from '../session-memory/units.js';
 import { unavailableMemoryHandoff } from '../session-memory/handoff.js';
 
+import type {
+  DeliverBinding,
+  DeliverIntegrationProof,
+  DeliverMutation,
+  DeliverRecord,
+} from '../operations/deliver-service.js';
+import {
+  DeliverApprovalRequired,
+  validDeliverInput,
+  DELIVER_TOOL_NAME,
+  type DeliverAction,
+} from '../tools/deliver.js';
+
 type RuntimeOptions = {
   databasePath: string;
   team?: TeamPackage;
@@ -78,6 +91,7 @@ type RuntimeOptions = {
   ried?: RiedService;
   memory?: ConversationRecords;
   memoryDelegation?: boolean;
+  deliverEnabled?: boolean;
   onEvent?: (event: RuntimeEvent) => void;
   evaluation?: { sessionId: string; toolBudget?: number };
 };
@@ -86,6 +100,15 @@ type PassAgentBinding = NativeBinding & { id: string; passId: string };
 
 const passWorktreeRecords = 'pass-worktree';
 const passAgentRecords = 'pass-agent';
+const deliverRecords = 'deliver-operation';
+const deliverIntegrationRecords = 'deliver-integration';
+const deliverReadActions = new Set<DeliverAction>([
+  'status',
+  'diff',
+  'history',
+  'verify',
+  'recover',
+]);
 
 type BugFixExecution = {
   input: BugFixNativeRequest;
@@ -189,6 +212,10 @@ export class RuntimeController implements RuntimeControllerContract {
           ? this.bugFixReviewEvidence(session.id, pass.id)
           : undefined,
       completesAfterReview: (session) => session.teamId !== bugHunterTeamId,
+      reviewBeforeIntegration: (session) =>
+        options.deliverEnabled === true &&
+        session.teamId !== bugHunterTeamId &&
+        hasGitCheckout(session.workspaceRoot),
     });
   }
 
@@ -204,6 +231,344 @@ export class RuntimeController implements RuntimeControllerContract {
 
   isAgentBound(sessionId: string, nativeAgentId: string): boolean {
     return this.boundAgent(sessionId, nativeAgentId) !== undefined;
+  }
+
+  /** Resolve the active Pass from a native assignment, independent of the selected workspace. */
+  deliverBinding(
+    sessionId: string,
+    nativeAgentId: string,
+    action: DeliverAction,
+    mutation?: DeliverMutation,
+  ): DeliverBinding {
+    this.assertOpen();
+    if (!this.options.deliverEnabled) throw new Error('Deliver is not enabled.');
+    const session = this.session(sessionId);
+    const native = this.boundAgent(sessionId, nativeAgentId);
+    if (
+      !native ||
+      !this.initializedSessions.has(sessionId) ||
+      session.teamId === bugHunterTeamId ||
+      session.id === this.evaluationSessionId
+    )
+      throw new Error('Deliver requires a reconciled managed Pass assignment.');
+    const team = this.teamFor(session).definition;
+    const member = team.members.find(({ key }) => key === native.memberKey);
+    const scoped = this.passAgents(sessionId).find(
+      (entry) => entry.nativeAgentId === nativeAgentId && entry.state === 'bound',
+    );
+    if (!member || member.readOnly)
+      throw new Error('This Team member is not authorized to use Deliver.');
+    const tasks = this.store
+      .listAssignments(sessionId)
+      .filter(
+        (assignment) =>
+          assignment.nativeAgentId === nativeAgentId &&
+          (assignment.status === 'sending' || assignment.status === 'sent'),
+      )
+      .map((assignment) => this.store.getTask(sessionId, assignment.taskId))
+      .filter(
+        (task) =>
+          task.workType === 'task.execute' &&
+          task.status === 'running' &&
+          task.passId !== undefined &&
+          (!scoped || task.passId === scoped.passId),
+      );
+    const cleanupContext =
+      tasks.length === 0 &&
+      !scoped &&
+      member.key === team.leaderKey &&
+      (action === 'status' || action === 'recover' || action === 'cleanup');
+    const removalRecovery = action === 'recover' || mutation?.step === 'resume-local-cleanup';
+    const completed = cleanupContext
+      ? this.store
+          .listPasses(sessionId)
+          .filter(
+            (pass) =>
+              pass.status === 'completed' &&
+              (this.checkoutRecord(sessionId, pass.id)?.state === 'ready' ||
+                (removalRecovery &&
+                  this.hasDeliverRemovalCheckpoint(sessionId, pass.id) &&
+                  this.checkoutRecord(sessionId, pass.id)?.state === 'released')) &&
+              this.deliverIntegration({ sessionId, passId: pass.id }) !== undefined,
+          )
+      : [];
+    if (completed.length === 1) {
+      const task = this.store
+        .listTasks(sessionId)
+        .findLast(
+          (task) =>
+            task.passId === completed[0]!.id &&
+            task.phase === 'integration' &&
+            task.status === 'completed',
+        );
+      if (task) tasks.push(task);
+    }
+    const [task] = tasks;
+    if (!task?.passId || tasks.length !== 1)
+      throw new Error('Deliver requires exactly one active execution Task.');
+    if (taskGateBlockers(this.store, sessionId, task).length)
+      throw new Error('The active delivery Task has pending Core requirements.');
+    if (
+      (action === 'integrate' || action === 'cleanup') &&
+      task.phase !== 'integration' &&
+      task.phase !== 'integration-fix'
+    )
+      throw new Error('Integration and cleanup require an authorized integration Task.');
+    const pass = this.store.getPass(sessionId, task.passId);
+    const plan = this.planning.list(sessionId).find(({ passId }) => passId === pass.id);
+    const checkout = this.checkoutRecord(sessionId, pass.id);
+    const intent = plan?.checkout;
+    const recoveringRemoval =
+      cleanupContext && removalRecovery && this.hasDeliverRemovalCheckpoint(sessionId, pass.id);
+    if (
+      (pass.status !== 'running' && !cleanupContext) ||
+      !this.planning.approvedPass(sessionId, pass.id) ||
+      !intent ||
+      (action !== 'prepare' &&
+        checkout?.state !== 'ready' &&
+        !(recoveringRemoval && checkout?.state === 'released')) ||
+      (checkout?.state === 'ready' &&
+        (!checkout.incarnation ||
+          (!recoveringRemoval && worktreeIncarnation(intent.path) !== checkout.incarnation) ||
+          (scoped && scoped.workspaceRoot !== intent.path)))
+    )
+      throw new Error('Deliver requires the current approved Pass checkout.');
+    const approvals = this.store.listApprovals(sessionId);
+    const approved = (name: string, rev: string) =>
+      approvals.findLast(
+        ({ scope }) =>
+          scope.action === `deliver.${name}` &&
+          scope.resourceId === pass.id &&
+          scope.revision === rev,
+      )?.decision === 'approved';
+    const authorizationRevision = mutation?.head ?? String(pass.revision);
+    if (
+      !deliverReadActions.has(action) &&
+      member.key !== team.leaderKey &&
+      !approved(action, authorizationRevision)
+    )
+      throw new Error('This delivery action requires the Pass coordinator or an exact Core grant.');
+    if (mutation && !approved(action, authorizationRevision))
+      throw new DeliverApprovalRequired({
+        action: `deliver.${action}`,
+        resourceId: pass.id,
+        revision: authorizationRevision,
+      });
+    return {
+      sessionId,
+      agentId: nativeAgentId,
+      passId: pass.id,
+      taskId: task.id,
+      repositoryRoot: session.workspaceRoot,
+      repositoryIdentity: session.workspaceRoot,
+      gitDirectory: checkout?.repository,
+      worktree: intent.path,
+      branch: intent.branch,
+      baseRevision: intent.startRevision,
+      targetBranch: intent.targetBranch,
+      allowUnsigned: approved('unsigned', String(pass.revision)),
+      passRevision: pass.revision,
+      worktreeIncarnation: checkout?.incarnation,
+    };
+  }
+
+  deliverSession(nativeAgentId: string): string | undefined {
+    const sessionId = this.managedSessionForAgent(nativeAgentId);
+    if (!sessionId) return undefined;
+    try {
+      this.deliverBinding(sessionId, nativeAgentId, 'status');
+      return sessionId;
+    } catch {
+      try {
+        this.deliverBinding(sessionId, nativeAgentId, 'recover');
+        return sessionId;
+      } catch {
+        return undefined;
+      }
+    }
+  }
+
+  deliverJournal(binding: Pick<DeliverBinding, 'sessionId' | 'passId'>): readonly DeliverRecord[] {
+    return this.store
+      .records<DeliverRecord>(binding.sessionId, deliverRecords)
+      .filter(({ passId }) => passId === binding.passId);
+  }
+
+  private hasDeliverRemovalCheckpoint(sessionId: string, passId: string): boolean {
+    return this.deliverJournal({ sessionId, passId }).some(
+      (record) =>
+        record.action === 'cleanup' &&
+        record.checkpoint.step === 'local-cleanup' &&
+        (record.outcome.status === 'pending' || record.outcome.status === 'unknown'),
+    );
+  }
+
+  deliverRemoteApproved(binding: DeliverBinding, repository: string): boolean {
+    return (
+      this.store
+        .listApprovals(binding.sessionId)
+        .findLast(
+          ({ scope }) =>
+            scope.action === 'deliver.remote' &&
+            scope.resourceId === binding.passId &&
+            scope.revision === repository,
+        )?.decision === 'approved'
+    );
+  }
+
+  /** Existing Task and review prerequisites plus an exact user attestation for local checks. */
+  deliverVerification(binding: DeliverBinding, head: string, tree: string, target: string) {
+    const pass = this.store.getPass(binding.sessionId, binding.passId);
+    const tasks = this.store
+      .listTasks(binding.sessionId)
+      .filter(({ passId }) => passId === pass.id);
+    const incompleteTasks = tasks.filter(
+      ({ id, status }) => id !== binding.taskId && status !== 'completed' && status !== 'cancelled',
+    ).length;
+    const reviewPolicy = this.teamFor(binding.sessionId).definition.reviewPolicy;
+    const review = this.store
+      .listReviews(binding.sessionId)
+      .findLast(({ passId, revision }) => passId === pass.id && revision === pass.revision);
+    const reviewAccepted =
+      !reviewPolicy.required ||
+      (review?.outcome === 'accepted' &&
+        review.kind === reviewPolicy.mode &&
+        review.verification?.some(
+          (entry) =>
+            entry.requirement === 'deliver.reviewed-head' &&
+            entry.result === 'passed' &&
+            entry.evidence === head,
+        ) === true);
+    const requirements = [
+      ...new Set(tasks.flatMap(({ verificationRequirements }) => verificationRequirements ?? [])),
+    ];
+    const attestation = createHash('sha256')
+      .update(JSON.stringify([pass.revision, head, tree, target, requirements.toSorted()]))
+      .digest('hex');
+    const verificationApproved =
+      this.store
+        .listApprovals(binding.sessionId)
+        .findLast(
+          ({ scope }) =>
+            scope.action === 'deliver.verify' &&
+            scope.resourceId === pass.id &&
+            scope.revision === attestation,
+        )?.decision === 'approved';
+    const checks = {
+      tasks: incompleteTasks ? 'pending' : 'passed',
+      review: reviewAccepted ? 'passed' : 'pending',
+      verification: verificationApproved ? 'passed' : 'pending',
+    };
+    return {
+      passed: incompleteTasks === 0 && reviewAccepted && verificationApproved,
+      incompleteTasks,
+      checks,
+      ...(verificationApproved
+        ? {}
+        : { approval: { action: 'deliver.verify', resourceId: pass.id, revision: attestation } }),
+    };
+  }
+
+  recordDeliverIntegration(binding: DeliverBinding, proof: DeliverIntegrationProof): void {
+    const pass = this.store.getPass(binding.sessionId, binding.passId);
+    if (
+      pass.revision !== binding.passRevision ||
+      !this.deliverVerification(binding, proof.head, proof.tree, proof.target).passed
+    )
+      throw new Error('Deliver integration evidence no longer matches Core verification.');
+    this.store.putRecord(binding.sessionId, deliverIntegrationRecords, {
+      id: binding.passId,
+      passRevision: pass.revision,
+      ...proof,
+    });
+  }
+
+  deliverIntegration(
+    binding: Pick<DeliverBinding, 'sessionId' | 'passId'>,
+  ): DeliverIntegrationProof | undefined {
+    const record = this.store.record<
+      DeliverIntegrationProof & { id: string; passRevision: number }
+    >(binding.sessionId, deliverIntegrationRecords, binding.passId);
+    const pass = this.store.getPass(binding.sessionId, binding.passId);
+    return record?.passRevision === pass.revision ? record : undefined;
+  }
+
+  async requireDeliverCleanup(
+    binding: DeliverBinding,
+    head: string | undefined,
+    recovering = false,
+  ): Promise<void> {
+    const pass = this.store.getPass(binding.sessionId, binding.passId);
+    const proof = this.deliverIntegration(binding);
+    const record = this.checkoutRecord(binding.sessionId, binding.passId);
+    if (
+      pass.status !== 'completed' ||
+      !proof ||
+      proof.head !== head ||
+      (record?.state !== 'ready' && !(recovering && record?.state === 'released')) ||
+      record.reviewedHead !== head ||
+      !(await this.passCanRelease(binding.sessionId, binding.passId))
+    )
+      throw new Error('Deliver cleanup requires a completed, integrated and idle Pass checkout.');
+  }
+
+  async confirmDeliverCheckoutRemoval(
+    binding: DeliverBinding,
+    proof: DeliverIntegrationProof,
+    signal?: AbortSignal,
+  ): Promise<PassWorktreeRecord> {
+    const record = this.checkoutRecord(binding.sessionId, binding.passId);
+    if (
+      (record?.state !== 'ready' && record?.state !== 'released') ||
+      record.reviewedHead !== proof.head ||
+      this.deliverIntegration(binding)?.revision !== proof.revision
+    )
+      throw new Error('The approved Pass checkout has changed.');
+    const entries = await confirmPassWorktreeReleased(
+      binding.repositoryRoot,
+      record,
+      proof.revision,
+      signal,
+    );
+    if (entries.some(({ branch }) => branch === binding.branch))
+      throw new Error('A Git worktree still uses the Pass branch.');
+    return record;
+  }
+
+  async finishDeliverCleanup(
+    binding: DeliverBinding,
+    proof: DeliverIntegrationProof,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const record = await this.confirmDeliverCheckoutRemoval(binding, proof, signal);
+    if (record.state === 'released') return;
+    this.store.putRecord(binding.sessionId, passWorktreeRecords, { ...record, state: 'released' });
+    this.emit({ type: 'worktree.changed', sessionId: binding.sessionId });
+  }
+
+  saveDeliverRecord(binding: DeliverBinding, record: DeliverRecord): void {
+    if (record.passId !== binding.passId) throw new Error('Deliver journal scope mismatch.');
+    this.store.putRecord(binding.sessionId, deliverRecords, record);
+  }
+
+  async prepareDeliverCheckout(binding: DeliverBinding): Promise<void> {
+    const session = this.session(binding.sessionId);
+    const plan = this.planning
+      .list(session.id)
+      .find((record) => record.passId === binding.passId && record.stage === 'approved');
+    if (!plan) throw new Error('The approved Pass checkout is unavailable.');
+    await this.prepareCheckout(session, { ...plan, passId: binding.passId });
+  }
+
+  async observeDeliverCheckout(binding: DeliverBinding, signal: AbortSignal): Promise<boolean> {
+    const record = this.checkoutRecord(binding.sessionId, binding.passId);
+    if (record?.state !== 'ready') return false;
+    const observed = await inspectPassWorktree(binding.repositoryRoot, record, signal);
+    return Boolean(
+      observed.entry &&
+      observed.identity === record.identity &&
+      observed.incarnation === record.incarnation,
+    );
   }
 
   managedSessionForAgent(nativeAgentId: string): string | undefined {
@@ -303,6 +668,7 @@ export class RuntimeController implements RuntimeControllerContract {
         !entry &&
         record.reviewedHead &&
         pass.status === 'completed' &&
+        !this.hasDeliverRemovalCheckpoint(session.id, passId) &&
         (await this.passCanRelease(session.id, passId))
       ) {
         const released = await confirmPassWorktreeReleased(
@@ -1815,7 +2181,16 @@ Task to register: ${input.description}`,
               'Agents may update only the status of tasks assigned to their bound native identity',
             );
         }
-        const updated = this.store.updateTask(sessionId, command);
+        const updated = this.store.updateTask(sessionId, command, {
+          preservePassRevision:
+            this.options.deliverEnabled === true &&
+            task.phase === 'integration' &&
+            command.dependencyIds === undefined &&
+            ['pending', 'running', 'blocked', 'completed'].includes(
+              command.status ?? task.status,
+            ) &&
+            session.teamId !== bugHunterTeamId,
+        });
         if (updated.status === 'completed' && task.status !== 'completed') {
           for (const assignment of this.store.listAssignments(sessionId)) {
             if (assignment.taskId === task.id)
@@ -1864,17 +2239,33 @@ Task to register: ${input.description}`,
           (!command.outcome || !this.bugScanReportWaiters.has(assignment.id))
         )
           throw new Error('BugScan requires an active investigation and an explicit outcome');
-        const report = this.store.createReport(sessionId, {
-          ...(bugScan
-            ? {
-                assignmentId: command.assignmentId,
-                summary: redactDiagnosticText(command.summary).slice(0, 4096),
-                evidence: this.sanitizeBugScanEvidence(command.evidence),
-                outcome: command.outcome,
-              }
-            : command),
-          nativeAgentId: actor.nativeAgentId,
-        });
+        const deliveryIntegration =
+          this.options.deliverEnabled === true &&
+          !bugScan &&
+          reportedTask.phase === 'integration' &&
+          reportedTask.passId !== undefined &&
+          this.checkoutRecord(sessionId, reportedTask.passId) !== undefined;
+        if (
+          deliveryIntegration &&
+          command.outcome === 'success' &&
+          !this.deliverIntegration({ sessionId, passId: reportedTask.passId! })
+        )
+          throw new Error('Deliver must confirm integration before this Task can report success.');
+        const report = this.store.createReport(
+          sessionId,
+          {
+            ...(bugScan
+              ? {
+                  assignmentId: command.assignmentId,
+                  summary: redactDiagnosticText(command.summary).slice(0, 4096),
+                  evidence: this.sanitizeBugScanEvidence(command.evidence),
+                  outcome: command.outcome,
+                }
+              : command),
+            nativeAgentId: actor.nativeAgentId,
+          },
+          { preservePassRevision: deliveryIntegration && command.outcome !== 'failure' },
+        );
         if (bugScan && !bugFix) {
           this.store.updateTask(sessionId, {
             taskId: assignment.taskId,
@@ -2823,6 +3214,20 @@ Task to register: ${input.description}`,
     input: Record<string, unknown>,
   ): WorkspaceToolAuthorization {
     this.assertOpen();
+    if (toolName === DELIVER_TOOL_NAME) {
+      if (!validDeliverInput(input))
+        return { allowed: false, reason: 'Invalid Deliver arguments.' };
+      try {
+        const binding = this.deliverBinding(sessionId, nativeAgentId, input.action);
+        return {
+          allowed: true,
+          reason: 'Approved managed delivery',
+          workspaceRoot: binding.worktree,
+        };
+      } catch {
+        return { allowed: false, reason: 'Deliver requires an authorized managed Pass.' };
+      }
+    }
     const session = this.session(sessionId);
     const { members, leaderKey, reviewPolicy } = this.teamFor(session).definition;
     const binding = this.boundAgent(sessionId, nativeAgentId);

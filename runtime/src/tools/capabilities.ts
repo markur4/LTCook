@@ -1,4 +1,5 @@
 import { isWebTool } from './web.js';
+import { DELIVER_TOOL_NAME } from './deliver.js';
 import {
   isRepositoryTool,
   SESSION_MEMORY_TOOL_NAME,
@@ -34,6 +35,7 @@ export function isManagedWorkspaceTool(name: unknown): name is string {
   return (
     isWebTool(name) ||
     isRepositoryTool(name) ||
+    name === DELIVER_TOOL_NAME ||
     name === SESSION_MEMORY_TOOL_NAME ||
     name === WORKTREE_TOOL_NAME
   );

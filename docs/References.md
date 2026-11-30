@@ -260,6 +260,7 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_GUIDANCE_DIR` | Global `runtime.guidance_dir`; defaults to `<AppRC config>/guidance` with `rules/` and `skills/`. |
 | `LTCOOK_RIED_CACHE_DIR` | Launch-derived `<AppRC cache>/projects`, holding the single versioned RIED cache. |
 | `LTCOOK_INSPECT_ENABLED` | `runtime.inspect_enabled`. Enables structured file inspection for agents with an existing workspace file-read grant. Defaults to `true`. Set `false` to opt out. |
+| `LTCOOK_DELIVER_ENABLED` | `runtime.deliver_enabled`. Enables Deliver for Core-authorized managed Passes. Defaults to `false`. |
 | `LTCOOK_COLGREP_CACHE_DIR` | Launch-derived `<AppRC cache>/colgrep`, holding workspace-scoped ColGREP indexes. |
 | `LTCOOK_COLGREP_DEPLOYMENT` | Launch-derived `<global AppRC appdata>/deployment/colgrep`, holding the verified ColGREP executable, ONNX Runtime, and model snapshot. |
 | `LTCOOK_OLLAMA_ENDPOINT` | Global `runtime.ollama_endpoint`. Ollama loopback HTTP URL with a port, default `http://127.0.0.1:11434`. Used by local model launchers, summarization, and summarizer readiness. |
@@ -694,13 +695,41 @@ unavailable outcome. `failed` covers a follow-up that failed before returning
 a search outcome. `deadline` identifies work interrupted by the overall search
 deadline. Completed searches remain available in partial responses.
 
+#### Deliver
+
+`ltcook_deliver` is available to an eligible managed agent during an approved
+Pass when `runtime.deliver_enabled` is true. Core resolves the repository,
+checkout, branch, target and native Task. An ordinary workspace grant carries
+file-read and discovery access.
+
+Start with `{"action":"status"}`. Use `diff` or `history` for bounded local
+evidence. Commit requires explicit `paths` or `staged: true`, plus `message`
+or a workspace-relative `messageFile`. For example,
+`{"action":"commit","paths":["CHANGELOG.md"],"message":"Update notes","push":true}`.
+If the commit is verified and publishing fails, keep the commit and retry the
+remaining push after checking the returned status. Use `recover` with the returned
+`operationId` to reconcile an interrupted result.
+
+Remote operations require Core's trusted approval of the repository and the
+action. The remote scope is `deliver.remote`, the Pass ID, and the canonical
+GitHub `owner/repository`. Mutation scopes use `deliver.<action>` with the
+same Pass ID and the exact operation head when one is known. Git transfers
+use a fixed HTTPS destination and the host's GitHub CLI login. A configured
+pre-push or reference-transaction hook blocks the transfer when Deliver
+cannot execute the hook under that authority. `verify` reports
+the exact candidate attestation required before integration. The stock GitHub
+route can observe a merge and refuses unattended integration that requires an
+exact target guard the server cannot provide. Use Core's authenticated
+approval channel for these scopes.
+
 #### Structured file inspection
 
 `ltcook_inspect` reads one relative file path in the authenticated workspace.
 Ordinary Pi and Codex in Paseo can use it with a workspace read grant. Trusted
 standalone Pi can also use it. Managed Pi's workspace tool route currently has
 no direct file-read grant. Reporting a Git worktree for **Changes** affects
-presentation only.
+presentation only. The discovery cue follows tool exposure. Usage examples
+are in the tool help.
 
 Supply `file` alone for the adaptive `auto` overview. Use `mode: "structure"`
 for a structural description or `mode: "get"` for exact values. For

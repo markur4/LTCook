@@ -14,12 +14,13 @@ export class RepositoryCommandError extends Error {
   }
 }
 
-function externalPathEntries(value: string, workspace: RepositoryWorkspace): string[] {
+export function externalPathEntries(value: string, ...workspaces: RepositoryWorkspace[]): string[] {
   return value.split(path.delimiter).flatMap((entry) => {
-    if (!path.isAbsolute(entry) || isWithin(workspace.root, entry, true)) return [];
+    if (!path.isAbsolute(entry) || workspaces.some(({ root }) => isWithin(root, entry, true)))
+      return [];
     try {
       const actual = realpathSync(entry);
-      return isWithin(workspace.root, actual, true) ? [] : [actual];
+      return workspaces.some(({ root }) => isWithin(root, actual, true)) ? [] : [actual];
     } catch {
       return [];
     }
@@ -29,14 +30,18 @@ function externalPathEntries(value: string, workspace: RepositoryWorkspace): str
 export function findRepositoryExecutable(
   name: string,
   pathValue: string,
-  workspace: RepositoryWorkspace,
+  ...workspaces: RepositoryWorkspace[]
 ): string | undefined {
   const extensions = process.platform === 'win32' ? ['.exe', ''] : [''];
-  for (const entry of externalPathEntries(pathValue, workspace)) {
+  for (const entry of externalPathEntries(pathValue, ...workspaces)) {
     for (const extension of extensions) {
       try {
         const actual = realpathSync(path.join(entry, name + extension));
-        if (isWithin(workspace.root, actual, true) || !statSync(actual).isFile()) continue;
+        if (
+          workspaces.some(({ root }) => isWithin(root, actual, true)) ||
+          !statSync(actual).isFile()
+        )
+          continue;
         if (process.platform !== 'win32') accessSync(actual, constants.X_OK);
         return actual;
       } catch {

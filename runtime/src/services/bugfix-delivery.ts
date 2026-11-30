@@ -1,7 +1,11 @@
-import { spawn } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import {
+  runOperationalCommand,
+  type OperationalCommandInput,
+  type OperationalCommandResult,
+} from '../operations/process.js';
 import { isWithin } from '../path-containment.js';
 import { bugFixVerificationCommand } from './bugfix-verification.js';
 import type {
@@ -14,15 +18,10 @@ import type {
 } from './bugfix.js';
 
 type Command = 'git' | 'gh' | 'just' | '/usr/bin/bwrap';
-type CommandInput = {
+type CommandInput = Pick<OperationalCommandInput, 'args' | 'cwd' | 'signal' | 'env' | 'timeout'> & {
   command: Command;
-  args: string[];
-  cwd: string;
-  signal: AbortSignal;
-  env?: NodeJS.ProcessEnv;
-  timeout?: number;
 };
-type CommandResult = { code: number; stdout: string; stderr: string };
+type CommandResult = OperationalCommandResult;
 type CommandRunner = (input: CommandInput) => Promise<CommandResult>;
 
 class DeliveryBlocked extends Error {}
@@ -83,53 +82,7 @@ async function execute({
   for (const key of Object.keys(context))
     if (key.startsWith('GIT_') && !Object.hasOwn(env ?? {}, key) && key !== 'GIT_TERMINAL_PROMPT')
       delete context[key];
-  const group = process.platform !== 'win32';
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd,
-      env: context,
-      detached: group,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let failure = false;
-    let bytes = 0;
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    const stop = () => {
-      if (failure) return;
-      failure = true;
-      try {
-        if (group && child.pid) process.kill(-child.pid, 'SIGKILL');
-        else child.kill('SIGKILL');
-      } catch {
-        // > A process that already exited is reconciled by the close handler.
-      }
-    };
-    const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
-      bytes += chunk.length;
-      if (bytes > 4_194_304) stop();
-      else if (!failure) chunks.push(chunk);
-    };
-    const timer = setTimeout(stop, timeout);
-    signal.addEventListener('abort', stop, { once: true });
-    if (signal.aborted) stop();
-    child.stdout.on('data', collect(stdout));
-    child.stderr.on('data', collect(stderr));
-    child.once('error', stop);
-    child.once('close', (code) => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', stop);
-      if (failure || code === null)
-        reject(new Error(`The ${command} operation was interrupted or unavailable.`));
-      else
-        resolve({
-          code,
-          stdout: Buffer.concat(stdout).toString(),
-          stderr: Buffer.concat(stderr).toString(),
-        });
-    });
-  });
+  return runOperationalCommand({ command, args, cwd, signal, env: context, timeout });
 }
 
 function hash(value: string): string {

@@ -299,6 +299,35 @@ export class CoordinationStore implements CoordinationApi {
     if (pass.status === 'completed') throw new Error('Tasks in a completed Pass cannot be changed');
     this.database.prepare('UPDATE passes SET revision = revision + 1 WHERE id = ?').run(passId);
   }
+  private recordTaskRevision(sessionId: string, task: Task, preserve: boolean): void {
+    if (!preserve) {
+      this.bumpPassForTask(sessionId, task.passId);
+      return;
+    }
+    if (!task.passId || this.getPass(sessionId, task.passId).status !== 'running')
+      throw new Error('Integration lifecycle changes require a running Pass');
+  }
+  reopenStaleReview(sessionId: string, taskId: string): Task {
+    return this.transaction(() => {
+      const task = this.getTask(sessionId, taskId);
+      if (task.phase !== 'review' || !task.scheduled || task.status !== 'completed' || !task.passId)
+        throw new Error('Only the completed Pass review gate may be reopened');
+      const pass = this.getPass(sessionId, task.passId);
+      const review = this.listReviews(sessionId)
+        .filter((item) => item.passId === pass.id)
+        .at(-1);
+      if (
+        pass.status !== 'running' ||
+        (review?.outcome === 'accepted' && review.revision === pass.revision)
+      )
+        throw new Error('The review is not stale');
+      return this.retryTaskInTransaction(
+        sessionId,
+        { taskId, requestId: `${taskId}:stale-review:${pass.revision}` },
+        'completed',
+      );
+    });
+  }
   createTask(sessionId: string, input: CreateTaskInput): Task {
     return this.transaction(() => {
       const original = JSON.stringify(input);
@@ -451,37 +480,46 @@ export class CoordinationStore implements CoordinationApi {
     return this.getTask(sessionId, taskId);
   }
   retryTask(sessionId: string, input: RetryTaskInput): Task {
-    return this.transaction(() => {
-      const previous = this.records<{ id: string; input: string }>(sessionId, 'task-retry').find(
-        (record) => record.id === input.requestId,
-      );
-      if (previous) {
-        if (previous.input !== JSON.stringify(input)) throw new Error('Conflicting retry request');
-        return this.getTask(sessionId, input.taskId);
-      }
-      const task = this.getTask(sessionId, input.taskId);
-      if (!task.scheduled || task.status !== 'failed')
-        throw new Error('Only a failed scheduled Task may be retried');
-      if (input.correctionTaskId) {
-        const correction = this.getTask(sessionId, input.correctionTaskId);
-        if (correction.correctionOfTaskId !== task.id || correction.status !== 'completed')
-          throw new Error('Retry correction must be linked and completed');
-      }
-      this.bumpPassForTask(sessionId, task.passId);
-      this.updateTaskMetadata(sessionId, task.id, { attempt: (task.attempt ?? 1) + 1 });
-      this.database
-        .prepare(
-          "UPDATE tasks SET status='pending', blocker=NULL, report=NULL, revision=revision+1 WHERE id=?",
-        )
-        .run(task.id);
-      this.putRecord(sessionId, 'task-retry', {
-        id: input.requestId,
-        input: JSON.stringify(input),
-      });
-      return this.getTask(sessionId, task.id);
-    });
+    return this.transaction(() => this.retryTaskInTransaction(sessionId, input, 'failed'));
   }
-  updateTask(sessionId: string, input: UpdateTaskInput): Task {
+  private retryTaskInTransaction(
+    sessionId: string,
+    input: RetryTaskInput,
+    expected: 'failed' | 'completed',
+  ): Task {
+    const previous = this.records<{ id: string; input: string }>(sessionId, 'task-retry').find(
+      (record) => record.id === input.requestId,
+    );
+    if (previous) {
+      if (previous.input !== JSON.stringify(input)) throw new Error('Conflicting retry request');
+      return this.getTask(sessionId, input.taskId);
+    }
+    const task = this.getTask(sessionId, input.taskId);
+    if (!task.scheduled || task.status !== expected)
+      throw new Error('Only a failed scheduled Task may be retried');
+    if (input.correctionTaskId) {
+      const correction = this.getTask(sessionId, input.correctionTaskId);
+      if (correction.correctionOfTaskId !== task.id || correction.status !== 'completed')
+        throw new Error('Retry correction must be linked and completed');
+    }
+    this.bumpPassForTask(sessionId, task.passId);
+    this.updateTaskMetadata(sessionId, task.id, { attempt: (task.attempt ?? 1) + 1 });
+    this.database
+      .prepare(
+        "UPDATE tasks SET status='pending', blocker=NULL, report=NULL, revision=revision+1 WHERE id=?",
+      )
+      .run(task.id);
+    this.putRecord(sessionId, 'task-retry', {
+      id: input.requestId,
+      input: JSON.stringify(input),
+    });
+    return this.getTask(sessionId, task.id);
+  }
+  updateTask(
+    sessionId: string,
+    input: UpdateTaskInput,
+    options?: { preservePassRevision?: boolean },
+  ): Task {
     this.transaction(() => {
       const task = this.getTask(sessionId, input.taskId);
       if (input.dependencyIds !== undefined) {
@@ -501,7 +539,16 @@ export class CoordinationStore implements CoordinationApi {
         input.dependencyIds === undefined
       )
         return;
-      this.bumpPassForTask(sessionId, task.passId);
+      if (
+        options?.preservePassRevision &&
+        (task.phase !== 'integration' ||
+          input.dependencyIds !== undefined ||
+          !['pending', 'running', 'blocked', 'completed'].includes(status))
+      )
+        throw new Error(
+          'Only status-only integration lifecycle transitions can preserve Pass revision',
+        );
+      this.recordTaskRevision(sessionId, task, options?.preservePassRevision === true);
       this.database
         .prepare('UPDATE tasks SET status = ?, revision = ?, blocker = ? WHERE id = ?')
         .run(status, task.revision + 1, input.blocker ?? null, task.id);
@@ -557,6 +604,7 @@ export class CoordinationStore implements CoordinationApi {
   createAssignment(
     sessionId: string,
     input: CreateAssignmentInput & { nativeAgentId: string; memberKey: string },
+    options?: { preservePassRevision?: boolean },
   ): Assignment {
     return this.transaction(() => {
       const task = this.getTask(sessionId, input.taskId);
@@ -575,7 +623,9 @@ export class CoordinationStore implements CoordinationApi {
           return previous;
         }
       }
-      this.bumpPassForTask(sessionId, task.passId);
+      if (options?.preservePassRevision && (task.phase !== 'integration' || !task.scheduled))
+        throw new Error('Only a scheduled integration assignment can preserve Pass revision');
+      this.recordTaskRevision(sessionId, task, options?.preservePassRevision === true);
       const assignment: Assignment = {
         id: randomUUID(),
         sessionId,
@@ -629,7 +679,11 @@ export class CoordinationStore implements CoordinationApi {
       .run(status, sessionId, assignmentId);
     return this.getAssignment(sessionId, assignmentId);
   }
-  createReport(sessionId: string, input: CreateReportInput & { nativeAgentId: string }): Report {
+  createReport(
+    sessionId: string,
+    input: CreateReportInput & { nativeAgentId: string },
+    options?: { preservePassRevision?: boolean },
+  ): Report {
     return this.transaction(() => {
       const assignment = this.getAssignment(sessionId, input.assignmentId);
       const previous = this.listReports(sessionId).find(
@@ -680,7 +734,14 @@ export class CoordinationStore implements CoordinationApi {
           report.verification === undefined ? null : JSON.stringify(report.verification),
         );
       this.updateAssignment(sessionId, assignment.id, 'reported');
-      this.bumpPassForTask(sessionId, task.passId);
+      this.recordTaskRevision(
+        sessionId,
+        task,
+        options?.preservePassRevision === true &&
+          task.phase === 'integration' &&
+          input.outcome === 'success' &&
+          verification.every((entry) => entry.result === 'passed'),
+      );
       this.database
         .prepare('UPDATE tasks SET report = ?, revision = ? WHERE id = ?')
         .run(report.summary, task.revision + 1, task.id);
