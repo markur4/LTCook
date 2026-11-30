@@ -56,8 +56,8 @@ active checklist rather than duplicating editable checkboxes across documents.
 
 ## Labels and focus
 
-Use only the workflow labels `accepted`, `needs info`, and `Deferred`, alongside
-unrelated labels and GitHub's native issue states.
+The workflow labels `accepted`, `needs info`, and `Deferred` coexist with
+classification, other labels, and GitHub's native issue states.
 
 | Label | Meaning |
 | --- | --- |
@@ -71,6 +71,27 @@ These labels are independent. `accepted` may coexist with `needs info`,
 when scheduling it. An issue in `BACKLOG.md` is accepted. New findings recorded as
 issues do not automatically enter the focused backlog. If Actions is unavailable,
 apply the required labels additively through the GitHub CLI or API.
+
+## Classification
+
+GitHub issue labels own Priority, Effort, and Type. At triage, assign exactly
+one label in each of the following categories. Incoming reports can await
+classification, including issues that already have `accepted`. Keep issue titles
+concise and put evidence in the issue body.
+
+| Category | Labels |
+| --- | --- |
+| Priority | `priority/P1`, `priority/P2`, `priority/P3` |
+| Effort | `effort/E1`, `effort/E2`, `effort/E3` |
+| Type | `type/bug`, `type/bug-risk`, `type/feature`, `type/code-smell`, `type/docs-drift`, `type/tooling`, `type/security`, `type/question` |
+
+When reclassifying, read the current labels, add the intended classification,
+and remove only the superseded labels in those categories. Confirm the result
+and preserve unrelated labels. Use the confirmed values in the backlog heading
+and TOC. Keep the entry anchored at `#issue-<number>` and retain published
+anchors when changing headings would break existing links. Backlog placement
+determines scheduling. Record incomplete writes in the active TODO and carry
+them into the existing unfinished-work handoff if still pending.
 
 ## Schedule work
 
@@ -88,6 +109,8 @@ apply the required labels additively through the GitHub CLI or API.
 > 1) Search open and closed issues and the backlog for the same outstanding scope. Reuse a matching issue, preserve relevant closed history, and reference related distinct issues from both records using complete issue URLs.
 > 1) For a complete fix, use a closing issue reference in the pull request to `main` and remove the backlog entry in the same change. Use an ordinary reference for a partial fix and keep unresolved scope open. Follow this repository's [changelog rules](#changelog).
 > 1) **Types:**
+>       - **Bug**: Confirmed defect.
+>       - **Feature**: New functionality.
 >       - **Bug risk**: Potential defect with concrete evidence, not yet confirmed.
 >       - **Code smell**: Implementation, architectural, maintainability or clarity issue that is not currently a defect.
 >       - **Docs drift**: Documentation is stale, incomplete, or inconsistent.
@@ -109,6 +132,8 @@ apply the required labels additively through the GitHub CLI or API.
 > <br>
 > 
 > # Planned Pass — <pass name>
+>
+> <a id="issue-NUMBER"></a>
 >
 > ## <Priority> / <Effort> [<Type>] - *Short problem title*
 > - **Issue:** <complete GitHub issue URL>
@@ -174,7 +199,7 @@ the active Pass plan, checklist, and implementing pull request when applicable.
 Use the repository's existing report field order: Area, Observed while, Why not
 fixed now, Evidence, Context where present, and Suggested next step. Backlog
 entries add a mandatory **Issue** field with the complete issue URL. Keep the
-report heading style of priority, effort, and type in the issue body.
+classification labels current and use the report fields for evidence.
 
 If information blocks the next step, add `needs info` with the specific question
 and keep `accepted` unchanged. Use issue comments for meaningful evidence,

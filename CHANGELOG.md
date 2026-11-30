@@ -277,6 +277,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- Classify GitHub issues with priority, effort, and type labels. Backlog links
+  keep a stable issue-number anchor when classifications change.
+
 - Editable installations default to BugHunter `dev` mode. A saved mode or
   shell override takes precedence.
 
