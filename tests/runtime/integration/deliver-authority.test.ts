@@ -8,7 +8,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import team from '@ltcook/team-default-minimal';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
-import { managedDeliverTool } from '../../../runtime/src/integrations/deliver-runtime.js';
+import {
+  managedDeliverTool,
+  requireCleanIntegratedCheckout,
+} from '../../../runtime/src/integrations/deliver-runtime.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
@@ -65,6 +68,51 @@ test('Deliver validates the selected action and rejects cross-action or ambiguou
     }),
   ).toBe(false);
   expect(validDeliverInput({ action: 'pr', body: 'Fixture', bodyFile: 'body.md' })).toBe(false);
+});
+
+test('Deliver refuses cleanup if a checkout switched branches at the same commit', async () => {
+  const root = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-cleanup-branch-'));
+  const checkout = path.join(root, 'checkout');
+  const source = path.join(root, 'source');
+  try {
+    await mkdir(source);
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: source, encoding: 'utf8' }).trim();
+    git('init', '-b', 'main');
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--allow-empty',
+      '--no-gpg-sign',
+      '-m',
+      'Fixture base',
+    );
+    const head = git('rev-parse', 'HEAD');
+    git('worktree', 'add', '-b', 'delivery-pass', checkout);
+    const binding = {
+      repositoryRoot: source,
+      repositoryIdentity: source,
+      worktree: checkout,
+      branch: 'delivery-pass',
+      targetBranch: 'main',
+      baseRevision: head,
+      sessionId: 'session',
+      passId: 'pass',
+      taskId: 'task',
+      agentId: 'agent',
+    };
+    const signal = new AbortController().signal;
+    await requireCleanIntegratedCheckout(binding, head, head, signal);
+    git('-C', checkout, 'switch', '-c', 'other');
+    await expect(requireCleanIntegratedCheckout(binding, head, head, signal)).rejects.toThrow(
+      'Cleanup requires a clean checkout',
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('Deliver derives authority from the approved native Task on HTTP and workspace MCP', async () => {

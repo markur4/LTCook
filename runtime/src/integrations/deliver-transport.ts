@@ -7,8 +7,15 @@ import type { OperationalCommandInput, OperationalCommandRunner } from '../opera
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 /** Git reads only tool-owned configuration while holding a GitHub credential. */
-export function createDeliverTransport(stateDirectory: string, run: OperationalCommandRunner) {
+export function createDeliverTransport(
+  stateDirectory: string,
+  runCommand: (
+    input: OperationalCommandInput,
+    scope: DeliverRemoteScope,
+  ) => ReturnType<OperationalCommandRunner>,
+) {
   return async (scope: DeliverRemoteScope, input: OperationalCommandInput) => {
+    const run: OperationalCommandRunner = (command) => runCommand(command, scope);
     const [operation] = input.args;
     const separator = input.args.indexOf('--');
     const suppliedRemote = input.args[separator + 1];

@@ -1,3 +1,5 @@
+import { devNull } from 'node:os';
+import path from 'node:path';
 import type { RuntimeController } from '../core/runtime.js';
 import { createDeliverTransport } from './deliver-transport.js';
 import { worktreeIncarnation } from './pass-worktree-preparation.js';
@@ -7,8 +9,8 @@ import {
   type DeliverIntegrationProof,
 } from '../operations/deliver-service.js';
 import type { DeliverResult } from '../tools/deliver.js';
-import { runOperationalCommand, type OperationalCommandRunner } from '../operations/process.js';
-import { findRepositoryExecutable } from '../repository/process.js';
+import { runOperationalCommand, type OperationalCommandInput } from '../operations/process.js';
+import { externalPathEntries, findRepositoryExecutable } from '../repository/process.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
 import { createDeliverTool } from '../tools/deliver.js';
 
@@ -36,6 +38,9 @@ function deliveryEnvironment(): NodeJS.ProcessEnv {
     SSH_AUTH_SOCK,
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: '',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_GRAFT_FILE: devNull,
     GIT_OPTIONAL_LOCKS: '0',
     GH_PROMPT_DISABLED: '1',
     GH_HOST: 'github.com',
@@ -43,20 +48,33 @@ function deliveryEnvironment(): NodeJS.ProcessEnv {
   };
 }
 
-const runDeliverCommand: OperationalCommandRunner = async (input) => {
+export async function runDeliverCommand(
+  input: OperationalCommandInput,
+  protectedRoots = [input.cwd],
+) {
   const workspace = await openRepositoryWorkspace(input.cwd);
-  const path = deliveryEnvironment().PATH ?? '';
+  const protectedWorkspaces = await Promise.all(
+    protectedRoots
+      .filter((root) => root !== input.cwd)
+      .map((root) => openRepositoryWorkspace(root)),
+  );
+  const env = deliveryEnvironment();
+  const executablePath = externalPathEntries(
+    env.PATH ?? '',
+    workspace,
+    ...protectedWorkspaces,
+  ).join(path.delimiter);
   const executable =
     (input.command === 'git' || input.command === 'gh') &&
-    findRepositoryExecutable(input.command, path, workspace);
+    findRepositoryExecutable(input.command, executablePath, workspace);
   if (!executable || workspace.root !== input.cwd)
     throw new Error('The authorized delivery executable or checkout is unavailable.');
   return runOperationalCommand({
     ...input,
     command: executable,
-    env: { ...deliveryEnvironment(), ...input.env },
+    env: { ...env, ...input.env, PATH: executablePath },
   });
-};
+}
 
 async function git(cwd: string, args: string[], signal: AbortSignal) {
   return runDeliverCommand({
@@ -87,30 +105,40 @@ async function configuredRemote(binding: DeliverBinding, signal: AbortSignal) {
     remote: 'origin',
     repository,
     gitDirectory: binding.gitDirectory,
+    repositoryRoot: binding.repositoryRoot,
     env: deliveryEnvironment(),
   };
 }
 
-async function requireCleanIntegratedCheckout(
+export async function requireCleanIntegratedCheckout(
   binding: DeliverBinding,
   head: string,
   integrated: string,
   signal: AbortSignal,
 ) {
-  const [clean, branch, contains] = await Promise.all([
+  const [clean, revision, branch, contains] = await Promise.all([
     git(
       binding.worktree,
       ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'],
       signal,
     ),
     git(binding.worktree, ['rev-parse', '--verify', 'HEAD'], signal),
+    git(binding.worktree, ['symbolic-ref', '--quiet', 'HEAD'], signal),
     git(
       binding.repositoryRoot,
       ['merge-base', '--is-ancestor', integrated, `refs/heads/${binding.targetBranch}`],
       signal,
     ),
   ]);
-  if (clean.code || clean.stdout || branch.code || branch.stdout.trim() !== head || contains.code)
+  if (
+    clean.code ||
+    clean.stdout ||
+    branch.code ||
+    branch.stdout.trim() !== `refs/heads/${binding.branch}` ||
+    revision.code ||
+    revision.stdout.trim() !== head ||
+    contains.code
+  )
     throw new Error(
       'Cleanup requires a clean checkout and the confirmed integration on the local target.',
     );
@@ -120,6 +148,12 @@ export function managedDeliverTool(
   runtime: () => RuntimeController | undefined,
   stateDirectory: string,
 ) {
+  const protectedRoots = (checkout: string, root: string | undefined) => [
+    ...new Set([checkout, root ?? checkout]),
+  ];
+  const transport = createDeliverTransport(stateDirectory, (input, scope) =>
+    runDeliverCommand(input, protectedRoots(scope.cwd, scope.repositoryRoot)),
+  );
   function controller() {
     const owner = runtime();
     if (!owner) throw new Error('Deliver is not available until Core is ready.');
@@ -169,7 +203,10 @@ export function managedDeliverTool(
   return createDeliverTool(
     createDeliverService({
       run: runDeliverCommand,
-      transport: createDeliverTransport(stateDirectory, runDeliverCommand),
+      transport: (scope, input) =>
+        input.command === 'gh'
+          ? runDeliverCommand(input, protectedRoots(scope.cwd, scope.repositoryRoot))
+          : transport(scope, input),
       localEnvironment: deliveryEnvironment,
       async authorize(context, action, _expected, mutation) {
         if (!context.sessionId) throw new Error('Deliver requires a managed LTCook Session.');

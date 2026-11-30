@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
+import { runDeliverCommand } from '../../../runtime/src/integrations/deliver-runtime.js';
 import { createDeliverTransport } from '../../../runtime/src/integrations/deliver-transport.js';
 import type { DeliverRemoteScope } from '../../../runtime/src/operations/deliver-remote.js';
 import { runOperationalCommand } from '../../../runtime/src/operations/process.js';
@@ -113,5 +114,84 @@ test('Deliver pins the GitHub transport and its configuration and refuses unsupp
     expect(networkCalls).toBe(1);
   } finally {
     await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')(
+  'Deliver excludes the bound checkouts from the credential-bearing tool and child PATH',
+  async () => {
+    const root = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-deliver-path-'));
+    const repository = path.join(root, 'repository');
+    const checkout = path.join(root, 'checkout');
+    const temporary = path.join(root, 'protected');
+    const previousPath = process.env.PATH;
+    try {
+      await Promise.all([mkdir(repository), mkdir(checkout), mkdir(temporary)]);
+      for (const directory of [repository, checkout]) {
+        await writeFile(path.join(directory, 'git'), '#!/bin/sh\nexit 41\n', { mode: 0o700 });
+      }
+      process.env.PATH = [checkout, repository, previousPath].join(path.delimiter);
+      const observed = await runDeliverCommand(
+        {
+          command: 'git',
+          args: ['-c', 'alias.fixture=!printf %s "$PATH"', 'fixture'],
+          cwd: temporary,
+          signal: new AbortController().signal,
+        },
+        [checkout, repository],
+      );
+      expect(observed.code).toBe(0);
+      expect(observed.stdout).not.toContain(checkout);
+      expect(observed.stdout).not.toContain(repository);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test('Deliver resolves the literal reviewed tree even when Git has a replacement ref', async () => {
+  const root = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-deliver-tree-'));
+  const signal = new AbortController().signal;
+  const plainGit = (...args: string[]) =>
+    runOperationalCommand({
+      command: 'git',
+      cwd: root,
+      args,
+      env: { PATH: process.env.PATH },
+      signal,
+    });
+  const commit = (title: string) =>
+    plainGit(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--allow-empty',
+      '--no-gpg-sign',
+      '-m',
+      title,
+    );
+  try {
+    expect((await plainGit('init', '-b', 'main')).code).toBe(0);
+    expect((await commit('Reviewed revision')).code).toBe(0);
+    const head = (await plainGit('rev-parse', 'HEAD')).stdout.trim();
+    const exactTree = (await plainGit('rev-parse', 'HEAD^{tree}')).stdout.trim();
+    await writeFile(path.join(root, 'replacement.txt'), 'Replacement tree');
+    expect((await plainGit('add', '--', 'replacement.txt')).code).toBe(0);
+    expect((await commit('Replacement revision')).code).toBe(0);
+    expect((await plainGit('replace', head, 'HEAD')).code).toBe(0);
+    expect((await plainGit('rev-parse', `${head}^{tree}`)).stdout.trim()).not.toBe(exactTree);
+    const observed = await runDeliverCommand({
+      command: 'git',
+      args: ['rev-parse', '--verify', `${head}^{tree}`],
+      cwd: root,
+      signal,
+    });
+    expect(observed.stdout.trim()).toBe(exactTree);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

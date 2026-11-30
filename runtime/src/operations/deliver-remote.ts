@@ -15,6 +15,7 @@ export interface DeliverRemoteScope {
   signal: AbortSignal;
   env?: NodeJS.ProcessEnv;
   gitDirectory?: string;
+  repositoryRoot?: string;
 }
 
 export interface DeliverIntegrationIntent {
@@ -184,8 +185,7 @@ export function createDeliverRemote(options: RemoteOptions) {
     };
     if (
       options.transport &&
-      command === 'git' &&
-      ['ls-remote', 'push', 'fetch'].includes(args[0] ?? '')
+      (command === 'gh' || ['ls-remote', 'push', 'fetch'].includes(args[0] ?? ''))
     )
       return options.transport(scope, input);
     return options.run(input);

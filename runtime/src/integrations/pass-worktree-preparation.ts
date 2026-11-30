@@ -80,6 +80,7 @@ function git(
         : { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull }),
       GIT_NO_REPLACE_OBJECTS: '1',
       GIT_NO_LAZY_FETCH: '1',
+      GIT_GRAFT_FILE: devNull,
       GIT_ALLOW_PROTOCOL: '',
     },
   });

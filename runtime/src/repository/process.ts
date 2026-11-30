@@ -14,12 +14,13 @@ export class RepositoryCommandError extends Error {
   }
 }
 
-function externalPathEntries(value: string, workspace: RepositoryWorkspace): string[] {
+export function externalPathEntries(value: string, ...workspaces: RepositoryWorkspace[]): string[] {
   return value.split(path.delimiter).flatMap((entry) => {
-    if (!path.isAbsolute(entry) || isWithin(workspace.root, entry, true)) return [];
+    if (!path.isAbsolute(entry) || workspaces.some(({ root }) => isWithin(root, entry, true)))
+      return [];
     try {
       const actual = realpathSync(entry);
-      return isWithin(workspace.root, actual, true) ? [] : [actual];
+      return workspaces.some(({ root }) => isWithin(root, actual, true)) ? [] : [actual];
     } catch {
       return [];
     }

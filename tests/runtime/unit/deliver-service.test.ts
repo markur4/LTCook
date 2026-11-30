@@ -330,9 +330,12 @@ test('a later Pass revision cannot recover the earlier integration as its own ev
     outcome: { status: 'pending' },
   });
   expect(await deliver({ action: 'recover', operationId }, context)).toMatchObject({
-    status: 'blocked',
+    status: 'failure',
     code: 'INTEGRATION_PASS_REVISION_CHANGED',
+    next: 'verify',
   });
+  expect(journal.get(operationId)?.outcome.status).toBe('failure');
+  expect(await deliver({ action: 'prepare' }, context)).toMatchObject({ status: 'success' });
   expect(observations).toBe(0);
 });
 

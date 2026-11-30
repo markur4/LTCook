@@ -330,7 +330,8 @@ export function createDeliverService(options: DeliverServiceOptions) {
             !current ||
             current.remote !== remote.remote ||
             current.repository !== remote.repository ||
-            current.gitDirectory !== remote.gitDirectory
+            current.gitDirectory !== remote.gitDirectory ||
+            current.repositoryRoot !== remote.repositoryRoot
           )
             throw new Error('The authorized remote changed before delivery.');
           await checkpoint(
@@ -433,7 +434,9 @@ export function createDeliverService(options: DeliverServiceOptions) {
       }
       if (record.action === 'integrate' && remote && intent.integration) {
         if (record.passRevision !== binding.passRevision)
-          return blocked('INTEGRATION_PASS_REVISION_CHANGED');
+          return intent.step === 'observe-integration'
+            ? { status: 'failure', code: 'INTEGRATION_PASS_REVISION_CHANGED', next: 'verify' }
+            : blocked('INTEGRATION_PASS_REVISION_CHANGED');
         const result = await observeRemote.integration(remote, intent.integration);
         if (result.integration) {
           await authorizeMutation('integrate', {
