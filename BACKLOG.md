@@ -161,6 +161,10 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 
 # Planned Pass 5 — Paseo review and Activity
 
+Resolve checkout scope first. The Activity visibility and Codex diagnostics
+items can proceed independently. The [Paseo pin assessment](docs/paseo-consolidation/PLAN.md)
+records related proposals that are waiting for scheduling decisions.
+
 <a id="issue-101"></a>
 
 ## P2 / E2 [Question] - *Align the chat diff count with the reviewed worktree*

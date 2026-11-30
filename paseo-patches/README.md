@@ -30,6 +30,30 @@ The same pinned module loader used for idle restart installs the naming patch.
 The runtime retrieves pending first prompts and submits title proposals through
 the authenticated loopback workspace-naming endpoint.
 
+`workspace-activity.patch` reports human interaction with the selected Paseo
+workspace to LTCook's organizer. The web client coalesces actual interaction
+and identifies the workspace that received it. A clock tick generates no
+activity. The organizer uses this to distinguish active human use from an
+idle workspace or one receiving only agent output.
+
+## Patch retirement criteria
+
+The installed pin uses all four web patches above. The native loader below
+also gates idle-restart admission, preserves files during workspace archive,
+implements first-prompt naming and its opt-out, and forwards bounded native
+diagnostics. Its exact module digests are part of the pin's qualification.
+
+| Surface | Evidence required before changing ownership |
+| --- | --- |
+| Timeline reveal | Exact historical event identity across folded turns, grouped tool calls, stale epochs, and restored navigation. |
+| Changes and worktrees | Follow and pin use the same checkout and base in Changes and in the code-review path. Read-only controls and checkout removal work as today. |
+| Workspace naming | An eligible first human prompt, durable user opt-out, and a manual title win over delayed proposals. |
+| Workspace activity | Actual human interaction carries the active workspace identity across desktop and mobile. Background output and idle clocks leave last-human activity alone. |
+| Native loader | Restart reservation blocks new work while draining and rechecks before shutdown. Directory-preserving archive keeps shared and dirty checkouts. Naming and diagnostics retain their existing dispatch and failure behavior. |
+
+The [Paseo pin assessment](../docs/paseo-consolidation/PLAN.md) links the
+deferred proposals and describes the remaining private interfaces.
+
 ## Build the web assets
 
 Run the builder from the LTCook repository with Node, npm, curl, tar, Git, and

@@ -16,6 +16,7 @@
   - [Package layout and dependencies](#package-layout-and-dependencies)
 - [Agent runtime](#agent-runtime)
   - [Pi and Paseo](#pi-and-paseo)
+    - [LTCook and Paseo ownership](#ltcook-and-paseo-ownership)
   - [Pi authentication](#pi-authentication)
   - [Domain terminology](#domain-terminology)
     - [Paseo and AppRC terminology](#paseo-and-apprc-terminology)
@@ -218,6 +219,44 @@ API. A user explicitly opens a project from the terminal or submits the native
 **+ → LTCook → Team** composer. The Paseo-created agent is adopted as the
 Leader, and supporting Pi agents use its native parent relationship. Selecting
 a directory or viewing the Team panel alone does not create agents.
+
+### LTCook and Paseo ownership
+
+Use supported Paseo interfaces for native capabilities Paseo already owns.
+LTCook owns the policy and the evidence required to authorize and verify its
+operations. This lets independently launched Codex sessions continue to use
+LTCook tools and guidance without a Paseo agent, host ID, or workspace binding.
+
+| Area | LTCook owns | Paseo can provide |
+| --- | --- | --- |
+| Team coordination | Hierarchy, delegation policy, Plans, Passes, Tasks, approvals, authorization and execution guarantees. | Native identities, parent relationships, message delivery, turn observation, and verified archive operations. |
+| Workspace and checkout | Workspace classification and naming policy, Git and worktree workflow, chosen checkout, and directory preservation. | Paseo workspace records, labels, worktree primitives, and checkout-aware presentation where it can follow the LTCook selection. |
+| Conversation evidence | Session Memory, Tracker, handoff, and evidence requirements. | Canonical native timeline and the runtime observations LTCook checks before accepting evidence. |
+| Models and guidance | Model aliases, user instruction management, effective guidance, and Agent Evaluations. | Provider and model discovery, native tool catalogs, skill loading, and diagnostics surfaces. |
+| Repository tools and services | RIED, Search, Locate, Lookup, Explore, BugHunter, BugFix, internal services, and harness-independent tools. | Native process and agent execution, host-local UI and transport, and deployable plugin surfaces. |
+
+Keep Paseo protocol types, host-local identities, and capability checks at the
+[integration boundary](../runtime/src/integrations/paseo.ts) and its companion
+adapters. Keep Core decisions in the workflow that owns them. For example,
+the [subagent lifecycle](../runtime/src/core/subagent-lifecycle.ts) admits an
+archive only after it verifies assignment disposition, handoff, Memory, and
+native identity. Paseo supplies the archive mechanism and positive receipt.
+Any projected metadata can help discovery. Runtime authority comes from the
+verified LTCook binding and policy. Hooks that observe a change can support
+reconciliation. An enforcement path needs a verified ability to block it.
+
+Prefer supported configuration, public APIs and SDKs, and plugin interfaces.
+Use a narrow LTCook adapter when policy needs a separate action or evidence
+translation. Require feature parity, lower maintenance obligations, and
+acceptable dependency coupling before replacing a working implementation.
+An isolated Paseo patch can be worthwhile if it demonstrably reduces overall
+cost or enables a valuable integration. Proceed with viable integrations even
+when upstream might add equivalent features later. Defer work with substantial
+engineering, costly patch upkeep, unresolved ownership, or feature regressions.
+
+The [pin assessment](paseo-consolidation/PLAN.md) records specific adoption and
+deferral decisions. The [Paseo patch inventory](../paseo-patches/README.md) records
+what the bundled build relies on and the evidence required to retire a patch.
 
 ## Pi authentication
 
