@@ -52,7 +52,7 @@ export class RepositorySourceReader {
 
   constructor(
     private readonly workspace: RepositoryWorkspace,
-    private readonly options: { preserveLineEndings?: boolean } = {},
+    private readonly options: { preserveLineEndings?: boolean; allowEmpty?: boolean } = {},
   ) {}
 
   private async capture(
@@ -84,7 +84,7 @@ export class RepositorySourceReader {
       if (!sameFile(identity, await file.stat({ bigint: true }))) return 'source-changed';
 
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (!text || text.includes('\0')) return 'source-unavailable';
+      if ((!text && !this.options.allowEmpty) || text.includes('\0')) return 'source-unavailable';
       const normalized = text.replaceAll('\r\n', '\n');
       const lines = normalized.replace(/\n$/, '').split('\n');
       return {

@@ -144,7 +144,9 @@ export function createInspectTool(
           Type.Object(
             {
               format: Type.Optional(formatSchema),
-              document: Type.Optional(Type.Integer({ minimum: 0, maximum: 10000 })),
+              document: Type.Optional(
+                Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+              ),
             },
             { additionalProperties: false },
           ),
@@ -181,7 +183,10 @@ export function createInspectTool(
         const worker = configuration.workerPath ?? packagedWorker();
         if (!node || !path.isAbsolute(node) || !worker)
           throw new Error('The packaged Inspect parser is unavailable.');
-        const reader = new RepositorySourceReader(workspace, { preserveLineEndings: true });
+        const reader = new RepositorySourceReader(workspace, {
+          preserveLineEndings: true,
+          allowEmpty: true,
+        });
         const snapshot = await reader.readSnapshot(input.file, context.signal);
         if (typeof snapshot === 'string')
           throw new Error(

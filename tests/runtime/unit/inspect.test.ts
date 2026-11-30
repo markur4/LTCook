@@ -65,6 +65,32 @@ test('the packaged parser enforces response budgets and binds cursors to the fil
     ).toMatchObject({
       entries: [{ path: "$['name']", document: 1, value: 'second' }],
     });
+    await writeFile(
+      path.join(workspaceRoot, 'multiple.yaml'),
+      '---\n'.repeat(10_002) + 'name: last\n',
+    );
+    expect(
+      await tool.invoke(
+        { file: 'multiple.yaml', paths: ["$['name']"], options: { document: 10_001 } },
+        context,
+      ),
+    ).toMatchObject({
+      entries: [{ path: "$['name']", document: 10_001, value: 'last' }],
+    });
+    await writeFile(path.join(workspaceRoot, 'empty.toml'), '');
+    await writeFile(path.join(workspaceRoot, 'empty.yaml'), '');
+    await writeFile(path.join(workspaceRoot, 'empty.json'), '');
+    expect(await tool.invoke({ file: 'empty.toml' }, context)).toMatchObject({
+      entries: [{ path: '$', value: {} }],
+    });
+    expect(await tool.invoke({ file: 'empty.yaml' }, context)).toMatchObject({
+      documentCount: 0,
+      queryComplete: true,
+      entries: [],
+    });
+    expect(await tool.invoke({ file: 'empty.json' }, context)).toMatchObject({
+      diagnostics: [expect.objectContaining({ code: 'invalid-document' })],
+    });
   } finally {
     await rm(workspaceRoot, { recursive: true, force: true });
   }

@@ -21,6 +21,7 @@ import { createColgrepProvider } from '../../../runtime/src/repository/providers
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-locate.js';
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
+import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const fixture = process.argv[2];
@@ -54,6 +55,7 @@ const checksumSource =
 await writeFile(path.join(workspace, 'checksum.ts'), checksumSource);
 await writeFile(path.join(workspace, retryPath), retrySource);
 await writeFile(path.join(workspace, 'notes.txt'), material);
+await writeFile(path.join(workspace, 'settings.json'), '{"profiles":[{"name":"fixture"}]}');
 let tool = 'ltcook_ried';
 let argumentsJson = '{"operation":"summary"}';
 type FixtureTool = {
@@ -166,6 +168,7 @@ const provider = createServer(async (request, response) => {
     assert.match(instructions, /Locate location/);
     assert.match(instructions, /prefer ltcook_web_search for web searches/);
     assert.match(instructions, /ltcook_web_fetch to read sources/);
+    assert.match(instructions, /ltcook_inspect[^.]*workspace-relative JSON, TOML, or/);
     const result = messages?.findLast((item: Record<string, unknown>) =>
       codex
         ? item.type === 'function_call_output' && item.call_id === marker
@@ -395,6 +398,8 @@ async function start() {
     undefined,
     undefined,
     colgrep,
+    undefined,
+    createInspectTool(),
   );
   if (liveModel) {
     tools = new ToolCatalog(
@@ -443,6 +448,7 @@ async function start() {
       PI_CODING_AGENT_DIR: pi,
       LTCOOK_RIED_CACHE_DIR: path.join(fixture, 'cache'),
       LTCOOK_BRIEF_EXECUTABLE: path.join(fixture, 'unused-brief'),
+      LTCOOK_INSPECT_ENABLED: 'true',
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
     },
   });
@@ -533,6 +539,7 @@ async function exercise(
   toolInput?:
     | { path: string }
     | { text: string }
+    | { file: string; mode: 'get'; paths: string[] }
     | { symbol: string; filter?: RepositoryFilterInput }
     | { location: { path: string; line: number } }
     | { trace: { question: string; mode: 'semantic' } }
@@ -544,9 +551,11 @@ async function exercise(
       ? 'ltcook_repo_locate'
       : toolInput && 'query' in toolInput
         ? 'ltcook_repo_search'
-        : toolInput
-          ? 'ltcook_summarize'
-          : 'ltcook_ried';
+        : toolInput && 'file' in toolInput
+          ? 'ltcook_inspect'
+          : toolInput
+            ? 'ltcook_summarize'
+            : 'ltcook_ried';
   argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
   verifyRepositoryResult = verifyResult;
@@ -568,6 +577,34 @@ async function exercise(
   assert.equal(outcome.status, 'idle', outcome.error ?? phase);
   assert.equal(calls, before + 1, `${tool} did not run through ${phase}.`);
 }
+
+async function exerciseInspect(
+  agent: Awaited<ReturnType<NonNullable<typeof host>['api']['agents']['create']>>,
+  phase: string,
+) {
+  const selected = "$['profiles'][0]['name']";
+  await exercise(
+    agent,
+    phase,
+    { file: 'settings.json', mode: 'get', paths: [selected] },
+    (text) => {
+      const result = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+      assert.equal(result.file, 'settings.json');
+      assert.equal(result.entries[0]?.path, selected);
+      assert.equal(result.entries[0]?.value, 'fixture');
+    },
+  );
+  const { entries } = await agent.timeline.refetch();
+  assert(
+    entries.some(
+      ({ item }) =>
+        item.type === 'tool_call' &&
+        item.name.endsWith('ltcook_inspect') &&
+        item.status === 'completed',
+    ),
+    'Inspect needs a completed native tool event for Activity.',
+  );
+}
 try {
   let active = await start();
   const ordinaryPi = await active.api.agents.create({
@@ -575,6 +612,7 @@ try {
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
   });
   await exercise(ordinaryPi, 'pi_fresh');
+  await exerciseInspect(ordinaryPi, 'pi_inspects_file');
   await exercise(
     ordinaryPi,
     'pi_locate_block',
@@ -651,6 +689,7 @@ try {
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
   });
   await exercise(ordinaryCodex, 'codex_fresh');
+  await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
   await ordinaryCodex.reload();
   await exercise(ordinaryCodex, 'codex_warm_resume');
   if (Bun.which('rg')) {
