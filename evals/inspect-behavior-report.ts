@@ -11,13 +11,16 @@ export interface InspectWorkloadRow {
   complete: boolean;
   correct: boolean;
   noToolUse: boolean;
+  firstTool: string | null;
+  toolErrors: number;
   usage: { totalTokens: number; inputTokens: number } | null;
   elapsedMs: number;
 }
 
 export interface InspectWorkloadFixture {
   id: string;
-  workload: 'structural-exploration' | 'targeted-retrieval' | 'recovery' | 'no-use';
+  workload:
+    'structural-exploration' | 'targeted-retrieval' | 'bulk-transform' | 'recovery' | 'no-use';
 }
 
 export const inspectColdTimeoutMs = 120_000;
@@ -126,6 +129,8 @@ function observation(rows: readonly InspectWorkloadRow[]) {
     usage: row ? measuredUsage(row) : null,
     elapsedMs: row && finitePositive(row.elapsedMs) ? row.elapsedMs : null,
     noToolUse: row ? row.noToolUse : null,
+    firstTool: row?.firstTool ?? null,
+    toolErrors: row?.toolErrors ?? null,
   };
 }
 
@@ -259,6 +264,8 @@ function summarizeArm(observations: readonly Observation[]) {
     incorrect: observations.filter(({ outcome }) => outcome === 'incorrect').length,
     usageMeasured: observations.filter(({ usage }) => usage !== null).length,
     timingMeasured: observations.filter(({ elapsedMs }) => elapsedMs !== null).length,
+    toolErrors: observations.reduce((total, { toolErrors }) => total + (toolErrors ?? 0), 0),
+    toolErrorsMeasured: observations.filter(({ toolErrors }) => toolErrors !== null).length,
   };
 }
 
@@ -294,7 +301,7 @@ export function summarizeInspectWorkload(
     againstBest: noUseCost(cases, 'againstBest'),
     againstB: noUseCost(cases, 'againstB'),
   };
-  const reasons: string[] = [];
+  const findings: string[] = [];
   if (
     !cases.length ||
     knownFixtures.size !== fixtures.length ||
@@ -308,36 +315,35 @@ export function summarizeInspectWorkload(
       );
     })
   )
-    reasons.push(
+    findings.push(
       'The workload requires one completed run with measured usage and timing per fixture and arm.',
     );
   if (againstBest.paired !== cases.length)
-    reasons.push('Some cases lack a correct and measured Inspect pair against either baseline.');
+    findings.push('Some cases lack a correct and measured Inspect pair against either baseline.');
   if (byArm.C.correct < Math.max(byArm.A.correct, byArm.B.correct))
-    reasons.push('Inspect completed fewer cases correctly than at least one baseline.');
+    findings.push('Inspect completed fewer cases correctly than at least one baseline.');
   if (
     againstBest.structuralMedianTokenReduction === null ||
     againstBest.structuralMedianTokenReduction < thresholds.minimumStructuralMedianTokenReduction
   )
-    reasons.push('The median paired structural token reduction must meet the 20% threshold.');
+    findings.push('The median paired structural token reduction fell short of the 20% target.');
   if (againstBest.mixedNetTokenSavings === null || againstBest.mixedNetTokenSavings <= 0)
-    reasons.push('The equal-weight mixed workload must show positive net token savings.');
+    findings.push('The equal-weight mixed workload lacks evidence of positive net token savings.');
   if (
     againstBest.medianLatencyChange === null ||
     againstBest.latencyPaired !== cases.length ||
     againstBest.medianLatencyChange > thresholds.maximumMedianLatencyRegression
   )
-    reasons.push('Median paired latency must be measured and regress by at most 10%.');
+    findings.push('Paired latency is incomplete or exceeds the 10% median regression target.');
   if (
     noUse.againstBest.cases === 0 ||
     noUse.againstBest.pairedWithoutTools !== noUse.againstBest.cases ||
     noUse.againstB.pairedWithoutTools !== noUse.againstB.cases
   )
-    reasons.push('No-use overhead requires correct pairs where neither arm called tools.');
+    findings.push('No-use overhead requires correct pairs where neither arm called tools.');
 
   return {
-    recommendDefault: reasons.length === 0,
-    reasons,
+    findings,
     arms: byArm,
     cases,
     againstBest,
@@ -348,7 +354,7 @@ export function summarizeInspectWorkload(
     limitations: [
       'One attempt per arm and fixture gives descriptive paired estimates. The ranges show observed variation, and the report makes no statistical inference about other workloads.',
       'The no-use input delta includes prompt, Core guidance, and schema together. The break-even estimate uses the measured whole-task no-use overhead and mean savings on the other cases.',
-      'Review full-file reads, exploratory calls, and deterministic verification separately before enabling Inspect by default.',
+      'First tool choice is diagnostic. Use correctness, completion, whole-task cost, and latency to assess Inspect improvements.',
     ],
   };
 }

@@ -9,7 +9,6 @@ import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
-import { isInspectEnabled } from './tools/workspace-tools.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
 import { nativePiIncludesCoreGuidance } from './integrations/native-guidance.js';
@@ -500,9 +499,30 @@ async function run(): Promise<void> {
               );
             })
         : undefined;
-    const inspect = isInspectEnabled() ? createInspectTool({ nodeExecutable: node }) : undefined;
+    const inspect = createInspectTool({ nodeExecutable: node });
     const tools = createTools(ried, summarization, web, memory, colgrep, worktreeTool, inspect);
-    const workspaceMcp = new WorkspaceMcp(tools, apiListen, web, requestRestart, repositoryIndex);
+    const workspaceMcp = new WorkspaceMcp(
+      tools,
+      apiListen,
+      web,
+      requestRestart,
+      repositoryIndex,
+      async (workspaceRoot) => {
+        const { stdout } = await promisify(childProcess.execFile)(
+          python,
+          ['-m', 'ltcook.launch', 'inspect-enabled', '--workspace', workspaceRoot],
+          {
+            encoding: 'utf8',
+            env: process.env,
+            signal: nativePreparation.signal,
+            timeout: 2_500,
+            windowsHide: true,
+            maxBuffer: 4096,
+          },
+        );
+        return stdout.trim() === 'true';
+      },
+    );
     api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(workspaceMcp);
     const backend = await createPaseoAgentBackend({

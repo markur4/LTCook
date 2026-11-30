@@ -12,6 +12,93 @@ import {
   parseInspectSelector,
 } from '../../../runtime/src/repository/inspect/selectors.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
+import {
+  createInspectMatcherFixture,
+  inspectMatcherPeople,
+  inspectMatcherRawMarker,
+  inspectMatcherScores,
+} from '../../fixtures/inspect-matcher.js';
+
+test('a large matcher export can be explored and queried without returning raw records', async () => {
+  const workspaceRoot = await mkdtemp(path.join(tmpdir(), 'ltcook-inspect-matcher-'));
+  const fixture = createInspectMatcherFixture();
+  const context = {
+    workspaceRoot,
+    workspaceFileAccess: true,
+    agentId: 'matcher-fixture',
+    signal: new AbortController().signal,
+  };
+  const tool = createInspectTool();
+  const file = fixture.path;
+  const scores = "$['people'][*]['candidates'][*]['match_score']";
+  const filteredScores = '$.people[*].candidates[?(@.match_score >= 85)].match_score';
+  try {
+    expect(Buffer.byteLength(fixture.content)).toBeGreaterThan(12 * 1024 * 1024);
+    await writeFile(path.join(workspaceRoot, file), fixture.content);
+    const overview = await tool.invoke({ file }, context);
+    expect(overview).toMatchObject({
+      sampled: true,
+      queryComplete: true,
+      entries: [
+        {
+          structure: {
+            collection: {
+              selector: "$['people'][*]",
+              count: inspectMatcherPeople,
+              selectors: expect.arrayContaining(["$['people'][*]['candidates'][*]", scores]),
+            },
+            largeStrings: expect.arrayContaining([
+              expect.objectContaining({
+                selector: "$['input']['source_provenance']['raw_content']",
+                length: inspectMatcherRawMarker.length * 840 * 18,
+              }),
+            ]),
+          },
+        },
+      ],
+    });
+    const [root] = overview.entries as { structure: { collection: { observed: number } } }[];
+    expect(root!.structure.collection.observed).toBeLessThan(inspectMatcherPeople);
+    expect(JSON.stringify(overview)).not.toContain(inspectMatcherRawMarker);
+
+    const values = await tool.invoke({ file, mode: 'get', paths: [scores], limit: 2 }, context);
+    expect(values).toMatchObject({
+      totalMatches: inspectMatcherPeople * inspectMatcherScores.length,
+      entries: inspectMatcherScores.slice(0, 2).map((value) => ({ value })),
+    });
+    expect(typeof values.cursor).toBe('string');
+    const filtered = await tool.invoke(
+      { file, mode: 'select', paths: [filteredScores], limit: 2 },
+      context,
+    );
+    expect(filtered).toMatchObject({
+      totalMatches: 1_224,
+      entries: [{ value: 92.5 }, { value: 85 }],
+    });
+    const aggregated = await tool.invoke(
+      { file, mode: 'aggregate', paths: [filteredScores] },
+      context,
+    );
+    expect(aggregated).toMatchObject({
+      queryComplete: true,
+      entries: [
+        {
+          aggregate: {
+            count: 1_224,
+            numericCount: 1_224,
+            min: 85,
+            max: 92.5,
+            sum: 108_630,
+            mean: 88.75,
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(aggregated)).not.toContain(inspectMatcherRawMarker);
+  } finally {
+    await rm(workspaceRoot, { recursive: true, force: true });
+  }
+}, 25_000);
 
 test('the packaged parser enforces response budgets and binds cursors to the file and query', async () => {
   const workspaceRoot = await mkdtemp(path.join(tmpdir(), 'ltcook-inspect-pagination-'));

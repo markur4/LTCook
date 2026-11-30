@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -30,9 +30,13 @@ const root = path.resolve(import.meta.dir, '../../..');
 const fixture = process.argv[2];
 assert(fixture, 'An isolated fixture directory is required.');
 const workspace = path.join(fixture, 'workspace');
+const optOutWorkspace = path.join(fixture, 'opt-out');
 const deployment = path.join(fixture, 'deployment');
 const pi = path.join(fixture, 'pi');
-await Promise.all([workspace, deployment, pi].map((dir) => mkdir(dir, { recursive: true })));
+await Promise.all(
+  [workspace, optOutWorkspace, deployment, pi].map((dir) => mkdir(dir, { recursive: true })),
+);
+const canonicalOptOut = await realpath(optOutWorkspace);
 const hostDir = path.join(deployment, 'paseo');
 const model = 'gpt-5.4';
 const material = 'Release R-17 passed 42 checks but did not deploy. The cause is uncertain.';
@@ -57,6 +61,7 @@ const checksumSource =
   'export function computeReleaseChecksum(value: number) { return value % 65521; }\n';
 await writeFile(path.join(workspace, 'checksum.ts'), checksumSource);
 await writeFile(path.join(workspace, retryPath), retrySource);
+await writeFile(path.join(optOutWorkspace, retryPath), retrySource);
 await writeFile(path.join(workspace, 'notes.txt'), material);
 await writeFile(path.join(workspace, 'settings.json'), '{"profiles":[{"name":"fixture"}]}');
 await writeFile(path.join(workspace, 'profiles.csv'), 'name,score\nfixture,7\n');
@@ -80,6 +85,7 @@ function toolNames(tools: FixtureTool[]) {
   );
 }
 let marker = '';
+let inspectExpected = true;
 let calls = 0;
 let providerError: unknown;
 let verifyRepositoryResult: ((content: string) => void) | undefined;
@@ -176,7 +182,11 @@ const provider = createServer(async (request, response) => {
     assert.match(instructions, /Locate location/);
     assert.match(instructions, /prefer ltcook_web_search for web searches/);
     assert.match(instructions, /ltcook_web_fetch to read sources/);
-    assert.match(instructions, /ltcook_inspect[^.]*workspace-relative JSON, TOML/);
+    assert.equal(
+      /ltcook_inspect[^.]*workspace-relative JSON, TOML/.test(instructions),
+      inspectExpected,
+      `${marker} needs the Inspect cue to match the workspace setting.`,
+    );
     const result = messages?.findLast((item: Record<string, unknown>) =>
       codex
         ? item.type === 'function_call_output' && item.call_id === marker
@@ -213,6 +223,12 @@ const provider = createServer(async (request, response) => {
       const tools = input.tools as FixtureTool[];
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
+      if (!inspectExpected) {
+        assert(
+          !names.some((name) => name?.endsWith('__ltcook_inspect')),
+          `${marker} must not expose Inspect after opt-out.`,
+        );
+      }
       namespace = available.find(
         (candidate) =>
           candidate.name === 'mcp__ltcook_workspace' &&
@@ -441,7 +457,14 @@ async function start() {
     );
   }
   api.setWorkspaceMcp(
-    new WorkspaceMcp(tools, authority, undefined, undefined, colgrep.indexService),
+    new WorkspaceMcp(
+      tools,
+      authority,
+      undefined,
+      undefined,
+      colgrep.indexService,
+      async (workspaceRoot) => workspaceRoot !== canonicalOptOut,
+    ),
   );
   await api.listen();
   host = await startPaseoHost({
@@ -451,7 +474,7 @@ async function start() {
     listen: '127.0.0.1:0',
     runtimeApiUrl: `http://${authority}`,
     userToken: secret,
-    pluginDirectory: path.join(root, 'runtime/src/paseo-plugin'),
+    pluginDirectory: path.join(root, 'runtime/dist/paseo-plugin'),
     piCommand: path.join(root, 'runtime/dist/integrations/pi-rpc.js'),
     environment: {
       ...process.env,
@@ -459,7 +482,6 @@ async function start() {
       PI_CODING_AGENT_DIR: pi,
       LTCOOK_RIED_CACHE_DIR: path.join(fixture, 'cache'),
       LTCOOK_BRIEF_EXECUTABLE: path.join(fixture, 'unused-brief'),
-      LTCOOK_INSPECT_ENABLED: 'true',
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
     },
   });
@@ -557,6 +579,7 @@ async function exercise(
     | { query: string; mode?: 'exact' | 'semantic'; filter?: RepositoryFilterInput }
     | { operation: 'use' | 'release'; path: string },
   verifyResult?: (content: string) => void,
+  expectInspect = true,
 ) {
   tool =
     toolInput && 'operation' in toolInput
@@ -572,6 +595,7 @@ async function exercise(
               : 'ltcook_ried';
   argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
+  inspectExpected = expectInspect;
   verifyRepositoryResult = verifyResult;
   const before = calls;
   let outcome = await agent.run(`Call ${tool}. Fixture phase ${phase}.`, {
@@ -617,6 +641,18 @@ async function exerciseInspect(
 }
 try {
   let active = await start();
+  const ordinaryCodex = await active.api.agents.create({
+    cwd: workspace,
+    config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
+  });
+  await exercise(ordinaryCodex, 'codex_fresh');
+  await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
+  await exerciseInspect(
+    ordinaryCodex,
+    'codex_inspects_xml',
+    'profiles.xml',
+    '/Q{urn:fixture}profiles[1]/Q{urn:fixture}profile[1]/@name',
+  );
   const ordinaryPi = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
@@ -624,6 +660,31 @@ try {
   await exercise(ordinaryPi, 'pi_fresh');
   await exerciseInspect(ordinaryPi, 'pi_inspects_file');
   await exerciseInspect(ordinaryPi, 'pi_inspects_csv', 'profiles.csv', "$['rows'][0]['name']");
+  for (const [harness, provider] of [
+    ['pi', `pi/fixture/${model}`],
+    ['codex', `codex/${model}`],
+  ] as const) {
+    const optedOut = await active.api.agents.create({
+      cwd: optOutWorkspace,
+      config: { provider, systemPrompt: agentPrompt },
+    });
+    await exercise(
+      optedOut,
+      `${harness}_inspect_opt_out`,
+      { location: { path: retryPath, line: 3 } },
+      (content) => {
+        if (harness === 'pi') {
+          assert.match(content, /^3 \|   if \(channel === 'preview'\) return 48;$/m);
+          return;
+        }
+        const result: unknown = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+        assert(Value.Check(RepositoryLocateOutputSchema, result));
+        assert.equal(result.source?.anchorLine, 3);
+        assert.match(result.source?.excerpt ?? '', /^  if \(channel === 'preview'\) return 48;$/m);
+      },
+      false,
+    );
+  }
   await exercise(
     ordinaryPi,
     'pi_locate_block',
@@ -695,18 +756,6 @@ try {
   }
   await exerciseLive(active, 'adjacent-lines');
   await exerciseLive(active, 'empty');
-  const ordinaryCodex = await active.api.agents.create({
-    cwd: workspace,
-    config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
-  });
-  await exercise(ordinaryCodex, 'codex_fresh');
-  await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
-  await exerciseInspect(
-    ordinaryCodex,
-    'codex_inspects_xml',
-    'profiles.xml',
-    '/Q{urn:fixture}profiles[1]/Q{urn:fixture}profile[1]/@name',
-  );
   const codexRepository = path.join(fixture, 'codex-repository');
   const codexWorktree = path.join(fixture, 'codex-worktree');
   await mkdir(codexRepository);

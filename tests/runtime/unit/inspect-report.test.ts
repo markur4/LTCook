@@ -79,6 +79,8 @@ function row(
     complete: true,
     correct: true,
     noToolUse: fixture === 'unused',
+    firstTool: fixture === 'unused' ? null : arm === 'C' ? 'ltcook_inspect' : 'bash',
+    toolErrors: 0,
     usage: { totalTokens, inputTokens: totalTokens - 25 },
     elapsedMs: arm === 'C' ? 103 : 100,
     ...overrides,
@@ -102,8 +104,7 @@ function measuredWorkload(): InspectWorkloadRow[] {
 test('qualifies complete evidence against the stronger baseline on each fixture', () => {
   const result = summarizeInspectWorkload(measuredWorkload(), fixtures);
   expect(result).toMatchObject({
-    recommendDefault: true,
-    reasons: [],
+    findings: [],
     cases: [
       { fixture: 'structure', bestBaseline: 'B', againstBest: { tokenSavings: 300 } },
       { fixture: 'lookup', bestBaseline: 'A', againstBest: { tokenSavings: -50 } },
@@ -131,23 +132,22 @@ test('qualifies complete evidence against the stronger baseline on each fixture'
   expect(result.noUse.againstB.breakEvenUseFrequency).toBeCloseTo(20 / 195);
 });
 
-test('keeps Inspect opt-in when latency and structural reductions miss their thresholds', () => {
+test('reports measured latency and token improvement targets as diagnostic findings', () => {
   const rows = measuredWorkload().map((attempt) => {
     if (attempt.arm !== 'C') return attempt;
     if (attempt.fixture === 'structure') return row('C', 'structure', 890, { elapsedMs: 130 });
     return { ...attempt, elapsedMs: 130 };
   });
   const result = summarizeInspectWorkload(rows, fixtures);
-  expect(result.recommendDefault).toBe(false);
   expect(result.againstBest).toMatchObject({
     paired: 3,
     structuralMedianTokenReduction: 0.11,
     mixedNetTokenSavings: 40,
     medianLatencyChange: 0.3,
   });
-  expect(result.reasons).toEqual([
-    'The median paired structural token reduction must meet the 20% threshold.',
-    'Median paired latency must be measured and regress by at most 10%.',
+  expect(result.findings).toEqual([
+    'The median paired structural token reduction fell short of the 20% target.',
+    'Paired latency is incomplete or exceeds the 10% median regression target.',
   ]);
 });
 
@@ -156,17 +156,16 @@ test('accounts for missing, incomplete, and unmeasured runs without attributing 
     .filter(({ arm, fixture }) => !(arm === 'A' && fixture === 'lookup'))
     .map((attempt) => {
       if (attempt.arm === 'B' && attempt.fixture === 'unused')
-        return { ...attempt, complete: false };
+        return { ...attempt, complete: false, noToolUse: false, firstTool: 'bash', toolErrors: 2 };
       if (attempt.arm === 'C' && attempt.fixture === 'structure')
         return { ...attempt, usage: null };
       return attempt;
     });
   const result = summarizeInspectWorkload(rows, fixtures);
   expect(result).toMatchObject({
-    recommendDefault: false,
     arms: {
-      A: { missing: 1, completed: 2 },
-      B: { incomplete: 1, completed: 2 },
+      A: { missing: 1, completed: 2, toolErrors: 0, toolErrorsMeasured: 2 },
+      B: { incomplete: 1, completed: 2, toolErrors: 2, toolErrorsMeasured: 3 },
       C: { usageMeasured: 2, completed: 3 },
     },
     cases: [
@@ -176,8 +175,18 @@ test('accounts for missing, incomplete, and unmeasured runs without attributing 
         againstBest: null,
         againstB: null,
       },
-      { fixture: 'lookup', arms: { A: { outcome: 'missing' } } },
-      { fixture: 'unused', arms: { B: { outcome: 'incomplete', usage: { totalTokens: 150 } } } },
+      { fixture: 'lookup', arms: { A: { outcome: 'missing', firstTool: null, toolErrors: null } } },
+      {
+        fixture: 'unused',
+        arms: {
+          B: {
+            outcome: 'incomplete',
+            usage: { totalTokens: 150 },
+            firstTool: 'bash',
+            toolErrors: 2,
+          },
+        },
+      },
     ],
     againstBest: { cases: 3, paired: 2, structuralMedianTokenReduction: null },
     noUse: { againstB: { meanInputTokenOverhead: null, breakEvenUseFrequency: null } },
@@ -192,12 +201,11 @@ test('excludes incorrect runs from efficiency and reports correctness regression
   );
   const result = summarizeInspectWorkload(rows, fixtures);
   expect(result).toMatchObject({
-    recommendDefault: false,
     arms: { A: { correct: 3 }, B: { correct: 3 }, C: { correct: 2, incorrect: 1, completed: 3 } },
     againstBest: { paired: 2, mixedNetTokenSavings: 280 },
     noUse: { againstBest: { meanTotalTokenOverhead: 20, breakEvenUseFrequency: null } },
   });
-  expect(result.reasons).toContain(
+  expect(result.findings).toContain(
     'Inspect completed fewer cases correctly than at least one baseline.',
   );
 });
@@ -223,7 +231,6 @@ test('separates a no-use result from observed tool usage and handles nonnegative
   );
   const withTools = summarizeInspectWorkload(calledTools, fixtures);
   expect(withTools).toMatchObject({
-    recommendDefault: false,
     noUse: {
       againstB: {
         cases: 1,

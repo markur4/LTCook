@@ -20,10 +20,12 @@ import { createRepoSearchTool } from '../runtime/src/tools/repo-search.js';
 import { repositoryEvidenceText } from '../runtime/src/tools/repository-evidence-text.js';
 import { INSPECT_TOOL_NAME, isRepositoryTool } from '../runtime/src/tools/workspace-tools.js';
 import {
+  createInspectWorkloadFixtures,
   gradeInspectPilot,
+  inspectAnswerPartMatches,
   inspectPilotFixtures,
-  inspectWorkloadFixtures,
   type InspectPilotFixture,
+  type InspectWorkloadFixture,
 } from './inspect-behavior-fixtures.js';
 import {
   inspectAttemptBudget,
@@ -267,6 +269,7 @@ async function evaluate({
   openSession,
   expectedModel,
   budget,
+  diagnostic,
 }: {
   fixture: InspectPilotFixture;
   arm: Arm;
@@ -277,12 +280,14 @@ async function evaluate({
   openSession: PilotSessionFactory;
   expectedModel: string;
   budget: ReturnType<typeof inspectAttemptBudget>;
+  diagnostic?: boolean;
 }) {
   const signal = AbortSignal.timeout(budget.timeoutMs);
   const started = performance.now();
   const toolCalls: Record<string, number> = {};
   let completedToolAttempts = 0;
   let observedToolAttempts = 0;
+  let firstTool: string | null = null;
   let toolErrors = 0;
   let toolTextBytes = 0;
   let observedWholeFileEchoes = 0;
@@ -310,9 +315,10 @@ async function evaluate({
       fixture: fixture.id,
       complete: false,
       correct: false,
-      noToolUse: completedToolAttempts === 0 && observedToolAttempts === 0,
+      noToolUse: firstTool === null && completedToolAttempts === 0 && observedToolAttempts === 0,
       timedOut: signal.aborted,
       toolCalls,
+      firstTool,
       toolAttempts: Math.max(observedToolAttempts, completedToolAttempts),
       toolErrors,
       toolTextBytes,
@@ -342,6 +348,7 @@ async function evaluate({
 
   const cancel = () => void session.abort();
   const unsubscribe = session.agent.subscribe((event) => {
+    if (event.type === 'tool_execution_start') firstTool ??= event.toolName;
     if (event.type === 'tool_execution_end') {
       observedToolAttempts++;
       if (event.isError) toolErrors++;
@@ -372,6 +379,36 @@ async function evaluate({
     const answerText = answer?.content
       .flatMap((part) => (part.type === 'text' ? [part.text] : []))
       .join('');
+    const inspectSteps = diagnostic
+      ? turns.flatMap(({ content }) =>
+          content.flatMap((part) => {
+            if (part.type !== 'toolCall' || part.name !== INSPECT_TOOL_NAME) return [];
+            const request = z
+              .object({ mode: z.string().optional(), paths: z.array(z.string()).optional() })
+              .safeParse(part.arguments);
+            const reply = session.messages.find(
+              (message) => message.role === 'toolResult' && message.toolCallId === part.id,
+            );
+            const result = z
+              .object({
+                queryComplete: z.boolean(),
+                totalMatches: z.number().optional(),
+                diagnostics: z.array(z.object({ code: z.string() })).optional(),
+              })
+              .safeParse(reply?.role === 'toolResult' ? reply.details : undefined);
+            return [
+              {
+                mode: request.success ? (request.data.mode ?? 'auto') : 'invalid',
+                paths: request.data?.paths,
+                error: reply?.role === 'toolResult' && reply.isError,
+                complete: result.data?.queryComplete,
+                matches: result.data?.totalMatches,
+                diagnosticCodes: result.data?.diagnostics?.map(({ code }) => code) ?? [],
+              },
+            ];
+          }),
+        )
+      : undefined;
     const hasCompleteUsage =
       turns.length > 0 && turns.every(({ usage }) => prefillTokens(usage) > 0);
     const status = complete
@@ -395,6 +432,12 @@ async function evaluate({
           ? turns.reduce((total, { usage }) => total + (usage.reasoning ?? 0), 0)
           : null,
       observedModel: answer?.responseModel ?? null,
+      ...(diagnostic
+        ? {
+            inspectSteps,
+            answerPartMatches: inspectAnswerPartMatches(answerText ?? '', fixture.answer),
+          }
+        : {}),
     };
   } finally {
     signal.removeEventListener('abort', cancel);
@@ -511,30 +554,37 @@ async function runMatrix(
   { shell, instructions }: Awaited<ReturnType<typeof preparePilot>>,
   audit: Awaited<ReturnType<typeof auditCatalog>> | undefined,
   history: Parameters<typeof inspectAttemptBudget>[0],
+  selectedCase?: InspectWorkloadFixture,
 ) {
-  const fixtures = audit ? inspectWorkloadFixtures : inspectPilotFixtures;
-  const timing = audit
-    ? {
-        cohort: 'full' as const,
-        runId: randomUUID(),
-        recordedAt: Date.now(),
-        setup: hash(
-          JSON.stringify({
-            version: 1,
-            fixtures,
-            instructions,
-            answerInstructions,
-            audit,
-            toolLimit,
-            worker: hash(
-              await readFile(
-                new URL('../runtime/dist/repository/inspect/worker.js', import.meta.url),
+  const workloadFixtures = selectedCase
+    ? [selectedCase]
+    : audit
+      ? createInspectWorkloadFixtures()
+      : undefined;
+  const fixtures = workloadFixtures ?? inspectPilotFixtures;
+  const timing =
+    audit && !selectedCase
+      ? {
+          cohort: 'full' as const,
+          runId: randomUUID(),
+          recordedAt: Date.now(),
+          setup: hash(
+            JSON.stringify({
+              version: 1,
+              fixtures,
+              instructions,
+              answerInstructions,
+              audit,
+              toolLimit,
+              worker: hash(
+                await readFile(
+                  new URL('../runtime/dist/repository/inspect/worker.js', import.meta.url),
+                ),
               ),
-            ),
-          }),
-        ),
-      }
-    : undefined;
+            }),
+          ),
+        }
+      : undefined;
   const rows: Awaited<ReturnType<typeof evaluate>>[] = [];
   for (const [index, fixture] of fixtures.entries()) {
     const workspace = path.join(directory, fixture.id);
@@ -543,11 +593,13 @@ async function runMatrix(
       await writeFile(path.join(workspace, fixture.file.path), fixture.file.content, {
         mode: 0o600,
       });
-    const arms = timing
-      ? inspectArmOrder(index)
-      : index % 2 === 0
-        ? (['B', 'C'] as const)
-        : (['C', 'B'] as const);
+    const arms = selectedCase
+      ? (['C', 'A', 'B'] as const)
+      : audit
+        ? inspectArmOrder(index)
+        : index % 2 === 0
+          ? (['B', 'C'] as const)
+          : (['C', 'B'] as const);
     for (const arm of arms) {
       const result = await evaluate({
         fixture,
@@ -561,9 +613,10 @@ async function runMatrix(
         budget: timing
           ? inspectAttemptBudget(history, selection, timing.setup, fixture.id, arm)
           : { timeoutMs: inspectColdTimeoutMs, referenceRuns: [] },
+        diagnostic: selectedCase !== undefined,
       });
       rows.push(result);
-      if (timing) process.stderr.write(JSON.stringify(result) + '\n');
+      if (audit) process.stderr.write(JSON.stringify(result) + '\n');
     }
   }
 
@@ -603,13 +656,15 @@ async function runMatrix(
     ],
     rows,
     pairs,
-    ...(timing
-      ? { timing, audit, rollout: summarizeInspectWorkload(rows, inspectWorkloadFixtures) }
+    ...(selectedCase ? { diagnosticCase: selectedCase.id, audit } : {}),
+    ...(timing && workloadFixtures
+      ? { timing, audit, workload: summarizeInspectWorkload(rows, workloadFixtures) }
       : {}),
   };
 }
 
 function historyPaths(mode: string | undefined, rest: string[]) {
+  if (mode === '--case' && rest.length === 1 && rest[0] && !rest[0].startsWith('-')) return [];
   if (mode === '--full' && rest.length === 1 && rest[0] === '--cold') return [];
   if (mode === '--full' && rest.length > 0 && rest.length % 2 === 0) {
     const paths: string[] = [];
@@ -627,7 +682,7 @@ function historyPaths(mode: string | undefined, rest: string[]) {
   )
     return [];
   throw new Error(
-    'Usage: bun evals/inspect-behavior-live.ts [--local | --preflight | --audit | --full --cold | --full --history REPORT ...]',
+    'Usage: bun evals/inspect-behavior-live.ts [--local | --preflight | --audit | --case ID | --full --cold | --full --history REPORT ...]',
   );
 }
 
@@ -648,10 +703,15 @@ async function loadHistory(paths: string[]) {
 if (import.meta.main) {
   const [mode, ...rest] = process.argv.slice(2);
   const history = await loadHistory(historyPaths(mode, rest));
+  const selectedCase =
+    mode === '--case'
+      ? createInspectWorkloadFixtures().find(({ id }) => id === rest[0])
+      : undefined;
+  if (mode === '--case' && !selectedCase) throw new Error('Unknown Inspect evaluation case.');
   const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-inspect-eval-'));
   try {
     const prepared = await preparePilot(directory);
-    const full = mode === '--full';
+    const full = mode === '--full' || selectedCase !== undefined;
     if (mode === '--preflight') console.log(JSON.stringify({ cli: prepared.shell.tools }, null, 2));
     else if (mode === '--audit')
       console.log(
@@ -685,6 +745,7 @@ if (import.meta.main) {
           prepared,
           audit,
           history,
+          selectedCase,
         );
       }
       console.log(JSON.stringify(report, null, 2));

@@ -181,9 +181,14 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
   const root = await mkdtemp(path.join(tmpdir(), 'ltcook-mcp-'));
   const first = path.join(root, 'first');
   const second = path.join(root, 'second');
-  await Promise.all([mkdir(first), mkdir(second)]);
+  const optOutWorkspace = path.join(root, 'opt-out');
+  await Promise.all([mkdir(first), mkdir(second), mkdir(optOutWorkspace)]);
+  const canonicalOptOut = await realpath(optOutWorkspace);
+  let inspectOptedOut = false;
+  let inspectSettingUnavailable = false;
   await writeFile(path.join(first, 'source.ts'), 'export const firstWorkspace = true;\n');
   await writeFile(path.join(second, 'other.ts'), 'export const otherWorkspace = true;\n');
+  await writeFile(path.join(optOutWorkspace, 'other.ts'), 'export const otherWorkspace = true;\n');
   await writeFile(path.join(second, '.env'), 'otherWorkspace=fixture\n');
   await writeFile(path.join(second, 'private.pem'), 'otherWorkspace fixture\n');
   await symlink(path.join(first, 'source.ts'), path.join(second, 'escape.ts'), 'file');
@@ -201,7 +206,13 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
       createInspectTool(),
     ]);
     api.setWorkspaceTools(tools);
-    api.setWorkspaceMcp(new WorkspaceMcp(tools, authority));
+    api.setWorkspaceMcp(
+      new WorkspaceMcp(tools, authority, undefined, undefined, undefined, async (workspace) => {
+        if (workspace !== canonicalOptOut) return true;
+        if (inspectSettingUnavailable) throw new Error('Fixture setting unavailable.');
+        return !inspectOptedOut;
+      }),
+    );
     await api.listen();
     return api;
   };
@@ -331,6 +342,9 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     const piTools = (await one.sdk.listTools()).tools;
     const codexTools = (await two.sdk.listTools()).tools;
     expect(codexTools).toEqual(piTools);
+    expect(one.sdk.getInstructions()).toContain('ltcook_inspect');
+    expect(two.sdk.getInstructions()).toBe(one.sdk.getInstructions());
+    expect(unscoped.sdk.getInstructions()).toBeUndefined();
     expect(codexTools.find(({ name }) => name === 'ltcook_inspect')?.annotations).toMatchObject({
       readOnlyHint: true,
       openWorldHint: false,
@@ -514,6 +528,47 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
         name: 'ltcook_inspect',
         arguments: { file, mode: 'get', paths: ['$.marker'] },
       });
+    await writeFile(path.join(optOutWorkspace, 'fixture.json'), '{"marker":"inspect-opt-out"}');
+    const beforeOptOut = await grant('codex-opt-out', optOutWorkspace, 'codex');
+    expect((await inspect((await client(beforeOptOut)).sdk)).isError).not.toBe(true);
+    inspectOptedOut = true;
+    const optOutGrant = await admin('grant', {
+      nativeAgentId: 'codex-opt-out',
+      workspaceRoot: optOutWorkspace,
+      provider: 'codex',
+    });
+    expect(optOutGrant.status).toBe(200);
+    const optOut = (await optOutGrant.json()) as { token: string; inspectGuidance?: string };
+    expect(optOut.inspectGuidance).toBeUndefined();
+    expect(optOut.token).not.toBe(beforeOptOut);
+    expect(
+      (await fetch(`${base}/mcp`, { headers: { authorization: `Bearer ${beforeOptOut}` } })).status,
+    ).toBe(401);
+    const optedOut = (await client(optOut.token)).sdk;
+    expect(optedOut.getInstructions()).toBeUndefined();
+    expect((await optedOut.listTools()).tools.map(({ name }) => name)).not.toContain(
+      'ltcook_inspect',
+    );
+    expect((await inspect(optedOut)).isError).toBe(true);
+    const locateOptOutWorkspace = (sdk: Client) =>
+      sdk.callTool({
+        name: 'ltcook_repo_locate',
+        arguments: { location: { path: 'other.ts', line: 1 } },
+      });
+    expect((await locateOptOutWorkspace(optedOut)).isError).not.toBe(true);
+    expect(
+      (
+        await optedOut.callTool({
+          name: 'ltcook_repo_search',
+          arguments: { query: 'otherWorkspace', mode: 'exact' },
+        })
+      ).isError,
+    ).not.toBe(true);
+    inspectSettingUnavailable = true;
+    const unavailable = (await client(await grant('pi-unavailable', optOutWorkspace, 'pi'))).sdk;
+    expect((await inspect(unavailable)).isError).toBe(true);
+    expect(unavailable.getInstructions()).toBeUndefined();
+    expect((await locateOptOutWorkspace(unavailable)).isError).not.toBe(true);
     for (const { sdk, expected, excluded } of [
       { sdk: reconnected.sdk, expected: 'first-inspect-value', excluded: 'second-inspect-value' },
       { sdk: two.sdk, expected: 'second-inspect-value', excluded: 'first-inspect-value' },
@@ -754,6 +809,7 @@ test('MCP restart requires matching Paseo approval and MCP acceptance before que
     await api.listen();
     await connect(capable, agentId);
     await connect(incapable, 'pi-restart');
+    expect(capable.getInstructions()).toBeUndefined();
     expect((await capable.listTools()).tools.map((tool) => tool.name)).toContain(name);
     expect((await incapable.listTools()).tools.map((tool) => tool.name)).not.toContain(name);
     expect((await incapable.callTool({ name })).isError).toBe(true);

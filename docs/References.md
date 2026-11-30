@@ -259,7 +259,7 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_DATABASE` | Global `runtime.database`; defaults to `<LTCOOK_RUNTIME_STATE_DIR>/coordination.sqlite`. Incompatible schemas are rejected unchanged. |
 | `LTCOOK_GUIDANCE_DIR` | Global `runtime.guidance_dir`; defaults to `<AppRC config>/guidance` with `rules/` and `skills/`. |
 | `LTCOOK_RIED_CACHE_DIR` | Launch-derived `<AppRC cache>/projects`, holding the single versioned RIED cache. |
-| `LTCOOK_INSPECT_ENABLED` | `runtime.inspect_enabled`. Enables structured file inspection for agents with an existing workspace file-read grant. Defaults to `false`. |
+| `LTCOOK_INSPECT_ENABLED` | `runtime.inspect_enabled`. Enables structured file inspection for agents with an existing workspace file-read grant. Defaults to `true`. Set `false` to opt out. |
 | `LTCOOK_COLGREP_CACHE_DIR` | Launch-derived `<AppRC cache>/colgrep`, holding workspace-scoped ColGREP indexes. |
 | `LTCOOK_COLGREP_DEPLOYMENT` | Launch-derived `<global AppRC appdata>/deployment/colgrep`, holding the verified ColGREP executable, ONNX Runtime, and model snapshot. |
 | `LTCOOK_OLLAMA_ENDPOINT` | Global `runtime.ollama_endpoint`. Ollama loopback HTTP URL with a port, default `http://127.0.0.1:11434`. Used by local model launchers, summarization, and summarizer readiness. |
@@ -711,6 +711,13 @@ subset with member names, array indices, and child wildcards. For example,
 for keys such as `$['build-system']`. Follow returned source line ranges when
 available.
 
+Inspect accepts UTF-8 JSON files up to 16 MiB and other supported formats
+up to 2 MiB, subject to depth, node, query-work, and parser resource limits.
+Large JSON overviews can report an exact collection count and
+selectors derived from sampled records. The overview identifies large strings
+by their selector and length. For bulk exports, a direct shell query can be
+more suitable.
+
 Inspect detects JSON, TOML, YAML, XML, and CSV from their extensions. Use
 `options.format` for another extension. For multi-document YAML, select the
 zero-based document shown in the overview using `options.document`. A missing
@@ -725,6 +732,13 @@ filter. Use `fields` such as `["$.id", "$.model"]` relative to each selected
 record. A missing operand can satisfy `!=`. Projected rows share the returned
 columns. A missing index identifies a cell absent from that record. The
 original record path remains reusable.
+
+Use `aggregate` with paths selecting numeric values in a JSON-compatible
+format. For example, `$.people[*].candidates[?(@.rank == 1)].match_score`
+selects top-ranked scores. Inspect reports the match count, numeric count,
+minimum, maximum, sum, and mean using binary64 arithmetic. It flags numeric
+values it cannot represent faithfully and omits totals when calculation
+cannot complete within its bounds. For numeric CSV columns, use `profile`.
 
 Use `find` with `match` for a case-insensitive literal substring against
 paths, keys, or scalar values. `profile` reports collection counts, missing and

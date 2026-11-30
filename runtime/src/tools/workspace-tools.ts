@@ -5,7 +5,7 @@ export const REPO_LOCATE_TOOL_NAME = 'ltcook_repo_locate';
 export const INSPECT_TOOL_NAME = 'ltcook_inspect';
 
 export function isInspectEnabled(environment: NodeJS.ProcessEnv = process.env): boolean {
-  return environment.LTCOOK_INSPECT_ENABLED === 'true';
+  return (environment.LTCOOK_INSPECT_ENABLED ?? 'true') === 'true';
 }
 export const WORKTREE_TOOL_NAME = 'ltcook_worktree';
 export const WORKTREE_TOOL_DESCRIPTION =
