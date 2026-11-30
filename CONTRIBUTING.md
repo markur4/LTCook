@@ -144,6 +144,8 @@ them into the existing unfinished-work handoff if still pending.
 > - **Context:** explanation to ensure the problem is understood in the big-picture of the repo.
 > - **Suggested next step:** smallest reasonable follow-up. If applicable, reference related issues by their complete URLs.
 > 
+> <a id="issue-NUMBER"></a>
+>
 > ## <Priority> / <Effort> [<Type>] - *Short problem title*
 > - **Issue:** <complete GitHub issue URL>
 > - **Area:** `path/or/symbol`
@@ -152,6 +154,8 @@ them into the existing unfinished-work handoff if still pending.
 > <br>
 > 
 > # Planned Pass — <pass name>
+>
+> <a id="issue-NUMBER"></a>
 >
 > ## <Priority> / <Effort> [<Type>] - *Short problem title*
 > - **Issue:** <complete GitHub issue URL>
