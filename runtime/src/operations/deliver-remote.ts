@@ -1,0 +1,546 @@
+import { z } from 'zod';
+import type { OperationalCommandResult, OperationalCommandRunner } from './process.js';
+
+export interface DeliverRemoteScope {
+  cwd: string;
+  remote: string;
+  repository: string;
+  branch: string;
+  targetBranch: string;
+  signal: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface DeliverIntegrationIntent {
+  head: string;
+  target: string;
+  tree: string;
+  pullRequest: number;
+  mode: 'direct' | 'queue';
+}
+
+interface PullRequestRequest {
+  title: string;
+  body?: string;
+  comment?: string;
+  operationId: string;
+}
+
+export type DeliverRemoteMutation = 'push' | 'pr' | 'fetch' | 'integrate' | 'cleanup';
+
+export interface DeliverRemoteResult {
+  status: 'success' | 'partial' | 'pending' | 'blocked' | 'unknown';
+  code?: string;
+  remoteHead?: string;
+  remoteTarget?: string;
+  upstream?: string;
+  pullRequest?: number;
+  pullRequestState?: 'OPEN' | 'CLOSED' | 'MERGED';
+  url?: string;
+  draft?: boolean;
+  integration?: { revision: string; head: string; target: string; tree: string };
+}
+
+interface RemoteOptions {
+  run: OperationalCommandRunner;
+  beforeMutation(scope: DeliverRemoteScope, action: DeliverRemoteMutation): void | Promise<void>;
+  /** Initiates only on a provider route that atomically guards the reviewed revisions. */
+  integrate?(
+    scope: DeliverRemoteScope,
+    intent: DeliverIntegrationIntent,
+  ): Promise<'submitted' | 'queued' | 'rejected'>;
+  /** Observes a queue entry for this exact review intent. */
+  queued?(scope: DeliverRemoteScope, intent: DeliverIntegrationIntent): Promise<boolean>;
+}
+
+const oid = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
+const pullRequest = z.object({
+  number: z.number().int().positive(),
+  url: z.string(),
+  state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
+  headRefOid: oid,
+  headRefName: z.string(),
+  baseRefName: z.string(),
+  isDraft: z.boolean(),
+  isCrossRepository: z.boolean(),
+  mergeCommit: z.object({ oid }).nullable(),
+});
+type PullRequest = z.infer<typeof pullRequest>;
+const comments = z.array(z.object({ body: z.string() }));
+const commit = z.object({
+  sha: oid,
+  parents: z.array(z.object({ sha: oid })).max(2),
+  commit: z.object({ tree: z.object({ sha: oid }) }),
+});
+
+function branchName(value: string) {
+  if (
+    !/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,159}$/.test(value) ||
+    value.includes('..') ||
+    value.endsWith('.') ||
+    value.split('/').some((part) => !part || part.startsWith('.') || part.endsWith('.lock'))
+  )
+    throw new Error('Deliver requires a valid bound Git branch.');
+  return value;
+}
+
+function repositoryName(scope: DeliverRemoteScope) {
+  if (!/^[\w-]+\/[\w.-]+$/.test(scope.repository) || /\/\.{1,2}$/.test(scope.repository))
+    throw new Error('Deliver requires a bound GitHub repository.');
+  return scope.repository;
+}
+
+function remoteName(scope: DeliverRemoteScope) {
+  if (!/^[a-zA-Z0-9][\w.-]{0,79}$/.test(scope.remote))
+    throw new Error('Deliver requires a named Git remote.');
+  return scope.remote;
+}
+
+function ref(branch: string) {
+  return `refs/heads/${branchName(branch)}`;
+}
+
+function describe(pr: PullRequest) {
+  return {
+    pullRequest: pr.number,
+    pullRequestState: pr.state,
+    url: pr.url,
+    draft: pr.isDraft,
+  };
+}
+
+function unknown(code: string): DeliverRemoteResult {
+  return { status: 'unknown', code };
+}
+
+function blocked(code: string): DeliverRemoteResult {
+  return { status: 'blocked', code };
+}
+
+function pushRejected(result?: OperationalCommandResult) {
+  return Boolean(result?.code && /^!\t.*\t\[(?:rejected|remote rejected)\]/m.test(result.stdout));
+}
+
+export function createDeliverRemote(options: RemoteOptions) {
+  const invoke = (
+    scope: DeliverRemoteScope,
+    command: 'git' | 'gh',
+    args: string[],
+    env = scope.env,
+  ) =>
+    options.run({
+      command,
+      args,
+      cwd: scope.cwd,
+      signal: scope.signal,
+      env,
+      timeout: 30_000,
+      maxOutputBytes: 512 * 1024,
+    });
+
+  async function mutate(
+    scope: DeliverRemoteScope,
+    action: DeliverRemoteMutation,
+    command: 'git' | 'gh',
+    args: string[],
+  ) {
+    scope.signal.throwIfAborted();
+    await options.beforeMutation(scope, action);
+    scope.signal.throwIfAborted();
+    return invoke(scope, command, args).catch(() => undefined);
+  }
+
+  async function json(scope: DeliverRemoteScope, args: string[]): Promise<unknown> {
+    const reply = await invoke(scope, 'gh', args);
+    if (reply.code !== 0) throw new Error('The GitHub observation failed.');
+    return JSON.parse(reply.stdout) as unknown;
+  }
+
+  const repoApi = (scope: DeliverRemoteScope, endpoint: string) => [
+    'api',
+    '--hostname',
+    'github.com',
+    `repos/${repositoryName(scope)}/${endpoint}`,
+  ];
+
+  async function remoteRef(scope: DeliverRemoteScope, branch: string) {
+    const expected = ref(branch);
+    const reply = await invoke(scope, 'git', [
+      'ls-remote',
+      '--exit-code',
+      '--refs',
+      '--',
+      remoteName(scope),
+      expected,
+    ]);
+    if (reply.code === 2 && reply.stdout.trim() === '') return undefined;
+    if (reply.code !== 0) throw new Error('The remote branch could not be observed.');
+    const [sha, name, extra] = reply.stdout.trimEnd().split('\t');
+    if (name !== expected || extra !== undefined)
+      throw new Error('Git returned an unexpected remote reference.');
+    return oid.parse(sha);
+  }
+
+  async function readPullRequest(scope: DeliverRemoteScope): Promise<PullRequest | undefined> {
+    if (scope.branch === scope.targetBranch)
+      throw new Error('The Pass branch must differ from its target.');
+    const rows = z
+      .array(pullRequest)
+      .max(1)
+      .parse(
+        await json(scope, [
+          'pr',
+          'list',
+          '--repo',
+          `github.com/${repositoryName(scope)}`,
+          '--state',
+          'all',
+          '--head',
+          branchName(scope.branch),
+          '--base',
+          branchName(scope.targetBranch),
+          '--limit',
+          '2',
+          '--json',
+          'number,url,state,headRefOid,headRefName,baseRefName,isDraft,isCrossRepository,mergeCommit',
+        ]),
+      );
+    const row = rows[0];
+    if (
+      row &&
+      (row.headRefName !== scope.branch ||
+        row.baseRefName !== scope.targetBranch ||
+        row.isCrossRepository ||
+        row.url.toLowerCase() !==
+          `https://github.com/${scope.repository.toLowerCase()}/pull/${row.number}`)
+    )
+      throw new Error('GitHub returned an unrelated pull request.');
+    return row;
+  }
+
+  async function hasComment(
+    scope: DeliverRemoteScope,
+    number: number,
+    marker: string,
+    expected?: string,
+  ) {
+    const rows = comments
+      .max(100)
+      .parse(await json(scope, repoApi(scope, `issues/${number}/comments?per_page=100`)));
+    const matches = rows.filter(({ body }) => body.split('\n').includes(marker));
+    if (matches.length) {
+      if (matches.length === 1 && (expected === undefined || matches[0]?.body === expected))
+        return true;
+      throw new Error('The managed comment identifier collides with existing content.');
+    }
+    if (rows.length === 100) throw new Error('The GitHub comment observation is incomplete.');
+    return false;
+  }
+
+  async function status(scope: DeliverRemoteScope): Promise<DeliverRemoteResult> {
+    try {
+      const [remoteHead, remoteTarget, pr] = await Promise.all([
+        remoteRef(scope, scope.branch),
+        remoteRef(scope, scope.targetBranch),
+        readPullRequest(scope),
+      ]);
+      return { status: 'success', remoteHead, remoteTarget, ...(pr && describe(pr)) };
+    } catch {
+      return unknown('REMOTE_STATUS_UNAVAILABLE');
+    }
+  }
+
+  async function verifyHead(scope: DeliverRemoteScope, head: string) {
+    oid.parse(head);
+    if (scope.branch === scope.targetBranch)
+      throw new Error('The Pass branch must differ from its target.');
+    return remoteRef(scope, scope.branch);
+  }
+
+  async function observePr(
+    scope: DeliverRemoteScope,
+    head: string,
+    operationId?: string,
+  ): Promise<DeliverRemoteResult> {
+    try {
+      oid.parse(head);
+      if (operationId !== undefined && !/^[\w-]{1,120}$/.test(operationId))
+        return blocked('REMOTE_PR_INVALID_REQUEST');
+      const pr = await readPullRequest(scope);
+      if (!pr || pr.headRefOid !== head || pr.state !== 'OPEN')
+        return blocked('REMOTE_PR_NOT_OBSERVED');
+      const result = describe(pr);
+      if (
+        operationId &&
+        !(await hasComment(scope, pr.number, `<!-- ltcook-deliver:${operationId} -->`))
+      )
+        return { ...result, status: 'partial', code: 'REMOTE_PR_COMMENT_UNCONFIRMED' };
+      return { status: 'success', ...result };
+    } catch {
+      return unknown('REMOTE_PR_LOOKUP_UNAVAILABLE');
+    }
+  }
+
+  async function pushed(scope: DeliverRemoteScope, head: string, setUpstream: boolean) {
+    const confirmed: DeliverRemoteResult = { status: 'success', remoteHead: head };
+    if (!setUpstream) return confirmed;
+    const remote = remoteName(scope);
+    const branch = branchName(scope.branch);
+    const upstream = `refs/remotes/${remote}/${branch}`;
+    const read = async () => {
+      const state = await invoke(scope, 'git', [
+        'for-each-ref',
+        '--format=%(upstream)',
+        ref(branch),
+      ]);
+      if (state.code !== 0 || !state.stdout.endsWith('\n'))
+        throw new Error('The local Pass branch configuration is unavailable.');
+      return state.stdout.trim();
+    };
+    try {
+      const existing = await read();
+      if (existing === upstream) return { ...confirmed, upstream };
+      if (existing) return { ...confirmed, status: 'partial' as const, code: 'UPSTREAM_CHANGED' };
+      try {
+        await options.beforeMutation(scope, 'push');
+      } catch {
+        return { ...confirmed, status: 'partial' as const, code: 'UPSTREAM_DENIED' };
+      }
+      scope.signal.throwIfAborted();
+      if (await read())
+        return { ...confirmed, status: 'partial' as const, code: 'UPSTREAM_CHANGED' };
+      const configured = await invoke(scope, 'git', [
+        'branch',
+        `--set-upstream-to=${upstream}`,
+        '--',
+        branch,
+      ]);
+      if (configured.code === 0 && (await read()) === upstream) return { ...confirmed, upstream };
+    } catch {
+      // > Local configuration is independently authorized after remote success.
+    }
+    return { ...confirmed, status: 'partial' as const, code: 'UPSTREAM_UNCONFIRMED' };
+  }
+
+  async function push(
+    scope: DeliverRemoteScope,
+    head: string,
+    { setUpstream = false }: { setUpstream?: boolean } = {},
+  ): Promise<DeliverRemoteResult> {
+    const observed = await verifyHead(scope, head).catch(() => null);
+    if (observed === null) return unknown('REMOTE_HEAD_UNAVAILABLE');
+    if (observed === head) return pushed(scope, head, setUpstream);
+    if (observed) {
+      const ancestry = await invoke(
+        scope,
+        'git',
+        ['--no-replace-objects', 'merge-base', '--is-ancestor', observed, head],
+        { ...scope.env, GIT_GRAFT_FILE: process.platform === 'win32' ? 'NUL' : '/dev/null' },
+      ).catch(() => undefined);
+      if (ancestry?.code !== 0) return blocked('REMOTE_FAST_FORWARD_UNPROVEN');
+    }
+    const destination = ref(scope.branch);
+    // > The exact lease is a compare-and-swap. The ancestry check independently rules out rewrites.
+    const reply = await mutate(scope, 'push', 'git', [
+      'push',
+      '--porcelain',
+      `--force-with-lease=${destination}:${observed ?? ''}`,
+      '--',
+      remoteName(scope),
+      `${head}:${destination}`,
+    ]);
+    const current = await verifyHead(scope, head).catch(() => null);
+    if (current === head) return pushed(scope, head, setUpstream);
+    if (pushRejected(reply)) return blocked('REMOTE_PUSH_REJECTED');
+    return unknown('REMOTE_PUSH_UNCONFIRMED');
+  }
+
+  async function pr(
+    scope: DeliverRemoteScope,
+    head: string,
+    request: PullRequestRequest,
+  ): Promise<DeliverRemoteResult> {
+    const { title, body, comment, operationId } = request;
+    if (
+      !/^[\w-]{1,120}$/.test(operationId) ||
+      !title.trim() ||
+      title.length > 200 ||
+      (body?.length ?? 0) > 16_000 ||
+      (comment?.length ?? 0) > 16_000 ||
+      comment?.includes('<!-- ltcook-deliver:')
+    )
+      return blocked('REMOTE_PR_INVALID_REQUEST');
+    if ((await verifyHead(scope, head).catch(() => null)) !== head)
+      return blocked('REMOTE_PR_HEAD_UNCONFIRMED');
+    let existing = await readPullRequest(scope).catch(() => null);
+    if (existing === null) return unknown('REMOTE_PR_LOOKUP_UNAVAILABLE');
+    if (!existing) {
+      await mutate(scope, 'pr', 'gh', [
+        ...repoApi(scope, 'pulls'),
+        '--method',
+        'POST',
+        '-f',
+        `head=${scope.branch}`,
+        '-f',
+        `base=${scope.targetBranch}`,
+        '-f',
+        `title=${title}`,
+        '-f',
+        `body=${body ?? ''}`,
+        '-F',
+        'draft=true',
+      ]);
+      existing = await readPullRequest(scope).catch(() => null);
+      if (!existing) return unknown('REMOTE_PR_CREATION_UNCONFIRMED');
+    }
+    const result = describe(existing);
+    if (existing.headRefOid !== head || existing.state !== 'OPEN')
+      return { ...result, ...blocked('REMOTE_PR_CHANGED') };
+    if (comment) {
+      const marker = `<!-- ltcook-deliver:${operationId} -->`;
+      const expected = `${marker}\n\n${comment}`;
+      const present = await hasComment(scope, existing.number, marker, expected).catch(() => null);
+      if (present === null)
+        return { ...result, status: 'partial', code: 'REMOTE_PR_COMMENT_LOOKUP_UNAVAILABLE' };
+      if (!present) {
+        await mutate(scope, 'pr', 'gh', [
+          ...repoApi(scope, `issues/${existing.number}/comments`),
+          '--method',
+          'POST',
+          '-f',
+          `body=${expected}`,
+        ]);
+        if (!(await hasComment(scope, existing.number, marker, expected).catch(() => false)))
+          return { ...result, status: 'partial', code: 'REMOTE_PR_COMMENT_UNCONFIRMED' };
+      }
+    }
+    return { status: 'success', ...result };
+  }
+
+  async function fetch(scope: DeliverRemoteScope): Promise<DeliverRemoteResult> {
+    const branch = branchName(scope.targetBranch);
+    const remote = remoteName(scope);
+    const reply = await mutate(scope, 'fetch', 'git', [
+      'fetch',
+      '--no-tags',
+      '--no-recurse-submodules',
+      '--no-write-fetch-head',
+      '--',
+      remote,
+      `${ref(branch)}:refs/remotes/${remote}/${branch}`,
+    ]);
+    if (reply?.code !== 0) return unknown('REMOTE_FETCH_UNCONFIRMED');
+    const remoteTarget = await remoteRef(scope, scope.targetBranch).catch(() => undefined);
+    const tracked = await invoke(scope, 'git', [
+      'rev-parse',
+      '--verify',
+      `refs/remotes/${remote}/${branch}`,
+    ]).catch(() => undefined);
+    if (!remoteTarget || tracked?.code !== 0 || tracked.stdout.trim() !== remoteTarget)
+      return unknown('REMOTE_FETCH_TARGET_CHANGED');
+    return { status: 'success', remoteTarget };
+  }
+
+  async function integration(
+    scope: DeliverRemoteScope,
+    intent: DeliverIntegrationIntent,
+  ): Promise<DeliverRemoteResult> {
+    try {
+      for (const revision of [intent.head, intent.target, intent.tree]) oid.parse(revision);
+      if (!Number.isSafeInteger(intent.pullRequest) || intent.pullRequest < 1)
+        return blocked('REMOTE_INTEGRATION_INVALID_INTENT');
+      const pr = await readPullRequest(scope);
+      if (!pr || pr.number !== intent.pullRequest || pr.headRefOid !== intent.head)
+        return blocked('REMOTE_INTEGRATION_PR_CHANGED');
+      const result = describe(pr);
+      if (pr.state === 'OPEN')
+        return intent.mode === 'queue' && (await options.queued?.(scope, intent))
+          ? { ...result, status: 'pending', code: 'MERGE_QUEUED' }
+          : { ...result, ...blocked('REMOTE_INTEGRATION_NOT_MERGED') };
+      if (pr.state !== 'MERGED' || !pr.mergeCommit)
+        return { ...result, ...blocked('REMOTE_INTEGRATION_PR_CLOSED') };
+      const revision = pr.mergeCommit.oid;
+      const merge = commit.parse(await json(scope, repoApi(scope, `commits/${revision}`)));
+      if (
+        merge.sha !== revision ||
+        merge.parents[0]?.sha !== intent.target ||
+        merge.parents[1]?.sha !== intent.head ||
+        merge.commit.tree.sha !== intent.tree
+      )
+        return { ...result, ...blocked('REMOTE_INTEGRATION_REVISION_MISMATCH') };
+      const current = await remoteRef(scope, scope.targetBranch);
+      if (!current) return { ...result, ...unknown('REMOTE_INTEGRATION_TARGET_UNAVAILABLE') };
+      if (current !== revision) {
+        const compare = z
+          .object({ merge_base_commit: z.object({ sha: oid }) })
+          .parse(await json(scope, repoApi(scope, `compare/${revision}...${current}?per_page=1`)));
+        if (compare.merge_base_commit.sha !== revision)
+          return { ...result, ...blocked('REMOTE_INTEGRATION_NOT_ON_TARGET') };
+      }
+      return {
+        ...result,
+        status: 'success',
+        integration: { revision, head: intent.head, target: intent.target, tree: intent.tree },
+      };
+    } catch {
+      return unknown('REMOTE_INTEGRATION_UNCONFIRMED');
+    }
+  }
+
+  async function integrate(
+    scope: DeliverRemoteScope,
+    intent: DeliverIntegrationIntent,
+  ): Promise<DeliverRemoteResult> {
+    const observed = await integration(scope, intent);
+    if (observed.code !== 'REMOTE_INTEGRATION_NOT_MERGED') return observed;
+    if (!options.integrate)
+      return { ...observed, ...blocked('REMOTE_EXACT_INTEGRATION_UNAVAILABLE') };
+    if ((await remoteRef(scope, scope.targetBranch).catch(() => undefined)) !== intent.target)
+      return { ...observed, ...blocked('REMOTE_INTEGRATION_TARGET_CHANGED') };
+    scope.signal.throwIfAborted();
+    await options.beforeMutation(scope, 'integrate');
+    scope.signal.throwIfAborted();
+    const submitted = await options.integrate(scope, intent).catch(() => undefined);
+    const verified = await integration(scope, intent);
+    if (verified.code !== 'REMOTE_INTEGRATION_NOT_MERGED') return verified;
+    if (submitted === 'queued' && intent.mode === 'queue')
+      return { ...verified, status: 'pending', code: 'MERGE_QUEUED' };
+    if (observed.draft === true && verified.draft === false)
+      return { ...verified, status: 'partial', code: 'REMOTE_PR_READY_INTEGRATION_UNCONFIRMED' };
+    if (submitted === 'rejected') return { ...verified, ...blocked('REMOTE_INTEGRATION_REJECTED') };
+    return { ...verified, ...unknown('REMOTE_INTEGRATION_UNCONFIRMED') };
+  }
+
+  async function cleanup(scope: DeliverRemoteScope, head: string): Promise<DeliverRemoteResult> {
+    const observed = await verifyHead(scope, head).catch(() => null);
+    if (observed === null) return unknown('REMOTE_HEAD_UNAVAILABLE');
+    if (observed === undefined) return { status: 'success' };
+    if (observed !== head) return blocked('REMOTE_CLEANUP_BRANCH_CHANGED');
+    const destination = ref(scope.branch);
+    const reply = await mutate(scope, 'cleanup', 'git', [
+      'push',
+      '--porcelain',
+      `--force-with-lease=${destination}:${head}`,
+      '--',
+      remoteName(scope),
+      `:${destination}`,
+    ]);
+    const current = await verifyHead(scope, head).catch(() => null);
+    if (current === undefined) return { status: 'success' };
+    if (pushRejected(reply)) return blocked('REMOTE_CLEANUP_REJECTED');
+    return unknown('REMOTE_CLEANUP_UNCONFIRMED');
+  }
+
+  return {
+    status,
+    remoteRef,
+    readPullRequest,
+    observePr,
+    push,
+    pr,
+    fetch,
+    integration,
+    integrate,
+    cleanup,
+  };
+}
