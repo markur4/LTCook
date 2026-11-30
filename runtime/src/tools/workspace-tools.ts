@@ -2,6 +2,11 @@ export const SESSION_MEMORY_TOOL_NAME = 'session-memory';
 export const REPO_SEARCH_TIMEOUT_MS = 120_000;
 export const REPO_SEARCH_TOOL_NAME = 'ltcook_repo_search';
 export const REPO_LOCATE_TOOL_NAME = 'ltcook_repo_locate';
+export const INSPECT_TOOL_NAME = 'ltcook_inspect';
+
+export function isInspectEnabled(environment: NodeJS.ProcessEnv = process.env): boolean {
+  return environment.LTCOOK_INSPECT_ENABLED === 'true';
+}
 export const WORKTREE_TOOL_NAME = 'ltcook_worktree';
 export const WORKTREE_TOOL_DESCRIPTION =
   'For an unmanaged conversation, report the absolute path of a Git worktree you are using with operation="use" so Changes follows it. After successful removal, report that same path with operation="release". LTCook Core tracks managed Pass worktrees. If registration fails, check that Git lists the checkout in the conversation repository.';

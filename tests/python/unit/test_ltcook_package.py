@@ -33,6 +33,7 @@ def _asset_source(root: Path) -> Path:
     )
     for entry in (
         "dist/evals/worker.js",
+        "dist/repository/inspect/worker.js",
         "resources/evals/manifest.json",
         "resources/evals/verify.cjs",
     ):
@@ -276,11 +277,12 @@ def test_stage_assets_refuses_linked_bundle_and_staging_paths(tmp_path: Path) ->
     "entry",
     [
         "dist/evals/worker.js",
+        "dist/repository/inspect/worker.js",
         "resources/evals/manifest.json",
         "resources/evals/verify.cjs",
     ],
 )
-def test_bundle_rejects_missing_evaluation_assets(tmp_path: Path, entry: str) -> None:
+def test_bundle_rejects_missing_runtime_assets(tmp_path: Path, entry: str) -> None:
     from ltcook_dev.packaging.package_assets import archive_assets
 
     source = _asset_source(tmp_path / "source")

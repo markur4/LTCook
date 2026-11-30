@@ -255,6 +255,13 @@ engine issues as well as sources; agents should inspect source content and use
 another available tool when evidence is incomplete or a capability is missing.
 Core standing guidance and Paseo's agent instructions both carry this policy.
 
+Inspect shares the workspace tool catalog and bounded repository file reader.
+Its isolated Node parser entry is built by the runtime build and verified
+by asset packaging. JavaScript test commands build the parser entry before
+running the suite. Rebuild it after changing traversal or format adapters.
+Keep temporary parser errors and metrics free of retrieved content. Use the
+Core Inspect rule and the existing Paseo instruction delivery for guidance.
+
 ---
 
 <br>

@@ -15,6 +15,8 @@ export interface SourceSnapshot {
   lines: readonly string[];
 }
 
+type CapturedSource = { source: SourceSnapshot; identity: BigIntStats };
+
 function sameFile(before: BigIntStats, after: BigIntStats): boolean {
   return (
     after.isFile() &&
@@ -45,18 +47,18 @@ export function sourceExcerpt(
 
 /** Read file bytes at most once per request and reject a cached snapshot if its file changes. */
 export class RepositorySourceReader {
-  private readonly snapshots = new Map<
-    string,
-    Promise<{ source: SourceSnapshot; identity: BigIntStats } | EvidenceFailure>
-  >();
+  private readonly snapshots = new Map<string, Promise<CapturedSource | EvidenceFailure>>();
   private bytesRead = 0;
 
-  constructor(private readonly workspace: RepositoryWorkspace) {}
+  constructor(
+    private readonly workspace: RepositoryWorkspace,
+    private readonly options: { preserveLineEndings?: boolean; allowEmpty?: boolean } = {},
+  ) {}
 
   private async capture(
     target: Awaited<ReturnType<RepositoryWorkspace['resolvePath']>>,
     signal: AbortSignal,
-  ): Promise<{ source: SourceSnapshot; identity: BigIntStats } | EvidenceFailure> {
+  ): Promise<CapturedSource | EvidenceFailure> {
     const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
     const file = await open(target.absolute, flags);
     try {
@@ -81,10 +83,18 @@ export class RepositorySourceReader {
       }
       if (!sameFile(identity, await file.stat({ bigint: true }))) return 'source-changed';
 
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replaceAll('\r\n', '\n');
-      if (!text || text.includes('\0')) return 'source-unavailable';
-      const lines = text.replace(/\n$/, '').split('\n');
-      return { source: { path: target.relative, text, lines }, identity };
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if ((!text && !this.options.allowEmpty) || text.includes('\0')) return 'source-unavailable';
+      const normalized = text.replaceAll('\r\n', '\n');
+      const lines = normalized.replace(/\n$/, '').split('\n');
+      return {
+        source: {
+          path: target.relative,
+          text: this.options.preserveLineEndings ? text : normalized,
+          lines,
+        },
+        identity,
+      };
     } finally {
       await file.close();
     }
@@ -95,6 +105,16 @@ export class RepositorySourceReader {
     signal: AbortSignal,
     allows?: (path: string) => boolean,
   ): Promise<SourceSnapshot | EvidenceFailure> {
+    const snapshot = await this.readSnapshot(path, signal, allows);
+    return typeof snapshot === 'string' ? snapshot : snapshot.source;
+  }
+
+  /** Return the identity of the same opened file as the captured text. */
+  async readSnapshot(
+    path: string,
+    signal: AbortSignal,
+    allows?: (path: string) => boolean,
+  ): Promise<CapturedSource | EvidenceFailure> {
     signal.throwIfAborted();
     try {
       const target = await this.workspace.resolvePath(path, { kind: 'file' });
@@ -109,7 +129,7 @@ export class RepositorySourceReader {
       if (typeof snapshot === 'string') return snapshot;
       await this.workspace.resolvePath(target.relative, { kind: 'file' });
       return sameFile(snapshot.identity, await lstat(target.absolute, { bigint: true }))
-        ? snapshot.source
+        ? snapshot
         : 'source-changed';
     } catch (error) {
       signal.throwIfAborted();

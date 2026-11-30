@@ -239,6 +239,7 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_DATABASE` | Global `runtime.database`; defaults to `<LTCOOK_RUNTIME_STATE_DIR>/coordination.sqlite`. Incompatible schemas are rejected unchanged. |
 | `LTCOOK_GUIDANCE_DIR` | Global `runtime.guidance_dir`; defaults to `<AppRC config>/guidance` with `rules/` and `skills/`. |
 | `LTCOOK_RIED_CACHE_DIR` | Launch-derived `<AppRC cache>/projects`, holding the single versioned RIED cache. |
+| `LTCOOK_INSPECT_ENABLED` | `runtime.inspect_enabled`. Enables structured file inspection for agents with an existing workspace file-read grant. Defaults to `false`. |
 | `LTCOOK_COLGREP_CACHE_DIR` | Launch-derived `<AppRC cache>/colgrep`, holding workspace-scoped ColGREP indexes. |
 | `LTCOOK_COLGREP_DEPLOYMENT` | Launch-derived `<global AppRC appdata>/deployment/colgrep`, holding the verified ColGREP executable, ONNX Runtime, and model snapshot. |
 | `LTCOOK_OLLAMA_ENDPOINT` | Global `runtime.ollama_endpoint`. Ollama loopback HTTP URL with a port, default `http://127.0.0.1:11434`. Used by local model launchers, summarization, and summarizer readiness. |
@@ -673,6 +674,38 @@ unavailable outcome. `failed` covers a follow-up that failed before returning
 a search outcome. `deadline` identifies work interrupted by the overall search
 deadline. Completed searches remain available in partial responses.
 
+#### Structured file inspection
+
+`ltcook_inspect` reads one relative file path in the authenticated workspace.
+Ordinary Pi and Codex in Paseo can use it with a workspace read grant. Trusted
+standalone Pi can also use it. Managed Pi's workspace tool route currently has
+no direct file-read grant. Reporting a Git worktree for **Changes** affects
+presentation only.
+
+Supply `file` alone for the adaptive `auto` overview. Use `mode: "structure"`
+for a structural description or `mode: "get"` for exact values. `paths` accepts
+up to 16 selectors in an RFC 9535 subset with member names, array indices,
+and child wildcards. For example, `$.agents[*]` explores a collection, and
+`$['agents'][0]['model']` identifies one value. Use quoted member selectors
+for keys such as `$['build-system']`. Follow returned source line ranges when
+available.
+
+Inspect detects JSON, TOML, and YAML from their extensions. Use `options.format`
+for another extension. For multi-document YAML, select the zero-based document
+shown in the overview using `options.document`. A missing path is distinct
+from a path with a null value. Exact retrieval preserves numeric precision
+and TOML temporal types. Duplicate keys and YAML constructs that cannot be
+represented faithfully return diagnostics.
+
+Use `depth` and `limit` to narrow an overview or page. The response budget
+defaults to about 1,000 tokens and accepts up to 4,000. The hard ceiling is
+16,000 serialized bytes. Exact values beyond the budget get a diagnostic.
+The response reports query completeness, sampling, and output omissions
+separately. When Inspect returns a cursor, repeat the same query with that
+cursor. A changed file, workspace, or query invalidates it.
+
+#### Web retrieval
+
 Web tools resolve the authorized workspace's AppRC settings. Search uses
 SearXNG and URL retrieval uses the HTTP/Crawl4AI settings.
 
@@ -697,6 +730,8 @@ The authenticated Pi or Codex workspace connection can read regular UTF-8 files
 in its resolved workspace. The result includes `summary`, `model`, and
 `incomplete`, which is true if generation was cut off. The local request
 has a two-minute timeout.
+
+#### Planning approval
 
 The local authenticated command endpoint accepts
 `POST /v1/command` with `{"sessionId":"SESSION","command":{"type":"..."}}`

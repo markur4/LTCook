@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { createPiRpcRuntime } from '../../../runtime/src/integrations/pi-rpc.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
@@ -171,5 +171,47 @@ test('standalone Pi leaves chat available when the managed repository search ass
     });
   } finally {
     await runtime.dispose();
+  }
+});
+
+test('standalone Pi exposes Inspect and its guidance only for opted-in trusted sessions', async () => {
+  const f = fixture();
+  delete process.env.LTCOOK_COLGREP_DEPLOYMENT;
+  delete process.env.LTCOOK_COLGREP_CACHE_DIR;
+  process.env.LTCOOK_JS_ROOT = resolve(import.meta.dir, '../../..');
+  process.env.LTCOOK_INSPECT_ENABLED = 'false';
+  const disabled = await createPiRpcRuntime(['--offline', '--no-session']);
+  try {
+    expect(disabled.session.getToolDefinition('ltcook_inspect')).toBeUndefined();
+    expect(disabled.session.systemPrompt).not.toContain('# Inspect structured files');
+  } finally {
+    await disabled.dispose();
+  }
+  process.env.LTCOOK_INSPECT_ENABLED = 'true';
+  const untrusted = await createPiRpcRuntime(['--offline', '--no-session', '--no-approve']);
+  try {
+    expect(untrusted.session.getToolDefinition('ltcook_inspect')).toBeUndefined();
+    expect(untrusted.session.systemPrompt).not.toContain('# Inspect structured files');
+  } finally {
+    await untrusted.dispose();
+  }
+  writeFileSync(join(f.workspace, 'fixture.json'), '{"marker":"authorized-inspect-value"}');
+  const trusted = await createPiRpcRuntime(['--offline', '--no-session', '--approve']);
+  try {
+    expect(trusted.session.getActiveToolNames()).toContain('ltcook_inspect');
+    expect(trusted.session.systemPrompt).toContain('# Inspect structured files');
+    const tool = trusted.session.getToolDefinition('ltcook_inspect');
+    if (!tool) throw new Error('Inspect was not registered in native Pi');
+    const result = await tool.execute(
+      'inspect-file',
+      { file: 'fixture.json', mode: 'get', paths: ['$.marker'] },
+      undefined,
+      undefined,
+      {} as never,
+    );
+    expect(result.details).toMatchObject({ format: 'json' });
+    expect(JSON.stringify(result.content)).toContain('authorized-inspect-value');
+  } finally {
+    await trusted.dispose();
   }
 });
