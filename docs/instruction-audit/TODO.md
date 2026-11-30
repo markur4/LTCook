@@ -9,6 +9,11 @@ Tests and the five native navigation cases.
 - [x] Observe file and activation changes and reconcile snapshots after restart.
 - [x] Schedule conflict-only audits with durable limits and foreground priority.
 - [x] Require recurring authorization and activate the Continuous Audit controls.
-- [ ] Verify reconciliation, fairness, privacy, native GUI, CLI and model behavior.
-- [ ] Complete the combined review, merge into `main` and verify the integrated Goal.
-- [ ] Reconcile the PR and clean up the eligible checkout.
+- [x] Verify reconciliation, fairness, privacy, native GUI, CLI and model behavior.
+- [x] Complete the combined review at `d7d27fa` and approve the synthetic fixture at `aa19048`.
+
+The local verification passed with 943 Traditional Tests and two skips.
+Six packaged Linux checks covered the sidebar, worktree handling, navigation,
+and the existing CLI. The `@smol high` incremental Agent Eval passed using
+three requests. [PR #142](https://github.com/markur4/LTCook/pull/142) records
+the integration and cleanup evidence.

@@ -141,8 +141,8 @@ disputed and resolved. Runtime and provider failures are audit status messages.
 
 Hosted permission is checked independently from local file access. A remembered
 Manual or recurring grant applies to its actual provider, endpoint, data
-boundary, source scope and audit mode. Revocation prevents further dispatch and current publication for the
-affected mode. Source navigation resolves evidence against current authorized
+boundary, source scope and audit mode. Revocation prevents further dispatch and
+current publication for the affected mode. Source navigation resolves evidence against current authorized
 roots when the reference is selected.
 
 Continuous Audit checks changed instructions against potentially conflicting
