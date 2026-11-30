@@ -87,7 +87,10 @@ test('pinned Pi serializes the approved hosted model and tools without seeing th
       },
     });
     expect(requests).toHaveLength(0);
-    const relay = await prepared.start('A', signal, 5000);
+    const [relay] = await Promise.all([
+      prepared.start('A', signal, 5000),
+      expect(prepared.start('A', signal, 5000)).rejects.toThrow('already attempted'),
+    ]);
     try {
       const pi = await relayRuntime(directory);
       configurePaseoHostedPiRuntime(pi, relay.model);
@@ -180,7 +183,7 @@ test('pinned Pi serializes the approved hosted model and tools without seeing th
   }
 });
 
-test('relay rejects unscoped requests, contains errors, and aborts the active hosted stream on close', async () => {
+test('relay rejects unscoped requests, contains errors, and closes the listener on abort', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-hosted-eval-'));
   const signal = AbortSignal.timeout(5000);
   const requestStarted = Promise.withResolvers<void>();
@@ -203,7 +206,8 @@ test('relay rejects unscoped requests, contains errors, and aborts the active ho
         });
       },
     });
-    const relay = await prepared.start('B', signal, 5000);
+    const attempt = new AbortController();
+    const relay = await prepared.start('B', attempt.signal, 5000);
     try {
       const post = (
         value: unknown,
@@ -230,9 +234,10 @@ test('relay rejects unscoped requests, contains errors, and aborts the active ho
       );
       const pending = post(payload).catch(() => undefined);
       await requestStarted.promise;
-      await relay.close();
+      attempt.abort();
       await requestAborted.promise;
       await pending;
+      await expect(post(payload)).rejects.toThrow();
       expect(forwarded).toBe(2);
     } finally {
       await relay.close();

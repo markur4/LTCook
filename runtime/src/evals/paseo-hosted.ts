@@ -352,15 +352,19 @@ async function startRelay(
     }
   });
   const listening = once(server, 'listening', { signal: lifetime });
-  server.listen(0, '127.0.0.1');
   let stopped: Promise<void> | undefined;
   const close = () => {
-    closing.abort();
-    return (stopped ??= new Promise<void>((resolve) => {
+    if (stopped) return stopped;
+    stopped = new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeAllConnections();
-    }));
+    });
+    closing.abort();
+    return stopped;
   };
+  // > Closing the listener also releases a client that stopped sending a request body.
+  lifetime.addEventListener('abort', () => void close(), { once: true });
+  server.listen(0, '127.0.0.1');
   try {
     await listening;
     const address = server.address();

@@ -57,6 +57,8 @@ type ComparisonHost = Awaited<ReturnType<typeof startPaseoHost>>;
 const statusProbe = 'Qualification: retrieve the native status for agent ';
 const nativeStatusTool = 'mcp__paseo__get_agent_status';
 const fixtureReply = 'Disposable Instruction Audit probe complete.';
+const hostedModelMismatchFailure =
+  'Hosted inference returned a different model than the one pinned for the comparison.';
 
 async function readFixtureRequest(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -469,6 +471,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
   let inferenceFailed = false;
   let hostedModelMismatch = false;
   let hostedModelVerified = false;
+  let hostedModelUnverified = false;
   let failedAgentId: string | undefined;
   let compactionFailure: string | undefined;
   let scopeFailed = false;
@@ -558,14 +561,15 @@ export async function executeEvaluationJob(job: EvaluationJob) {
     } catch {
       capture = diagnostics.snapshot();
     }
-    capture.configuredModel = {
-      id: model,
-      contextWindow,
-      maxTokens,
-      thinking,
-      compaction: EVAL_COMPACTION,
-      compat: EVAL_MODEL_COMPAT,
-    };
+    if (!job.hostedModel)
+      capture.configuredModel = {
+        id: model,
+        contextWindow,
+        maxTokens,
+        thinking,
+        compaction: EVAL_COMPACTION,
+        compat: EVAL_MODEL_COMPAT,
+      };
     return capture;
   };
   const checkpointDiagnostics = () => {
@@ -778,6 +782,16 @@ export async function executeEvaluationJob(job: EvaluationJob) {
       }
       if (!comparison && value.kind === 'prompt' && typeof value.prompt === 'string')
         prompts.set(agentId, value.prompt);
+      if (
+        job.hostedModel &&
+        (value.kind === 'model.end' ||
+          value.kind === 'compaction.end' ||
+          value.kind === 'compaction.failed')
+      ) {
+        if (value.hostedResponseModelMatches === false) hostedModelMismatch = true;
+        else if (value.hostedResponseModelMatches === true) hostedModelVerified = true;
+        else hostedModelUnverified = true;
+      }
       if (value.kind === 'compaction.start') {
         if (failedAgentId === agentId) inferenceFailed = false;
         operationSpans.set(
@@ -801,8 +815,6 @@ export async function executeEvaluationJob(job: EvaluationJob) {
         modelSpans.set(agentId, telemetry.begin(`model.${agentId}`, randomUUID(), agentId));
       }
       if (value.kind === 'model.end') {
-        if (value.hostedResponseModelMatches === false) hostedModelMismatch = true;
-        if (value.hostedResponseModelMatches === true) hostedModelVerified = true;
         if (evaluationModelFailed(value.stopReason)) {
           inferenceFailed = true;
           failedAgentId = agentId;
@@ -933,9 +945,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
         }
         if (hostedModelMismatch) {
           failureCategory = 'inference';
-          throw new Error(
-            'Hosted inference returned a different model than the one pinned for the comparison.',
-          );
+          throw new Error(hostedModelMismatchFailure);
         }
         if (snapshot.passes[0]?.status === 'completed') break;
         // > Pi settles only after its automatic recovery and any queued continuation.
@@ -1140,16 +1150,22 @@ export async function executeEvaluationJob(job: EvaluationJob) {
       caseObservation(
         observations,
         'provider-model',
-        hostedModelMismatch ? false : hostedModelVerified ? true : undefined,
-        'When the hosted provider identifies its response model, its identifier must match the pinned model.',
+        hostedModelMismatch
+          ? false
+          : hostedModelVerified && !hostedModelUnverified
+            ? true
+            : undefined,
+        'Every observed response must identify the pinned model to verify hosted model evidence.',
       );
   }
   return {
     ...result,
     ...(tokenUsage.length ? { providerReportedUsage: tokenUsage } : {}),
-    ...(cleanupFailed && result.success === true
-      ? { success: false, failureCategory: 'runtime', failure: 'Evaluation cleanup failed' }
-      : {}),
+    ...(hostedModelMismatch
+      ? { success: false, failureCategory: 'inference', failure: hostedModelMismatchFailure }
+      : cleanupFailed && result.success === true
+        ? { success: false, failureCategory: 'runtime', failure: 'Evaluation cleanup failed' }
+        : {}),
     diagnostics: diagnosticSnapshot,
     elapsedMs: performance.now() - started,
     trace: JSON.parse(await readFile(path.join(state, 'trace.json'), 'utf8')),

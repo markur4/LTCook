@@ -302,8 +302,9 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             model: paseoComparison ? (deterministicOnly ? 'scripted' : '@smol') : EVAL_MODEL,
             limits: { timeoutMs: 120000, toolCalls: 64 },
             compaction: EVAL_COMPACTION,
-            modelCompat: EVAL_MODEL_COMPAT,
-            maxOutputTokens: EVAL_MAX_OUTPUT_TOKENS,
+            ...(!paseoComparison || deterministicOnly
+              ? { modelCompat: EVAL_MODEL_COMPAT, maxOutputTokens: EVAL_MAX_OUTPUT_TOKENS }
+              : {}),
           }),
         ),
         fixtureRevision,

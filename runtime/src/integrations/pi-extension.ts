@@ -32,6 +32,7 @@ import { worktreeToolInput } from '../tools/session-worktree.js';
 import { isWebTool, webDefinitions } from '../tools/web.js';
 import { loadTeam } from './team-loader.js';
 import { nativeToolAllowed } from './native-policy.js';
+import { paseoEvaluationEnvironment } from './native-guidance.js';
 import { decisionTitle, readPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
 import { EVAL_MODEL, EVALUATION_EXECUTION_CONTEXT } from '../evals/setup.js';
@@ -122,8 +123,11 @@ export default async function activate(
     let compacting = false;
     let providerStreamError: string | undefined;
     let hostedResponseModelMatches: boolean | undefined;
+    const providerModelEvidence = () =>
+      hostedEvaluation ? { hostedResponseModelMatches: hostedResponseModelMatches ?? null } : {};
     pi.on('session_before_compact', async (event) => {
       compacting = true;
+      hostedResponseModelMatches = undefined;
       await observe({
         kind: 'compaction.start',
         phase: 'compaction',
@@ -142,6 +146,7 @@ export default async function activate(
         fromExtension: event.fromExtension,
         tokensBefore: event.compactionEntry.tokensBefore,
         usage: event.compactionEntry.usage,
+        ...providerModelEvidence(),
       });
     });
     pi.on('session_compact_failed', async (event, context) => {
@@ -154,6 +159,7 @@ export default async function activate(
           willRetry: event.willRetry,
           fromExtension: event.fromExtension,
           aborted: event.aborted,
+          ...providerModelEvidence(),
           error: sanitizeEvaluationText(
             event.errorMessage ?? (event.aborted ? 'Compaction aborted' : 'Compaction failed'),
           ),
@@ -173,7 +179,8 @@ export default async function activate(
     }));
     pi.on('agent_start', async (_event, context) => {
       await observe({ kind: 'agent.start' });
-      await observe({ kind: 'prompt', prompt: context.getSystemPrompt() });
+      if (!process.env[paseoEvaluationEnvironment.arm])
+        await observe({ kind: 'prompt', prompt: context.getSystemPrompt() });
     });
     pi.on('agent_end', async () => {
       await observe({ kind: 'agent.end' });
@@ -288,9 +295,7 @@ export default async function activate(
           usage: event.message.usage,
           stopReason: event.message.stopReason,
           rawStopReason: event.message.rawStopReason,
-          ...(hostedEvaluation
-            ? { hostedResponseModelMatches: hostedResponseModelMatches ?? null }
-            : {}),
+          ...providerModelEvidence(),
           ...(event.message.errorMessage
             ? {
                 error: hostedEvaluation
