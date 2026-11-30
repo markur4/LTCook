@@ -20,9 +20,9 @@ import { createRepoSearchTool } from '../runtime/src/tools/repo-search.js';
 import { repositoryEvidenceText } from '../runtime/src/tools/repository-evidence-text.js';
 import { INSPECT_TOOL_NAME, isRepositoryTool } from '../runtime/src/tools/workspace-tools.js';
 import {
+  createInspectWorkloadFixtures,
   gradeInspectPilot,
   inspectPilotFixtures,
-  inspectWorkloadFixtures,
   type InspectPilotFixture,
 } from './inspect-behavior-fixtures.js';
 import {
@@ -283,6 +283,7 @@ async function evaluate({
   const toolCalls: Record<string, number> = {};
   let completedToolAttempts = 0;
   let observedToolAttempts = 0;
+  let firstTool: string | null = null;
   let toolErrors = 0;
   let toolTextBytes = 0;
   let observedWholeFileEchoes = 0;
@@ -310,9 +311,10 @@ async function evaluate({
       fixture: fixture.id,
       complete: false,
       correct: false,
-      noToolUse: completedToolAttempts === 0 && observedToolAttempts === 0,
+      noToolUse: firstTool === null && completedToolAttempts === 0 && observedToolAttempts === 0,
       timedOut: signal.aborted,
       toolCalls,
+      firstTool,
       toolAttempts: Math.max(observedToolAttempts, completedToolAttempts),
       toolErrors,
       toolTextBytes,
@@ -342,6 +344,7 @@ async function evaluate({
 
   const cancel = () => void session.abort();
   const unsubscribe = session.agent.subscribe((event) => {
+    if (event.type === 'tool_execution_start') firstTool ??= event.toolName;
     if (event.type === 'tool_execution_end') {
       observedToolAttempts++;
       if (event.isError) toolErrors++;
@@ -512,7 +515,8 @@ async function runMatrix(
   audit: Awaited<ReturnType<typeof auditCatalog>> | undefined,
   history: Parameters<typeof inspectAttemptBudget>[0],
 ) {
-  const fixtures = audit ? inspectWorkloadFixtures : inspectPilotFixtures;
+  const workloadFixtures = audit ? createInspectWorkloadFixtures() : undefined;
+  const fixtures = workloadFixtures ?? inspectPilotFixtures;
   const timing = audit
     ? {
         cohort: 'full' as const,
@@ -603,8 +607,8 @@ async function runMatrix(
     ],
     rows,
     pairs,
-    ...(timing
-      ? { timing, audit, rollout: summarizeInspectWorkload(rows, inspectWorkloadFixtures) }
+    ...(timing && workloadFixtures
+      ? { timing, audit, workload: summarizeInspectWorkload(rows, workloadFixtures) }
       : {}),
   };
 }

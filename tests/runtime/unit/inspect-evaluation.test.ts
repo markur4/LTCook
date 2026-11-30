@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { gradeInspectPilot } from '../../../evals/inspect-behavior-fixtures.js';
+import {
+  createInspectWorkloadFixtures,
+  gradeInspectPilot,
+} from '../../../evals/inspect-behavior-fixtures.js';
 import { inspectArmOrder } from '../../../evals/inspect-behavior-live.js';
 import { repositoryPiUsage } from '../../../evals/repository-behavior-pi.js';
 
@@ -8,6 +11,28 @@ test('Inspect grading accepts the exact answer and rejects unsupported evidence 
   expect(gradeInspectPilot('{"answer":"report"}', 'reports')).toBe(false);
   expect(gradeInspectPilot('{"answer":"reports","citation":"invented"}', 'reports')).toBe(false);
   expect(gradeInspectPilot('reports', 'reports')).toBe(false);
+});
+
+test('the large exploration case grades real counts and scores from its generated input', () => {
+  const fixture = createInspectWorkloadFixtures().find(({ id }) => id === 'large-matcher-export')!;
+  const data = JSON.parse(fixture.file!.content) as {
+    people: { candidates: { match_score: number }[] }[];
+  };
+  const scores = data.people.flatMap(({ candidates }) =>
+    candidates.map(({ match_score }) => match_score),
+  );
+  const qualifying = scores.filter((score) => score >= 85);
+  const mean = qualifying.reduce((sum, score) => sum + score, 0) / qualifying.length;
+  const answer = [
+    'people',
+    data.people.length,
+    'candidates',
+    'match_score',
+    scores.at(0),
+    qualifying.length,
+    mean,
+  ].join('|');
+  expect(gradeInspectPilot(JSON.stringify({ answer }), fixture.answer)).toBe(true);
 });
 
 test('Pi usage counts cached tokens once in the whole-task context', () => {

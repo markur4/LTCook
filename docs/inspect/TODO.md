@@ -2,9 +2,9 @@
 
 - [x] Reconstruct the Plan and obtain approval for the scope and implementation.
 - [x] Confirm the `main` target and create the shared Pass checkout.
-- [ ] T1. Generate the 612-person fixture and benchmark bounded processing.
-- [ ] T2. Implement the overview, bounded retrieval, filtering, and aggregation.
-- [ ] T2. Measure repeated requests and record the caching decision.
+- [x] T1. Generate the 612-person fixture and benchmark bounded processing.
+- [x] T2. Implement the overview, bounded retrieval, filtering, and aggregation.
+- [x] T2. Measure repeated requests and record the caching decision.
 - [ ] T3. Set the default, align tool availability with guidance, and compact the schema.
 - [ ] T3. Document the first-call workflow, opt-out, and processing bounds.
 - [ ] T4. Pass the mandatory fixture and relevant authorization regressions.

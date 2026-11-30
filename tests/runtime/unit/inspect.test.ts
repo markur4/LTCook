@@ -46,7 +46,7 @@ test('a large matcher export can be explored and queried without returning raw r
               selector: "$['people'][*]",
               count: inspectMatcherPeople,
               observed: expect.any(Number),
-              selectors: expect.arrayContaining([scores]),
+              selectors: expect.arrayContaining(["$['people'][*]['candidates'][*]", scores]),
             },
             largeStrings: expect.arrayContaining([
               expect.objectContaining({
@@ -58,6 +58,8 @@ test('a large matcher export can be explored and queried without returning raw r
         },
       ],
     });
+    const [root] = overview.entries as { structure: { collection: { observed: number } } }[];
+    expect(root!.structure.collection.observed).toBeLessThan(inspectMatcherPeople);
     expect(JSON.stringify(overview)).not.toContain(inspectMatcherRawMarker);
 
     const values = await tool.invoke({ file, mode: 'get', paths: [scores], limit: 2 }, context);
