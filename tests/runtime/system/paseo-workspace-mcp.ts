@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import { EVAL_CONTEXT_WINDOW, EVAL_MODEL_COMPAT } from '../../../runtime/src/eva
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
+import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { ollamaEndpoint } from '../../../runtime/src/integrations/ollama.js';
 import { createTools, ToolCatalog } from '../../../runtime/src/tools/catalog.js';
@@ -22,6 +24,7 @@ import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspa
 import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-locate.js';
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
+import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const fixture = process.argv[2];
@@ -387,7 +390,10 @@ const liveCalls = new Map<string, LiveCall[]>();
 const absentSymbol = 'releaseBackoffWindow';
 async function start() {
   colgrep = createColgrepProvider({ background: true });
-  api = new RuntimeApi(undefined, secret, authority, new SessionActivation());
+  const worktrees = new SessionWorktrees(process.env.PATH ?? '');
+  api = new RuntimeApi(undefined, secret, authority, new SessionActivation(), {}, undefined, {
+    worktrees,
+  });
   let tools = createTools(
     new RiedService(path.join(fixture, 'cache'), undefined, () => ({ PATH: '' })),
     {
@@ -398,7 +404,7 @@ async function start() {
     undefined,
     undefined,
     colgrep,
-    undefined,
+    createSessionWorktreeTool(worktrees),
     createInspectTool(),
   );
   if (liveModel) {
@@ -543,19 +549,22 @@ async function exercise(
     | { symbol: string; filter?: RepositoryFilterInput }
     | { location: { path: string; line: number } }
     | { trace: { question: string; mode: 'semantic' } }
-    | { query: string; mode?: 'exact' | 'semantic'; filter?: RepositoryFilterInput },
+    | { query: string; mode?: 'exact' | 'semantic'; filter?: RepositoryFilterInput }
+    | { operation: 'use' | 'release'; path: string },
   verifyResult?: (content: string) => void,
 ) {
   tool =
-    toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
-      ? 'ltcook_repo_locate'
-      : toolInput && 'query' in toolInput
-        ? 'ltcook_repo_search'
-        : toolInput && 'file' in toolInput
-          ? 'ltcook_inspect'
-          : toolInput
-            ? 'ltcook_summarize'
-            : 'ltcook_ried';
+    toolInput && 'operation' in toolInput
+      ? 'ltcook_worktree'
+      : toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
+        ? 'ltcook_repo_locate'
+        : toolInput && 'query' in toolInput
+          ? 'ltcook_repo_search'
+          : toolInput && 'file' in toolInput
+            ? 'ltcook_inspect'
+            : toolInput
+              ? 'ltcook_summarize'
+              : 'ltcook_ried';
   argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
   verifyRepositoryResult = verifyResult;
@@ -690,6 +699,45 @@ try {
   });
   await exercise(ordinaryCodex, 'codex_fresh');
   await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
+  const codexRepository = path.join(fixture, 'codex-repository');
+  const codexWorktree = path.join(fixture, 'codex-worktree');
+  await mkdir(codexRepository);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args],
+      { cwd: codexRepository, stdio: 'pipe' },
+    );
+  git('init', '-b', 'main');
+  git('commit', '--no-gpg-sign', '--allow-empty', '-m', 'Fixture');
+  git('worktree', 'add', '-b', 'review', codexWorktree);
+  const codexWithWorktree = await active.api.agents.create({
+    cwd: codexRepository,
+    config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
+  });
+  await exercise(
+    codexWithWorktree,
+    'codex_reports_worktree',
+    {
+      operation: 'use',
+      path: codexWorktree,
+    },
+    (content) => assert.match(content, /"ok"\s*:\s*true/),
+  );
+  const followed = await fetch(`http://${authority}/v1/session/worktrees`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ nativeAgentId: codexWithWorktree.id, workspaceRoot: codexRepository }),
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(followed.status, 200);
+  const selection = (await followed.json()).resolution;
+  assert.equal(selection.kind, 'assigned');
+  assert.equal(selection.path, codexWorktree);
+  assert.equal(
+    (await active.api.agents.ref(codexWithWorktree.id).refresh())?.agent.cwd,
+    codexRepository,
+  );
   await ordinaryCodex.reload();
   await exercise(ordinaryCodex, 'codex_warm_resume');
   if (Bun.which('rg')) {

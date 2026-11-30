@@ -446,10 +446,17 @@ authorization fails closed at the native tool and API boundaries.
 | Managed Pi guidance | [`NativeGuidance`](../runtime/src/integrations/native-guidance.ts) composes [Core rules and skills](../runtime/resources/catalog.json), the selected Team's `definition.resources` filtered by member, and AppRC User guidance from `guidance/rules` and `guidance/skills`. The [Pi RPC integration](../runtime/src/integrations/pi-rpc.ts) passes these to Pi's native loader alongside native project guidance. | Managed LTCook Team sessions in Pi. The [guidance inspector](References.md#guidance-api) shows applicable and loaded resources. |
 | Managed workflow state | The [Pass scheduler](../runtime/src/core/pass-scheduler.ts) dispatches declared Tasks with acceptance criteria and checks dependencies and recorded user approvals. The [Pi tool-call hook](../runtime/src/integrations/pi-extension.ts) requests runtime authorization for guarded native tools. | Managed LTCook Team sessions in Pi. |
 
-The [worktree tool](How-To-User-Guides.md#run-the-first-command)
-reports the active checkout so Paseo's Changes view can follow it. Git creates
-and removes the checkout through the harness's native tools. The one-worktree
-policy currently relies on instructions and skills.
+Core records one verified checkout per repository for a managed Git Pass.
+Preparation verifies the approved repository, checkout, and starting revision.
+Dispatch binds implementation and review to that checkout. Core reconciles the
+record against Git after restart and releases it after confirmed integration
+and cleanup.
+
+Paseo uses that association to follow the focused agent. A manual review pin
+chooses the checkout inspected in Changes and Query Repo. The native working
+directory and the checkout authorized for an assignment are tracked separately.
+The [worktree reporting tool](How-To-User-Guides.md#run-the-first-command)
+supplies an optional checkout hint for unmanaged conversations.
 
 ### Repository Core and RIED
 

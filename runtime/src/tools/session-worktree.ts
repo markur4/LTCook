@@ -1,7 +1,7 @@
 import { Type } from 'typebox';
-import type { SessionWorktrees, WorktreeScope } from '../integrations/session-worktrees.js';
+import type { SessionWorktrees } from '../integrations/session-worktrees.js';
 import { WORKTREE_TOOL_DESCRIPTION, WORKTREE_TOOL_NAME } from './workspace-tools.js';
-import { defineTool, type ToolContext } from './types.js';
+import { defineTool } from './types.js';
 
 export const worktreeToolInput = Type.Object(
   {
@@ -12,19 +12,17 @@ export const worktreeToolInput = Type.Object(
   { additionalProperties: false },
 );
 
-export function createSessionWorktreeTool(
-  worktrees: SessionWorktrees,
-  scopeFor: (context: ToolContext, passId?: string) => WorktreeScope,
-) {
+export function createSessionWorktreeTool(worktrees: SessionWorktrees) {
   return defineTool({
     name: WORKTREE_TOOL_NAME,
     description: WORKTREE_TOOL_DESCRIPTION,
     inputSchema: worktreeToolInput,
     outputSchema: Type.Object({ ok: Type.Literal(true) }),
     async execute({ operation, path, passId }, context) {
-      const scope = scopeFor(context, passId);
-      if (operation === 'use') await worktrees.register(scope, path, context.signal);
-      else await worktrees.clear(scope, path);
+      if (passId !== undefined)
+        throw new Error('Managed Pass worktrees are recorded by LTCook Core.');
+      if (operation === 'use') await worktrees.register(context, path, context.signal);
+      else await worktrees.clear(context, path);
       return { ok: true as const };
     },
   });

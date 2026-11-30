@@ -1,0 +1,217 @@
+import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+import { devNull } from 'node:os';
+import path from 'node:path';
+import { isWithin } from '../path-containment.js';
+import { findRepositoryExecutable, runRepositoryCommand } from '../repository/process.js';
+import { listGitWorktrees } from '../repository/providers/git.js';
+import {
+  openRepositoryWorkspace,
+  repositoryWorkspaceIdentity,
+  type RepositoryWorkspace,
+} from '../repository/workspace.js';
+import type { PassCheckoutIntent } from '../workflow-api/index.js';
+
+export type PassWorktreeRecord = {
+  id: string;
+  intent: PassCheckoutIntent;
+  repository: string;
+  identity?: string;
+  incarnation?: string;
+  reviewedHead?: string;
+  state: 'preparing' | 'ready' | 'released';
+};
+
+export function hasGitCheckout(root: string): boolean {
+  for (let directory = root; ; directory = path.dirname(directory)) {
+    try {
+      lstatSync(path.join(directory, '.git'));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true;
+    }
+    if (directory === path.dirname(directory)) return false;
+  }
+}
+
+export function worktreeIdentity(checkout: string): string | undefined {
+  try {
+    if (realpathSync(checkout) !== checkout) return;
+    const info = statSync(checkout, { bigint: true });
+    if (info.isDirectory()) return repositoryWorkspaceIdentity(info);
+  } catch {
+    return;
+  }
+}
+
+export function worktreeIncarnation(checkout: string): string | undefined {
+  const identity = worktreeIdentity(checkout);
+  if (!identity) return;
+  try {
+    return `${identity}:${statSync(checkout, { bigint: true }).birthtimeNs}`;
+  } catch {
+    return;
+  }
+}
+
+function git(
+  workspace: RepositoryWorkspace,
+  args: string[],
+  signal?: AbortSignal,
+  prepare = false,
+) {
+  const pathValue = process.env.PATH ?? '';
+  const executable = findRepositoryExecutable('git', pathValue, workspace);
+  if (!executable) throw new Error('Git is unavailable for Pass checkout preparation');
+  return runRepositoryCommand(executable, ['--no-pager', ...args], workspace, pathValue, {
+    signal,
+    timeoutMs: 30_000,
+    maxBytes: 1024 * 1024,
+    env: {
+      ...(prepare
+        ? {
+            ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+            ...(process.env.XDG_CONFIG_HOME
+              ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
+              : {}),
+            ...(process.env.USERPROFILE ? { USERPROFILE: process.env.USERPROFILE } : {}),
+            GIT_OPTIONAL_LOCKS: '1',
+          }
+        : { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull }),
+      GIT_NO_REPLACE_OBJECTS: '1',
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_ALLOW_PROTOCOL: '',
+    },
+  });
+}
+
+async function repositoryIdentity(workspace: RepositoryWorkspace, signal?: AbortSignal) {
+  const top = await git(workspace, ['rev-parse', '--show-toplevel'], signal);
+  const common = await git(
+    workspace,
+    ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+    signal,
+  );
+  if (top.code || common.code || path.relative(workspace.root, top.stdout.trimEnd()) !== '')
+    throw new Error('The approved Session must identify a Git worktree root');
+  return realpath(common.stdout.trimEnd());
+}
+
+export async function inspectPassWorktree(
+  workspaceRoot: string,
+  record: PassWorktreeRecord,
+  signal?: AbortSignal,
+) {
+  const source = await openRepositoryWorkspace(workspaceRoot);
+  if ((await repositoryIdentity(source, signal)) !== record.repository)
+    throw new Error('The original Git repository changed');
+  const entries = await listGitWorktrees(source, process.env.PATH ?? '', signal);
+  const entry = entries.find(
+    ({ path: checkout }) => path.relative(checkout, record.intent.path) === '',
+  );
+  const identity =
+    entry && !entry.bare && !entry.prunable && entry.branch === record.intent.branch
+      ? worktreeIdentity(record.intent.path)
+      : undefined;
+  const incarnation = identity ? worktreeIncarnation(record.intent.path) : undefined;
+  return { source, entries, entry, identity, incarnation };
+}
+
+export async function beginPassWorktree(
+  workspaceRoot: string,
+  id: string,
+  intent: PassCheckoutIntent,
+): Promise<PassWorktreeRecord> {
+  const source = await openRepositoryWorkspace(workspaceRoot);
+  if (
+    !path.isAbsolute(intent.path) ||
+    path.normalize(intent.path) !== intent.path ||
+    intent.path.includes('\n') ||
+    intent.path === source.root ||
+    (await realpath(path.dirname(intent.path))) !== path.dirname(intent.path) ||
+    intent.branch === intent.targetBranch
+  )
+    throw new Error('An approved Pass needs a distinct canonical checkout and branch');
+  for (const name of [intent.branch, intent.targetBranch]) {
+    if ((await git(source, ['check-ref-format', `refs/heads/${name}`])).code)
+      throw new Error('The approved checkout contains an invalid branch name');
+  }
+  return { id, intent, repository: await repositoryIdentity(source), state: 'preparing' };
+}
+
+export async function preparePassWorktree(workspaceRoot: string, record: PassWorktreeRecord) {
+  const { intent } = record;
+  let observed = await inspectPassWorktree(workspaceRoot, record);
+  if (intent.kind === 'create') {
+    if (observed.entry)
+      throw new Error(
+        'Git registered a checkout without confirmed preparation. Inspect it, then safely remove it and its branch before retrying the approved creation',
+      );
+    if (observed.entries.some(({ path: root }) => isWithin(root, intent.path, true)))
+      throw new Error('The approved checkout cannot be inside another Git worktree');
+    const revision = await git(observed.source, [
+      'rev-parse',
+      '--verify',
+      '--end-of-options',
+      `${intent.startRevision}^{commit}`,
+    ]);
+    if (revision.code || revision.stdout.trimEnd() !== intent.startRevision)
+      throw new Error('The approved starting revision is unavailable');
+    await observed.source.assertUnchanged();
+    const result = await git(
+      observed.source,
+      ['worktree', 'add', '-b', intent.branch, '--', intent.path, intent.startRevision],
+      undefined,
+      true,
+    );
+    if (result.code)
+      throw new Error(
+        'Git did not confirm worktree creation. Inspect the checkout and branch, safely remove any partial result, and retry',
+      );
+    observed = await inspectPassWorktree(workspaceRoot, record);
+  }
+  if (!observed.identity || !observed.incarnation || !observed.entry?.head)
+    throw new Error('The approved worktree is absent or has a different identity or branch');
+  const base = await git(observed.source, [
+    'merge-base',
+    '--is-ancestor',
+    intent.startRevision,
+    observed.entry.head,
+  ]);
+  if (base.code || (intent.kind === 'create' && observed.entry.head !== intent.startRevision))
+    throw new Error('The worktree does not match the approved starting revision');
+  return {
+    ...record,
+    identity: observed.identity,
+    incarnation: observed.incarnation,
+    state: 'ready' as const,
+  };
+}
+
+export async function confirmPassWorktreeReleased(
+  workspaceRoot: string,
+  record: PassWorktreeRecord,
+  integratedRevision: string | undefined,
+  signal?: AbortSignal,
+) {
+  const { source, entry } = await inspectPassWorktree(workspaceRoot, record, signal);
+  if (entry) throw new Error('The Pass checkout is still registered with Git or present on disk');
+  try {
+    lstatSync(record.intent.path);
+    throw new Error('The Pass checkout is still present on disk');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  if (!record.reviewedHead)
+    throw new Error('No verified completed-Pass revision is available for release');
+  const target = `refs/heads/${record.intent.targetBranch}`;
+  const verified = integratedRevision ?? target;
+  const committed = await git(source, ['merge-base', '--is-ancestor', verified, target], signal);
+  const reviewed = await git(
+    source,
+    ['merge-base', '--is-ancestor', record.reviewedHead, verified],
+    signal,
+  );
+  if (committed.code || reviewed.code || record.reviewedHead === record.intent.startRevision)
+    throw new Error('The verified Pass revision has not been integrated into the approved target');
+}

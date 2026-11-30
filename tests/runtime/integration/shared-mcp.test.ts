@@ -11,10 +11,7 @@ import { ElicitRequestSchema, type ElicitResult } from '@modelcontextprotocol/sd
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
-import {
-  createWorktreeScopeResolver,
-  SessionWorktrees,
-} from '../../../runtime/src/integrations/session-worktrees.js';
+import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { WORKSPACE_MCP_SERVER } from '../../../runtime/src/paseo-plugin/shared/workspace-tools.js';
 import {
   LFM3_SUMMARIZER_MODEL,
@@ -195,13 +192,12 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
   const base = `http://${authority}`;
   const secret = 'fixture-runtime-authority';
   const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-  const resolveWorktreeScope = createWorktreeScopeResolver(() => undefined);
   const createApi = async () => {
     const api = new RuntimeApi(undefined, secret, authority, new SessionActivation());
     const ried = new RiedService(path.join(root, 'cache'), undefined, () => ({ PATH: '' }));
     const tools = new ToolCatalog([
       ...createTools(ried).definitions,
-      createSessionWorktreeTool(worktrees, resolveWorktreeScope),
+      createSessionWorktreeTool(worktrees),
       createInspectTool(),
     ]);
     api.setWorkspaceTools(tools);

@@ -13,12 +13,17 @@ import {
   repositoryQuerySubscription,
   repositoryQueryWorkspaceSubscription,
 } from '../../shared/repository-query';
+import { ReviewWorktreeSchema, type ReviewWorktree } from '../../shared/session-worktrees';
 import { Action, Card, Label, type Theme } from '../components/PanelChrome';
 
 export const REPOSITORY_QUERY_PANEL_ID = 'rag-repository-query';
 export const WORKSPACE_QUERY_PANEL_ID = 'workspace-repository-query';
 
-const repositoryScopeSchema = z.object({ identity: z.string().min(1), path: z.string().min(1) });
+const repositoryScopeSchema = z.object({
+  identity: z.string().min(1),
+  path: z.string().min(1),
+  reviewWorktree: ReviewWorktreeSchema.optional(),
+});
 type RepositoryScope = z.infer<typeof repositoryScopeSchema>;
 const pendingScopes = new Map<string, RepositoryScope>();
 
@@ -149,7 +154,7 @@ function QueryForm({
   scope,
   theme,
 }: {
-  target: { agentId: string } | { workspaceId: string };
+  target: { agentId: string; reviewWorktree?: ReviewWorktree } | { workspaceId: string };
   scope: RepositoryScope;
   theme: Theme;
 }) {
@@ -402,7 +407,7 @@ export function RepositoryQuery({
         <QueryForm
           key={JSON.stringify([key, scope.identity])}
           theme={theme}
-          target={{ agentId: params.agentId }}
+          target={{ agentId: params.agentId, reviewWorktree: scope.reviewWorktree }}
           scope={scope}
         />
       ) : (

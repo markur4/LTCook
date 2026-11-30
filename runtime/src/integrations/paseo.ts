@@ -336,7 +336,7 @@ export async function startPaseoHost(input: {
         'Batch independent symbols with symbols. Open an enclosing source block with Locate location {path, line}, or use follow: true for one local connection. ' +
         'Use native search for quick literal checks. If ranked retrieval is unavailable or indexing, report the evidence gap. Use native search and file reads when they fit the requested evidence. ' +
         'When LTCook web tools are available, prefer ltcook_web_search for web searches and ltcook_web_fetch to read sources. Use ltcook_web_content to continue reading stored results. Search reports sources, snippets, and engine issues; check source content and use another available tool when a needed capability is missing or evidence is incomplete. Follow higher-priority tool and source requirements. ' +
-        `When you switch to a task worktree or remove it, report the path with ${WORKTREE_TOOL_NAME} so Changes follows your session.` +
+        `For unmanaged sessions whose native directory does not identify the checkout, ${WORKTREE_TOOL_NAME} can report the checkout to Changes.` +
         (input.password
           ? ' When the user requests an idle LTCook restart, discover ltcook_restart if available. Paseo asks the user to approve the request.'
           : '') +
@@ -682,9 +682,14 @@ export async function createPaseoAgentBackend(input: {
     input.appNodeModules,
     '@nicknisi/pi-codesearch',
   );
-  const state = (agent: { id: string; status: string | null }): NativeAgent => ({
+  const state = (agent: {
+    id: string;
+    status: string | null;
+    cwd?: string | null;
+  }): NativeAgent => ({
     id: agent.id,
     status: agent.status ?? 'unknown',
+    ...(agent.cwd ? { workspaceRoot: agent.cwd } : {}),
   });
   const helperEnvironment = (workspaceRoot: string, sessionId: string): NodeJS.ProcessEnv => {
     const shell = input.originalShellEnvironment?.(path.resolve(workspaceRoot), sessionId);
@@ -774,6 +779,7 @@ export async function createPaseoAgentBackend(input: {
       LTCOOK_TEAM_ID: options.teamId,
       LTCOOK_TEAM: options.teamId,
       LTCOOK_MEMBER_KEY: options.member.key,
+      ...(options.passId ? { LTCOOK_PASS_WORKTREE: options.workspaceRoot } : {}),
       LTCOOK_READONLY: options.member.readOnly ? '1' : '0',
       LTCOOK_BROWSER_ENABLED: browserEnabled ? 'true' : 'false',
       AGENT_BROWSER_EXECUTABLE_PATH: browserEnabled
@@ -844,8 +850,8 @@ export async function createPaseoAgentBackend(input: {
             options.member.key === 'leader'
               ? `${path.basename(options.workspaceRoot)} · ${options.teamId}`
               : options.member.name,
-          ...(options.member.key !== 'leader' && options.leaderAgentId
-            ? { parent: options.leaderAgentId }
+          ...((options.parentAgentId ?? options.leaderAgentId)
+            ? { parent: options.parentAgentId ?? options.leaderAgentId }
             : {}),
           config: {
             provider: `pi/${model.provider}/${model.model}`,
