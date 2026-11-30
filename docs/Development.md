@@ -868,6 +868,30 @@ The existing scripted native checks still gate transport correctness. The
 optional live observations are descriptive. Choosing a model here applies only
 to these evaluation turns.
 
+#### Inspect comparison
+
+Build the parser and run the model-free Instruction Audit before the full
+Behavior Evaluation. The default runner invocation is the earlier three-case
+diagnostic pilot.
+
+```shell
+bun run --cwd runtime build:inspect
+bun evals/inspect-behavior-live.ts --audit
+bun evals/inspect-behavior-live.ts --full > inspect-comparison.json
+```
+
+The full comparison runs the same cases once per arm through native Pi. Arm A
+uses the existing repository tools and ordinary fixture shell. Arm B adds pinned
+`jq` and `yq`. Arm C keeps B's environment and adds Inspect and its Core rule.
+The workload combines synthetic fixtures and public repository configuration
+files. The fixture shell is read-only and isolated with Bubblewrap.
+
+Report actual provider usage separately from tool response bytes and token
+estimates. Compare the matched structural cases with their stronger completed
+baseline. Use the no-tool case to measure how much context Inspect's schema
+and Core rule add when the agent has no need for the tool. Behavior Evaluation
+and Bottleneck Attribution use the same executions.
+
 #### Optional Codex diagnostics
 
 With the Codex CLI authenticated, use `--codex` to run the two-case guided

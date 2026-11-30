@@ -1,0 +1,181 @@
+import { expect, test } from 'bun:test';
+import {
+  summarizeInspectWorkload,
+  type InspectWorkloadFixture,
+  type InspectWorkloadRow,
+} from '../../../evals/inspect-behavior-report.js';
+
+const fixtures: InspectWorkloadFixture[] = [
+  { id: 'structure', workload: 'structural-exploration' },
+  { id: 'lookup', workload: 'targeted-retrieval' },
+  { id: 'unused', workload: 'no-use' },
+];
+
+function row(
+  arm: InspectWorkloadRow['arm'],
+  fixture: string,
+  totalTokens: number,
+  overrides: Partial<InspectWorkloadRow> = {},
+): InspectWorkloadRow {
+  return {
+    arm,
+    fixture,
+    complete: true,
+    correct: true,
+    noToolUse: fixture === 'unused',
+    usage: { totalTokens, inputTokens: totalTokens - 25 },
+    elapsedMs: arm === 'C' ? 103 : 100,
+    ...overrides,
+  };
+}
+
+function measuredWorkload(): InspectWorkloadRow[] {
+  return [
+    row('A', 'structure', 1_200),
+    row('B', 'structure', 1_000),
+    row('C', 'structure', 700),
+    row('A', 'lookup', 400),
+    row('B', 'lookup', 500),
+    row('C', 'lookup', 450),
+    row('A', 'unused', 150),
+    row('B', 'unused', 150),
+    row('C', 'unused', 170),
+  ];
+}
+
+test('qualifies complete evidence against the stronger baseline on each fixture', () => {
+  const result = summarizeInspectWorkload(measuredWorkload(), fixtures);
+  expect(result).toMatchObject({
+    recommendDefault: true,
+    reasons: [],
+    cases: [
+      { fixture: 'structure', bestBaseline: 'B', againstBest: { tokenSavings: 300 } },
+      { fixture: 'lookup', bestBaseline: 'A', againstBest: { tokenSavings: -50 } },
+      { fixture: 'unused', bestBaseline: 'B', againstBest: { tokenSavings: -20 } },
+    ],
+    againstBest: {
+      cases: 3,
+      paired: 3,
+      structuralMedianTokenReduction: 0.3,
+      mixedNetTokenSavings: 230,
+      medianLatencyChange: 0.03,
+    },
+    againstB: { mixedNetTokenSavings: 330 },
+    noUse: {
+      againstBest: {
+        pairedWithoutTools: 1,
+        meanInputTokenOverhead: 20,
+        meanTotalTokenOverhead: 20,
+        meanStructuredTokenSavings: 125,
+      },
+      againstB: { meanStructuredTokenSavings: 175 },
+    },
+  });
+  expect(result.noUse.againstBest.breakEvenUseFrequency).toBeCloseTo(20 / 145);
+  expect(result.noUse.againstB.breakEvenUseFrequency).toBeCloseTo(20 / 195);
+});
+
+test('keeps Inspect opt-in when latency and structural reductions miss their thresholds', () => {
+  const rows = measuredWorkload().map((attempt) => {
+    if (attempt.arm !== 'C') return attempt;
+    if (attempt.fixture === 'structure') return row('C', 'structure', 890, { elapsedMs: 130 });
+    return { ...attempt, elapsedMs: 130 };
+  });
+  const result = summarizeInspectWorkload(rows, fixtures);
+  expect(result.recommendDefault).toBe(false);
+  expect(result.againstBest).toMatchObject({
+    paired: 3,
+    structuralMedianTokenReduction: 0.11,
+    mixedNetTokenSavings: 40,
+    medianLatencyChange: 0.3,
+  });
+  expect(result.reasons).toEqual([
+    'The median paired structural token reduction must meet the 20% threshold.',
+    'Median paired latency must be measured and regress by at most 10%.',
+  ]);
+});
+
+test('accounts for missing, incomplete, and unmeasured runs without attributing zero tokens', () => {
+  const rows = measuredWorkload()
+    .filter(({ arm, fixture }) => !(arm === 'A' && fixture === 'lookup'))
+    .map((attempt) => {
+      if (attempt.arm === 'B' && attempt.fixture === 'unused')
+        return { ...attempt, complete: false };
+      if (attempt.arm === 'C' && attempt.fixture === 'structure')
+        return { ...attempt, usage: null };
+      return attempt;
+    });
+  const result = summarizeInspectWorkload(rows, fixtures);
+  expect(result).toMatchObject({
+    recommendDefault: false,
+    arms: {
+      A: { missing: 1, completed: 2 },
+      B: { incomplete: 1, completed: 2 },
+      C: { usageMeasured: 2, completed: 3 },
+    },
+    cases: [
+      {
+        fixture: 'structure',
+        arms: { C: { outcome: 'correct', usage: null } },
+        againstBest: null,
+        againstB: null,
+      },
+      { fixture: 'lookup', arms: { A: { outcome: 'missing' } } },
+      { fixture: 'unused', arms: { B: { outcome: 'incomplete', usage: { totalTokens: 150 } } } },
+    ],
+    againstBest: { cases: 3, paired: 2, structuralMedianTokenReduction: null },
+    noUse: { againstB: { meanInputTokenOverhead: null, breakEvenUseFrequency: null } },
+  });
+});
+
+test('excludes incorrect runs from efficiency and reports correctness regressions separately', () => {
+  const rows = measuredWorkload().map((attempt) =>
+    attempt.arm === 'C' && attempt.fixture === 'lookup'
+      ? row('C', 'lookup', 100, { correct: false })
+      : attempt,
+  );
+  const result = summarizeInspectWorkload(rows, fixtures);
+  expect(result).toMatchObject({
+    recommendDefault: false,
+    arms: { A: { correct: 3 }, B: { correct: 3 }, C: { correct: 2, incorrect: 1, completed: 3 } },
+    againstBest: { paired: 2, mixedNetTokenSavings: 280 },
+    noUse: { againstBest: { meanTotalTokenOverhead: 20, breakEvenUseFrequency: null } },
+  });
+  expect(result.reasons).toContain(
+    'Inspect completed fewer cases correctly than at least one baseline.',
+  );
+});
+
+test('separates a no-use result from observed tool usage and handles nonnegative no-use savings', () => {
+  const rows = measuredWorkload().map((attempt) =>
+    attempt.arm === 'B' && attempt.fixture === 'unused' ? row('B', 'unused', 200) : attempt,
+  );
+  const result = summarizeInspectWorkload(rows, fixtures);
+  expect(result.noUse.againstBest).toMatchObject({
+    meanTotalTokenOverhead: 20,
+    pairedWithoutTools: 1,
+  });
+  expect(result.noUse.againstB).toMatchObject({
+    meanTotalTokenOverhead: -30,
+    breakEvenUseFrequency: 0,
+  });
+
+  const calledTools = rows.map((attempt) =>
+    attempt.arm === 'C' && attempt.fixture === 'unused'
+      ? { ...attempt, noToolUse: false }
+      : attempt,
+  );
+  const withTools = summarizeInspectWorkload(calledTools, fixtures);
+  expect(withTools).toMatchObject({
+    recommendDefault: false,
+    noUse: {
+      againstB: {
+        cases: 1,
+        pairedWithoutTools: 0,
+        meanInputTokenOverhead: null,
+        meanTotalTokenOverhead: null,
+        breakEvenUseFrequency: null,
+      },
+    },
+  });
+});

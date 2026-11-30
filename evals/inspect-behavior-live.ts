@@ -14,17 +14,39 @@ import {
 } from '../runtime/src/evals/summarization-decision.js';
 import { modelTag } from '../runtime/src/evals/summarization-grader.js';
 import { createInspectTool } from '../runtime/src/tools/inspect.js';
+import { createRepoLocateTool } from '../runtime/src/tools/repo-locate.js';
+import { createRepoSearchTool } from '../runtime/src/tools/repo-search.js';
+import { repositoryEvidenceText } from '../runtime/src/tools/repository-evidence-text.js';
+import { INSPECT_TOOL_NAME, isRepositoryTool } from '../runtime/src/tools/workspace-tools.js';
 import {
   gradeInspectPilot,
   inspectPilotFixtures,
+  inspectWorkloadFixtures,
   type InspectPilotFixture,
 } from './inspect-behavior-fixtures.js';
+import { summarizeInspectWorkload } from './inspect-behavior-report.js';
 import { repositoryPiUsage } from './repository-behavior-pi.js';
 
 const core = new URL('../runtime/resources/', import.meta.url);
 const inspectRule = 'rules/structured-file-inspection.md';
 const attemptTimeoutMs = 120_000;
 const toolLimit = 16;
+const ordinaryCli = [
+  'cat',
+  'head',
+  'tail',
+  'sed',
+  'awk',
+  'wc',
+  'cut',
+  'tr',
+  'grep',
+  'sort',
+  'uniq',
+];
+const answerInstructions =
+  'Answer the fixture question using the available evidence. Return only JSON with one string field named answer.';
+type Arm = 'A' | 'B' | 'C';
 const executeFile = promisify(execFile);
 const pins = [
   { name: 'jq', version: 'jq-1.8.2' },
@@ -55,7 +77,15 @@ async function prepareShell() {
   assertEvaluationSandbox();
   const shell = '/bin/bash';
   const libraries = new Set(linkedFiles(shell));
-  const mounts = ['--ro-bind', shell, shell, '--dir', '/tools'];
+  const ordinaryMounts = ['--ro-bind', shell, shell, '--dir', '/tools'];
+  for (const name of ordinaryCli) {
+    const binary = `/usr/bin/${name}`;
+    for (const library of linkedFiles(binary)) libraries.add(library);
+    ordinaryMounts.push('--ro-bind', binary, `/tools/${name}`);
+  }
+  for (const file of libraries) ordinaryMounts.push('--ro-bind', file, file);
+  const pinnedMounts: string[] = [];
+  const pinnedLibraries = new Set<string>();
   const tools = await Promise.all(
     pins.map(async ({ name, version }) => {
       const binary = Bun.which(name);
@@ -67,15 +97,16 @@ async function prepareShell() {
       });
       if (reported.status !== 0 || reported.stdout.trim().split(/\s+/).at(-1) !== version)
         throw new Error(`Inspect evaluation requires pinned ${name} ${version}.`);
-      for (const library of linkedFiles(binary)) libraries.add(library);
-      mounts.push('--ro-bind', binary, `/tools/${name}`);
+      for (const library of linkedFiles(binary)) pinnedLibraries.add(library);
+      pinnedMounts.push('--ro-bind', binary, `/tools/${name}`);
       return { name, version, sha256: hash(await readFile(binary)) };
     }),
   );
-  for (const file of libraries) mounts.push('--ro-bind', file, file);
+  for (const file of pinnedLibraries)
+    if (!libraries.has(file)) pinnedMounts.push('--ro-bind', file, file);
   return {
     tools,
-    async run(workspace: string, command: string, signal: AbortSignal) {
+    async run(workspace: string, command: string, signal: AbortSignal, arm: Arm) {
       const { stdout, stderr } = await executeFile(
         'bwrap',
         [
@@ -90,7 +121,8 @@ async function prepareShell() {
           '/tmp',
           '--tmpfs',
           '/tmp',
-          ...mounts,
+          ...ordinaryMounts,
+          ...(arm === 'A' ? [] : pinnedMounts),
           '--ro-bind',
           workspace,
           '/workspace',
@@ -129,6 +161,96 @@ type PreparedShell = Awaited<ReturnType<typeof prepareShell>>;
 type OpenPiSession = Awaited<ReturnType<typeof prepareLunaPiEvaluation>>;
 type PilotSessionFactory = (input: Parameters<OpenPiSession>[0]) => ReturnType<OpenPiSession>;
 
+function armInstructions(instructions: Awaited<ReturnType<typeof readInstructions>>, arm: Arm) {
+  return [instructions.common, answerInstructions, ...(arm === 'C' ? [instructions.inspect] : [])]
+    .join('\n\n')
+    .trim();
+}
+
+function scenarioTools(
+  arm: Arm,
+  {
+    workspace,
+    shell,
+    signal,
+    observe,
+    observeText,
+  }: {
+    workspace: string;
+    shell: PreparedShell;
+    signal: AbortSignal;
+    observe: (name: string, command?: string) => void;
+    observeText: (text: string) => void;
+  },
+) {
+  const bash = defineTool({
+    name: 'bash',
+    label: 'Shell',
+    description:
+      'Run shell commands in the read-only fixture. Use relative fixture paths. ' +
+      'Common file and text commands are available.',
+    parameters: Type.Object({ command: Type.String({ minLength: 1, maxLength: 2000 }) }),
+    async execute(_id, { command }, toolSignal) {
+      observe('bash', command);
+      const text = await shell
+        .run(workspace, command, toolSignal ? AbortSignal.any([signal, toolSignal]) : signal, arm)
+        .catch(() => {
+          throw new Error('Fixture shell command failed or exceeded its limits.');
+        });
+      observeText(text);
+      return { content: [{ type: 'text', text }], details: undefined };
+    },
+  });
+  const search = createRepoSearchTool();
+  const repositoryTools = [search, createRepoLocateTool(search)];
+  const suite = [...repositoryTools, ...(arm === 'C' ? [createInspectTool()] : [])];
+  return [
+    bash,
+    ...suite.map((tool) =>
+      defineTool({
+        name: tool.name,
+        label: tool.name,
+        description: tool.description,
+        parameters: tool.inputSchema,
+        async execute(_id, input, toolSignal) {
+          observe(tool.name);
+          const result = await tool.invoke(input, {
+            agentId: 'inspect-evaluation',
+            workspaceRoot: workspace,
+            workspaceFileAccess: true,
+            repositorySearchAccess: true,
+            signal: toolSignal ? AbortSignal.any([signal, toolSignal]) : signal,
+          });
+          const text = isRepositoryTool(tool.name)
+            ? repositoryEvidenceText(tool.name, result)
+            : JSON.stringify(result);
+          observeText(text);
+          return { content: [{ type: 'text', text }], details: result };
+        },
+      }),
+    ),
+  ];
+}
+
+export function inspectArmOrder(index: number): readonly Arm[] {
+  const orders: readonly (readonly Arm[])[] = [
+    ['A', 'B', 'C'],
+    ['B', 'C', 'A'],
+    ['C', 'A', 'B'],
+    ['A', 'C', 'B'],
+    ['C', 'B', 'A'],
+    ['B', 'A', 'C'],
+  ];
+  return orders[index % orders.length]!;
+}
+
+const scriptPattern =
+  /(?:^|[\s'"=])(?:\/tmp\/[^\s'";]+\.(?:sh|py|js)|[^\s'";/]+\.(?:sh|py|js))(?=[\s'";]|$)/;
+
+function prefillTokens(usage: { input: number; cacheRead: number; cacheWrite: number }) {
+  return usage.input + usage.cacheRead + usage.cacheWrite;
+}
+
 async function evaluate({
   fixture,
   arm,
@@ -140,7 +262,7 @@ async function evaluate({
   expectedModel,
 }: {
   fixture: InspectPilotFixture;
-  arm: 'B' | 'C';
+  arm: Arm;
   directory: string;
   workspace: string;
   shell: PreparedShell;
@@ -152,121 +274,123 @@ async function evaluate({
   const started = performance.now();
   const toolCalls: Record<string, number> = {};
   let completedToolAttempts = 0;
+  let observedToolAttempts = 0;
   let toolErrors = 0;
   let toolTextBytes = 0;
-  function observe(name: string) {
-    toolCalls[name] = (toolCalls[name] ?? 0) + 1;
-    if (completedToolAttempts >= toolLimit) throw new Error('Inspect evaluation tool cap reached.');
-    completedToolAttempts++;
-  }
-
-  const bash = defineTool({
-    name: 'bash',
-    label: 'Shell',
-    description:
-      'Run shell commands in the read-only fixture. Pinned jq and yq are on PATH. Use relative fixture paths.',
-    parameters: Type.Object({ command: Type.String({ minLength: 1, maxLength: 2000 }) }),
-    async execute(_id, { command }, toolSignal) {
-      observe('bash');
-      const bounded = toolSignal ? AbortSignal.any([signal, toolSignal]) : signal;
-      try {
-        const text = await shell.run(workspace, command, bounded);
-        toolTextBytes += Buffer.byteLength(text);
-        return { content: [{ type: 'text', text }], details: undefined };
-      } catch {
-        toolErrors++;
-        throw new Error('Fixture shell command failed or exceeded its limits.');
-      }
+  let observedWholeFileEchoes = 0;
+  let scriptReferenceCommands = 0;
+  const toolList = scenarioTools(arm, {
+    workspace,
+    shell,
+    signal,
+    observe(name, command) {
+      toolCalls[name] = (toolCalls[name] ?? 0) + 1;
+      if (completedToolAttempts >= toolLimit)
+        throw new Error('Inspect evaluation tool cap reached.');
+      completedToolAttempts++;
+      if (command && scriptPattern.test(command)) scriptReferenceCommands++;
+    },
+    observeText(text) {
+      toolTextBytes += Buffer.byteLength(text);
+      if (fixture.file?.content && text.includes(fixture.file.content)) observedWholeFileEchoes++;
     },
   });
-  const toolOptions = { directory, cwd: workspace, instructions };
-  if (arm === 'C') {
-    const inspect = createInspectTool();
-    const nativeInspect = defineTool({
-      name: inspect.name,
-      label: 'Inspect',
-      description: inspect.description,
-      parameters: inspect.inputSchema,
-      async execute(_id, input, toolSignal) {
-        observe(inspect.name);
-        try {
-          const result = await inspect.invoke(input, {
-            agentId: 'inspect-evaluation',
-            workspaceRoot: workspace,
-            workspaceFileAccess: true,
-            signal: toolSignal ? AbortSignal.any([signal, toolSignal]) : signal,
-          });
-          const text = JSON.stringify(result);
-          toolTextBytes += Buffer.byteLength(text);
-          return { content: [{ type: 'text', text }], details: result };
-        } catch {
-          toolErrors++;
-          throw new Error('Inspect could not complete the fixture request.');
-        }
-      },
-    });
-    const { session } = await openSession({
-      ...toolOptions,
-      tools: [bash.name, nativeInspect.name],
-      customTools: [bash, nativeInspect],
-    });
-    return report(session);
-  }
-  const { session } = await openSession({
-    ...toolOptions,
-    tools: [bash.name],
-    customTools: [bash],
-  });
-  return report(session);
 
-  async function report(session: Awaited<ReturnType<typeof openSession>>['session']) {
-    const cancel = () => void session.abort();
-    const unsubscribe = session.agent.subscribe((event) => {
-      if (event.type === 'turn_end' && completedToolAttempts >= toolLimit) cancel();
-    });
-    signal.addEventListener('abort', cancel, { once: true });
-    try {
-      let failed = false;
-      try {
-        signal.throwIfAborted();
-        await session.prompt(fixture.prompt);
-      } catch {
-        failed = true;
-      }
-      const turns = session.messages.filter((message) => message.role === 'assistant');
-      const answer = turns.at(-1);
-      const expectedModelUsed = turns.every(
-        ({ responseModel }) =>
-          !responseModel || modelTag(responseModel) === modelTag(expectedModel),
-      );
-      const complete =
-        !failed && !signal.aborted && expectedModelUsed && answer?.stopReason === 'stop';
-      const answerText = answer?.content
-        .flatMap((part) => (part.type === 'text' ? [part.text] : []))
-        .join('');
-      const hasCompleteUsage =
-        turns.length > 0 &&
-        turns.every(({ usage }) => usage.input + usage.cacheRead + usage.cacheWrite > 0);
-      return {
-        arm,
-        fixture: fixture.id,
-        complete,
-        correct: complete && gradeInspectPilot(answerText ?? '', fixture.answer),
-        noToolUse: completedToolAttempts === 0,
-        timedOut: signal.aborted,
-        toolCalls,
-        toolErrors,
-        toolTextBytes,
-        usage: hasCompleteUsage ? repositoryPiUsage(turns) : null,
-        reasoningTokens: null,
-        observedModel: answer?.responseModel ?? null,
-        elapsedMs: Math.round(performance.now() - started),
-      };
-    } finally {
-      signal.removeEventListener('abort', cancel);
-      unsubscribe();
-      session.dispose();
+  function emptyOutcome() {
+    return {
+      arm,
+      fixture: fixture.id,
+      complete: false,
+      correct: false,
+      noToolUse: completedToolAttempts === 0 && observedToolAttempts === 0,
+      timedOut: signal.aborted,
+      toolCalls,
+      toolAttempts: Math.max(observedToolAttempts, completedToolAttempts),
+      toolErrors,
+      toolTextBytes,
+      observedWholeFileEchoes,
+      scriptReferenceCommands,
+      usage: null,
+      firstInputTokens: null,
+      reasoningTokens: null,
+      observedModel: null,
+      elapsedMs: Math.round(performance.now() - started),
+    };
+  }
+
+  let session: Awaited<ReturnType<typeof openSession>>['session'];
+  try {
+    ({ session } = await openSession({
+      directory,
+      cwd: workspace,
+      instructions,
+      tools: toolList.map(({ name }) => name),
+      customTools: toolList,
+    }));
+  } catch {
+    return { ...emptyOutcome(), status: 'setup-failed' as const };
+  }
+
+  const cancel = () => void session.abort();
+  const unsubscribe = session.agent.subscribe((event) => {
+    if (event.type === 'tool_execution_end') {
+      observedToolAttempts++;
+      if (event.isError) toolErrors++;
     }
+    if (
+      event.type === 'turn_end' &&
+      Math.max(observedToolAttempts, completedToolAttempts) >= toolLimit
+    )
+      cancel();
+  });
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    let failed = false;
+    try {
+      signal.throwIfAborted();
+      await session.prompt(fixture.prompt);
+    } catch {
+      failed = true;
+    }
+    const turns = session.messages.filter((message) => message.role === 'assistant');
+    const first = turns[0];
+    const answer = turns.at(-1);
+    const wrongModel = turns.some(
+      ({ responseModel }) => responseModel && modelTag(responseModel) !== modelTag(expectedModel),
+    );
+    const firstInputTokens = first ? prefillTokens(first.usage) || null : null;
+    const complete = !failed && !signal.aborted && !wrongModel && answer?.stopReason === 'stop';
+    const answerText = answer?.content
+      .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+      .join('');
+    const hasCompleteUsage =
+      turns.length > 0 && turns.every(({ usage }) => prefillTokens(usage) > 0);
+    const status = complete
+      ? 'complete'
+      : signal.aborted
+        ? 'timeout'
+        : wrongModel
+          ? 'model-mismatch'
+          : Math.max(observedToolAttempts, completedToolAttempts) >= toolLimit
+            ? 'tool-budget'
+            : 'incomplete';
+    return {
+      ...emptyOutcome(),
+      complete,
+      correct: complete && gradeInspectPilot(answerText ?? '', fixture.answer),
+      status,
+      usage: hasCompleteUsage ? repositoryPiUsage(turns) : null,
+      firstInputTokens,
+      reasoningTokens:
+        hasCompleteUsage && turns.every(({ usage }) => usage.reasoning !== undefined)
+          ? turns.reduce((total, { usage }) => total + (usage.reasoning ?? 0), 0)
+          : null,
+      observedModel: answer?.responseModel ?? null,
+    };
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    unsubscribe();
+    session.dispose();
   }
 }
 
@@ -275,50 +399,148 @@ async function preparePilot(directory: string) {
   const instructions = await readInstructions();
   const preflight = path.join(directory, 'preflight');
   await mkdir(preflight);
-  const expected = await shell
-    .run(preflight, 'jq --version && yq --version', AbortSignal.timeout(5000))
-    .catch(() => '');
-  if (!pins.every(({ version }) => expected.includes(version)))
-    throw new Error('The pinned CLI tools are unavailable inside the fixture sandbox.');
+  await writeFile(path.join(preflight, 'catalog.txt'), 'fixture access\n');
+  const ordinaryProbe = "head -n 1 catalog.txt | cat | sed -n 1p | awk '{$1=$1; print}'";
+  for (const arm of ['A', 'B', 'C'] as const) {
+    const supportsPins =
+      arm === 'A' ? '! command -v jq && ! command -v yq' : 'jq --version && yq --version';
+    const observed = await shell
+      .run(preflight, `${ordinaryProbe} && ${supportsPins}`, AbortSignal.timeout(5000), arm)
+      .catch(() => '');
+    if (
+      !observed.startsWith('fixture access\n') ||
+      (arm !== 'A' && !pins.every(({ version }) => observed.includes(version)))
+    )
+      throw new Error(`Fixture shell audit failed for arm ${arm}.`);
+  }
   return { shell, instructions };
 }
 
-async function runPilot(
+const openLocalSession: PilotSessionFactory = (input) =>
+  createLocalPiEvaluationSession({
+    ...input,
+    endpoint: process.env.LTCOOK_OLLAMA_ENDPOINT ?? 'http://127.0.0.1:11434',
+    model: EVAL_MODEL,
+  });
+
+async function auditCatalog(
+  directory: string,
+  { shell, instructions }: Awaited<ReturnType<typeof preparePilot>>,
+) {
+  const manifests = [];
+  for (const arm of ['A', 'B', 'C'] as const) {
+    const workspace = path.join(directory, 'preflight');
+    const toolList = scenarioTools(arm, {
+      workspace,
+      shell,
+      signal: AbortSignal.timeout(5000),
+      observe: () => {
+        throw new Error('Instruction Audit cannot execute model tools.');
+      },
+      observeText: () => undefined,
+    });
+    const { session } = await openLocalSession({
+      directory: path.join(directory, `audit-${arm}`),
+      cwd: workspace,
+      instructions: armInstructions(instructions, arm),
+      tools: toolList.map(({ name }) => name),
+      customTools: toolList,
+    });
+    try {
+      const active = session.getActiveToolNames().toSorted();
+      const tools = session
+        .getAllTools()
+        .filter(({ name }) => active.includes(name))
+        .map(({ name, description, parameters }) => ({ name, description, parameters }))
+        .sort((left, right) => left.name.localeCompare(right.name));
+      if (
+        tools.length !== active.length ||
+        JSON.stringify(active) !== JSON.stringify(toolList.map(({ name }) => name).toSorted())
+      )
+        throw new Error(`Unexpected native Pi tool catalog for arm ${arm}.`);
+      manifests.push({ arm, tools, prompt: session.systemPrompt.trim() });
+    } finally {
+      session.dispose();
+    }
+  }
+  const [a, b, c] = manifests;
+  if (!a || !b || !c) throw new Error('Instruction Audit requires three matched catalogs.');
+  const shared = (tools: typeof b.tools) => JSON.stringify(tools);
+  const cShared = c.tools.filter(({ name }) => name !== INSPECT_TOOL_NAME);
+  // > Pi places the cwd section after the custom preamble. Remove the rule
+  // > together with its separator to preserve the shared section boundary.
+  const addition = `\n\n${instructions.inspect.trim()}`;
+  if (
+    shared(a.tools) !== shared(b.tools) ||
+    shared(b.tools) !== shared(cShared) ||
+    c.tools.length !== b.tools.length + 1 ||
+    a.prompt !== b.prompt ||
+    a.prompt.includes(instructions.inspect.trim()) ||
+    !c.prompt.includes(addition) ||
+    c.prompt.replace(addition, '') !== b.prompt
+  )
+    throw new Error(
+      'Inspect is not the only catalog and Core guidance difference between B and C.',
+    );
+
+  return manifests.map(({ arm, tools, prompt }) => ({
+    arm,
+    tools: tools.map(({ name }) => name),
+    ordinaryCli,
+    pinnedCli: arm === 'A' ? [] : shell.tools,
+    toolSchemaBytes: Buffer.byteLength(shared(tools)),
+    instructionBytes: Buffer.byteLength(prompt),
+    inspectCoreBytes: arm === 'C' ? Buffer.byteLength(instructions.inspect.trim()) : 0,
+  }));
+}
+
+async function runMatrix(
   openSession: PilotSessionFactory,
   selection: { provider: string; model: string; reasoning: string },
   directory: string,
   { shell, instructions }: Awaited<ReturnType<typeof preparePilot>>,
+  full: boolean,
 ) {
+  const fixtures = full ? inspectWorkloadFixtures : inspectPilotFixtures;
   const rows: Awaited<ReturnType<typeof evaluate>>[] = [];
-  for (const [index, fixture] of inspectPilotFixtures.entries()) {
+  for (const [index, fixture] of fixtures.entries()) {
     const workspace = path.join(directory, fixture.id);
     await mkdir(workspace);
     if (fixture.file)
       await writeFile(path.join(workspace, fixture.file.path), fixture.file.content, {
         mode: 0o600,
       });
-    const arms = index % 2 === 0 ? (['B', 'C'] as const) : (['C', 'B'] as const);
+    const arms = full
+      ? inspectArmOrder(index)
+      : index % 2 === 0
+        ? (['B', 'C'] as const)
+        : (['C', 'B'] as const);
     for (const arm of arms) {
-      rows.push(
-        await evaluate({
-          fixture,
-          arm,
-          directory: path.join(directory, `agent-${fixture.id}-${arm}`),
-          workspace,
-          shell,
-          instructions: [
-            instructions.common,
-            ...(arm === 'C' ? [instructions.inspect] : []),
-            'Answer the fixture question using the available evidence. Return only JSON with one string field named answer.',
-          ].join('\n\n'),
-          openSession,
-          expectedModel: selection.model,
-        }),
-      );
+      const result = await evaluate({
+        fixture,
+        arm,
+        directory: path.join(directory, `agent-${fixture.id}-${arm}`),
+        workspace,
+        shell,
+        instructions: armInstructions(instructions, arm),
+        openSession,
+        expectedModel: selection.model,
+      });
+      rows.push(result);
+      if (full)
+        process.stderr.write(
+          JSON.stringify({
+            fixture: result.fixture,
+            arm,
+            status: result.status,
+            correct: result.correct,
+            elapsedMs: result.elapsedMs,
+          }) + '\n',
+        );
     }
   }
 
-  const pairs = inspectPilotFixtures.map(({ id }) => {
+  const pairs = fixtures.map(({ id }) => {
     const baseline = rows.find(({ fixture, arm }) => fixture === id && arm === 'B');
     const inspect = rows.find(({ fixture, arm }) => fixture === id && arm === 'C');
     const comparable = baseline?.correct && inspect?.correct;
@@ -330,6 +552,14 @@ async function runPilot(
         comparable && directAnswer && baseline.usage && inspect.usage
           ? inspect.usage.totalTokens - baseline.usage.totalTokens
           : null,
+      firstInputDelta:
+        id === 'unused-inspect' &&
+        comparable &&
+        directAnswer &&
+        baseline.firstInputTokens !== null &&
+        inspect.firstInputTokens !== null
+          ? inspect.firstInputTokens - baseline.firstInputTokens
+          : null,
     };
   });
   return {
@@ -339,47 +569,67 @@ async function runPilot(
     cli: shell.tools,
     repetitions: 1,
     attemptTimeoutMs,
+    history: full ? 'The first full workload has no compatible successful history.' : 'pilot',
+    limits: [
+      'Only exact file echoes and shell script-name references are observable without inspecting private tool arguments or disposable shell state.',
+      'Tool result bytes are measured independently of context tokens. Tool-result tokenization is unavailable.',
+      'Arm A has an ordinary fixture shell with no pinned structured CLI. Isolation excludes unrelated host executables.',
+    ],
     rows,
     pairs,
+    ...(full ? { rollout: summarizeInspectWorkload(rows, inspectWorkloadFixtures) } : {}),
   };
 }
 
 if (import.meta.main) {
   const [mode, ...rest] = process.argv.slice(2);
-  if (rest.length || (mode && mode !== '--local' && mode !== '--preflight'))
-    throw new Error('Usage: bun evals/inspect-behavior-live.ts [--local | --preflight]');
+  if (rest.length || (mode && !['--local', '--preflight', '--audit', '--full'].includes(mode)))
+    throw new Error(
+      'Usage: bun evals/inspect-behavior-live.ts [--local | --preflight | --audit | --full]',
+    );
   const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-inspect-eval-'));
   try {
     const prepared = await preparePilot(directory);
+    const full = mode === '--full';
     if (mode === '--preflight') console.log(JSON.stringify({ cli: prepared.shell.tools }, null, 2));
+    else if (mode === '--audit')
+      console.log(
+        JSON.stringify(
+          { evaluation: 'Instruction Audit', arms: await auditCatalog(directory, prepared) },
+          null,
+          2,
+        ),
+      );
     else {
-      let report: Awaited<ReturnType<typeof runPilot>>;
+      const audit = full ? await auditCatalog(directory, prepared) : undefined;
+      let report: Awaited<ReturnType<typeof runMatrix>>;
       if (mode === '--local') {
-        report = await runPilot(
-          (input) =>
-            createLocalPiEvaluationSession({
-              ...input,
-              endpoint: process.env.LTCOOK_OLLAMA_ENDPOINT ?? 'http://127.0.0.1:11434',
-              model: EVAL_MODEL,
-            }),
+        report = await runMatrix(
+          openLocalSession,
           { provider: 'ollama', model: EVAL_MODEL, reasoning: 'none' },
           directory,
           prepared,
+          full,
         );
       } else {
         const hosted = await prepareLunaPiEvaluation(
           path.join(directory, 'provider'),
           AbortSignal.timeout(15_000),
         );
-        report = await runPilot(
+        report = await runMatrix(
           hosted,
           { provider: hosted.provider, ...LUNA_EVALUATION },
           directory,
           prepared,
+          full,
         );
       }
-      console.log(JSON.stringify(report, null, 2));
-      if (report.pairs.some(({ comparable }) => !comparable)) process.exitCode = 1;
+      console.log(JSON.stringify({ ...report, ...(audit ? { audit } : {}) }, null, 2));
+      if (
+        report.rows.some(({ complete }) => !complete) ||
+        report.pairs.some(({ comparable }) => !comparable)
+      )
+        process.exitCode = 1;
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
