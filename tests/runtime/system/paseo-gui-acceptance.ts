@@ -644,7 +644,10 @@ try {
   await browser(
     'wait',
     '--fn',
-    `document.querySelector('${group} [aria-label="Save inactivity period"]')?.getAttribute('aria-disabled') === 'true'`,
+    `(() => {
+      const button = document.querySelector('${group} [aria-label="Save inactivity period"]');
+      return button?.getAttribute('aria-disabled') === 'true' && button.textContent === 'Save';
+    })()`,
   );
   await clickButton('Services');
 
@@ -1480,12 +1483,19 @@ try {
     );
   try {
     await clickButton('Services');
-    await browser('wait', `${group} [aria-label="BugHunter controls"]`);
+    const installationBugHunter = '[aria-label="Installation BugHunter controls"]';
+    await browser('wait', `${group} ${installationBugHunter}`);
     await clickButton('Services');
     await openActivityPanel();
+    const workspaceBugHunter = '[aria-label="Open BugHunter"]';
+    await browser('wait', `${explorer} ${workspaceBugHunter}`);
     assert.equal(
       (
-        await browser('get', 'count', `${explorer} [role="button"]:has(:text-is("BugHunter"))`)
+        await browser(
+          'get',
+          'count',
+          `${explorer} :is(${workspaceBugHunter}, ${installationBugHunter})`,
+        )
       ).trim(),
       '1',
       'Activity displays only one BugHunter row',

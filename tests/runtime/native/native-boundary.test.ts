@@ -467,6 +467,7 @@ describe('native runtime boundary', () => {
       expect(
         (
           await post('workspace-services', agentBearer(secret, nativeAgentId), {
+            nativeAgentId,
             archiveAfterDays: 12,
           })
         ).status,
