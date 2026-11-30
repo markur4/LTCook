@@ -260,6 +260,36 @@ test('RIED reports missing discovery tools without running project commands', as
   expect(existsSync(sentinel)).toBe(false);
 });
 
+test('RIED reports jq and yq availability from each session PATH', async () => {
+  const home = mkdtempSync(join(os.tmpdir(), 'ltcook-ried-parsers-'));
+  directories.push(home);
+  const workspaceRoot = join(home, 'workspace');
+  mkdirSync(workspaceRoot);
+  for (const tool of ['jq', 'yq']) {
+    const bin = join(home, tool);
+    mkdirSync(bin);
+    const executable = process.platform === 'win32' ? tool + '.exe' : tool;
+    writeFileSync(join(bin, executable), '', { mode: 0o700 });
+  }
+  const service = new RiedService(join(home, 'cache'), join(home, 'missing-brief'), (id) => ({
+    PATH: join(home, id),
+  }));
+  const request = { operation: 'section', section: 'host' } as const;
+  for (const [available, missing] of [
+    ['jq', 'yq'],
+    ['yq', 'jq'],
+  ] as const) {
+    expect(await service.get({ id: available, workspaceRoot }, request)).toMatchObject({
+      value: {
+        tools: expect.arrayContaining([
+          { name: available, available: true },
+          { name: missing, available: false },
+        ]),
+      },
+    });
+  }
+});
+
 test('RIED reports WSL in the host section and summary without reusing native Linux inventory', async () => {
   const workspace = mkdtempSync(join(os.tmpdir(), 'ltcook-ried-host-'));
   directories.push(workspace);
