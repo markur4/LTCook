@@ -7,6 +7,14 @@ import {
   type EvaluationCapture,
   type EvaluationDiagnostics,
 } from './diagnostics.js';
+import type {
+  PaseoComparisonArm,
+  PaseoComparisonCapture,
+  PaseoComparisonManifest,
+} from './contracts.js';
+import type { PaseoHostedModel, PreparedPaseoHostedModel } from './paseo-hosted.js';
+
+export { preparePaseoHostedModel } from './paseo-hosted.js';
 
 export const EVALUATION_STOP_FILE = 'stop.requested';
 
@@ -23,6 +31,12 @@ export type EvaluationJob = {
   endpoint: string;
   timeoutMs: number;
   webConfiguration: Record<string, unknown>;
+  comparison?: {
+    arm: PaseoComparisonArm;
+    mode: 'capture' | 'hosted';
+    expectedManifests?: PaseoComparisonManifest[];
+  };
+  hostedModel?: PaseoHostedModel;
 };
 export type EvaluationResult = {
   success: boolean;
@@ -35,6 +49,7 @@ export type EvaluationResult = {
   instructions: { effectivePrompt?: string; promptSha256?: string; resources: unknown[] };
   trace: { traceEvents: unknown[] };
   limitations?: string[];
+  comparison?: PaseoComparisonCapture;
 };
 
 /** Recover worker-produced checkpoints as explicitly incomplete failure evidence after forced termination. */
@@ -143,8 +158,36 @@ export function assertEvaluationSandbox(): void {
     );
 }
 
+/** Tie an authorized hosted relay to the lifetime of one existing disposable evaluation job. */
+export async function runTask(
+  job: EvaluationJob,
+  signal: AbortSignal,
+  hosted?: PreparedPaseoHostedModel,
+): Promise<EvaluationResult> {
+  if (job.hostedModel) throw new Error('A sandbox may only receive a runner-owned hosted relay.');
+  const comparison = job.comparison;
+  if (comparison?.mode !== 'hosted') {
+    if (hosted) throw new Error('A hosted relay requires a live comparison arm.');
+    return runSandboxedTask(job, signal);
+  }
+  if (!hosted || comparison.arm === 'D' || !comparison.expectedManifests?.length)
+    throw new Error('Hosted comparison requires an authorized arm and qualified native manifests.');
+  const relay = await hosted.start(comparison.arm, signal, job.timeoutMs);
+  try {
+    return await runSandboxedTask(
+      { ...job, endpoint: relay.model.endpoint, hostedModel: relay.model },
+      signal,
+    );
+  } finally {
+    await relay.close();
+  }
+}
+
 /** Spawn the production controller/host/Pi tree inside an isolated filesystem and PID namespace. */
-export async function runTask(job: EvaluationJob, signal: AbortSignal): Promise<EvaluationResult> {
+async function runSandboxedTask(
+  job: EvaluationJob,
+  signal: AbortSignal,
+): Promise<EvaluationResult> {
   signal.throwIfAborted();
   const started = performance.now();
   const node = await realpath(job.nodeExecutable);

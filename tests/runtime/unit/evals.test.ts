@@ -8,6 +8,19 @@ import { pathToFileURL } from 'node:url';
 import { EvalRunService } from '../../../runtime/src/evals/service.js';
 import { createEvalEngine } from '../../../runtime/src/evals/engine.js';
 import { EVAL_MODEL } from '../../../runtime/src/evals/setup.js';
+import {
+  EvalStartRequestSchema,
+  paseoComparisonArms,
+  type PaseoComparisonArm,
+  type PaseoComparisonCapture,
+} from '../../../runtime/src/evals/contracts.js';
+import {
+  PASEO_EVAL_READ_ONLY_TOOLS,
+  PASEO_EVAL_WRAPPER_STATUS_TOOL,
+} from '../../../runtime/src/guidance-api/index.js';
+import { comparePaseoManifests } from '../../../runtime/src/evals/instruction-audit.js';
+import { evaluatePaseoComparison } from '../../../runtime/src/evals/paseo-comparison.js';
+import type { EvaluationResult } from '../../../runtime/src/evals/runner.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 
@@ -438,4 +451,234 @@ test('Current Setup preserves allowed caller overrides while rejecting credentia
     await api.close();
     await service.close();
   }
+});
+
+function comparisonCapture(
+  arm: PaseoComparisonArm,
+  mode: PaseoComparisonCapture['mode'] = 'capture',
+): PaseoComparisonCapture {
+  const actors = ['leader', 'member', 'ordinary-pi'] as const;
+  const phases = ['fresh', 'resumed'] as const;
+  return {
+    arm,
+    mode,
+    manifests: actors.flatMap((actor) =>
+      phases.map((phase) => {
+        const managed = actor !== 'ordinary-pi';
+        const tools = ['read', ...(managed ? ['ltcook_team'] : [])];
+        if (arm === 'B' || arm === 'C') tools.push(...PASEO_EVAL_READ_ONLY_TOOLS);
+        if (arm === 'D' && managed) tools.push(PASEO_EVAL_WRAPPER_STATUS_TOOL);
+        return {
+          actor,
+          phase,
+          agentId: `private-${arm}-${actor}`,
+          harness: managed ? 'managed' : 'ordinary-pi',
+          ...(managed ? { memberKey: actor } : {}),
+          stage: 'request',
+          promptSha256: 'digest',
+          ...(arm === 'C' ? { educationSha256: 'paseo-excerpt-digest' } : {}),
+          tools: tools.map((name) => ({
+            name,
+            description: `Description of ${name}`,
+            schema: { type: 'object', properties: { prompt: { type: 'string' } } },
+          })),
+          registeredTools: tools,
+          permissions: { projectTrusted: true, managed },
+          skills: [{ name: 'paseo', scope: 'user', explicitOnly: false }],
+          rules: [{ name: 'delegation', scope: 'team', sha256: 'rule-digest' }],
+        };
+      }),
+    ),
+    observations: (arm === 'B'
+      ? ['native-agent-status']
+      : arm === 'D'
+        ? ['scoped-agent-status', 'wrapper-cleanup']
+        : []
+    ).map((id) => ({ id, verdict: 'passed', detail: 'Confirmed in the test fixture.' })),
+  };
+}
+
+function comparisonResult(
+  arm: PaseoComparisonArm,
+  mode: PaseoComparisonCapture['mode'],
+): EvaluationResult {
+  return {
+    success: true,
+    elapsedMs: 17,
+    toolCalls: 2,
+    instructions: { resources: [] },
+    trace: { traceEvents: [{ name: 'model.fixture', ts: 2, ph: 'X', dur: 2_000 }] },
+    comparison: comparisonCapture(arm, mode),
+  };
+}
+
+describe('Paseo tool and education comparison', () => {
+  test('qualifies native catalogs separately from an existing baseline Paseo skill', () => {
+    const baseline = Object.fromEntries(
+      paseoComparisonArms.map((arm) => [arm, comparisonCapture(arm)]),
+    );
+    const audit = comparePaseoManifests(baseline);
+    expect(audit.qualification).toBe('passed');
+    expect(audit.references.C).toHaveLength(6);
+    expect(audit.findings).toContainEqual(expect.objectContaining({ kind: 'potential-conflict' }));
+
+    baseline.C!.manifests[0]!.tools[0]!.description = 'Modified definition';
+    expect(comparePaseoManifests(baseline)).toMatchObject({
+      qualification: 'failed',
+      findings: expect.arrayContaining([
+        expect.objectContaining({
+          arm: 'C',
+          kind: 'control',
+          detail: 'B and C have different effective tool catalogs.',
+        }),
+      ]),
+    });
+    baseline.C = comparisonCapture('C');
+    baseline.C.manifests[1]!.tools.push({
+      name: 'mcp__paseo__future_mutation',
+      description: '',
+      schema: {},
+    });
+    expect(comparePaseoManifests(baseline)).toMatchObject({
+      qualification: 'failed',
+      findings: expect.arrayContaining([
+        expect.objectContaining({ arm: 'C', context: 'leader:resumed', kind: 'control' }),
+      ]),
+    });
+    baseline.C = comparisonCapture('C');
+    baseline.C.manifests = baseline.C.manifests.filter(
+      ({ actor, phase }) => actor !== 'ordinary-pi' || phase !== 'resumed',
+    );
+    expect(comparePaseoManifests(baseline)).toMatchObject({
+      qualification: 'blocked',
+      findings: expect.arrayContaining([
+        expect.objectContaining({ arm: 'C', context: 'ordinary-pi:resumed', kind: 'coverage' }),
+      ]),
+    });
+  });
+
+  test('uses the same measured executions and enforces the fixed A/B/C hosted cap', async () => {
+    const calls: string[] = [];
+    const checkpoints: number[] = [];
+    const traceEvents: unknown[] = [];
+    const profile = { provider: 'openai-codex', model: 'gpt-6-luna', reasoning: 'high' };
+    const report = await evaluatePaseoComparison({
+      deterministicOnly: false,
+      signal: new AbortController().signal,
+      traceEvents,
+      progress() {},
+      checkpoint: async ({ hostedAttempts }) => {
+        checkpoints.push(hostedAttempts);
+      },
+      prepareHosted: async () => {
+        calls.push('prepare');
+        return profile;
+      },
+      async run({ arm, mode, timeoutMs, hosted, expectedManifests }) {
+        calls.push(`${mode}:${arm}`);
+        expect(timeoutMs).toBe(120_000);
+        if (mode === 'hosted') {
+          expect(hosted).toBe(profile);
+          expect(expectedManifests).toHaveLength(6);
+          expect(checkpoints.at(-1)).toBe(['A', 'B', 'C'].indexOf(arm) + 1);
+        }
+        const result = comparisonResult(arm, mode);
+        if (arm === 'B' && mode === 'hosted')
+          return { ...result, success: false, failureCategory: 'inference' };
+        return result;
+      },
+    });
+    expect(calls).toEqual([
+      'capture:A',
+      'capture:B',
+      'capture:C',
+      'capture:D',
+      'prepare',
+      'hosted:A',
+      'hosted:B',
+      'hosted:C',
+    ]);
+    expect(report).toMatchObject({
+      liveStatus: 'pending',
+      verdict: 'blocked',
+      hostedAttempts: 3,
+      hostedModel: profile,
+      arms: { A: { behavior: { timings: { model: 2 } } } },
+    });
+    expect(traceEvents).toHaveLength(3);
+    expect(report.arms.D?.behavior).toBeUndefined();
+    expect(report.arms.A?.audit?.manifests[0]?.tools[0]?.schemaJson).toContain('"prompt"');
+    expect(report.arms.A?.audit?.manifests[0]).not.toHaveProperty('agentId');
+  });
+
+  test('keeps the hosted provider untouched if any live-arm catalog is unqualified', async () => {
+    const report = await evaluatePaseoComparison({
+      deterministicOnly: false,
+      signal: new AbortController().signal,
+      traceEvents: [],
+      progress() {},
+      checkpoint: async () => {},
+      prepareHosted: async () => {
+        throw new Error('Unexpected hosted preparation');
+      },
+      async run({ arm, mode }) {
+        const result = comparisonResult(arm, mode);
+        if (arm === 'C') result.comparison!.manifests[1]!.educationSha256 = undefined;
+        return result;
+      },
+    });
+    expect(report).toMatchObject({ verdict: 'failed', liveStatus: 'pending', hostedAttempts: 0 });
+    expect(report.hostedModel).toBeUndefined();
+    expect(report.limitations.join(' ')).not.toContain('Unexpected hosted preparation');
+  });
+
+  test('defaults to model-free and restores real partial progress from the existing service', async () => {
+    const root = await stateRoot();
+    const service = new EvalRunService(
+      root,
+      async ({ deterministicOnly, progress, checkpoint }) => {
+        expect(deterministicOnly).toBe(true);
+        progress({
+          event: 'case.completed',
+          suite: 'paseo-instruction-audit',
+          case: 'A',
+          completed: 1,
+        });
+        const output = {
+          result: { results: { 'paseo-comparison': { hostedAttempts: 0 } } },
+          trace: { traceEvents: [] },
+          metadata: { paseoComparisonQualification: 'blocked' as const },
+        };
+        await checkpoint?.(output);
+        return output;
+      },
+    );
+    await service.initialize();
+    const id = await service.start({ preset: 'paseo-comparison' });
+    expect((await finish(service, id)).summary).toMatchObject({
+      completed: 1,
+      total: 4,
+      paseoComparisonQualification: 'blocked',
+    });
+    const restarted = new EvalRunService(root, async () => {
+      throw new Error('Unexpected execution');
+    });
+    await restarted.initialize();
+    expect(restarted.report(id)).toMatchObject({
+      summary: { completed: 1, total: 4, paseoComparisonQualification: 'blocked' },
+      result: { results: { 'paseo-comparison': { hostedAttempts: 0 } } },
+    });
+
+    for (const unrelated of [
+      { repetitions: 2 },
+      { staticOnly: true },
+      { scenario: 'read-only' },
+      { deadlineAt: 42 },
+      { environmentOverrides: {} },
+    ]) {
+      expect(
+        EvalStartRequestSchema.safeParse({ preset: 'paseo-comparison', ...unrelated }).success,
+      ).toBe(false);
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { cp, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { captureShellEnvironment } from '../integrations/shell-environment.js';
 import type { EvalEnvironmentOverrides, EvalSetup } from './contracts.js';
@@ -23,6 +24,7 @@ export type EvaluationContext = {
   teamSelection: string;
   guidanceDirectory: string;
   sharedSkillsDirectory: string;
+  smolModel?: string;
   webConfiguration: Record<string, unknown>;
   limitations: string[];
   summarization?: OllamaSettings;
@@ -208,6 +210,44 @@ export function resolveEvaluationContext(input: {
       'Workspace team selection differs from the active runtime; using the active runtime team.',
     );
   return { ...context, teamSelection: input.teamSelection };
+}
+
+/** Restore the same immutable inputs into one independent, staged Git fixture. */
+export async function prepareEvaluationCase({
+  source,
+  guidance,
+  directory,
+  signal,
+  remainingMs,
+}: {
+  source: string;
+  guidance: string;
+  directory: string;
+  signal: AbortSignal;
+  remainingMs(): number;
+}) {
+  const copyOptions = { recursive: true, mode: constants.COPYFILE_FICLONE };
+  const workspace = path.join(directory, 'workspace');
+  await cp(source, workspace, copyOptions);
+  await cp(guidance, path.join(directory, 'guidance'), copyOptions);
+  signal.throwIfAborted();
+  for (const args of [
+    ['init', '-q'],
+    ['add', '.'],
+  ]) {
+    const result = spawnSync('git', ['-C', workspace, ...args], {
+      encoding: 'utf8',
+      timeout: Math.max(1, Math.ceil(remainingMs())),
+      env: {
+        PATH: process.env.PATH,
+        HOME: directory,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      },
+    });
+    if (result.status !== 0) throw new Error('Evaluation workspace Git preparation failed');
+  }
+  signal.throwIfAborted();
 }
 
 /** Preserve the loader-relative resource identity without publishing host paths. */

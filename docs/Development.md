@@ -513,6 +513,37 @@ when available and leave the case pending otherwise. For the Renamer's
 workspace title instruction, `bun evals/renamer.ts` runs one synthetic case
 through hosted `@tiny` with GPT-6 Luna at low reasoning.
 
+### Paseo tool and instruction comparison
+
+Open Diagnostics → Agent Evals from a managed Leader or run
+`ltcook eval paseo-comparison --setup current` to inspect the comparison without
+using a model. Synthetic Setup uses packaged inputs. Current Setup selects
+guidance through AppRC and records what the disposable capture could load.
+The comparison preserves production tool injection and skill settings.
+
+| Arm | Isolated configuration |
+| --- | --- |
+| A | Baseline tools and guidance, including Paseo skills already present in the captured setup. |
+| B | Baseline guidance with an explicit set of pinned read-only Paseo tools. |
+| C | The same tool catalog as B, with selected Paseo guidance made visible. |
+| D | LTCook tools that perform the comparable read operations under its own policies. Cleanup has separate deterministic checks. |
+
+Inspect the catalog and instruction evidence before drawing conclusions about
+behavior. The report distinguishes measured configuration changes, textual
+conflicts, and unavailable evidence. Some provider modes and effective prompts
+cannot be exported by an ordinary Paseo or independent Codex session. A
+manifest also records where a tool was visible while execution was governed by
+its runtime policy. Prompt text stays out of stored comparison reports.
+
+Select **Run hosted A/B/C** or add `--hosted` to opt in. The service first
+qualifies the comparison controls. Each of A, B, and C then gets one attempt
+under the same scenario, resolved hosted `@smol` model, and reasoning level.
+The hosted comparison allows three actual executions in at most 20 minutes
+and applies the existing per-attempt safeguards. Failed or stopped attempts
+count. The service preserves partial diagnostics and leaves unmatched
+behavioral conclusions pending. Behavior Evaluation and Bottleneck Attribution
+use the same executions. D remains model-free in this preset.
+
 ### Summarization qualification
 
 The core evaluates fixed, focus-specific facts for status, negation, migration

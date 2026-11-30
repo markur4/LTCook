@@ -71,6 +71,57 @@ def test_cli_selects_synthetic_behavior_without_workspace_resolution(monkeypatch
     ]
 
 
+@pytest.mark.parametrize("hosted", [False, True])
+def test_paseo_comparison_requires_explicit_hosted_opt_in(monkeypatch, hosted):
+    from typer.testing import CliRunner
+
+    import ltcook.cli.eval as cli
+
+    calls = []
+    monkeypatch.setattr(cli, "_runtime", lambda: ({}, None))
+    monkeypatch.setattr(
+        cli,
+        "_call",
+        lambda environment, route, payload: (
+            calls.append((route, payload)) or {"runId": "fixture"}
+        ),
+    )
+    monkeypatch.setattr(cli, "_follow", lambda environment, run_id: None)
+    arguments = ["paseo-comparison", "--setup", "synthetic"]
+    if hosted:
+        arguments.append("--hosted")
+    result = CliRunner().invoke(cli.eval_cli, arguments)
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        (
+            "/v1/evals/start",
+            {
+                "preset": "paseo-comparison",
+                "setup": "synthetic",
+                "staticOnly": False,
+                "repetitions": 1,
+                "deterministicOnly": not hosted,
+            },
+        )
+    ]
+
+
+def test_incomplete_paseo_comparison_preserves_blocked_verdict():
+    from ltcook.cli.eval import _run_verdict
+
+    assert (
+        _run_verdict(
+            {
+                "summary": {
+                    "status": "completed",
+                    "paseoComparisonQualification": "blocked",
+                }
+            }
+        )
+        == "blocked"
+    )
+
+
 def test_cli_rejects_quick_behavior_combination_before_start(monkeypatch):
     from typer.testing import CliRunner
 

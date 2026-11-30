@@ -848,6 +848,9 @@ export default function contribute(server: PluginServerContext) {
     const { response, detail } = await runtimeRequest(endpoint, headers, routes[input.action], {
       ...(input.setup ? { setup: input.setup } : {}),
       ...(input.staticOnly !== undefined ? { staticOnly: input.staticOnly } : {}),
+      ...(input.deterministicOnly !== undefined
+        ? { deterministicOnly: input.deterministicOnly }
+        : {}),
       ...(input.repetitions !== undefined ? { repetitions: input.repetitions } : {}),
       ...(input.scenario ? { scenario: input.scenario } : {}),
       ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),

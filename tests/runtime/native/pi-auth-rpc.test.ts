@@ -220,7 +220,7 @@ test('runs the compiled Pi entry through its npm-style symlink with Node', () =>
     copyFileSync(join(contractsSource, 'package.json'), join(contractsPackage, 'package.json'));
     symlinkSync(contractsPackage, join(packageScope, 'model-contracts'), 'dir');
     const launcher = join(outputDirectory, 'ltcook-pi.mjs');
-    for (const dependency of ['@earendil-works', 'zod']) {
+    for (const dependency of ['@earendil-works', 'typebox', 'zod']) {
       symlinkSync(
         resolve(import.meta.dir, '../../../node_modules', dependency),
         join(nodeModules, dependency),

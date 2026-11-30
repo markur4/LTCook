@@ -40,6 +40,7 @@ type EvalMetadata = Partial<
     | 'limitations'
     | 'summarizationQualification'
     | 'decisionTrackerQualification'
+    | 'paseoComparisonQualification'
   >
 >;
 
@@ -59,7 +60,7 @@ export type EvalOutput = {
 };
 export type EvalTimingIdentity = {
   scenario: string;
-  thinking: 'off' | 'low';
+  thinking: 'off' | 'low' | 'high';
   provenanceKey: string;
 };
 export type EvalBudget = { timeoutMs: number; referenceRuns: string[]; expectedMs: number | null };
@@ -69,10 +70,11 @@ const checkpointSchema = z.object({
   trace: z.unknown(),
   completed: z.number().int().nonnegative(),
   decisionTrackerQualification: EvalSummarySchema.shape.decisionTrackerQualification,
+  paseoComparisonQualification: EvalSummarySchema.shape.paseoComparisonQualification,
   timingSamples: z.array(
     z.object({
       scenario: z.string(),
-      thinking: z.enum(['off', 'low']),
+      thinking: z.enum(['off', 'low', 'high']),
       provenanceKey: z.string(),
       elapsedMs: z.number().positive().finite(),
       recordedAt: z.number().finite(),
@@ -306,6 +308,7 @@ export class EvalRunService {
   ): Promise<void> {
     const started = Date.now();
     const decisionTracker = request.scenario === 'decision-tracker';
+    const paseoComparison = request.preset === 'paseo-comparison';
     const timeout = decisionTracker
       ? setTimeout(
           () =>
@@ -319,7 +322,7 @@ export class EvalRunService {
           ),
         )
       : undefined;
-    const hardware = decisionTracker ? undefined : this.timingHardware();
+    const hardware = decisionTracker || paseoComparison ? undefined : this.timingHardware();
     try {
       const output = await this.engine({
         preset: summary.preset,
@@ -328,7 +331,9 @@ export class EvalRunService {
         repetitions: request.repetitions,
         scenario: request.scenario,
         summarizationGrader: request.summarizationGrader,
-        deterministicOnly: request.deterministicOnly,
+        deterministicOnly: paseoComparison
+          ? request.deterministicOnly !== false
+          : request.deterministicOnly,
         timingHardware: hardware,
         budget: (identity) => this.budget(identity),
         learned: async (identity, sample) => {
@@ -337,7 +342,7 @@ export class EvalRunService {
             controller.signal.aborted ||
             !Number.isFinite(sample.elapsedMs) ||
             sample.elapsedMs <= 0 ||
-            (!decisionTracker && this.timingHardware() !== hardware)
+            (!decisionTracker && !paseoComparison && this.timingHardware() !== hardware)
           )
             return;
           const samples = this.timingSamples.get(summary.runId) ?? [];
@@ -379,7 +384,7 @@ export class EvalRunService {
       const terminal: EvalSummary = {
         ...summary,
         status: controller.signal.aborted ? 'cancelled' : 'completed',
-        completed: decisionTracker ? summary.completed : summary.total,
+        completed: decisionTracker || paseoComparison ? summary.completed : summary.total,
         updatedAt: new Date().toISOString(),
       };
       await this.saveSummary(terminal);
@@ -399,6 +404,9 @@ export class EvalRunService {
         error: safeError(error),
         ...(decisionTracker && summary.decisionTrackerQualification !== 'failed'
           ? { decisionTrackerQualification: 'blocked' }
+          : {}),
+        ...(paseoComparison && summary.paseoComparisonQualification !== 'failed'
+          ? { paseoComparisonQualification: 'blocked' as const }
           : {}),
         updatedAt: new Date().toISOString(),
       };
@@ -440,6 +448,7 @@ export class EvalRunService {
       trace,
       completed: summary.completed,
       decisionTrackerQualification: summary.decisionTrackerQualification,
+      paseoComparisonQualification: summary.paseoComparisonQualification,
       timingSamples: this.timingSamples.get(summary.runId) ?? [],
     });
     this.results.set(summary.runId, result);
@@ -529,6 +538,8 @@ export class EvalRunService {
       this.traces.set(runId, checkpoint.trace);
       if (checkpoint.decisionTrackerQualification)
         summary.decisionTrackerQualification = checkpoint.decisionTrackerQualification;
+      if (checkpoint.paseoComparisonQualification)
+        summary.paseoComparisonQualification = checkpoint.paseoComparisonQualification;
       if (summary.status === 'interrupted') {
         summary.completed = Math.min(summary.completed, checkpoint.completed);
         await this.saveSummary(summary);
