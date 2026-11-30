@@ -683,19 +683,52 @@ no direct file-read grant. Reporting a Git worktree for **Changes** affects
 presentation only.
 
 Supply `file` alone for the adaptive `auto` overview. Use `mode: "structure"`
-for a structural description or `mode: "get"` for exact values. `paths` accepts
-up to 16 selectors in an RFC 9535 subset with member names, array indices,
-and child wildcards. For example, `$.agents[*]` explores a collection, and
+for a structural description or `mode: "get"` for exact values. For
+JSON-compatible formats, `paths` accepts up to 16 expressions in an RFC 9535
+subset with member names, array indices, and child wildcards. For example,
+`$.agents[*]` explores a collection, and
 `$['agents'][0]['model']` identifies one value. Use quoted member selectors
 for keys such as `$['build-system']`. Follow returned source line ranges when
 available.
 
-Inspect detects JSON, TOML, and YAML from their extensions. Use `options.format`
-for another extension. For multi-document YAML, select the zero-based document
-shown in the overview using `options.document`. A missing path is distinct
-from a path with a null value. Exact retrieval preserves numeric precision
-and TOML temporal types. Duplicate keys and YAML constructs that cannot be
-represented faithfully return diagnostics.
+Inspect detects JSON, TOML, YAML, XML, and CSV from their extensions. Use
+`options.format` for another extension. For multi-document YAML, select the
+zero-based document shown in the overview using `options.document`. A missing
+path is distinct from a path with a null value. Exact retrieval preserves
+numeric precision and TOML temporal types. Duplicate keys and unsupported
+YAML constructs return diagnostics.
+
+Use `select` with a filter such as `$.agents[?(@.enabled == true)]`.
+Each filter compares one member or index path with one scalar using
+`==`, `!=`, `<`, `<=`, `>`, or `>=`. The subset allows one comparison per
+filter. Use `fields` such as `["$.id", "$.model"]` relative to each selected
+record. A missing operand can satisfy `!=`. Projected rows share the returned
+columns. A missing index identifies a cell absent from that record. The
+original record path remains reusable.
+
+Use `find` with `match` for a case-insensitive literal substring against
+paths, keys, or scalar values. `profile` reports collection counts, missing and
+empty values, observed types, common values, and numeric summaries. A profile
+field's `selector` is relative to a record. Its aggregate `path`, when shown,
+can be reused directly in `paths`. Sampled results report the method, observed
+size, and known population.
+
+CSV uses a logical `$.rows[*]` collection. The adapter preserves cell strings.
+The first row is treated as a header when it looks like column names. Set
+`options.header` explicitly when the data is ambiguous. Use
+`options.delimiter` for an ambiguous comma, semicolon, tab, or pipe separator.
+Short records omit trailing fields. Empty cells contain empty strings. Extra
+fields and duplicate column names return diagnostics.
+Set `options.numericColumns` to opt named columns into numeric filter comparisons.
+Exact reads still return their original cell strings.
+
+XML uses a safe XPath subset. For example, `/config/service[1]/@name` selects
+an attribute. Namespace-qualified paths include the URI, such as
+`/Q{urn:example}config[1]/Q{urn:example}service[1]`. The subset also supports
+child wildcards, text nodes, and attribute equality predicates.
+Select uses relative XML paths for projection. Inspect preserves mixed element
+and text content. XML profiling reports element structure and counts.
+DTDs and external references are rejected.
 
 Use `depth` and `limit` to narrow an overview or page. The response budget
 defaults to about 1,000 tokens and accepts up to 4,000. The hard ceiling is
