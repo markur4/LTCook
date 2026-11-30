@@ -38,6 +38,12 @@ docs/{Development,How-To-User-Guides,References}.md
 CHANGELOG.md
 ```
 
+The model-facing transport fixture found that MCP initialization text does
+not reach both harnesses. The Pass also updates
+`runtime/src/integrations/runtime-api.ts`, `runtime/src/paseo-plugin/index.server.ts`,
+and `paseo-patches/idle-restart/patch.mjs` to deliver the authorized cue through
+Paseo's existing launch instructions for new and resumed sessions.
+
 ## Tasks and acceptance
 
 ### T1. Establish fixture and processing evidence

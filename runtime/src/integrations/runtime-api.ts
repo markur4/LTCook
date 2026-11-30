@@ -790,7 +790,8 @@ export class RuntimeApi {
           workspaceFileAccess,
           workspaceFileAccess,
         );
-        response.writeHead(200).end(JSON.stringify({ token }));
+        const inspectGuidance = await this.workspaceMcp.inspectGuidance(input.nativeAgentId);
+        response.writeHead(200).end(JSON.stringify({ token, inspectGuidance }));
         return;
       }
       if (request.url === '/v1/evaluation/observe') {

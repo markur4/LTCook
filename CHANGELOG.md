@@ -38,9 +38,10 @@ All notable changes to `ltcook` will be documented in this file.
 - Optional Continuous Instruction Audit in the same sidebar, with recurring
   authorization, incremental conflict detection, and persistent request budgets.
 
-- The opt-in Inspect tool gives agents compact overviews of JSON, TOML, YAML,
-  XML, and CSV with reusable paths. It can retrieve exact values, select and
-  project records, find literal matches, and profile collections.
+- Inspect is enabled by default for agents with a workspace file-read grant,
+  with an explicit AppRC opt-out. It provides compact overviews of JSON,
+  TOML, YAML, XML, and CSV with reusable paths. Agents can explore JSON exports
+  up to 16 MiB, retrieve exact values, filter records, and aggregate scores.
 - RIED's host inventory reports whether `jq` and `yq` are available on the
   session's `PATH`.
 - Agent Evals compares the tools and instructions visible to isolated Paseo

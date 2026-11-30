@@ -25,6 +25,7 @@ import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-lo
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
+import { isInspectEnabled } from '../../../runtime/src/tools/workspace-tools.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const fixture = process.argv[2];
@@ -176,7 +177,10 @@ const provider = createServer(async (request, response) => {
     assert.match(instructions, /Locate location/);
     assert.match(instructions, /prefer ltcook_web_search for web searches/);
     assert.match(instructions, /ltcook_web_fetch to read sources/);
-    assert.match(instructions, /ltcook_inspect[^.]*workspace-relative JSON, TOML/);
+    assert(
+      /ltcook_inspect[^.]*workspace-relative JSON, TOML/.test(instructions),
+      `${marker} needs the eligible Inspect cue in model instructions.`,
+    );
     const result = messages?.findLast((item: Record<string, unknown>) =>
       codex
         ? item.type === 'function_call_output' && item.call_id === marker
@@ -410,7 +414,7 @@ async function start() {
     undefined,
     colgrep,
     createSessionWorktreeTool(worktrees),
-    createInspectTool(),
+    isInspectEnabled() ? createInspectTool() : undefined,
   );
   if (liveModel) {
     tools = new ToolCatalog(
@@ -451,7 +455,7 @@ async function start() {
     listen: '127.0.0.1:0',
     runtimeApiUrl: `http://${authority}`,
     userToken: secret,
-    pluginDirectory: path.join(root, 'runtime/src/paseo-plugin'),
+    pluginDirectory: path.join(root, 'runtime/dist/paseo-plugin'),
     piCommand: path.join(root, 'runtime/dist/integrations/pi-rpc.js'),
     environment: {
       ...process.env,
@@ -459,7 +463,6 @@ async function start() {
       PI_CODING_AGENT_DIR: pi,
       LTCOOK_RIED_CACHE_DIR: path.join(fixture, 'cache'),
       LTCOOK_BRIEF_EXECUTABLE: path.join(fixture, 'unused-brief'),
-      LTCOOK_INSPECT_ENABLED: 'true',
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
     },
   });
@@ -617,6 +620,18 @@ async function exerciseInspect(
 }
 try {
   let active = await start();
+  const ordinaryCodex = await active.api.agents.create({
+    cwd: workspace,
+    config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
+  });
+  await exercise(ordinaryCodex, 'codex_fresh');
+  await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
+  await exerciseInspect(
+    ordinaryCodex,
+    'codex_inspects_xml',
+    'profiles.xml',
+    '/Q{urn:fixture}profiles[1]/Q{urn:fixture}profile[1]/@name',
+  );
   const ordinaryPi = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
@@ -695,18 +710,6 @@ try {
   }
   await exerciseLive(active, 'adjacent-lines');
   await exerciseLive(active, 'empty');
-  const ordinaryCodex = await active.api.agents.create({
-    cwd: workspace,
-    config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
-  });
-  await exercise(ordinaryCodex, 'codex_fresh');
-  await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
-  await exerciseInspect(
-    ordinaryCodex,
-    'codex_inspects_xml',
-    'profiles.xml',
-    '/Q{urn:fixture}profiles[1]/Q{urn:fixture}profile[1]/@name',
-  );
   const codexRepository = path.join(fixture, 'codex-repository');
   const codexWorktree = path.join(fixture, 'codex-worktree');
   await mkdir(codexRepository);

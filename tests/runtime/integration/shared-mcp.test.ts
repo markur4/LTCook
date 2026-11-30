@@ -331,6 +331,9 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     const piTools = (await one.sdk.listTools()).tools;
     const codexTools = (await two.sdk.listTools()).tools;
     expect(codexTools).toEqual(piTools);
+    expect(one.sdk.getInstructions()).toContain('ltcook_inspect');
+    expect(two.sdk.getInstructions()).toBe(one.sdk.getInstructions());
+    expect(unscoped.sdk.getInstructions()).toBeUndefined();
     expect(codexTools.find(({ name }) => name === 'ltcook_inspect')?.annotations).toMatchObject({
       readOnlyHint: true,
       openWorldHint: false,
@@ -754,6 +757,7 @@ test('MCP restart requires matching Paseo approval and MCP acceptance before que
     await api.listen();
     await connect(capable, agentId);
     await connect(incapable, 'pi-restart');
+    expect(capable.getInstructions()).toBeUndefined();
     expect((await capable.listTools()).tools.map((tool) => tool.name)).toContain(name);
     expect((await incapable.listTools()).tools.map((tool) => tool.name)).not.toContain(name);
     expect((await incapable.callTool({ name })).isError).toBe(true);

@@ -24,6 +24,7 @@ import { openRepositoryWorkspace, repositoryWorkspaceIdentity } from '../reposit
 import type { RepositoryIndexService } from '../services/repository-index.js';
 import type { WebToolService } from '../tools/web.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
+import { readInspectGuidance } from './native-guidance.js';
 
 type Grant = {
   agentId: string;
@@ -273,11 +274,27 @@ export class WorkspaceMcp {
     }
   }
 
-  private createConnection(grant: Grant): Connection {
+  private async inspectAvailable(grant: Grant): Promise<boolean> {
+    return (
+      grant.workspaceFileAccess &&
+      this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
+      Boolean(await this.workspaceForGrant(grant))
+    );
+  }
+
+  async inspectGuidance(agentId: string): Promise<string | undefined> {
+    const grant = this.grants.get(agentId);
+    if (grant && (await this.inspectAvailable(grant))) return readInspectGuidance();
+  }
+
+  private createConnection(grant: Grant, inspectAvailable: boolean): Connection {
     const id = randomUUID();
     const server = new Server(
       { name: 'ltcook', version: '0.1.0' },
-      { capabilities: { tools: {} } },
+      {
+        capabilities: { tools: {} },
+        ...(inspectAvailable ? { instructions: readInspectGuidance() } : {}),
+      },
     );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => id,
@@ -287,12 +304,9 @@ export class WorkspaceMcp {
     };
     const connection = { id, server, transport, grant };
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const inspectAvailable =
-        grant.workspaceFileAccess &&
-        this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
-        Boolean(await this.workspaceForGrant(grant));
+      const showInspect = await this.inspectAvailable(grant);
       const tools = this.descriptors.filter(({ name }) =>
-        name === INSPECT_TOOL_NAME ? inspectAvailable : allowsWorkspaceTool(grant, name),
+        name === INSPECT_TOOL_NAME ? showInspect : allowsWorkspaceTool(grant, name),
       );
       return {
         tools:
@@ -379,6 +393,11 @@ export class WorkspaceMcp {
         isInitializeRequest(body) &&
         this.tokens.get(grant.token) === grant
       ) {
+        const inspectAvailable = await this.inspectAvailable(grant);
+        if (this.tokens.get(grant.token) !== grant) {
+          response.writeHead(401).end();
+          return;
+        }
         const previous = [...this.connections.values()].find(
           (connection) => connection.grant === grant,
         );
@@ -386,7 +405,7 @@ export class WorkspaceMcp {
           response.writeHead(503).end();
           return;
         }
-        const connection = this.createConnection(grant);
+        const connection = this.createConnection(grant, inspectAvailable);
         this.connections.set(connection.id, connection);
         try {
           // > Paseo runs one provider session per agent. A reconnect replaces its old transport.

@@ -5,10 +5,10 @@
 - [x] T1. Generate the 612-person fixture and benchmark bounded processing.
 - [x] T2. Implement the overview, bounded retrieval, filtering, and aggregation.
 - [x] T2. Measure repeated requests and record the caching decision.
-- [ ] T3. Set the default, align tool availability with guidance, and compact the schema.
-- [ ] T3. Document the first-call workflow, opt-out, and processing bounds.
-- [ ] T4. Pass the mandatory fixture and relevant authorization regressions.
-- [ ] T4. Prove cue delivery and callable Inspect in Pi and Codex in Paseo.
+- [x] T3. Set the default, align tool availability with guidance, and compact the schema.
+- [x] T3. Document the first-call workflow, opt-out, and processing bounds.
+- [x] T4. Pass the mandatory fixture and relevant authorization regressions.
+- [x] T4. Prove cue delivery and callable Inspect in Pi and Codex in Paseo.
 - [ ] T4. Run and record matched Agent Evals.
 - [ ] T5. Publish the scoped commits and record the combined review verdict.
 - [ ] T5. Pass full local Traditional Tests and relevant lint and type checks.
