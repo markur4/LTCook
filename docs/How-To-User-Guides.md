@@ -6,7 +6,6 @@
   - [Install a release](#install-a-release)
   - [Install from a checkout](#install-from-a-checkout)
   - [Run the first command](#run-the-first-command)
-  - [Use Tracked Items](#use-tracked-items)
   - [Use workspace tools in Pi or Codex](#use-workspace-tools-in-pi-or-codex)
     - [Search conversation evidence](#search-conversation-evidence)
     - [Attach pasted text](#attach-pasted-text)
@@ -203,8 +202,7 @@ turn breakdown; settings are under **Settings → Plugins → Turn speed**.
 On desktop, **Activity** opens in the right Explorer the first time you open
 an agent conversation in a workspace. Paseo remembers your layout after that.
 Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
-**Team**, or **Tasks** whenever you need them. **Tracker** opens as a full tab
-beside its agent conversation.
+**Team**, or **Tasks** whenever you need them.
 
 - **Activity** follows the focused agent. Expand the agent or a direct subagent
   to inspect running and recent tools, observed skill loads, and model context
@@ -233,9 +231,6 @@ beside its agent conversation.
   archived history.
   The left sidebar's **Services → BugHunter** row contains installation-wide
   controls when BugHunter is enabled for the installation.
-- **Tracker** in **Activity → Services** shows the conversation's extraction
-  state and recorded coverage. **Open Tracker** opens its full notebook tab.
-  The tab stays bound to that conversation when you switch to another agent.
 - **Team** shows the focused LTCook Session's Leader, persistent and temporary
   members, available temporary roles, active Passes, progress, and blockers.
   **Agent Focus** shows role settings, assignments, handoffs, and reports.
@@ -244,8 +239,7 @@ beside its agent conversation.
   description, acceptance criteria, ordered Steps, blocker, and report.
 
 The Command Center also offers **Open Activity panel**, **Open Workspace
-Services**, **Open Team panel**, and **Open Tasks panel**. With an agent selected,
-**Open Tracker** opens that conversation's notebook.
+Services**, **Open Team panel**, and **Open Tasks panel**.
 
 In the bundled Paseo web app, **Changes** follows the focused session's active
 Git worktree. Managed Pi and supported Paseo Pi and Codex agents report the
@@ -284,50 +278,6 @@ work. Standalone Pi owns its indexing preference for its process.
 **Last delegation handoff** shows the sending agent, receipt time, payload size,
 and number of action batches represented. The agent card shows model context
 usage when Paseo reports it.
-
-## Use Tracked Items
-
-Select **Tracker** in the conversation's composer controls, or **Open Tracker**
-under **Activity → Services**. The notebook opens in a full tab beside that
-conversation. Its conversation name stays visible, and selecting another
-agent does not retarget an already open Tracker tab.
-
-Choose a Tracker collection, such as **Design Decisions**, to read its items.
-Item sources lead to the original messages where the client supports timeline
-navigation. You can edit or remove items, and create Trackers by writing
-plain-language criteria in **Add Tracker**. For example, enter “Track open
-architecture questions and retire them when the user resolves them.” **All
-items** brings the collections together. The notebook keeps reading,
-editing, and coverage inspection together; Activity holds the compact service
-status.
-
-In new conversations, **Design Decisions** records one concise item per decision
-and keeps its conditions and rationale with it. In an existing conversation,
-select **Design Decisions** and choose **Edit Tracker** to change its saved instructions.
-
-**Notes** returns to the saved items after inspecting Coverage. **Copy all notes**
-copies every saved item in this conversation as plain text, with Tracker headings
-and bullet points. It includes disabled Trackers and ignores the selected
-collection and search filter. Empty collections are omitted. If clipboard access
-fails, a dialog provides the same text for manual copying.
-
-Use **Coverage** to see where extraction stopped. A failed or incomplete message
-blocks only its Tracker. Later eligible messages for that Tracker wait and
-continue in order after the gap is resolved. Use **Retry message** after correcting the
-cause. An oversized input requires less source material or a higher configured
-input budget. **Skip blocked message** resumes later messages and retains the
-skipped message as incomplete coverage.
-
-Open **Service** and use **Pause Tracker everywhere** to stop extraction across conversations.
-Messages during that user pause are skipped, and resuming processes new messages. In
-Hosted mode, new user messages, relevant earlier text, and existing item text
-can be sent to OpenAI through the Codex subscription. You can select Local
-Ollama through the [conversation inference settings](References.md#environment-variables).
-
-Disabling one Tracker only stops that collection. A paused or disabled
-collection can still contain readable items. Activity shows extraction state
-separately from recorded coverage: skipping a message or resuming the service
-does not remove an earlier coverage gap.
 
 ## Use workspace tools in Pi or Codex
 
@@ -377,9 +327,8 @@ and shells use their harness permissions for operations in other checkouts.
   symbols in one lookup, open a hit's enclosing block by file and line, or ask
   Locate to follow a local import, re-export, or wrapper. For a multi-file
   investigation, ask the agent to use Locate trace for the behavior, relevant
-  settings, and tests in one call. For example, ask “Trace how the launcher
-  configures Tracker and how the runtime handles a stale citation. Cite the
-  configuration and the test assertion.” Use `{query, mode: "semantic"}`
+  settings, and tests in one call. For example, ask “Trace how LTCook selects
+  the checkout that Changes displays. Cite the selection rule and its tests.” Use `{query, mode: "semantic"}`
   for a conceptual Locate query, or `{trace: {question, mode: "semantic"}}`
   to rank all trace leads by meaning. Trace can also mix independently chosen
   semantic, hybrid, exact, and literal leads. For Search and Locate, name a
@@ -417,8 +366,7 @@ Search has access to the current conversation and authorized conversations in
 the same managed TeamInstance and workspace.
 
 Set `LTCOOK_SESSION_MEMORY_DELEGATION=true` in global AppRC and restart LTCook
-to add relevant original evidence to automatic handoffs, even while Tracker
-is paused.
+to add relevant original evidence to automatic handoffs.
 
 ### Attach pasted text
 

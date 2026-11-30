@@ -1,14 +1,7 @@
 import { useState } from 'react';
 import { useWindowDimensions } from 'react-native';
-import { Action, ScrollView, SidebarRow, useToast } from '@getpaseo/plugin/client/ui';
-import {
-  useAgent,
-  useAgents,
-  useComposer,
-  type PluginClientContext,
-  type PluginComposerItemProps,
-  type PluginSidebarItemProps,
-} from '@getpaseo/plugin/client';
+import { ScrollView, SidebarRow } from '@getpaseo/plugin/client/ui';
+import { type PluginClientContext, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { TeamsBrowser } from './client/screens/TeamsBrowser';
 import { TeamStatus } from './client/screens/TeamStatus';
 import { TurnSkills } from './client/components/TurnSkills';
@@ -22,7 +15,6 @@ import {
   RepositoryQuery,
   WorkspaceRepositoryQuery,
 } from './client/screens/RepositoryQuery';
-import { TrackedItems } from './client/screens/TrackedItems';
 import { InstallationBugHunter, WorkspaceServices } from './client/components/WorkspaceServices';
 import { ActivityText } from './client/components/ActivityCard';
 import {
@@ -40,38 +32,8 @@ import { TeamComposerItem } from './client/components/TeamComposerItem';
 import { ModelComposerItem } from './client/components/ModelComposerItem';
 import { PastedTextComposerItem } from './client/components/PastedTextComposerItem';
 import { pastedTextSource } from './shared/pasted-text';
-import { openTracker, TRACKER_PANEL_ID } from './client/tracker-navigation';
 
 const workspaceServicesPanelId = 'workspace-services';
-
-function TrackerComposerItem({
-  client,
-  host,
-}: PluginComposerItemProps & { client: PluginClientContext }) {
-  const composer = useComposer();
-  const agents = useAgents({ hosts: [host.id] });
-  const agent =
-    composer.context === 'agent'
-      ? agents.find(({ id }) => client.composers({ agentId: id })[0] === composer)
-      : undefined;
-  const workspaceId = useAgent(agent ?? '', (snapshot) => snapshot.workspaceId);
-  const toast = useToast();
-  if (!agent || !workspaceId) return null;
-
-  return (
-    <Action
-      title="Tracker"
-      icon="Notebook"
-      onPress={() => {
-        try {
-          openTracker(client, workspaceId, agent.id);
-        } catch {
-          toast.error('Could not open Tracker for this conversation.');
-        }
-      }}
-    />
-  );
-}
 
 function loadedWebBuild(): string | undefined {
   const { document } = globalThis as {
@@ -180,13 +142,6 @@ export default function contribute(client: PluginClientContext) {
         );
       },
     }),
-    client.addAgentPanel({
-      id: TRACKER_PANEL_ID,
-      title: 'Tracker',
-      icon: 'Notebook',
-      locations: ['workspace'],
-      Component: TrackedItems,
-    }),
     client.addWorkspacePanel({
       id: WORKSPACE_QUERY_PANEL_ID,
       title: 'Query Repo',
@@ -232,26 +187,12 @@ export default function contribute(client: PluginClientContext) {
         openPanel(workspaceServicesPanelId, { location: 'explorer' });
       },
     }),
-    client.addCommandCenterItem({
-      id: 'open-tracker',
-      title: 'Open Tracker',
-      icon: 'Notebook',
-      keywords: ['notebook', 'tracked items', 'decisions'],
-      context: 'agent',
-      onSelect({ openPanel }) {
-        openPanel(TRACKER_PANEL_ID, { location: 'workspace' });
-      },
-    }),
     client.addComposerItem({
       id: 'activity-default',
       Component: ({ host, layout }) => (layout.compact ? null : <ActivityDefault host={host} />),
     }),
     client.addComposerItem({ id: 'team-selector', Component: TeamComposerItem }),
     client.addComposerItem({ id: 'model-selector', Component: ModelComposerItem }),
-    client.addComposerItem({
-      id: 'tracker',
-      Component: (props) => <TrackerComposerItem {...props} client={client} />,
-    }),
     client.addAttachmentSource(pastedTextSource),
     client.addComposerItem({ id: 'paste-text', Component: PastedTextComposerItem }),
     client.addCommandCenterItem({

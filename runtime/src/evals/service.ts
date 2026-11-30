@@ -18,7 +18,6 @@ import {
   EvalStartRequestSchema,
   EvalSummarySchema,
   evaluationCaseCount,
-  decisionTrackerSessionLimitMs,
   type EvalStartRequest,
   type EvalEvent,
   type EvalPreset,
@@ -39,7 +38,6 @@ type EvalMetadata = Partial<
     | 'provenance'
     | 'limitations'
     | 'summarizationQualification'
-    | 'decisionTrackerQualification'
     | 'paseoComparisonQualification'
   >
 >;
@@ -69,7 +67,6 @@ const checkpointSchema = z.object({
   result: z.unknown(),
   trace: z.unknown(),
   completed: z.number().int().nonnegative(),
-  decisionTrackerQualification: EvalSummarySchema.shape.decisionTrackerQualification,
   paseoComparisonQualification: EvalSummarySchema.shape.paseoComparisonQualification,
   timingSamples: z.array(
     z.object({
@@ -307,22 +304,8 @@ export class EvalRunService {
     limitations: string[] = [],
   ): Promise<void> {
     const started = Date.now();
-    const decisionTracker = request.scenario === 'decision-tracker';
     const paseoComparison = request.preset === 'paseo-comparison';
-    const timeout = decisionTracker
-      ? setTimeout(
-          () =>
-            controller.abort(
-              new DOMException('Decision Tracker evaluation deadline expired', 'TimeoutError'),
-            ),
-          Math.max(
-            0,
-            Math.min(request.deadlineAt ?? Infinity, started + decisionTrackerSessionLimitMs) -
-              started,
-          ),
-        )
-      : undefined;
-    const hardware = decisionTracker || paseoComparison ? undefined : this.timingHardware();
+    const hardware = paseoComparison ? undefined : this.timingHardware();
     try {
       const output = await this.engine({
         preset: summary.preset,
@@ -342,7 +325,7 @@ export class EvalRunService {
             controller.signal.aborted ||
             !Number.isFinite(sample.elapsedMs) ||
             sample.elapsedMs <= 0 ||
-            (!decisionTracker && !paseoComparison && this.timingHardware() !== hardware)
+            (!paseoComparison && this.timingHardware() !== hardware)
           )
             return;
           const samples = this.timingSamples.get(summary.runId) ?? [];
@@ -384,7 +367,7 @@ export class EvalRunService {
       const terminal: EvalSummary = {
         ...summary,
         status: controller.signal.aborted ? 'cancelled' : 'completed',
-        completed: decisionTracker || paseoComparison ? summary.completed : summary.total,
+        completed: paseoComparison ? summary.completed : summary.total,
         updatedAt: new Date().toISOString(),
       };
       await this.saveSummary(terminal);
@@ -402,9 +385,6 @@ export class EvalRunService {
         ...summary,
         status: controller.signal.aborted ? 'cancelled' : 'failed',
         error: safeError(error),
-        ...(decisionTracker && summary.decisionTrackerQualification !== 'failed'
-          ? { decisionTrackerQualification: 'blocked' }
-          : {}),
         ...(paseoComparison && summary.paseoComparisonQualification !== 'failed'
           ? { paseoComparisonQualification: 'blocked' as const }
           : {}),
@@ -429,7 +409,6 @@ export class EvalRunService {
       }
       Object.assign(summary, terminal);
     } finally {
-      clearTimeout(timeout);
       this.active = undefined;
     }
   }
@@ -447,7 +426,6 @@ export class EvalRunService {
       result,
       trace,
       completed: summary.completed,
-      decisionTrackerQualification: summary.decisionTrackerQualification,
       paseoComparisonQualification: summary.paseoComparisonQualification,
       timingSamples: this.timingSamples.get(summary.runId) ?? [],
     });
@@ -536,8 +514,6 @@ export class EvalRunService {
       );
       this.results.set(runId, checkpoint.result);
       this.traces.set(runId, checkpoint.trace);
-      if (checkpoint.decisionTrackerQualification)
-        summary.decisionTrackerQualification = checkpoint.decisionTrackerQualification;
       if (checkpoint.paseoComparisonQualification)
         summary.paseoComparisonQualification = checkpoint.paseoComparisonQualification;
       if (summary.status === 'interrupted') {

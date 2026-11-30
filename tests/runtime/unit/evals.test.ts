@@ -673,7 +673,6 @@ describe('Paseo tool and education comparison', () => {
       { repetitions: 2 },
       { staticOnly: true },
       { scenario: 'read-only' },
-      { deadlineAt: 42 },
       { environmentOverrides: {} },
     ]) {
       expect(

@@ -13,9 +13,6 @@ import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { PaseoWorkspaceServices } from '../../../runtime/src/integrations/paseo-workspace-services.js';
 import { createPaseoMemorySource } from '../../../runtime/src/integrations/paseo-memory.js';
 import { ConversationRecords } from '../../../runtime/src/session-memory/conversation.js';
-import { ConversationInference } from '../../../runtime/src/session-memory/inference.js';
-import { openConversationProductStore } from '../../../runtime/src/session-memory/product-store.js';
-import { TrackerService } from '../../../runtime/src/session-memory/tracker.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
 import { createRepoSearchTool } from '../../../runtime/src/tools/repo-search.js';
@@ -439,9 +436,6 @@ let host: Awaited<ReturnType<typeof startPaseoHost>> | undefined;
 let services: PaseoWorkspaceServices | undefined;
 let memory: ConversationRecords | undefined;
 let cleanupMemory: ConversationRecords | undefined;
-let products: ReturnType<typeof openConversationProductStore> | undefined;
-let inference: ConversationInference | undefined;
-let tracker: TrackerService | undefined;
 let activityRequests = 0;
 const paseoHome = path.join(deployment, 'paseo');
 try {
@@ -1125,45 +1119,9 @@ try {
   await waitForComposer(mobileLeader.agent.title);
   await browser('wait', '--text', 'RAG Index');
 
-  const evidence = createPaseoMemorySource(host.api, secret);
-  products = openConversationProductStore(path.join(directory, 'conversation-products.sqlite'));
-  inference = new ConversationInference(
-    {
-      hosted: async (prompt) => {
-        const decoded = JSON.parse(prompt.input) as {
-          current: { seq: number; text: string };
-          trackers: { id: string }[];
-        };
-        return {
-          complete: true,
-          text: JSON.stringify({
-            trackers: decoded.trackers.map(({ id }) => ({
-              trackerId: id,
-              changes: decoded.current.text.includes('Use an opaque public cursor.')
-                ? [
-                    {
-                      type: 'add',
-                      text: 'Keep the public cursor opaque.',
-                      sources: [decoded.current.seq],
-                    },
-                  ]
-                : [],
-            })),
-          }),
-        };
-      },
-    },
-    'hosted',
-  );
-  tracker = new TrackerService(products, evidence, inference, 8000);
-  tracker.observe(mobileSession.id, { baseline: true });
-  await tracker.settled();
-  api.setConversationInference(inference);
-  api.setTracker(tracker);
   memory = new ConversationRecords({
     databasePath: path.join(directory, 'activity-conversation.sqlite'),
-    source: evidence,
-    onObserved: (id) => tracker?.observe(id),
+    source: createPaseoMemorySource(host.api, secret),
   });
   api.setConversationRecords(memory, () => ({ scope: { sessionId: mobileSession.id } }));
   await clickButton('Close Explorer sidebar');
@@ -1301,22 +1259,6 @@ try {
   );
   assert.equal(modelCalls, modelCallsBeforeQuery, 'The repository tool runs without a model turn');
   await clickButton(mobileLeader.agent.title);
-  await waitForComposer(mobileLeader.agent.title);
-  stage = 'tracked-items';
-  await hiddenLeader.send('Use an opaque public cursor.', { clientMessageId: randomUUID() });
-  await hiddenLeader.waitForFinish(30_000);
-  await browser('click', '[aria-label^="Tracker,"]');
-  await clickButton('Open Tracker');
-  await browser('wait', '[data-testid="ltcook-tracker"]');
-  await browser('wait', '--text', 'Keep the public cursor opaque.');
-  await clickButton('Service');
-  await clickButton('Pause Tracker everywhere');
-  await browser('wait', '--text', 'Resume Tracker everywhere');
-  await clickButton('Resume Tracker everywhere');
-  await browser('wait', '--text', 'Pause Tracker everywhere');
-  await browser('click', '#overlay-root [aria-label="Close"]');
-  await browser('wait', '--fn', `!document.querySelector('#overlay-root [aria-label="Close"]')`);
-  await clickButton('Conversation');
   await waitForComposer(mobileLeader.agent.title);
   let acknowledgeMemory: (() => void) | undefined;
   await memory.handoff(mobileSession.id, hiddenPrompt, undefined, (payload) => {
@@ -1539,8 +1481,6 @@ try {
   }
   const committed = await reserveIdleRestart();
   assert.equal(committed.status, 'reserved');
-  await tracker.close();
-  tracker = undefined;
   await memory.close();
   memory = undefined;
   assert.deepEqual(await committed.commit(), { status: 'committed' });
@@ -1559,7 +1499,7 @@ try {
       panels: 'Activity Explorer, Team hierarchy, Task Board, Diagnostics',
       temporaryArchive: 'Activity archive action on an owned packaged Team member',
       bugHunter: 'Activity entry, confirmed finding, and live native reply',
-      conversationProducts: 'recorded Tracker notes and host-wide pause and resume',
+      conversationRecords: 'recorded conversation actions and measured handoff',
       telemetry: 'existing Perfetto timings exported',
       idleRestart: 'busy refusal, admission freeze, release and graceful shutdown',
       modelCalls,
@@ -1581,9 +1521,6 @@ try {
 } finally {
   firstReply.resolve();
   await browser('close').catch(() => undefined);
-  await tracker?.close();
-  await inference?.close();
-  products?.close();
   await memory?.close();
   await cleanupMemory?.close();
   await services?.close();

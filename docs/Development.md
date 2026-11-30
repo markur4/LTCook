@@ -20,7 +20,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Verification](#verification)
   - [Operational diagnostics](#operational-diagnostics)
   - [Local Ollama and Agent Evals](#local-ollama-and-agent-evals)
-    - [Tracker verification](#tracker-verification)
+    - [Conversation evidence verification](#conversation-evidence-verification)
   - [Repository retrieval evaluation](#repository-retrieval-evaluation)
   - [Asset packaging](#asset-packaging)
   - [Integration and system procedures](#integration-and-system-procedures)
@@ -618,50 +618,13 @@ the three agent cases still use their original attempts.
 
 <a id="session-memory-qualification"></a>
 
-### Tracker verification
+### Conversation evidence verification
 
-Use the existing Traditional Test suite for deterministic history, AAB
-recording, attachment handling, authorization, delegation, and concurrent
-inference. The focused tests for Tracker exercise manual edits and deletions,
-rewind, restart, pause gaps, input-budget outcomes, and independently valid
-changes across Trackers.
-
-Run the Hosted Decision Tracker suite through the shared Agent Evals CLI.
-Use the offline command for request-budget, persistence, evidence, and
-recovery checks. The baseline adds Hosted tracking, Instruction Audit,
-and independently calibrated semantic grading through Pi. It requires
-Codex subscription sign-in and the built Pi runtime for the native timeline
-fixture.
-
-```shell
-ltcook eval run --case decision-tracker --setup synthetic --deterministic-only
-ltcook eval run --all --case decision-tracker --baseline
-```
-
-Synthetic Setup uses a pinned Hosted profile and annotated conversations.
-Current Setup uses the running LTCook instance's Hosted Tracker model,
-reasoning, and input budget against the same fixture data. Each case uses
-a disposable conversation-products database so the evaluation can read
-persisted Notebook state without touching any real conversation.
-
-The baseline runs the two setups in sequence under one 20-minute deadline,
-including calibration. `--retry-blocked` permits one additional run within
-that same deadline. The report shows deterministic and semantic verdicts,
-prepared evidence, request estimates and provider usage, item and revision
-checks, and coverage and recovery gaps. `ltcook eval report RUN_ID --json`
-returns the checkpointed case details. A confirmed failure remains
-`FAILED` when later checks are `BLOCKED`. The evaluation-only baseline is
-expected to expose the current budget stall while the Traditional Test
-that verifies detection passes.
-
-See the [Hosted Decision Tracker baseline](../evals/decision-tracker-baseline.md)
-for the measured results and the next runtime changes to investigate.
-
-The fresh `conversation-records-v1.sqlite` holds deterministic receipts and
-AABs. `conversation-products-v1.sqlite` holds Tracker state. Both
-are in runtime state. Preserve native Paseo history and the separate
-`pasted-documents` store. The application starts these databases fresh and
-ignores the old Session Memory records.
+Traditional Tests cover deterministic history and Agent Action Batch recording,
+attachment handling, authorized source retrieval, and delegation handoffs.
+Runtime state stores receipts and Agent Action Batches in
+`conversation-records-v1.sqlite`. Native Paseo history and the
+`pasted-documents` store are separate.
 
 ### Opt-in summarization utility comparison
 

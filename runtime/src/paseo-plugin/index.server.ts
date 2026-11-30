@@ -30,7 +30,6 @@ import { WORKSPACE_MCP_SERVER } from './shared/workspace-tools';
 import { SessionWorktreesSchema, sessionWorktreesSubscription } from './shared/session-worktrees';
 import { discardPastedTextRpc, pastedTextRpc, pastedTextSearchRpc } from './shared/pasted-text';
 import { workspaceActivityRpc, workspaceServicesRpc } from './shared/workspace-services';
-import { trackerModifyRpc, trackerSubscription } from './shared/tracker';
 import {
   repositoryQuerySubscription,
   repositoryQueryWorkspaceSubscription,
@@ -488,28 +487,6 @@ export default function contribute(server: PluginServerContext) {
     }
     if (!signal.aborted) await push(result);
   });
-  server.handle(trackerModifyRpc, async (input, { paseo }) => {
-    const agent = (await paseo.agents.ref(input.agentId).refresh())?.agent;
-    if (!agent || agent.archivedAt) throw new Error('The conversation is unavailable.');
-    return trackerModifyRpc.output.parse(await runtimeJson('/v1/tracker/modify', input));
-  });
-  server.handle(trackerSubscription, async ({ agentId }, { paseo, signal, push }) => {
-    const agent = (await paseo.agents.ref(agentId).refresh())?.agent;
-    if (!agent || agent.archivedAt) throw new Error('The conversation is unavailable.');
-    let previous: string | undefined;
-    while (!signal.aborted) {
-      const snapshot = trackerSubscription.event.parse(
-        await runtimeJson('/v1/tracker/snapshot', { agentId }, signal),
-      );
-      const current = JSON.stringify(snapshot);
-      if (signal.aborted) return;
-      if (current !== previous) {
-        previous = current;
-        await push(snapshot);
-      }
-      await delay(1000, undefined, { signal }).catch(() => undefined);
-    }
-  });
   server.handle(sessionWorktreesSubscription, async ({ agentId }, { paseo, signal, push }) => {
     const reference = paseo.agents.ref(agentId);
     let previous: string | undefined;
@@ -666,17 +643,9 @@ export default function contribute(server: PluginServerContext) {
     );
   };
   const cleanup = [
-    server.addHook('agent.turn.before', async ({ agent, turnId }, context) => {
+    server.addHook('agent.turn.before', async ({ agent, turnId }) => {
       if (agent.metadata[BUG_HUNTER_AGENT_METADATA] === true) return;
-      const model = ResolvedModelDtoSchema.safeParse(agent.metadata[RESOLVED_MODEL_METADATA_KEY]);
-      const reference = context.paseo.agents.ref(agent.id);
-      const current = model.success
-        ? reference.current()
-        : (reference.current() ?? (await reference.refresh().catch(() => undefined))?.agent);
-      const local =
-        (model.success && model.data.provider === 'ollama') ||
-        current?.model?.startsWith('ollama/') === true;
-      void observeMemory(agent, { turnId, outcome: 'running', local });
+      void observeMemory(agent, { turnId, outcome: 'running' });
     }),
     server.addHook('agent.turn.after', async ({ agent, turnId, outcome }, { paseo, signal }) => {
       if (agent.metadata[BUG_HUNTER_AGENT_METADATA] === true) return;

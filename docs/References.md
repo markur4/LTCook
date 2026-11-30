@@ -230,9 +230,6 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_SUMMARIZER_KEEP_ALIVE` | Global `runtime.summarizer_keep_alive`. Default `-1` keeps the loaded model resident. Use `0` to unload or a positive number of seconds. |
 | `LTCOOK_SUMMARIZER_GENERATION` | Global `runtime.summarizer_generation`. Optional JSON object with `options` containing `num_ctx`, `num_predict`, and `temperature`. Supports optional `think`, `top_k`, and `repeat_penalty` (the latter two inside `options`). Streaming is disabled. The default Spark profile uses reasoning off, a 32,768-token context, a 512-token generation limit, and temperature 0.1. An explicit generation profile is used as supplied. A smaller context reduces the supported source byte limit. |
 | `LTCOOK_BRIEF_EXECUTABLE` | Launch-derived pinned `brief` executable in the LTCook deployment; development may select a matching PATH binary. |
-| `LTCOOK_CONVERSATION_INFERENCE` | Global `runtime.conversation_inference`. Defaults to `hosted` for Codex subscription inference with `@tiny`. Set `local` to use Ollama. |
-| `LTCOOK_CONVERSATION_LOCAL_MODEL` | Global `runtime.conversation_local_model`. An empty value uses `@local-CPU`. Supply an Ollama alias or installed model tag. |
-| `LTCOOK_CONVERSATION_INPUT_TOKENS` | Global `runtime.conversation_input_tokens`. Estimated per-request input budget for Tracker. Defaults to 8,000. |
 | `LTCOOK_SESSION_MEMORY_DELEGATION` | Global `runtime.session_memory_delegation`. Set `true` to add original conversation evidence to Core assignments. Defaults to `false`. |
 | `LTCOOK_TEAM` | `AppSettings.team`; CLI Session creation default, `default-minimal`. GUI Sessions choose their Team independently. |
 | `LTCOOK_SESSION` | Optional explicit Session identifier used to resume a project chat; opening a project without it creates a fresh Session. Global startup creates none. |
