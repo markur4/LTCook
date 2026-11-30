@@ -33,6 +33,8 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- RIED's host inventory reports whether `jq` and `yq` are available on the
+  session's `PATH`.
 - Agent Evals compares the tools and instructions visible to isolated Paseo
   agents across four configurations. Diagnostics and the CLI offer a model-free
   audit and an opt-in hosted A/B/C Behavior Evaluation.

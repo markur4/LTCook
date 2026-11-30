@@ -60,7 +60,7 @@ export interface RiedSnapshot extends Omit<RepositoryResult<unknown>, 'value' | 
 
 const TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_BYTES = 4 * 1024 * 1024;
-const tools = ['git', 'just', 'uv', 'bun', 'node', 'python', 'podman'] as const;
+const tools = ['git', 'just', 'uv', 'bun', 'node', 'python', 'podman', 'jq', 'yq'] as const;
 
 function hostInventory(workspace: RepositoryWorkspace, pathValue: string): HostInventory {
   return {
@@ -175,6 +175,7 @@ export class RiedService {
           host.wsl,
           this.briefExecutable,
           'ried-2',
+          tools,
         ]),
       )
       .digest('hex');

@@ -465,6 +465,10 @@ command or observed a project script. Discovery reports these commands as data.
 Just recipe metadata supports literal workspace-local includes. Unsupported
 include syntax produces a partial result with a diagnostic.
 
+The host section reports whether `git`, `just`, `uv`, `bun`, `node`, `python`,
+`podman`, `jq`, and `yq` are available on the session's `PATH`. It checks
+executable paths outside the workspace without running the tools.
+
 The Git section reports branch, HEAD, upstream, locally known default branch,
 remote names, worktrees, staged and unstaged changes, and untracked files.
 It reads the default from local remote HEAD references when available. Git
