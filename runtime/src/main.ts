@@ -15,7 +15,14 @@ import { verifyDeployedBuild } from './integrations/deployed-build.js';
 import { PaseoWorkspaceServices } from './integrations/paseo-workspace-services.js';
 import { createWorktreeScopeResolver, SessionWorktrees } from './integrations/session-worktrees.js';
 import { createColgrepProvider } from './repository/providers/colgrep.js';
-import type { RepositoryWorkspace } from './repository/workspace.js';
+import { openRepositoryWorkspace, type RepositoryWorkspace } from './repository/workspace.js';
+import { InstructionAuditService } from './services/instruction-audit/service.js';
+import { InstructionAuditState } from './services/instruction-audit/state.js';
+import {
+  instructionHash,
+  type InstructionRoot,
+  type InstructionSeed,
+} from './services/instruction-audit/inventory.js';
 import {
   repositoryIndexDiagnosticEvent,
   type RepositoryIndexService,
@@ -175,6 +182,7 @@ async function run(): Promise<void> {
   let apiListening = false;
   let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   let evals: EvalRunService | undefined;
+  let instructionAudit: InstructionAuditService | undefined;
   let memory: ConversationRecords | undefined;
   let workspaceServices: PaseoWorkspaceServices | undefined;
   let repositoryIndex: RepositoryIndexService | undefined;
@@ -225,6 +233,7 @@ async function run(): Promise<void> {
       if (repositoryIndex) await attempt(() => repositoryIndex!.close());
       if (memory) await attempt(() => memory!.close());
       if (runtime) await attempt(() => runtime!.close());
+      if (instructionAudit) await attempt(() => instructionAudit!.close());
       if (evals) await attempt(() => evals!.close());
       if (host) await attempt(() => host!.close());
       if (api && apiListening) await attempt(() => api!.close());
@@ -541,6 +550,119 @@ async function run(): Promise<void> {
     };
     api.setRuntime(runtimeController);
     runtimeController.recoverSubagentCleanup();
+    try {
+      instructionAudit = new InstructionAuditService({
+        state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
+        environment: process.env,
+        tools: new Set([
+          ...tools.definitions.map(({ name }) => name),
+          'ltcook_team',
+          ...(requestRestart ? ['ltcook_restart'] : []),
+        ]),
+        record: (event) => telemetry.record(event),
+        async workspace(id) {
+          const native = await nativeApi.workspaces.ref(id).refresh();
+          const directory = native?.workspaceDirectory ?? native?.projectRootPath;
+          if (!directory || native?.internal || native?.archivingAt) return;
+          const checkout = await openRepositoryWorkspace(directory);
+          const roots: InstructionRoot[] = [
+            { id: 'workspace', kind: 'workspace', workspace: checkout },
+          ];
+          const seeds: InstructionSeed[] = [];
+          async function sourceRoot(id: string, kind: InstructionRoot['kind'], directory?: string) {
+            if (!directory || !path.isAbsolute(directory)) return;
+            try {
+              const root = await openRepositoryWorkspace(directory);
+              roots.push({ id, kind, workspace: root });
+              return root;
+            } catch {
+              // > An unconfigured or inaccessible root grants no source read.
+            }
+          }
+          const core = await sourceRoot(
+            'core-guidance',
+            'core',
+            path.join(appRoot, 'runtime', 'resources'),
+          );
+          if (core) {
+            try {
+              const catalogPath = await core.resolvePath('catalog.json', { kind: 'file' });
+              const catalog = z
+                .array(z.object({ path: z.string(), kind: z.enum(['rule', 'skill']) }))
+                .parse(JSON.parse(await fs.readFile(catalogPath.absolute, 'utf8')));
+              for (const resource of catalog)
+                seeds.push({
+                  rootId: 'core-guidance',
+                  path: resource.path,
+                  kind: resource.kind,
+                  scope: { authority: 'LTCook Core', harnesses: ['pi'] },
+                  applicability: resource.kind === 'rule' ? 'applies' : 'unknown',
+                });
+            } catch {
+              // > The inventory still reports independently discoverable Core files.
+            }
+          }
+          await sourceRoot('global-guidance', 'global', process.env.LTCOOK_GUIDANCE_DIR);
+          await sourceRoot('shared-skills', 'global', process.env.LTCOOK_SHARED_SKILLS_DIR);
+          const piDirectory = process.env.LTCOOK_PI_AUTH_DIR;
+          if (piDirectory)
+            await sourceRoot('native-pi-skills', 'harness', path.join(piDirectory, 'skills'));
+          const teamIds = new Set(
+            runtimeController.listSessions(checkout.root).map(({ teamId }) => teamId),
+          );
+          const installed = teams
+            .catalog()
+            .filter(
+              ({ status, teamId, selection }) =>
+                status === 'installed' &&
+                (teamIds.size
+                  ? teamIds.has(teamId)
+                  : selection === (teamSelection || 'default-minimal')),
+            );
+          for (const entry of installed) {
+            const id = `team-${entry.selection}`;
+            const teamRoot = await sourceRoot(
+              id,
+              'team',
+              path.join(appRoot, 'teams', entry.selection, 'resources'),
+            );
+            if (!teamRoot) continue;
+            const definition = teams.resolve(entry.selection).definition;
+            for (const resource of definition.resources) {
+              if (!resource.url.startsWith('file:')) continue;
+              const absolute = fileURLToPath(resource.url);
+              if (!isWithin(teamRoot.root, absolute)) continue;
+              const members = definition.members.filter(
+                ({ rules, skills }) =>
+                  rules.includes(resource.path) || skills.includes(resource.path),
+              );
+              seeds.push({
+                rootId: id,
+                path: path.relative(teamRoot.root, absolute).split(path.sep).join('/'),
+                kind: resource.kind,
+                applicability: members.length && resource.kind === 'rule' ? 'applies' : 'unknown',
+                scope: {
+                  authority: 'Installed Team',
+                  actors: members.map(({ key }) => key),
+                  harnesses: ['pi'],
+                },
+              });
+            }
+          }
+          return {
+            id,
+            identity: instructionHash(JSON.stringify([id, checkout.root, checkout.cacheIdentity])),
+            roots,
+            seeds,
+          };
+        },
+      });
+      api.setInstructionAudit(instructionAudit);
+    } catch (error) {
+      await telemetry.log('warn', 'instruction-audit.unavailable', {
+        message: safeErrorMessage(error),
+      });
+    }
     if (process.env.LTCOOK_BUGHUNTER_ENABLED === 'true') {
       try {
         const configuredWorkspace = process.env.LTCOOK_BUGHUNTER_WORKSPACE || undefined;

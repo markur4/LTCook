@@ -70,8 +70,11 @@ const precision = actual.size ? matched / actual.size : 0;
 const recall = matched / expectedCount;
 const criticalMisses = falseNegatives.filter((key) => expected.get(key)?.critical);
 const unverified = analysis.findings.filter(({ evidence }) => !evidence.length);
+const conflictCoverage = analysis.coverage.find(
+  ({ category }) => category === 'contradiction',
+)?.state;
 const qualified =
-  analysis.complete &&
+  conflictCoverage === 'assessed' &&
   precision >= 0.9 &&
   recall >= 0.85 &&
   criticalMisses.length === 0 &&
@@ -82,6 +85,7 @@ console.log(
     samples: expected.size,
     positives: expectedCount,
     complete: analysis.complete,
+    conflictCoverage,
     precision,
     recall,
     falsePositives,

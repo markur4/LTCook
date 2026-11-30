@@ -10,6 +10,7 @@
     - [Search conversation evidence](#search-conversation-evidence)
     - [Attach pasted text](#attach-pasted-text)
   - [Enable an Intel iGPU for Ollama on WSL](#enable-an-intel-igpu-for-ollama-on-wsl)
+  - [Audit written instructions in Paseo](#audit-written-instructions-in-paseo)
   - [Run Agent Evals](#run-agent-evals)
   - [Remove an installation](#remove-an-installation)
 - [Configure settings and paths](#configure-settings-and-paths)
@@ -424,6 +425,32 @@ column shows how much of the model was offloaded. Use
 or to diagnose a runner crash. To undo this setup, remove only
 `70-igpu.conf`, reload systemd, and restart Ollama.
 [Ollama server settings and GPU verification](https://docs.ollama.com/faq#how-can-i-tell-if-my-model-was-loaded-onto-the-gpu)
+
+## Audit written instructions in Paseo
+
+Open **Services**, select a Paseo workspace in **Instruction Audit**, and select
+**Run**. Manual Audit examines authorized file-backed instructions. It starts
+with `@mid` at high reasoning. Expand either model setting to choose an available
+model and an appropriate reasoning level. The two settings are saved separately
+for the selected Paseo workspace.
+
+Before sending instructions to a hosted provider, LTCook shows the provider,
+endpoint, data boundary and source scope. Allow a single run or remember
+authorization for Manual Audit in that scope. Use **Run local static checks**
+when you want to inspect locally. Static-only and other partial reports identify
+the analysis they could complete. You can revoke remembered authorization from
+the model settings.
+
+Expand **Instruction conflicts** and select an evidence reference to open the
+underlying file at its verified line. LTCook rechecks access and evidence
+against the current checkout. A deleted or ambiguous source shows as unavailable.
+**Last full audit** opens the last complete Manual report. **Latest audit report**
+is available for a more recent partial run. The detailed report includes
+advisory findings and the coverage record.
+
+Instruction Audit is read-only. It displays proposals and evidence for human
+review. Its source coverage describes what was discovered and where applicability
+or instruction loading is known.
 
 ## Run Agent Evals
 

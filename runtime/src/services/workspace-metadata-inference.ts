@@ -62,13 +62,38 @@ async function fileRevision(file: string) {
   }
 }
 
+/** Open the same Pi catalog and centralized provider authorization for service inference. */
+export async function openServiceModelRuntime(input: {
+  authPath: string;
+  modelsPath: string;
+  nativePath: string;
+  selection: Pick<ReturnType<typeof resolveModel>, 'provider' | 'model'>;
+  createRuntime?: typeof ModelRuntime.create;
+}) {
+  const createRuntime = input.createRuntime ?? ModelRuntime.create.bind(ModelRuntime);
+  let pi = await createRuntime({
+    authPath: input.authPath,
+    modelsPath: input.modelsPath,
+    refreshOnCreate: false,
+  });
+  if (
+    !pi.getModel(input.selection.provider, input.selection.model) &&
+    input.modelsPath !== input.nativePath
+  )
+    pi = await createRuntime({
+      authPath: input.authPath,
+      modelsPath: input.nativePath,
+      refreshOnCreate: false,
+    });
+  return useCodexOpenAiAuth(pi);
+}
+
 /** A fresh, tool-free Pi completion for each request; no agent or persistent chat history. */
 export function createWorkspaceMetadataGenerator(
   environment: NodeJS.ProcessEnv = process.env,
   dependencies: InferenceDependencies = {},
 ): WorkspaceMetadataGenerator {
   let cached: { revision: string; runtime: Promise<ModelRuntime> } | undefined;
-  const createRuntime = dependencies.createRuntime ?? ModelRuntime.create.bind(ModelRuntime);
 
   async function prepare() {
     let selection: ReturnType<typeof resolveModel>;
@@ -105,12 +130,13 @@ export function createWorkspaceMetadataGenerator(
         'Register the @tiny provider/model from LTCOOK_MODEL_SMOL in the Pi model catalog with low reasoning support, or change the AppRC setting and restart LTCook.',
     };
     if (cached?.revision !== revision) {
-      const runtime = (async () => {
-        let pi = await createRuntime({ authPath, modelsPath, refreshOnCreate: false });
-        if (!pi.getModel(selection.provider, selection.model) && modelsPath !== nativePath)
-          pi = await createRuntime({ authPath, modelsPath: nativePath, refreshOnCreate: false });
-        return useCodexOpenAiAuth(pi);
-      })().catch(() => {
+      const runtime = openServiceModelRuntime({
+        authPath,
+        modelsPath,
+        nativePath,
+        selection,
+        createRuntime: dependencies.createRuntime,
+      }).catch(() => {
         if (cached?.revision === revision) cached = undefined;
         throw new ServiceInferenceError('configuration', correction.model);
       });

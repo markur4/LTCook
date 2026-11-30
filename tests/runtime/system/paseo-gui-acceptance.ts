@@ -7,6 +7,9 @@ import { createServer as createHttpServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { readDaemonInstance } from '@getpaseo/server/daemon-control';
 import { Telemetry } from '../../../runtime/src/diagnostics/telemetry.js';
+import { InstructionAuditService } from '../../../runtime/src/services/instruction-audit/service.js';
+import { InstructionAuditState } from '../../../runtime/src/services/instruction-audit/state.js';
+import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import { EvalRunService } from '../../../runtime/src/evals/service.js';
 import path from 'node:path';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
@@ -434,6 +437,7 @@ api.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
 await api.listen();
 let host: Awaited<ReturnType<typeof startPaseoHost>> | undefined;
 let services: PaseoWorkspaceServices | undefined;
+let instructionAudit: InstructionAuditService | undefined;
 let memory: ConversationRecords | undefined;
 let cleanupMemory: ConversationRecords | undefined;
 let activityRequests = 0;
@@ -542,7 +546,39 @@ try {
       ...(prepared.mcpServers ? { mcpServers: prepared.mcpServers } : {}),
     };
   });
-  await host.api.workspaces.open(workspace);
+  const audited = await host.api.workspaces.open(workspace);
+  const checkout = await openRepositoryWorkspace(workspace);
+  instructionAudit = new InstructionAuditService({
+    state: new InstructionAuditState(path.join(directory, 'instruction-audit.json')),
+    environment: {
+      LTCOOK_MODEL_MEDIUM: 'openai-codex/gpt-6.1-terra',
+      LTCOOK_MODEL_SMOL: 'openai-codex/gpt-6-luna',
+    },
+    async workspace(id) {
+      if (id !== audited.id) return;
+      return {
+        id,
+        identity: checkout.cacheIdentity,
+        roots: [{ id: 'workspace', kind: 'workspace', workspace: checkout }],
+      };
+    },
+    async model() {
+      return {
+        identity: 'hosted-fixture',
+        label: 'fixture/model',
+        local: false,
+        boundary: {
+          provider: 'fixture',
+          endpoint: 'https://fixture.invalid/api',
+          dataHandling: 'Hosted fixture',
+        },
+        async complete() {
+          throw new Error('Static GUI fixture must never dispatch inference.');
+        },
+      };
+    },
+  });
+  api.setInstructionAudit(instructionAudit);
   await browser('set', 'viewport', '1440', '1000');
   await browser('open', `http://${host.listen}`);
   await browser('wait', '--text', 'New workspace');
@@ -643,6 +679,21 @@ try {
       return button?.getAttribute('aria-disabled') === 'true' && button.textContent === 'Save';
     })()`,
   );
+  stage = 'instruction-audit-sidebar';
+  const manualSettings = `${group} [aria-label="Manual model settings, @mid · high"]`;
+  const continuousSettings = `${group} [aria-label="Continuous model settings, @smol · high"]`;
+  const conflicts = `${group} [aria-label^="Instruction conflicts,"]`;
+  for (const selector of [manualSettings, continuousSettings, conflicts])
+    await browser('wait', `${selector}[aria-expanded="false"]`);
+  await browser('click', manualSettings);
+  await browser('wait', `${manualSettings}[aria-expanded="true"]`);
+  await browser('wait', `${continuousSettings}[aria-expanded="false"]`);
+  await browser('click', manualSettings);
+  await clickButton('Run Manual Audit');
+  await browser('wait', '--text', 'Allow hosted Manual Audit?');
+  await clickButton('Run local static checks');
+  await browser('wait', '--text', 'Latest audit report');
+  await browser('wait', `${conflicts}[aria-expanded="false"]`);
   await clickButton('Services');
 
   stage = 'native-turn-speed-breakdown';
@@ -1524,6 +1575,7 @@ try {
   await memory?.close();
   await cleanupMemory?.close();
   await services?.close();
+  await instructionAudit?.close();
   await host?.close();
   await runtime?.close();
   await evals.close();

@@ -340,6 +340,7 @@ function verifyFinding(
   claim: z.infer<typeof semanticFindingSchema>,
 ): InstructionFinding | undefined {
   const used = new Set<string>();
+  let citesRepeatedStatements = false;
   const evidence = new Map<string, InstructionFindingEvidence>();
   for (const item of claim.evidence) {
     const part = comparison.parts.find(
@@ -353,7 +354,10 @@ function verifyFinding(
       .filter(({ line }) => line >= item.startLine && line <= item.endLine)
       .map(({ text }) => text)
       .join('\n');
-    if (!actual.includes(item.quote) || !item.quote.trim()) return;
+    const quote = item.quote.trim();
+    if (!quote || !actual.includes(quote)) return;
+    if (item.endLine > item.startLine || /[.!?]\s+[A-Z]/.test(actual))
+      citesRepeatedStatements = true;
     const anchor = captureInstructionAnchor(part.source.text, item);
     if (!anchor) return;
     used.add(part.partId);
@@ -369,7 +373,7 @@ function verifyFinding(
         !(
           claim.category === 'redundancy' &&
           comparison.parts.length === 1 &&
-          claim.evidence.some(({ startLine, endLine }) => endLine > startLine)
+          citesRepeatedStatements
         )))
   )
     return;
@@ -494,6 +498,7 @@ export async function analyzeInstructions({
   let omitted = false;
   let requests = 0;
   const unverifiedClaims: InstructionAnalysis['unverifiedClaims'] = [];
+  const partialCategories = new Set<InstructionCategory>();
   if (complete) {
     for (const source of sources) {
       signal.throwIfAborted();
@@ -549,7 +554,7 @@ export async function analyzeInstructions({
           if (validated) {
             if (!findings.get(validated.id)?.confirmed) findings.set(validated.id, validated);
           } else {
-            omitted = true;
+            partialCategories.add(claim.category);
             unverifiedClaims.push({ caseId, category: claim.category });
           }
         }
@@ -591,7 +596,7 @@ export async function analyzeInstructions({
     if (semantic) {
       if (!complete)
         return { category, state: 'not-assessed', reason: 'Semantic analysis was unavailable.' };
-      if (omitted || !inventory.complete)
+      if (omitted || !inventory.complete || partialCategories.has(category))
         return {
           category,
           state: 'partial',
@@ -620,7 +625,7 @@ export async function analyzeInstructions({
     resolutions:
       inventory.complete && !omitted ? [...resolutions].filter((id) => !findings.has(id)) : [],
     coverage,
-    complete: Boolean(complete) && inventory.complete && !omitted,
+    complete: Boolean(complete) && inventory.complete && !omitted && !partialCategories.size,
     requests,
     unverifiedClaims,
   };

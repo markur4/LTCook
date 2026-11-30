@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Manual Instruction Audit in Paseo's Services sidebar with workspace-scoped
+  settings, hosted authorization, coverage reports, and native source navigation.
+
 - RIED's host inventory reports whether `jq` and `yq` are available on the
   session's `PATH`.
 - Agent Evals compares the tools and instructions visible to isolated Paseo
