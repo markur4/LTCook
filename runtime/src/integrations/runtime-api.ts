@@ -12,6 +12,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { RuntimeActor, RuntimeController } from '../workflow-api/index.js';
 import { canonicalWorkspace } from '../core/workspace.js';
+import { handleAuditRoute, isAuditRoute } from './runtime-audit-routes.js';
+import type { InstructionAuditService } from '../services/instruction-audit/service.js';
 import type { EvalRunService } from '../evals/service.js';
 import type { PaseoHost } from './paseo.js';
 import type { PaseoWorkspaceServices } from './paseo-workspace-services.js';
@@ -226,6 +228,7 @@ export class RuntimeApi {
     this.workspaceTools = catalog;
   }
   private evals: EvalRunService | undefined;
+  private instructionAudit?: InstructionAuditService;
   private bugScan?: BugScanActivity;
   private bugHunterModelGate?: (sessionId: string, nativeAgentId: string) => boolean;
   private bugFix?: {
@@ -258,6 +261,10 @@ export class RuntimeApi {
   setRuntime(runtime: RuntimeController): void {
     this.runtime = runtime;
   }
+  setInstructionAudit(service: InstructionAuditService): void {
+    this.instructionAudit = service;
+  }
+
   setEval(service: EvalRunService): void {
     this.evals = service;
   }
@@ -403,10 +410,12 @@ export class RuntimeApi {
     const activityRoute = isActivityRoute(request.url) ? request.url : undefined;
     const toolRoute = isToolRoute(request.url) ? request.url : undefined;
     const sessionRoute = isSessionRoute(request.url) ? request.url : undefined;
+    const auditRoute = isAuditRoute(request.url) ? request.url : undefined;
     const isPostRoute =
       activityRoute !== undefined ||
       toolRoute !== undefined ||
       sessionRoute !== undefined ||
+      auditRoute !== undefined ||
       [
         '/v1/model/catalog',
         '/v1/model/resolve',
@@ -820,6 +829,18 @@ export class RuntimeApi {
           return;
         }
         response.writeHead(200).end('{}');
+        return;
+      }
+      if (auditRoute) {
+        if (actor.kind !== 'user') {
+          response.writeHead(403).end('{"error":"user authentication required"}');
+          return;
+        }
+        if (!this.instructionAudit || this.stopping) {
+          response.writeHead(503).end('{"error":"Instruction Audit is unavailable"}');
+          return;
+        }
+        await handleAuditRoute(auditRoute, parsed, response, this.instructionAudit);
         return;
       }
       if ((request.url ?? '').startsWith('/v1/evals/')) {

@@ -30,6 +30,16 @@ def test_native_paseo_session_worktrees(
     _run_native_acceptance(tmp_path, "paseo-worktrees-acceptance.ts")
 
 
+@pytest.mark.system
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Chromium acceptance")
+def test_native_paseo_instruction_source_navigation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open verified instruction ranges in the packaged Paseo app."""
+    _configure_browser(monkeypatch)
+    _run_native_acceptance(tmp_path, "paseo-instruction-audit-acceptance.ts")
+
+
 def _configure_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     configured = os.environ.get("AGENT_BROWSER_EXECUTABLE_PATH")
     browsers = sorted(

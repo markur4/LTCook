@@ -38,15 +38,22 @@ workspace opens, focus and input events, including use of file and diff tabs.
 Each report identifies the workspace that received the activity. A clock
 tick generates no activity.
 
+The file navigation patch exposes the optional `openFileAtRange` action
+on sidebar items and navigable plugin surfaces. The action is scoped to the
+plugin's host and opens a native workspace file tab with an inclusive,
+one-based range. Instruction Audit resolves the authorized checkout and
+revalidates the source and evidence before calling it.
+
 ## Patch retirement criteria
 
-The installed pin uses all four web patches above. The native loader below
+The installed pin uses all five web patches above. The native loader below
 also gates idle-restart admission, preserves files during workspace archive,
 implements first-prompt naming and its opt-out, and forwards bounded native
 diagnostics. Its exact module digests are part of the pin's qualification.
 
 | Surface | Evidence required before changing ownership |
 | --- | --- |
+| File navigation | Native verified file ranges open from the plugin sidebar in the target workspace and checkout. |
 | Timeline reveal | Exact historical event identity across folded turns, grouped tool calls, stale epochs, and restored navigation. |
 | Changes and worktrees | Follow and pin use the same checkout and base in Changes and in the code-review path. Read-only controls and checkout removal work as today. |
 | Workspace naming | An eligible first human prompt, durable user opt-out, and a manual title win over delayed proposals. |
