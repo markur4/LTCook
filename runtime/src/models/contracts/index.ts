@@ -10,7 +10,7 @@ export const MODEL_ALIASES = [
   'local-CPU',
   'local-tiny',
   'local-evals',
-  'medium',
+  'mid',
   'smart',
   'plan',
   'expensive',

@@ -614,7 +614,7 @@ management commands rather than inventing another configuration editor.
 | Alias | Model | Preset reasoning |
 | --- | --- | --- |
 | `@smol` | GPT-6 Luna | Provider default |
-| `@medium` | GPT-6.1 Terra | High |
+| `@mid` | GPT-6.1 Terra | High |
 | `@tiny` | GPT-6 Luna | Low |
 | `@local-CPU` | LFM3 1.7B QAD Q4_0 on Ollama | Off |
 | `@local-tiny` | Spark X2.6 4B Q8_0 on Ollama | Off |
@@ -633,9 +633,13 @@ uses `@plan` with its explicit high effort. Spark supports off, low, and high.
 
 The draft previews runtime defaults. Workspace AppRC settings are applied at
 launch. Paseo saves the resolved provider, model, and reasoning with the
-conversation. Reopening it uses the last saved native settings even after an
-alias changes. A live change through Paseo's native controls updates the
-settings shown in the running conversation.
+conversation. Reopening it uses the last saved native settings even after the
+configured model for an alias changes. A live change through Paseo's native
+controls updates the settings shown in the running conversation.
+
+Use `@mid` wherever you previously selected `@medium`. Custom Team definitions
+use `mid` as their `modelAlias` value. Start a new LTCook Session if an existing
+one has a saved `@medium` selection. The reasoning level is still named `medium`.
 
 Use the terminal launcher to start a new native conversation:
 

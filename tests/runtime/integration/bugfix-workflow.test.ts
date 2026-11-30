@@ -124,7 +124,7 @@ test('uses one Pass for bounded writes, correction and current-tree independent 
     expect(proper).toBeDefined();
     expect(workaround).toBeDefined();
     expect(agents.selections.get(proper!.nativeAgentId)?.member).toMatchObject({
-      modelAlias: 'medium',
+      modelAlias: 'mid',
       thinking: 'high',
     });
     expect(agents.selections.get(workaround!.nativeAgentId)?.member).toMatchObject({

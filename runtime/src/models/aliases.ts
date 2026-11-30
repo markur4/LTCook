@@ -27,7 +27,7 @@ const aliases: Readonly<
   'local-CPU': { setting: 'LTCOOK_MODEL_LOCAL_CPU', preset: 'none', provider: 'ollama' },
   'local-tiny': { setting: 'LTCOOK_MODEL_TINY_LOCAL', preset: 'none', provider: 'ollama' },
   'local-evals': { setting: 'LTCOOK_MODEL_LOCAL_EVALS', provider: 'ollama' },
-  medium: { setting: 'LTCOOK_MODEL_MEDIUM', preset: 'high' },
+  mid: { setting: 'LTCOOK_MODEL_MEDIUM', preset: 'high' },
   smart: { setting: 'LTCOOK_MODEL_SMART' },
   plan: { setting: 'LTCOOK_MODEL_SMART', preset: 'xhigh' },
   expensive: { setting: 'LTCOOK_MODEL_EXPENSIVE' },

@@ -35,6 +35,7 @@ import {
   repositoryQueryWorkspaceSubscription,
 } from './shared/repository-query';
 import {
+  ModelAliasSchema,
   ModelCatalogRequestSchema,
   ModelCatalogResponseSchema,
   ResolvedModelDtoSchema,
@@ -777,9 +778,9 @@ export default function contribute(server: PluginServerContext) {
       const savedModel = ResolvedModelDtoSchema.safeParse(
         request.metadata[RESOLVED_MODEL_METADATA_KEY],
       );
-      if (!savedModel.success)
+      if (!savedModel.success || !ModelAliasSchema.safeParse(savedModel.data.alias).success)
         throw new Error(
-          'This conversation has no saved LTCook model selection. Start a new Session.',
+          'This conversation has no supported saved LTCook model selection. Start a new Session.',
         );
       await runtimeJson('/v1/session/open', identity);
       const prepared = preparedSession.parse(

@@ -24,7 +24,7 @@ test.each([
   ['local-CPU', 'ollama', environment.LTCOOK_MODEL_LOCAL_CPU, 'none'],
   ['local-tiny', 'ollama', environment.LTCOOK_MODEL_TINY_LOCAL, 'none'],
   ['local-evals', 'ollama', environment.LTCOOK_MODEL_LOCAL_EVALS, undefined],
-  ['medium', 'openai-codex', 'gpt-6.1-terra', 'high'],
+  ['mid', 'openai-codex', 'gpt-6.1-terra', 'high'],
   ['smart', 'openai-codex', 'gpt-6.2-sol', undefined],
   ['plan', 'openai-codex', 'gpt-6.2-sol', 'xhigh'],
   ['expensive', 'openai-codex', 'gpt-6-astra', undefined],
@@ -55,6 +55,19 @@ test('session reasoning wins over a Team setting, which wins over the preset', (
     reasoningSource: 'session',
   });
   expect(resolveModel('smol', environment, { teamReasoning: '' })).not.toHaveProperty('reasoning');
+});
+
+test('the model catalog offers @mid and retains medium reasoning', () => {
+  const catalog = catalogModelAliases({ modelAlias: 'mid' }, environment);
+  expect(catalog.teamAlias).toBe('mid');
+  expect(catalog.aliases).toContainEqual(
+    expect.objectContaining({ alias: 'mid', model: 'gpt-6.1-terra', reasoning: 'high' }),
+  );
+  expect(catalog.aliases.map(({ alias }) => alias)).not.toContain('medium');
+  expect(() => resolveModel('@medium', environment)).toThrow('@mid');
+  expect(resolveModel('@smart', environment, { sessionReasoning: 'medium' }).reasoning).toBe(
+    'medium',
+  );
 });
 
 test('catalog evaluates the Team override before the alias preset', () => {
@@ -151,7 +164,7 @@ test('hosted launcher adapters translate explicit effort and omit unset effort',
 });
 
 test('runs the managed Terra alias with high reasoning on the native Pi route', () => {
-  const resolved = resolveModel('medium', environment);
+  const resolved = resolveModel('mid', environment);
   expect(modelCommand('pi', resolved, environment).args).toEqual([
     '--provider',
     'openai-codex',
@@ -160,7 +173,7 @@ test('runs the managed Terra alias with high reasoning on the native Pi route', 
     '--thinking',
     'high',
   ]);
-  expect(() => resolveModel('medium', environment, { teamReasoning: 'low' })).toThrow(
+  expect(() => resolveModel('mid', environment, { teamReasoning: 'low' })).toThrow(
     'supports high reasoning',
   );
 });
