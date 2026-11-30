@@ -9,6 +9,11 @@ import { readGit, type GitDiscovery } from './providers/git.js';
 import { readRepositoryOutline } from './outline.js';
 import { findRepositoryExecutable } from './process.js';
 import { readRecipes, type RepositoryRecipes } from './providers/recipes.js';
+import {
+  readRunTasks,
+  type DeclaredRepositoryTask,
+  type RepositoryTaskInventory,
+} from './providers/run-tasks.js';
 import { validateRiedRequest, type RiedRequest } from './requests.js';
 import {
   RepositoryDiagnosticSchema,
@@ -230,6 +235,14 @@ export class RiedService {
   async warm(context: RiedContext): Promise<void> {
     const workspace = await this.openWorkspace(context);
     await this.metadata(workspace, this.toolPath(context), false);
+  }
+
+  async getTasks(
+    context: RiedContext,
+    declared?: readonly DeclaredRepositoryTask[],
+  ): Promise<RepositoryTaskInventory> {
+    const workspace = await this.openWorkspace(context);
+    return readRunTasks(workspace, this.toolPath(context), declared);
   }
 
   async get(context: RiedContext, input: RiedRequest, workspaceFileAccess = true) {
