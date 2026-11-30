@@ -100,6 +100,7 @@ export const bugScanDiagnostics = z.object({
       component: id,
       operation: id,
       code: id,
+      message: z.string().optional(),
       count,
       threshold: count.optional(),
       firstAt: timestamp,
@@ -107,7 +108,7 @@ export const bugScanDiagnostics = z.object({
       minDurationMs: z.number().nonnegative().optional(),
       maxDurationMs: z.number().nonnegative().optional(),
       huntId: id.optional(),
-      status: z.enum(['observed', 'below-threshold', 'queued', 'investigated']),
+      status: z.enum(['observed', 'below-threshold', 'queued', 'running', 'investigated']),
     }),
   ),
 });

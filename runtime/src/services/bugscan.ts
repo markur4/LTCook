@@ -5,6 +5,7 @@ import { sanitizeEvaluationText } from '../evals/diagnostics.js';
 
 const minute = 60_000;
 const thresholdWindowMs = 30 * minute;
+const failureThreshold = 3;
 const dayMs = 24 * 60 * minute;
 const maxLineBytes = 256 * 1024;
 const maxRecentEvidence = 2_048;
@@ -303,6 +304,19 @@ function groupsFor(evidence: BugScanEvidence[]): BugScanGroup[] {
   return [...groups.values()];
 }
 
+function queuedGroupsFor(evidence: BugScanEvidence[]): BugScanGroup[] {
+  const groups = groupsFor(evidence);
+  if (evidence.length <= maxRecentEvidence) return groups;
+
+  // > Preserve qualifying samples across affected builds and retain the newest remaining failures.
+  const initial = groups.flatMap((group) => group.evidence.slice(0, failureThreshold));
+  const latest = groups
+    .flatMap((group) => group.evidence.slice(failureThreshold))
+    .sort((left, right) => left.receivedAt - right.receivedAt)
+    .slice(initial.length - maxRecentEvidence);
+  return groupsFor([...initial, ...latest]);
+}
+
 function cleanFindings(raw: unknown, groups: BugScanGroup[]): BugScanFinding[] {
   const parsed = bugScanFindingsSchema.safeParse(raw);
   if (!parsed.success) {
@@ -444,7 +458,7 @@ export class BugScanService {
         durationMs === undefined ? [] : [durationMs],
       );
       const hunt = hunts.find(({ id }) => id === huntId);
-      const threshold = failure ? (immediate(failure) ? 1 : 3) : 0;
+      const threshold = failure ? (immediate(failure) ? 1 : failureThreshold) : 0;
       const status =
         hunt?.status === 'queued' || hunt?.status === 'running'
           ? hunt.status
@@ -799,7 +813,7 @@ export class BugScanService {
       automatic,
       automaticKey: key,
       status: 'queued',
-      groups: groupsFor(evidence),
+      groups: automatic ? queuedGroupsFor(evidence) : groupsFor(evidence),
       findings: [],
       checkpoints: {},
       elapsedMs: 0,
@@ -892,14 +906,18 @@ export class BugScanService {
       const eligible = bucket.filter(
         (item) => !item.episodeHuntId || item.episodeHuntId === queued?.id,
       );
-      if (!queued && eligible.length < 3 && !eligible.some(({ evidence }) => immediate(evidence)))
+      if (
+        !queued &&
+        eligible.length < failureThreshold &&
+        !eligible.some(({ evidence }) => immediate(evidence))
+      )
         continue;
       const previous = queued?.groups.flatMap((group) => group.evidence) ?? [];
       const items = new Set(eligible);
       const evidence = this.takeEvidence(checkpoint, scope, previous, (item) => items.has(item));
       if (!evidence.length) continue;
       const hunt = queued
-        ? { ...queued, groups: groupsFor([...previous, ...evidence]) }
+        ? { ...queued, groups: queuedGroupsFor([...previous, ...evidence]) }
         : this.enqueue(checkpoint, scope, true, evidence, key);
       if (queued) checkpoint.hunts[checkpoint.hunts.indexOf(queued)] = hunt;
       (checkpoint.episodes ??= {})[key] = {

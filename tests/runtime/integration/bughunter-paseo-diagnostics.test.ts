@@ -7,6 +7,7 @@ import { DaemonClient, DaemonConnectionError } from '@getpaseo/client/internal/d
 import { Telemetry } from '../../../runtime/src/diagnostics/telemetry.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
+import { bugHunterDetailsSchema } from '../../../runtime/src/paseo-plugin/shared/bughunter.js';
 import { createPaseoDaemonDiagnosticReporter } from '../../../runtime/src/paseo-plugin/shared/paseo-diagnostic-forwarding.mjs';
 import {
   createPaseoDiagnosticReporter,
@@ -40,6 +41,7 @@ test('Paseo producers forward observations and qualify only distinct connected t
     telemetry,
   );
   let state: BugScanState | undefined;
+  let canStart = false;
   const scanner = new BugScanService({
     logPath,
     load: () => state,
@@ -48,12 +50,15 @@ test('Paseo producers forward observations and qualify only distinct connected t
     },
     scopeFor: (diagnostic) => (diagnostic.component === 'paseo' ? directory : undefined),
     resolveSource: async () => undefined,
-    investigate: async () => {
-      throw new Error('Fixture cannot start a hunt');
-    },
-    canStartHunt: () => false,
+    investigate: (_request, signal) =>
+      new Promise<never>((_resolve, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      ),
+    canStartHunt: () => canStart,
     canStartAutomatic: () => true,
+    requestAdmission: () => {},
   });
+  api.setBugScan(scanner, directory, false);
   let client: DaemonClient | undefined;
   async function waitForRows(count: number) {
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -207,6 +212,28 @@ test('Paseo producers forward observations and qualify only distinct connected t
     expect(
       scanner.list()[0]?.groups.flatMap(({ evidence }) => evidence.map(({ code }) => code)),
     ).toEqual(Array(3).fill('paseo.timeline.timeout'));
+
+    canStart = true;
+    expect(scanner.admit()).toBe(true);
+    const details = await fetch(`${endpoint}/v1/activity/bughunter`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(details.status).toBe(200);
+    expect(bugHunterDetailsSchema.parse(await details.json())).toMatchObject({
+      available: true,
+      installationScan: { status: 'running' },
+      diagnostics: {
+        aggregates: expect.arrayContaining([
+          expect.objectContaining({ code: 'paseo.timeline.timeout', status: 'running' }),
+          expect.objectContaining({
+            code: 'paseo.copilot.configuration',
+            message: 'GitHub Copilot was requested. Install its CLI or select another provider.',
+          }),
+        ]),
+      },
+    });
 
     const denied = await fetch(`${endpoint}/v1/diagnostics/paseo`, {
       method: 'POST',

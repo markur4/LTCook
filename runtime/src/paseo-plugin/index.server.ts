@@ -352,31 +352,24 @@ export default function contribute(server: PluginServerContext) {
     activityToggleRpc.output.parse(await runtimeJson('/v1/activity/toggle', input)),
   );
   server.handle(bugHunterSubscription, (input, { paseo, signal, push }) =>
-    observeBugHunter(
-      paseo,
-      input,
-      signal,
-      push,
-      async () => {
-        if (!input.workspaceId)
-          return bugHunterDetailsSchema.parse(
-            await runtimeJson('/v1/activity/bughunter', {}, signal),
+    observeBugHunter(paseo, input, signal, push, async () => {
+      if (!input.workspaceId)
+        return bugHunterDetailsSchema.parse(
+          await runtimeJson('/v1/activity/bughunter', {}, signal),
+        );
+      const workspace = await paseo.workspaces.ref(input.workspaceId).refresh();
+      if (workspace && !workspace.internal && !workspace.archivingAt) {
+        const roots = new Set([workspace.workspaceDirectory, workspace.projectRootPath]);
+        for (const workspaceRoot of roots) {
+          if (!workspaceRoot || signal.aborted) continue;
+          const details = bugHunterDetailsSchema.parse(
+            await runtimeJson('/v1/activity/bughunter', { workspaceRoot }, signal),
           );
-        const workspace = await paseo.workspaces.ref(input.workspaceId).refresh();
-        if (workspace && !workspace.internal && !workspace.archivingAt) {
-          const roots = new Set([workspace.workspaceDirectory, workspace.projectRootPath]);
-          for (const workspaceRoot of roots) {
-            if (!workspaceRoot || signal.aborted) continue;
-            const details = bugHunterDetailsSchema.parse(
-              await runtimeJson('/v1/activity/bughunter', { workspaceRoot }, signal),
-            );
-            if (details.available) return details;
-          }
+          if (details.available) return details;
         }
-        return { available: false, hunts: [] };
-      },
-      reportPaseo,
-    ),
+      }
+      return { available: false, hunts: [] };
+    }),
   );
   server.handle(bugScanRunRpc, async (input, { paseo }) => {
     if ('scope' in input)

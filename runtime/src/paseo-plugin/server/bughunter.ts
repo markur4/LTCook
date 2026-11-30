@@ -3,7 +3,6 @@ import type { PaseoAgentHandle, PaseoApi } from '@getpaseo/client';
 import type { z } from 'zod';
 import type { bugHunterDetailsSchema, bugHunterSubscription } from '../shared/bughunter';
 import { redactDiagnosticText } from '../shared/diagnostic-redaction';
-import { observePaseoTimeline, type PaseoDiagnosticReporter } from './paseo-diagnostics';
 
 type Details = z.infer<typeof bugHunterDetailsSchema>;
 type Snapshot = z.infer<typeof bugHunterSubscription.event>;
@@ -46,12 +45,7 @@ function messagePart(item: MessageItem, sequence: number): MessagePart {
   };
 }
 
-function observeConversation(
-  agentId: string,
-  timeline: Timeline,
-  signal: AbortSignal,
-  report?: PaseoDiagnosticReporter,
-) {
+function observeConversation(agentId: string, timeline: Timeline, signal: AbortSignal) {
   let epoch: string | undefined;
   let generation = 0;
   let seeded = false;
@@ -143,12 +137,11 @@ function observeConversation(
           if (!subscribed) await observation.ready;
           if (signal.aborted || released || generation !== observedGeneration)
             return { agentId, messages: renderMessages() };
-          const tail = await observePaseoTimeline(
-            timeline,
-            { direction: 'tail', projection: 'canonical', limit: tailLimit },
-            report,
-            { signal, internal: true },
-          );
+          const tail = await timeline.refetch({
+            direction: 'tail',
+            projection: 'canonical',
+            limit: tailLimit,
+          });
           if (signal.aborted || released || generation !== observedGeneration)
             return { agentId, messages: renderMessages() };
           if (tail.error || tail.agentId !== agentId) throw new Error('Timeline unavailable.');
@@ -182,7 +175,6 @@ export async function observeBugHunter(
   signal: AbortSignal,
   push: (snapshot: Snapshot) => Promise<void>,
   readDetails: () => Promise<Details>,
-  report?: PaseoDiagnosticReporter,
 ): Promise<void> {
   let observation: ReturnType<typeof observeConversation> | undefined;
   let previous: string | undefined;
@@ -204,7 +196,7 @@ export async function observeBugHunter(
       } else if (!observation) {
         archivedMessages = [];
         const { id } = conversation;
-        observation = observeConversation(id, paseo.agents.ref(id).timeline, signal, report);
+        observation = observeConversation(id, paseo.agents.ref(id).timeline, signal);
       }
       const chat =
         conversation &&

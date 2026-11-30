@@ -387,9 +387,10 @@ and Paseo evidence retains its own source provenance.
 
 Qualification persists while foreground agents are busy or inventory is
 unavailable. A current eligibility check is required to start a queued hunt.
-Continuous failures remain available to a manual investigation even after
-the earlier hunt has ended. BugScan can queue a new automatic investigation
-after a fresh qualifying burst separated by at least 30 minutes, or when
+Queued hunts retain their original qualifying samples and the newest failures
+within the evidence cap. Continuous failures remain available to a manual
+investigation even after the earlier hunt has ended. BugScan can queue a new
+automatic investigation after a fresh qualifying burst separated by at least 30 minutes, or when
 the evidence changes materially. An ordinary successful timeline request
 does not dismiss a qualified timeout hunt.
 

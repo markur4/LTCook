@@ -515,6 +515,43 @@ test('independent qualifications survive an active hunt and manual investigation
     }
   }));
 
+test('a queued automatic hunt keeps its qualifying and newest failures under the evidence cap', () =>
+  withLog(async (logPath) => {
+    const service = new BugScanService({
+      logPath,
+      load: () => undefined,
+      save: () => {},
+      scopeFor: () => first,
+      resolveSource: async () => undefined,
+      investigate: async () => {
+        throw new Error('Unexpected investigation');
+      },
+      canStartAutomatic: () => true,
+      requestAdmission: () => {},
+      now: () => now,
+    });
+    try {
+      const operationIds = Array.from({ length: 2_051 }, (_, index) => `timeout-${index}`);
+      await appendFile(
+        logPath,
+        operationIds
+          .map((id, index) => paseoTimeout(id, now - operationIds.length + index))
+          .join('\n') + '\n',
+      );
+      await service.ingest();
+
+      const [hunt] = service.list();
+      expect(service.list()).toHaveLength(1);
+      expect(hunt?.status).toBe('queued');
+      expect(hunt?.groups[0]?.evidence.map(({ operationId }) => operationId)).toEqual([
+        ...operationIds.slice(0, 3),
+        ...operationIds.slice(6),
+      ]);
+    } finally {
+      await service.close();
+    }
+  }));
+
 test('only verified indexing readiness dismisses a never-started index stall', () =>
   withLog(async (logPath) => {
     let time = now;

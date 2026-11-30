@@ -40,6 +40,7 @@ const qualificationLabels = {
   observed: 'Observation',
   'below-threshold': 'Below threshold',
   queued: 'Qualified · queued',
+  running: 'Investigation running',
   investigated: 'Associated with a hunt',
 };
 
@@ -114,9 +115,9 @@ function Diagnostics({
               ? new Date(item.lastAt).toLocaleString()
               : `${new Date(item.firstAt).toLocaleString()} – ${new Date(item.lastAt).toLocaleString()}`}
           </ActivityText>
-          {item.code === 'paseo.copilot.configuration' && (
+          {item.message && (
             <ActivityText theme={theme} tone="warning">
-              GitHub Copilot was requested. Install its CLI or select another provider.
+              {item.message}
             </ActivityText>
           )}
         </View>
