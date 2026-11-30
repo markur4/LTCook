@@ -92,7 +92,7 @@ async function repositoryIdentity(workspace: RepositoryWorkspace, signal?: Abort
     ['rev-parse', '--path-format=absolute', '--git-common-dir'],
     signal,
   );
-  if (top.code || common.code || top.stdout.trimEnd() !== workspace.root)
+  if (top.code || common.code || path.relative(workspace.root, top.stdout.trimEnd()) !== '')
     throw new Error('The approved Session must identify a Git worktree root');
   return realpath(common.stdout.trimEnd());
 }
@@ -106,7 +106,9 @@ export async function inspectPassWorktree(
   if ((await repositoryIdentity(source, signal)) !== record.repository)
     throw new Error('The original Git repository changed');
   const entries = await listGitWorktrees(source, process.env.PATH ?? '', signal);
-  const entry = entries.find(({ path: checkout }) => checkout === record.intent.path);
+  const entry = entries.find(
+    ({ path: checkout }) => path.relative(checkout, record.intent.path) === '',
+  );
   const identity =
     entry && !entry.bare && !entry.prunable && entry.branch === record.intent.branch
       ? worktreeIdentity(record.intent.path)
@@ -140,7 +142,11 @@ export async function beginPassWorktree(
 export async function preparePassWorktree(workspaceRoot: string, record: PassWorktreeRecord) {
   const { intent } = record;
   let observed = await inspectPassWorktree(workspaceRoot, record);
-  if (!observed.entry && intent.kind === 'create') {
+  if (intent.kind === 'create') {
+    if (observed.entry)
+      throw new Error(
+        'Git registered a checkout without confirmed preparation. Inspect it, then safely remove it and its branch before retrying the approved creation',
+      );
     if (observed.entries.some(({ path: root }) => isWithin(root, intent.path, true)))
       throw new Error('The approved checkout cannot be inside another Git worktree');
     const revision = await git(observed.source, [
@@ -158,8 +164,11 @@ export async function preparePassWorktree(workspaceRoot: string, record: PassWor
       undefined,
       true,
     );
+    if (result.code)
+      throw new Error(
+        'Git did not confirm worktree creation. Inspect the checkout and branch, safely remove any partial result, and retry',
+      );
     observed = await inspectPassWorktree(workspaceRoot, record);
-    if (result.code && !observed.entry) throw new Error('Git did not create the approved worktree');
   }
   if (!observed.identity || !observed.incarnation || !observed.entry?.head)
     throw new Error('The approved worktree is absent or has a different identity or branch');
@@ -186,8 +195,13 @@ export async function confirmPassWorktreeReleased(
   signal?: AbortSignal,
 ) {
   const { source, entry } = await inspectPassWorktree(workspaceRoot, record, signal);
-  if (entry || worktreeIdentity(record.intent.path))
-    throw new Error('The Pass checkout is still registered with Git or present on disk');
+  if (entry) throw new Error('The Pass checkout is still registered with Git or present on disk');
+  try {
+    lstatSync(record.intent.path);
+    throw new Error('The Pass checkout is still present on disk');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   if (!record.reviewedHead)
     throw new Error('No verified completed-Pass revision is available for release');
   const target = `refs/heads/${record.intent.targetBranch}`;

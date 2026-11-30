@@ -254,6 +254,37 @@ try {
   await clickButton('Worktree fixture first');
   await assertBadge(2);
   await openTree();
+  const committedReview = 'committed-review.txt';
+  await writeFile(path.join(first.checkout, committedReview), 'Committed\nfor\nreview\n');
+  await run('git', ['add', '--', committedReview], { cwd: first.checkout });
+  await run(
+    'git',
+    [
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--no-gpg-sign',
+      '-m',
+      'Fixture review commit',
+    ],
+    { cwd: first.checkout },
+  );
+  const selectDiffMode = async (mode: 'committed' | 'uncommitted') => {
+    await browser('click', '[data-testid="changes-diff-status-trigger"]');
+    await browser('click', `[data-testid="changes-diff-mode-${mode}"]`);
+  };
+  await selectDiffMode('committed');
+  await assertBadge(3);
+  await browser('click', badge);
+  await browser('wait', `[aria-label^="${committedReview},"]`);
+  await browser('wait', firstFile, '--state', 'hidden');
+  await clickButton('Worktree fixture first');
+  await closeWorkingDiff();
+  await openTree();
+  await selectDiffMode('uncommitted');
+  await assertBadge(2);
   await api.close();
   apiListening = false;
   await browser('wait', '--text', 'Checkout selection is stale');

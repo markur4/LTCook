@@ -279,10 +279,16 @@ export class PlanningWorkflow {
           return record;
         }
         if (record.stage === 'approved') {
+          const previous = record.checkout;
+          const requested = command.checkout;
           if (
-            record.checkout &&
-            command.checkout &&
-            JSON.stringify(record.checkout) !== JSON.stringify(command.checkout)
+            previous &&
+            requested &&
+            (previous.kind !== requested.kind ||
+              previous.path !== requested.path ||
+              previous.branch !== requested.branch ||
+              previous.startRevision !== requested.startRevision ||
+              previous.targetBranch !== requested.targetBranch)
           )
             throw new Error('The approved Pass checkout cannot be changed');
           const approved =

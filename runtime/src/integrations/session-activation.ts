@@ -30,6 +30,7 @@ export class SessionActivation {
   private readonly indexAuthorizations = new Map<string, IndexAuthorization>();
   private readonly passIndexes = new Map<string, Map<string, () => void>>();
   private readonly passIndexRefresh = new Map<string, AbortController>();
+  private readonly revokedPassIndexes = new Set<string>();
   private readonly pending = new Map<
     string,
     { workspaceRoot: string; snapshot: Promise<SessionSnapshot> }
@@ -71,6 +72,21 @@ export class SessionActivation {
   }
 
   revokeRepositoryIndex(sessionId: string): void {
+    if (
+      this.registered.has(sessionId) ||
+      this.passIndexRefresh.has(sessionId) ||
+      this.passIndexes.has(sessionId)
+    )
+      this.revokedPassIndexes.add(sessionId);
+    this.passIndexRefresh.get(sessionId)?.abort();
+    this.passIndexRefresh.delete(sessionId);
+    const leases = this.passIndexes.get(sessionId);
+    this.passIndexes.delete(sessionId);
+    for (const release of leases?.values() ?? []) release();
+    this.revokeOriginalIndex(sessionId);
+  }
+
+  private revokeOriginalIndex(sessionId: string): void {
     const authorization = this.indexAuthorizations.get(sessionId);
     this.indexAuthorizations.delete(sessionId);
     authorization?.stopIndexing?.();
@@ -82,7 +98,7 @@ export class SessionActivation {
     shutdown: AbortSignal,
   ): Promise<void> {
     const service = this.repositoryIndex;
-    if (!service || shutdown.aborted) return;
+    if (!service || shutdown.aborted || this.revokedPassIndexes.has(sessionId)) return;
     this.passIndexRefresh.get(sessionId)?.abort();
     const refresh = new AbortController();
     this.passIndexRefresh.set(sessionId, refresh);
@@ -95,7 +111,17 @@ export class SessionActivation {
       for (const workspace of workspaces) {
         const key = JSON.stringify([workspace.root, workspace.identity, workspace.cacheIdentity]);
         active.add(key);
-        if (!leases.has(key)) leases.set(key, service.activate(workspace));
+        if (!leases.has(key)) {
+          const release = service.activate({
+            ...workspace,
+            assertUnchanged: async () => {
+              await workspace.assertUnchanged();
+              if (this.passIndexes.get(sessionId)?.get(key) !== release)
+                throw new Error('The Pass worktree is no longer authorized for indexing.');
+            },
+          });
+          leases.set(key, release);
+        }
       }
       for (const [key, release] of leases) {
         if (active.has(key)) continue;
@@ -136,13 +162,14 @@ export class SessionActivation {
       if (!info.isDirectory()) throw new Error('The authorized worktree is not a directory.');
       identity = repositoryWorkspaceIdentity(info);
     } catch (error) {
-      this.revokeRepositoryIndex(sessionId);
+      this.revokeOriginalIndex(sessionId);
       report('The authorized worktree could not be inspected for indexing.', error);
       return;
     }
+    this.revokedPassIndexes.delete(sessionId);
     const previous = this.indexAuthorizations.get(sessionId);
     if (previous?.identity === identity) return;
-    this.revokeRepositoryIndex(sessionId);
+    this.revokeOriginalIndex(sessionId);
 
     const authorization: IndexAuthorization = { identity };
     this.indexAuthorizations.set(sessionId, authorization);

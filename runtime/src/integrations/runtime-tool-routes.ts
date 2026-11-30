@@ -22,7 +22,7 @@ interface ToolRouteBody {
 interface ToolRouteServices {
   runtime: Pick<
     RuntimeController,
-    'authorizeTool' | 'authorizeWorkspaceTool' | 'ried' | 'snapshot'
+    'authorizeTool' | 'authorizeWorkspaceTool' | 'isAgentBound' | 'ried' | 'snapshot'
   >;
   catalog: ToolCatalog | undefined;
   registeredWorkspace(sessionId: string): string | undefined;
@@ -116,25 +116,23 @@ const toolRoutes = {
     const { sessionId, nativeAgentId: _nativeAgentId, ...toolArgs } = input;
     if (!sessionId) throw new Error('RIED requires a Session');
     const inventoryRequest = validateRiedRequest(toolArgs);
-    const session = runtime.snapshot(sessionId);
     if (actor.kind === 'agent') {
-      if (
-        !session.members.some(
-          (member) =>
-            member.binding?.nativeAgentId === actor.nativeAgentId &&
-            member.binding.state === 'bound',
-        )
-      ) {
+      if (!runtime.isAgentBound(sessionId, actor.nativeAgentId)) {
         response.writeHead(403).end('{"error":"native agent is not bound to this session"}');
         return;
       }
     } else if (
-      registeredWorkspace(sessionId) !== canonicalWorkspace(session.session.workspaceRoot)
+      registeredWorkspace(sessionId) !==
+      canonicalWorkspace(runtime.snapshot(sessionId).session.workspaceRoot)
     ) {
       response.writeHead(403).end('{"error":"session is not active in this runtime"}');
       return;
     }
-    const value = await runtime.ried(sessionId, inventoryRequest);
+    const value = await runtime.ried(
+      sessionId,
+      inventoryRequest,
+      actor.kind === 'agent' ? actor.nativeAgentId : undefined,
+    );
     response.writeHead(200).end(JSON.stringify({ value }));
   },
   '/v1/tool/authorize'(input, response, actor, { runtime }) {

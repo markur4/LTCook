@@ -245,6 +245,7 @@ export type PassWorktreeResolution =
 
 export interface RuntimeController {
   managedSessionForAgent(nativeAgentId: string): string | undefined;
+  isAgentBound(sessionId: string, nativeAgentId: string): boolean;
   resolvePassWorktree(
     sessionId: string,
     nativeAgentId: string,
@@ -262,6 +263,7 @@ export interface RuntimeController {
   ried(
     sessionId: string,
     request: import('../repository/requests.js').RiedRequest,
+    nativeAgentId?: string,
   ): Promise<unknown>;
   execute(sessionId: string, actor: RuntimeActor, command: RuntimeCommand): Promise<unknown>;
   activitySubagents(

@@ -15,7 +15,7 @@ export type PrepareSession = (
 
 type SessionRuntime = Pick<
   RuntimeController,
-  'snapshot' | 'teamCatalog' | 'listSessions' | 'execute'
+  'snapshot' | 'teamCatalog' | 'listSessions' | 'execute' | 'isAgentBound'
 >;
 
 interface SessionRouteBody {
@@ -230,12 +230,7 @@ const sessionRoutes = {
     }
     if (!input.sessionId) throw new Error('Agent snapshot requires a bound session');
     const snapshot = runtime.snapshot(input.sessionId);
-    if (
-      !snapshot.members.some(
-        (member) =>
-          member.binding?.nativeAgentId === actor.nativeAgentId && member.binding.state === 'bound',
-      )
-    )
+    if (!runtime.isAgentBound(input.sessionId, actor.nativeAgentId))
       throw new Error('Native agent is not bound to this session');
     response.writeHead(200).end(JSON.stringify(snapshot));
   },
@@ -249,11 +244,7 @@ const sessionRoutes = {
     if (metadataRecovery && activation.registeredWorkspace(input.sessionId) === undefined)
       activation.register(snapshot.session.workspaceRoot, input.sessionId);
     if (actor.kind === 'agent') {
-      const bound = snapshot.members.some(
-        (member) =>
-          member.binding?.nativeAgentId === actor.nativeAgentId && member.binding.state === 'bound',
-      );
-      if (!bound) {
+      if (!runtime.isAgentBound(input.sessionId, actor.nativeAgentId)) {
         response.writeHead(403).end('{"error":"native agent is not bound to this session"}');
         return;
       }

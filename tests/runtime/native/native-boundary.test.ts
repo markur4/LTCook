@@ -344,19 +344,21 @@ describe('native runtime boundary', () => {
     }
   });
 
-  test('trusted native archive releases the managed Session worktree from indexing', async () => {
+  test('trusted native archive revokes original and assigned indexing scopes', async () => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), 'ltcook-index-archive-')));
     directories.push(directory);
     let activate!: (workspace: RepositoryWorkspace) => void;
     const activated = new Promise<RepositoryWorkspace>((resolve) => (activate = resolve));
-    let released = false;
+    const workspaces: RepositoryWorkspace[] = [];
+    const released: string[] = [];
     const activation = new SessionActivation(
       {},
       {
         activate(workspace) {
+          workspaces.push(workspace);
           activate(workspace);
           return () => {
-            released = true;
+            released.push(workspace.root);
           };
         },
       },
@@ -369,6 +371,18 @@ describe('native runtime boundary', () => {
     try {
       activation.register(directory, agentId, { authorizeRepositoryIndex: true });
       const workspace = await activated;
+      const passPath = join(directory, 'pass');
+      mkdirSync(passPath);
+      const passWorkspace = await openRepositoryWorkspace(passPath);
+      const shutdown = new AbortController().signal;
+      await activation.refreshPassIndexes(agentId, async () => [passWorkspace], shutdown);
+      const authorizedPass = workspaces[1]!;
+      let resolveRefresh!: (workspaces: RepositoryWorkspace[]) => void;
+      const pending = activation.refreshPassIndexes(
+        agentId,
+        () => new Promise((resolve) => (resolveRefresh = resolve)),
+        shutdown,
+      );
       const revoke = (token: string) =>
         fetch(`http://${address}/v1/mcp/revoke`, {
           method: 'POST',
@@ -377,10 +391,21 @@ describe('native runtime boundary', () => {
         });
       expect((await revoke(agentBearer(secret, agentId))).status).toBe(403);
       await workspace.assertUnchanged();
+      await authorizedPass.assertUnchanged();
       expect((await revoke(secret)).status).toBe(200);
-      expect(released).toBe(true);
+      resolveRefresh([passWorkspace]);
+      await pending;
+      await activation.refreshPassIndexes(agentId, async () => [passWorkspace], shutdown);
+      expect(released).toEqual([passPath, directory]);
+      expect(workspaces.map(({ root }) => root)).toEqual([directory, passPath]);
       await expect(workspace.assertUnchanged()).rejects.toThrow('no longer authorized');
+      await expect(authorizedPass.assertUnchanged()).rejects.toThrow('no longer authorized');
       expect(activation.registeredWorkspace(agentId)).toBe(directory);
+      activation.register(directory, agentId, { authorizeRepositoryIndex: true });
+      await activation.refreshPassIndexes(agentId, async () => [passWorkspace], shutdown);
+      const reopenedPass = workspaces.findLast(({ root }) => root === passPath)!;
+      expect(reopenedPass).not.toBe(authorizedPass);
+      await reopenedPass.assertUnchanged();
     } finally {
       await api.close();
     }
@@ -649,10 +674,13 @@ describe('native runtime boundary', () => {
   test('separates authenticated user authority from native-ID-bound agent authority', async () => {
     const master = 'test-master-secret';
     const nativeAgentId = 'paseo-agent-42';
+    const scopedAgentId = 'paseo-pass-agent';
     const actors: RuntimeActor[] = [];
     const controller = {
       openSession: async () => snapshotFor(nativeAgentId, false),
       snapshot: () => snapshotFor(nativeAgentId, false),
+      isAgentBound: (sessionId: string, agentId: string) =>
+        sessionId === 'session-1' && [nativeAgentId, scopedAgentId].includes(agentId),
       execute: async (_session: string, actor: RuntimeActor) => {
         actors.push(actor);
         return actor;
@@ -713,13 +741,23 @@ describe('native runtime boundary', () => {
       const snapshotResponse = await fetch(`${endpoint}/v1/snapshot`, {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${agentBearer(master, nativeAgentId)}`,
+          authorization: `Bearer ${agentBearer(master, scopedAgentId)}`,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ sessionId: 'session-1', nativeAgentId }),
+        body: JSON.stringify({ sessionId: 'session-1', nativeAgentId: scopedAgentId }),
       });
       expect(snapshotResponse.status).toBe(200);
-      expect(actors).toHaveLength(2);
+      const scopedResponse = await fetch(`${endpoint}/v1/command`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${agentBearer(master, scopedAgentId)}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sessionId: 'session-1', nativeAgentId: scopedAgentId, command }),
+      });
+      expect(scopedResponse.status).toBe(200);
+      expect(actors.at(-1)).toEqual({ kind: 'agent', nativeAgentId: scopedAgentId });
+      expect(actors).toHaveLength(3);
     } finally {
       await api.close();
     }
@@ -835,12 +873,16 @@ describe('native runtime boundary', () => {
     const master = 'ried-user-secret';
     const nativeAgentId = 'ried-native-agent';
     const snapshot = snapshotFor(nativeAgentId);
-    const calls: Array<{ sessionId: string; request: RiedRequest }> = [];
+    const scopedAgentId = 'ried-pass-agent';
+    const calls: Array<{ sessionId: string; request: RiedRequest; agentId?: string }> = [];
     const inventory = { provider: 'ried' };
     const controller = {
       snapshot: () => snapshot,
-      async ried(sessionId: string, request: RiedRequest) {
-        calls.push({ sessionId, request });
+      isAgentBound: (sessionId: string, agentId: string) =>
+        sessionId === snapshot.session.id &&
+        (agentId === nativeAgentId || agentId === scopedAgentId),
+      async ried(sessionId: string, request: RiedRequest, agentId?: string) {
+        calls.push({ sessionId, request, agentId });
         return inventory;
       },
     } as RuntimeController;
@@ -871,14 +913,25 @@ describe('native runtime boundary', () => {
       const agentResult = await call(bearer);
       expect(agentResult.status).toBe(200);
       expect(await agentResult.json()).toEqual({ value: inventory });
+      const scopedResult = await call(agentBearer(master, scopedAgentId), scopedAgentId);
+      expect(scopedResult.status).toBe(200);
 
       activation.register(snapshot.session.workspaceRoot, snapshot.session.id);
       const userResult = await call(master);
       expect(userResult.status).toBe(200);
       expect(await userResult.json()).toEqual({ value: inventory });
       expect(calls).toEqual([
-        { sessionId: snapshot.session.id, request: { operation: 'summary' } },
-        { sessionId: snapshot.session.id, request: { operation: 'summary' } },
+        {
+          sessionId: snapshot.session.id,
+          request: { operation: 'summary' },
+          agentId: nativeAgentId,
+        },
+        {
+          sessionId: snapshot.session.id,
+          request: { operation: 'summary' },
+          agentId: scopedAgentId,
+        },
+        { sessionId: snapshot.session.id, request: { operation: 'summary' }, agentId: undefined },
       ]);
     } finally {
       await api.close();
@@ -1425,6 +1478,12 @@ describe('native runtime boundary', () => {
         if (!snapshot) throw new Error('unknown session');
         return snapshot;
       },
+      isAgentBound: (sessionId: string, agentId: string) =>
+        snapshots
+          .get(sessionId)
+          ?.members.some(
+            ({ binding }) => binding?.state === 'bound' && binding.nativeAgentId === agentId,
+          ) ?? false,
       execute: async () => undefined,
     } as unknown as RuntimeController;
     const startupEnvironment = {
@@ -1611,6 +1670,8 @@ describe('native runtime boundary', () => {
     const sent: unknown[] = [];
     const controller = {
       snapshot: () => snapshotFor(nativeAgentId, false),
+      isAgentBound: (sessionId: string, agentId: string) =>
+        sessionId === 'session-1' && agentId === nativeAgentId,
       execute: async (_session: string, _actor: RuntimeActor, command: unknown) => {
         sent.push(command);
         return command;

@@ -162,8 +162,10 @@ For a managed Git Pass, the finalized Plan proposes a checkout with its
 `startRevision`, and `targetBranch`. The trusted approval confirms those
 inputs. To resume an approved Pass that predates checkout tracking, record the
 exact checkout through the trusted `planning.approve` command for that Plan.
-After verified integration and removal, `pass.worktree.release` can record
-the integrated revision explicitly.
+Commit the reviewed result before recording Pass completion. Core uses that
+checkout revision to verify target integration and removal before releasing
+the association. The trusted `pass.worktree.release` command can record the
+integrated revision explicitly.
 
 The Activity HTTP routes live in `runtime/src/integrations/runtime-activity.ts`.
 The native tool routes, including the dedicated Session RIED operation, live in

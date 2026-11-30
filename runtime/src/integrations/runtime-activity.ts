@@ -65,6 +65,7 @@ interface ActivityDependencies {
   readSession(sessionId: string): SessionSnapshot | undefined;
   registeredWorkspace(sessionId: string): string | undefined;
   managedSessionForAgent(agentId: string): string | undefined;
+  isAgentBound(sessionId: string, agentId: string): boolean;
   readGrantedWorkspace(
     agentId: string,
   ): ReturnType<WorkspaceMcp['repositorySearchWorkspace']> | undefined;
@@ -101,12 +102,8 @@ function boundActivitySession(
   sessionId: string,
   dependencies: ActivityDependencies,
 ): SessionSnapshot | undefined {
-  const session = dependencies.readSession(sessionId);
-  return dependencies.managedSessionForAgent(agentId) === sessionId ||
-    session?.members.some(
-      ({ binding }) => binding?.state === 'bound' && binding.nativeAgentId === agentId,
-    )
-    ? session
+  return dependencies.isAgentBound(sessionId, agentId)
+    ? dependencies.readSession(sessionId)
     : undefined;
 }
 

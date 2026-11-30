@@ -193,7 +193,11 @@ function ObservedActivity(
 
   const ragWorktree = snapshot?.rag.worktree;
   const reviewPath = selection?.worktree?.path;
-  const canQueryReview = !selection?.status && (!reviewPath || reviewPath === ragWorktree?.path);
+  const canQueryReview =
+    !selection?.status &&
+    (!selection?.worktree ||
+      (selection.worktree.path === ragWorktree?.path &&
+        selection.worktree.identity === ragWorktree?.id));
   return (
     <>
       <BugHunterActivity

@@ -695,6 +695,7 @@ export class RuntimeApi {
           readGrantedWorkspace: (id) => this.workspaceMcp?.repositorySearchWorkspace(id),
           worktrees: this.services.worktrees,
           managedSessionForAgent: (id) => this.runtime?.managedSessionForAgent?.(id),
+          isAgentBound: (sessionId, id) => this.runtime?.isAgentBound(sessionId, id) ?? false,
           listProviderSubagents: (id) => this.providerSubagents?.(id),
         });
         return;
@@ -728,13 +729,7 @@ export class RuntimeApi {
         if (
           typeof id !== 'string' ||
           !id ||
-          (actor.kind !== 'user' &&
-            (!session ||
-              !this.runtime
-                ?.snapshot(session)
-                .members.some(
-                  ({ binding }) => binding?.nativeAgentId === id && binding.state === 'bound',
-                )))
+          (actor.kind !== 'user' && (!session || !this.runtime?.isAgentBound(session, id)))
         ) {
           response.writeHead(403).end('{}');
           return;

@@ -2,12 +2,13 @@ import { createServer } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { RiedService } from '../../../runtime/src/repository/discovery.js';
 import team from '@ltcook/team-default-minimal';
 import {
   Gate,
@@ -31,7 +32,7 @@ describe('authoritative planning workflow', () => {
   ) {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
     temporaryDirectories.push(directory);
-    const agents = verifyArchive ? new LifecycleAgents() : new FakeAgents();
+    const agents = verifyArchive || gitBacked ? new LifecycleAgents() : new FakeAgents();
     const memory = verifyArchive ? lifecycleMemory() : undefined;
     agents.failSends = failSends;
     const original = gitBacked ? join(directory, 'original') : directory;
@@ -62,12 +63,21 @@ describe('authoritative planning workflow', () => {
     }
     const databasePath = join(directory, 'coordination.sqlite');
     const stateDirectory = join(directory, 'runtime');
-    const runtime = createRuntime({ databasePath, stateDirectory, team: selected, agents, memory });
+    const ried = gitBacked
+      ? new RiedService(join(directory, 'ried'), undefined, () => undefined)
+      : undefined;
+    const runtime = createRuntime({
+      databasePath,
+      stateDirectory,
+      team: selected,
+      agents,
+      memory,
+      ried,
+    });
     const snapshot = await runtime.openSession({
       id: 'planning-session',
       workspaceRoot: original,
     });
-    const { writeFileSync } = await import('node:fs');
     const designPath = join(
       stateDirectory,
       'documents/designs/Design-2026_11_14-16_00-framework.md',
@@ -88,13 +98,13 @@ describe('authoritative planning workflow', () => {
       snapshot,
       plan,
       memory,
+      ried,
     };
   }
   async function finishStages(
     f: Awaited<ReturnType<typeof fixture>>,
     coverageDisposition: 'Resolved' | 'Unresolved' = 'Resolved',
   ) {
-    const { writeFileSync } = await import('node:fs');
     writeFileSync(f.plan.plan.path, '# Plan\n');
     const first = f.runtime
       .snapshot(f.snapshot.session.id)
@@ -146,6 +156,60 @@ describe('authoritative planning workflow', () => {
         },
       );
   }
+  test.skipIf(process.platform === 'win32')(
+    'keeps a checkout with rejected Git preparation blocked through a restart',
+    async () => {
+      const f = await fixture(team, false, false, true);
+      const id = f.snapshot.session.id;
+      const user = { kind: 'user' as const };
+      const leader = f.snapshot.members.find(({ member }) => member.key === 'leader')!.binding!
+        .nativeAgentId!;
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: f.original, encoding: 'utf8' });
+      const checkout = join(f.directory, 'rejected-worktree');
+      const hooks = join(f.directory, 'hooks');
+      mkdirSync(hooks);
+      writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      git('config', 'core.hooksPath', hooks);
+      let runtime = f.runtime;
+      try {
+        await finishStages(f);
+        await answerMandatory(f);
+        await runtime.execute(id, user, {
+          type: 'planning.approve',
+          planId: f.plan.id,
+          checkout: {
+            kind: 'create',
+            path: checkout,
+            branch: 'rejected',
+            startRevision: git('rev-parse', 'HEAD').trim(),
+            targetBranch: 'main',
+          },
+        });
+        expect(git('worktree', 'list', '--porcelain')).toContain(`worktree ${checkout}`);
+        expect(await runtime.resolvePassWorktree(id, leader)).toMatchObject({
+          kind: 'pending',
+          reason: expect.stringContaining('Git did not confirm worktree creation'),
+        });
+        const sent = f.agents.sends.length;
+        await runtime.close();
+        runtime = createRuntime({
+          databasePath: f.databasePath,
+          stateDirectory: f.stateDirectory,
+          team,
+          agents: f.agents,
+        });
+        await runtime.openSession({ id, workspaceRoot: f.original });
+        expect(await runtime.resolvePassWorktree(id, leader)).toMatchObject({
+          kind: 'pending',
+          reason: expect.stringContaining('without confirmed preparation'),
+        });
+        expect(f.agents.sends).toHaveLength(sent);
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
   test.each([false, true])(
     'retains the approved checkout across restart and reconciles removal (integrated=%p)',
     async (integrated) => {
@@ -209,6 +273,19 @@ describe('authoritative planning workflow', () => {
           .assignments.find(({ taskId }) => taskId === implementation.id)!;
         expect(dispatched.nativeAgentId).not.toBe(main);
         expect(f.agents.agents.get(dispatched.nativeAgentId)?.workspaceRoot).toBe(checkout);
+        expect(
+          await f.runtime.ried(id, { operation: 'map' }, dispatched.nativeAgentId),
+        ).toMatchObject({
+          workspaceRoot: checkout,
+        });
+        expect(await f.runtime.ried(id, { operation: 'map' })).toMatchObject({
+          workspaceRoot: f.original,
+        });
+        expect(f.runtime.memoryContext(dispatched.nativeAgentId)?.scope).toMatchObject({
+          sessionId: id,
+          passId: approved.passId,
+          taskId: implementation.id,
+        });
         expect(await f.runtime.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
           kind: 'assigned',
           path: checkout,
@@ -297,7 +374,27 @@ describe('authoritative planning workflow', () => {
               'pass',
             );
           }
-          git('worktree', 'remove', checkout);
+          if (integrated) {
+            const agents = f.agents as LifecycleAgents;
+            const native = agents.observations.get(dispatched.nativeAgentId);
+            if (native?.state !== 'present') throw new Error('Expected a native Pass agent');
+            agents.observations.set(dispatched.nativeAgentId, { ...native, pendingWork: true });
+            git('worktree', 'remove', checkout);
+            expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
+              kind: 'invalid',
+              passId: approved.passId,
+            });
+            await expect(
+              reopened.execute(id, user, {
+                type: 'pass.worktree.release',
+                passId: approved.passId,
+                integratedRevision: git('rev-parse', 'main').trim(),
+              }),
+            ).rejects.toThrow('idle native work');
+            agents.observations.set(dispatched.nativeAgentId, native);
+          } else {
+            git('worktree', 'remove', checkout);
+          }
           expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject(
             integrated
               ? { kind: 'original', path: f.original }
