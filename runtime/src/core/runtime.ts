@@ -1119,8 +1119,8 @@ ${redactDiagnosticText(changes)}`;
     return task.status === 'running' ? task : undefined;
   }
 
-  /** Prefer foreground native work before starting a new background hunt or repair. */
-  async canStartBackgroundBugHunterWork(): Promise<boolean> {
+  /** Prefer foreground native work before admitting background inference. */
+  async canStartBackgroundInference(): Promise<boolean> {
     const native = await this.agents.list();
     const internal = new Set(
       this.store
@@ -1374,16 +1374,21 @@ Task to register: ${input.description}`,
     const selected = this.teams.resolve(
       input.teamSelection ?? this.defaultTeam?.definition.id ?? '',
     );
-    const session =
+    const existing =
       input.id === undefined
-        ? this.store.createSession({
-            teamId: selected.definition.id,
-            workspaceRoot: input.workspaceRoot,
-          })
-        : this.loadOrCreateSession(input.id, input.workspaceRoot, selected.definition.id);
+        ? undefined
+        : this.store.listSessions().find(({ id }) => id === input.id);
+    const session =
+      existing ??
+      this.store.createSession({
+        id: input.id,
+        teamId: selected.definition.id,
+        workspaceRoot: input.workspaceRoot,
+      });
     this.assertSessionSelection(session, input.workspaceRoot);
     if (session.teamId !== selected.definition.id) throw new Error('Session Team is immutable');
     this.sessions.set(session.id, session);
+    if (!existing) this.emit({ type: 'session.created', sessionId: session.id });
     if (input.leaderAgentId) {
       const existing = this.store
         .listBindings(session.id)

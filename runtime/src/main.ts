@@ -22,6 +22,7 @@ import { createColgrepProvider } from './repository/providers/colgrep.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from './repository/workspace.js';
 import { InstructionAuditService } from './services/instruction-audit/service.js';
 import { InstructionAuditState } from './services/instruction-audit/state.js';
+import { continuousAuditLimitsFromEnvironment } from './services/instruction-audit/scheduler.js';
 import {
   instructionHash,
   type InstructionRoot,
@@ -188,6 +189,7 @@ async function run(): Promise<void> {
   let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   let evals: EvalRunService | undefined;
   let instructionAudit: InstructionAuditService | undefined;
+  let disconnectAuditObservers: (() => void) | undefined;
   let memory: ConversationRecords | undefined;
   let workspaceServices: PaseoWorkspaceServices | undefined;
   let repositoryIndex: RepositoryIndexService | undefined;
@@ -237,8 +239,9 @@ async function run(): Promise<void> {
       if (bugScan) await attempt(() => bugScan!.service.close());
       if (repositoryIndex) await attempt(() => repositoryIndex!.close());
       if (memory) await attempt(() => memory!.close());
-      if (runtime) await attempt(() => runtime!.close());
+      disconnectAuditObservers?.();
       if (instructionAudit) await attempt(() => instructionAudit!.close());
+      if (runtime) await attempt(() => runtime!.close());
       if (evals) await attempt(() => evals!.close());
       if (host) await attempt(() => host!.close());
       if (api && apiListening) await attempt(() => api!.close());
@@ -534,6 +537,8 @@ async function run(): Promise<void> {
       memory,
       memoryDelegation: process.env.LTCOOK_SESSION_MEMORY_DELEGATION === 'true',
       onEvent(event) {
+        if (event.type === 'session.created' || event.type === 'worktree.changed')
+          instructionAudit?.workspaceChanged();
         if (event.type === 'worktree.changed') {
           worktrees.changed(event.sessionId);
           void activation
@@ -568,6 +573,8 @@ async function run(): Promise<void> {
     try {
       instructionAudit = new InstructionAuditService({
         state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
+        continuous: continuousAuditLimitsFromEnvironment(process.env),
+        foregroundAllowed: () => runtimeController.canStartBackgroundInference(),
         environment: process.env,
         tools: new Set([
           ...tools.definitions.map(({ name }) => name).filter((name) => name !== INSPECT_TOOL_NAME),
@@ -703,6 +710,39 @@ async function run(): Promise<void> {
         },
       });
       api.setInstructionAudit(instructionAudit);
+      instructionAudit.start();
+      const auditEvents = new AbortController();
+      const detachAgents = backend.subscribeLifecycle?.(() =>
+        instructionAudit?.foregroundChanged(),
+      );
+      const detachWorkspaces = nativeApi.workspaces.subscribe((event) => {
+        if (event?.kind === 'upsert') instructionAudit?.workspaceChanged(event.workspace.id);
+        else instructionAudit?.workspaceChanged();
+      });
+      void nativeApi.workspaces.list({ subscribe: {} }).then(
+        ({ subscription }) => {
+          if (auditEvents.signal.aborted) void subscription?.release().catch(() => undefined);
+          else
+            auditEvents.signal.addEventListener(
+              'abort',
+              () => {
+                void subscription?.release().catch(() => undefined);
+              },
+              { once: true },
+            );
+        },
+        (error) => {
+          if (!auditEvents.signal.aborted)
+            void telemetry.log('warn', 'instruction-audit.workspace-events-unavailable', {
+              message: safeErrorMessage(error),
+            });
+        },
+      );
+      disconnectAuditObservers = () => {
+        detachAgents?.();
+        detachWorkspaces();
+        auditEvents.abort();
+      };
     } catch (error) {
       await telemetry.log('warn', 'instruction-audit.unavailable', {
         message: safeErrorMessage(error),
@@ -741,7 +781,7 @@ async function run(): Promise<void> {
           checkingAdmission = true;
           admissionBlocker = 'Checking foreground agent activity.';
           void runtimeController
-            .canStartBackgroundBugHunterWork()
+            .canStartBackgroundInference()
             .then(
               (allowed) => {
                 admissionBlocker = allowed ? undefined : 'Foreground agent work is active.';

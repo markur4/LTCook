@@ -46,9 +46,7 @@ entry to its issue.
    1. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
 8. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
-9. [Planned Pass 8 — Instruction Audit service](#planned-pass-8--instruction-audit-service)
-   1. [P2 / E1 \[Feature\] - *Add the persistent read-only Instruction Audit service*](#issue-136)
-10. [Deferred](#deferred)
+9. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
 
 <br>
@@ -224,26 +222,6 @@ proposals that are waiting for scheduling decisions.
 - **Evidence:** Repeated runs varied in attempts and blocking behavior.
 - **Context:** Use retained sanitized diagnostics.
 - **Suggested next step:** Investigate recurring timeouts or tool loops before raising routine repetition.
-
-<br>
-
----
-
-<br>
-
-# Planned Pass 8 — Instruction Audit service
-
-<a id="issue-136"></a>
-
-## P2 / E1 [Feature] - *Add the persistent read-only Instruction Audit service*
-
-- **Issue:** https://github.com/markur4/LTCook/issues/136
-- **Area:** `runtime/src/services/`, `runtime/src/evals/`, and the Paseo Services sidebar.
-- **Observed while:** Defining a persistent audit service for authorized file-backed instructions.
-- **Why not fixed now:** The existing Instruction Audit is an Agent Evals operation. The service requires native source navigation and a shared analyzer before automatic scheduling.
-- **Evidence:** The current semantic audit compares independent chunks, and the pinned sidebar contract does not expose file-range navigation.
-- **Context:** Follow the [approved Goal Plan](docs/instruction-audit/PLAN.md). Manual Audit and shared infrastructure ship first. Continuous Audit starts after the reviewed Manual Pass merges.
-- **Suggested next step:** Prove native navigation before implementing the remaining Manual Audit Tasks.
 
 <br>
 

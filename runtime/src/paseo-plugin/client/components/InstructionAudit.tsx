@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { useRpc, useSubscription, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
-import { Icon, SettingsSelect, SettingsSwitch } from '@getpaseo/plugin/client/ui';
+import { Icon, Modal, SettingsSelect, SettingsSwitch } from '@getpaseo/plugin/client/ui';
 import {
   auditSourceRpc,
   auditWorkspacesRpc,
@@ -239,10 +239,12 @@ export function AuditFindings({
 function AuditWorkspace({
   props,
   workspaceId,
+  workspaceLabel,
   workspaceSelector,
 }: {
   props: PluginSidebarItemProps;
   workspaceId: string;
+  workspaceLabel: string;
   workspaceSelector: ReactNode;
 }) {
   const { theme, openScreen } = props;
@@ -303,7 +305,10 @@ function AuditWorkspace({
   const approval = status.approval;
   const approvalKey = approval ? `${approval.mode}:${approval.boundary.revision}` : undefined;
   const visibleApproval = approvalKey !== dismissedApproval ? approval : null;
-  const disabled = disconnected || busy || visibleApproval !== null;
+  const manualApproval = visibleApproval?.mode === 'manual' ? visibleApproval : undefined;
+  const recurringApproval = visibleApproval?.mode === 'continuous' ? visibleApproval : undefined;
+  const disabled = disconnected || busy;
+  const manualDisabled = disabled || manualApproval !== undefined;
   const count = status.conflictCount === null ? 'unknown' : String(status.conflictCount);
   const openFile = auditSourceNavigation(props);
 
@@ -316,7 +321,13 @@ function AuditWorkspace({
           Instruction Audit updates are disconnected.
         </ActivityText>
       )}
-      {status.detail && <ActivityText theme={theme}>{status.detail}</ActivityText>}
+      {status.detail && (
+        <View accessibilityLiveRegion="polite">
+          <ActivityText theme={theme} tone={status.phase === 'error' ? 'warning' : 'muted'}>
+            {status.detail}
+          </ActivityText>
+        </View>
+      )}
       {error && (
         <ActivityText theme={theme} tone="warning">
           {error}
@@ -325,7 +336,7 @@ function AuditWorkspace({
       <SettingsSwitch
         label="Continuous Audit"
         value={status.settings.enabled}
-        disabled={disabled || !status.continuousAvailable}
+        disabled={disabled || (!status.continuousAvailable && !status.settings.enabled)}
         onValueChange={(enabled) => void send({ action: 'continuous', workspaceId, enabled })}
       />
       <ModelSettings
@@ -337,7 +348,16 @@ function AuditWorkspace({
         onChange={(model) =>
           void send({ action: 'configure', mode: 'continuous', workspaceId, model })
         }
-      />
+      >
+        {status.grant.continuous && (
+          <ConsentButton
+            theme={theme}
+            label="Revoke hosted Continuous Audit access"
+            disabled={disabled}
+            onPress={() => void send({ action: 'revoke', workspaceId, mode: 'continuous' })}
+          />
+        )}
+      </ModelSettings>
       <View style={row}>
         <View style={{ flex: 1 }}>
           <ActivityText theme={theme}>Manual Audit</ActivityText>
@@ -345,7 +365,7 @@ function AuditWorkspace({
         <ActivityButton
           theme={theme}
           label="Run Manual Audit"
-          disabled={disabled || status.manualRunning}
+          disabled={manualDisabled || status.manualRunning}
           onPress={() => void send({ action: 'run', workspaceId })}
         >
           <Icon name="Play" size={11} color={theme.colors.accent} />
@@ -359,81 +379,62 @@ function AuditWorkspace({
         mode="manual"
         value={status.settings.manual}
         choices={status.modelChoices}
-        disabled={disabled}
+        disabled={manualDisabled}
         onChange={(model) => void send({ action: 'configure', mode: 'manual', workspaceId, model })}
       >
         <ConsentButton
           theme={theme}
           label="Run local static checks"
-          disabled={disabled || status.manualRunning}
+          disabled={manualDisabled || status.manualRunning}
           onPress={() => void send({ action: 'run', workspaceId, consent: 'static' })}
         />
+        {status.grant.manual && (
+          <ConsentButton
+            theme={theme}
+            label="Revoke hosted Manual Audit access"
+            disabled={manualDisabled}
+            onPress={() => void send({ action: 'revoke', workspaceId, mode: 'manual' })}
+          />
+        )}
       </ModelSettings>
-      {visibleApproval && (
+      {manualApproval && (
         <View style={sections}>
           <ActivityText theme={theme} strong>
-            {visibleApproval.mode === 'manual'
-              ? 'Allow hosted Manual Audit?'
-              : 'Allow recurring hosted Continuous Audit?'}
+            Allow hosted Manual Audit?
           </ActivityText>
-          <ActivityText theme={theme}>
-            {[
-              visibleApproval.boundary.provider,
-              visibleApproval.boundary.endpoint,
-              visibleApproval.boundary.dataHandling,
-              ...visibleApproval.boundary.sources,
-            ].join(' · ')}
-          </ActivityText>
-          {visibleApproval.mode === 'manual' ? (
-            <>
-              <ConsentButton
-                theme={theme}
-                label="Allow this audit only"
-                disabled={busy || disconnected}
-                onPress={() =>
-                  void send({
-                    action: 'run',
-                    workspaceId,
-                    consent: 'once',
-                    boundaryRevision: visibleApproval.boundary.revision,
-                  })
-                }
-              />
-              <ConsentButton
-                theme={theme}
-                label="Remember for this workspace and source scope"
-                disabled={busy || disconnected}
-                onPress={() =>
-                  void send({
-                    action: 'run',
-                    workspaceId,
-                    consent: 'remember',
-                    boundaryRevision: visibleApproval.boundary.revision,
-                  })
-                }
-              />
-              <ConsentButton
-                theme={theme}
-                label="Run local static checks"
-                disabled={busy || disconnected}
-                onPress={() => void send({ action: 'run', workspaceId, consent: 'static' })}
-              />
-            </>
-          ) : (
-            <ConsentButton
-              theme={theme}
-              label="Allow recurring hosted audits"
-              disabled={busy || disconnected}
-              onPress={() =>
-                void send({
-                  action: 'continuous',
-                  workspaceId,
-                  enabled: true,
-                  boundaryRevision: visibleApproval.boundary.revision,
-                })
-              }
-            />
-          )}
+          <AuditApprovalBoundary theme={theme} boundary={manualApproval.boundary} />
+          <ConsentButton
+            theme={theme}
+            label="Allow this audit only"
+            disabled={disabled}
+            onPress={() =>
+              void send({
+                action: 'run',
+                workspaceId,
+                consent: 'once',
+                boundaryRevision: manualApproval.boundary.revision,
+              })
+            }
+          />
+          <ConsentButton
+            theme={theme}
+            label="Remember for this workspace and source scope"
+            disabled={disabled}
+            onPress={() =>
+              void send({
+                action: 'run',
+                workspaceId,
+                consent: 'remember',
+                boundaryRevision: manualApproval.boundary.revision,
+              })
+            }
+          />
+          <ConsentButton
+            theme={theme}
+            label="Run local static checks"
+            disabled={disabled}
+            onPress={() => void send({ action: 'run', workspaceId, consent: 'static' })}
+          />
           <ConsentButton
             theme={theme}
             label="Cancel"
@@ -442,17 +443,48 @@ function AuditWorkspace({
           />
         </View>
       )}
-      {(['manual', 'continuous'] as const)
-        .filter((mode) => status.grant[mode])
-        .map((mode) => (
-          <ConsentButton
-            key={mode}
-            theme={theme}
-            label={`Revoke hosted ${mode === 'manual' ? 'Manual' : 'Continuous'} Audit access`}
-            disabled={disabled}
-            onPress={() => void send({ action: 'revoke', workspaceId, mode })}
-          />
-        ))}
+      {recurringApproval && (
+        <Modal
+          title="Allow recurring hosted Continuous Audit?"
+          open
+          onOpenChange={(open) => {
+            if (!open) setDismissedApproval(approvalKey);
+          }}
+        >
+          <Modal.Content>
+            <ActivityText theme={theme}>
+              While Continuous Audit is on for {workspaceLabel}, LTCook sends instruction excerpts
+              within the approved source scope to the provider below for a baseline and after
+              relevant changes.
+            </ActivityText>
+            <AuditApprovalBoundary theme={theme} boundary={recurringApproval.boundary} />
+            {error && (
+              <ActivityText theme={theme} tone="warning">
+                {error}
+              </ActivityText>
+            )}
+            <ConsentButton
+              theme={theme}
+              label="Allow recurring hosted audits"
+              disabled={disabled}
+              onPress={() =>
+                void send({
+                  action: 'continuous',
+                  workspaceId,
+                  enabled: true,
+                  boundaryRevision: recurringApproval.boundary.revision,
+                })
+              }
+            />
+            <ConsentButton
+              theme={theme}
+              label="Cancel recurring authorization"
+              disabled={busy}
+              onPress={() => setDismissedApproval(approvalKey)}
+            />
+          </Modal.Content>
+        </Modal>
+      )}
       <AuditSection
         theme={theme}
         label="Instruction conflicts"
@@ -538,8 +570,28 @@ function AuditHeading({ theme, phase }: { theme: Theme; phase?: AuditStatus['pha
           Instruction Audit
         </ActivityText>
       </View>
-      {phase && <ActivityStatus theme={theme} label={phaseLabel[phase]} />}
+      {phase && (
+        <View accessibilityLiveRegion="polite">
+          <ActivityStatus theme={theme} label={phaseLabel[phase]} />
+        </View>
+      )}
     </View>
+  );
+}
+
+function AuditApprovalBoundary({
+  theme,
+  boundary,
+}: {
+  theme: Theme;
+  boundary: NonNullable<AuditStatus['approval']>['boundary'];
+}) {
+  return (
+    <ActivityText theme={theme}>
+      {[boundary.provider, boundary.endpoint, boundary.dataHandling, ...boundary.sources].join(
+        ' · ',
+      )}
+    </ActivityText>
   );
 }
 
@@ -617,6 +669,7 @@ export function InstructionAudit(props: PluginSidebarItemProps) {
           key={`${props.host.id}:${workspace.id}`}
           props={props}
           workspaceId={workspace.id}
+          workspaceLabel={workspace.label}
           workspaceSelector={workspaceSelector}
         />
       ) : (

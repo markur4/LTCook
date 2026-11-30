@@ -1,27 +1,19 @@
-# Pass 1 — Manual Instruction Audit and shared infrastructure
+# Pass 2 — Continuous Instruction Audit
 
-- [x] Confirm `main` and create the Pass branch and worktree.
-- [x] Create and classify [issue #136](https://github.com/markur4/LTCook/issues/136).
-- [x] Install locked Bun dependencies and build the runtime in the Pass worktree.
-- [x] Prove all five native source navigation cases on the pinned Paseo app.
-- [x] Implement the file-backed source inventory and shared conflict analyzer.
-- [x] Implement hosted authorization and atomic reconciliation.
-- [x] Integrate Manual Audit, compact sidebar controls and the full report.
-- [x] Qualify both default models and verify CLI compatibility.
-- [x] Complete deterministic, native and full local verification and combined review.
-- [ ] Merge into `main` and record the synchronized tip before starting Pass 2.
-- [ ] Reconcile the draft PR and clean up the eligible checkout.
+Pass 1 passed review and merged into `main` at `d3f8883` in
+[PR #137](https://github.com/markur4/LTCook/pull/137).
+The PR records both hosted model qualifications, 908 passing Traditional
+Tests and the five native navigation cases.
 
-## Navigation proof evidence
+- [x] Create the Pass 2 worktree from the merged target.
+- [x] Observe file and activation changes and reconcile snapshots after restart.
+- [x] Schedule conflict-only audits with durable limits and foreground priority.
+- [x] Require recurring authorization and activate the Continuous Audit controls.
+- [x] Verify reconciliation, fairness, privacy, native GUI, CLI and model behavior.
+- [x] Complete the combined review at `d7d27fa` and approve the synthetic fixture at `aa19048`.
 
-- The installed pin passed the existing native worktree acceptance scenario.
-- The public plugin Markdown component rendered an exact file range tooltip in
-  the running app. Clicking it left the agent tab selected and never opened the
-  source. The sidebar contribution has no native file opener. The workspace
-  open URL carries a file path only.
-- Proposed optional `openFileAtRange` plugin contract capability uses Paseo's
-  existing workspace tab navigation with a verified host, workspace, file
-  and range. LTCook revalidates checkout and source authorization before calling
-  it. The extension was approved. Linux Chromium acceptance passed all five
-  navigation cases on the rebuilt pinned app, including visible evidence at
-  the moved location. The existing native worktree acceptance also passed.
+The local verification passed with 943 Traditional Tests and two skips.
+Six packaged Linux checks covered the sidebar, worktree handling, navigation,
+and the existing CLI. The `@smol high` incremental Agent Eval passed using
+three requests. [PR #142](https://github.com/markur4/LTCook/pull/142) records
+the integration and cleanup evidence.
