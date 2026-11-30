@@ -129,7 +129,8 @@ stop the runtime. These endpoints do not provide network-wide discovery.
 
 ## Instruction Audit service
 
-The **Services** sidebar stores Manual settings and findings by Paseo workspace.
+The **Services** sidebar stores Manual and Continuous settings, grants, and
+findings by Paseo workspace.
 The default Manual model is `@mid high`. The Continuous configuration defaults to
 `@smol high` with automatic work disabled.
 
@@ -139,10 +140,29 @@ report may still contain verified findings. Finding states are active, stale,
 disputed and resolved. Runtime and provider failures are audit status messages.
 
 Hosted permission is checked independently from local file access. A remembered
-Manual grant applies to its actual provider, endpoint, data boundary and source
-scope. Revocation prevents further dispatch and current publication for the
+Manual or recurring grant applies to its actual provider, endpoint, data
+boundary, source scope and audit mode. Revocation prevents further dispatch and current publication for the
 affected mode. Source navigation resolves evidence against current authorized
 roots when the reference is selected.
+
+Continuous Audit checks changed instructions against potentially conflicting
+unchanged instructions. It reconciles current file evidence after restart and
+tracks pending changes while paused. Automatic requests count at dispatch,
+including baseline requests, failures and retries. Accounting survives a
+restart. Lower model limits take precedence.
+
+Configure host limits in AppRC under `runtime.services.instruction_audit` or
+use their `LTCOOK_INSTRUCTION_AUDIT_` environment keys.
+
+| Setting | Default |
+| --- | ---: |
+| `concurrent_requests` | 1 shared audit inference slot |
+| `cooldown_ms` | 60,000 per Paseo workspace |
+| `workspace_requests_per_hour` | 6 automatic requests |
+| `runtime_requests_per_hour` | 12 automatic requests |
+| `runtime_requests_per_day` | 24 automatic requests per rolling 24 hours |
+| `max_input_tokens` | 16,384 per automatic request |
+| `max_output_tokens` | 4,096 per automatic request |
 
 ## Installer reference
 

@@ -465,13 +465,19 @@ for the acceptance cases and fixtures.
 Run the packaged Linux Paseo source navigation acceptance before merging
 Instruction Audit changes. It checks workspace and worktree routing, authorized
 global sources, moved evidence and unavailable sources in Chromium. The GUI
-acceptance also exercises the sidebar and local static audit through the runtime.
+acceptance also exercises the sidebar, separate recurring authorization,
+automatic baseline, disabling and local static audit through the runtime.
 
 The model-backed qualification uses synthetic instructions and the shared
 analyzer. Run `bun evals/instruction-audit-live.ts mid` and then
 `bun evals/instruction-audit-live.ts smol` through the authorized Pi provider.
 It records conflict precision and recall, critical misses, range attribution,
-coverage and inference usage. Keep these runs separate from Traditional Tests.
+coverage and inference usage. For Continuous Audit, run
+`bun evals/instruction-audit-incremental.ts 12` with the authorized Pi provider
+and the available synthetic evaluation allowance. It uses the runtime service
+to establish a baseline, detect a contradiction between edited and unchanged
+files, verify the source ranges, and resolve the finding after correction.
+Keep these runs separate from Traditional Tests.
 
 ## Local Ollama and Agent Evals
 

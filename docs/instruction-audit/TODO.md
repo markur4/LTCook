@@ -6,9 +6,9 @@ The PR records both hosted model qualifications, 908 passing Traditional
 Tests and the five native navigation cases.
 
 - [x] Create the Pass 2 worktree from the merged target.
-- [ ] Observe file and activation changes and reconcile snapshots after restart.
-- [ ] Schedule conflict-only audits with durable limits and foreground priority.
-- [ ] Require recurring authorization and activate the Continuous Audit controls.
+- [x] Observe file and activation changes and reconcile snapshots after restart.
+- [x] Schedule conflict-only audits with durable limits and foreground priority.
+- [x] Require recurring authorization and activate the Continuous Audit controls.
 - [ ] Verify reconciliation, fairness, privacy, native GUI, CLI and model behavior.
 - [ ] Complete the combined review, merge into `main` and verify the integrated Goal.
 - [ ] Reconcile the PR and clean up the eligible checkout.
