@@ -1,0 +1,635 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { View } from 'react-native';
+import { useRpc, useSubscription, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
+import { Icon, SettingsSelect, SettingsSwitch } from '@getpaseo/plugin/client/ui';
+import {
+  auditSourceRpc,
+  auditWorkspacesRpc,
+  instructionAuditRpc,
+  instructionAuditSubscription,
+  type AuditCommand,
+  type AuditFinding,
+  type AuditMode,
+  type AuditModel,
+  type AuditStatus,
+} from '../../shared/instruction-audit';
+import { auditSourceNavigation, type AuditFileLocation } from '../audit-source-navigation';
+import { ActivityButton, ActivityStatus, ActivityText } from './ActivityCard';
+import type { Theme } from './PanelChrome';
+
+export const INSTRUCTION_AUDIT_REPORT_SCREEN = 'instruction-audit-report';
+
+const row = { flexDirection: 'row', alignItems: 'center', gap: 5 } as const;
+const sections = { gap: 6 } as const;
+const phaseLabel: Record<AuditStatus['phase'], string> = {
+  idle: 'Idle',
+  monitoring: 'Monitoring',
+  queued: 'Queued',
+  auditing: 'Auditing',
+  paused: 'Paused',
+  'budget-limited': 'Budget limited',
+  incomplete: 'Incomplete',
+  error: 'Error',
+};
+const categoryLabel: Record<AuditFinding['category'], string> = {
+  contradiction: 'Contradiction',
+  ambiguity: 'Ambiguity',
+  redundancy: 'Redundancy',
+  verbosity: 'Verbosity',
+  'outdated-guidance': 'Outdated guidance',
+  'unavailable-tools': 'Unavailable tools',
+  'delivery-failure': 'Delivery failure',
+};
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function AuditSection({
+  theme,
+  label,
+  summary,
+  children,
+}: {
+  theme: Theme;
+  label: string;
+  summary: string;
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <View style={sections}>
+      <ActivityButton
+        theme={theme}
+        label={`${label}, ${summary}`}
+        expanded={expanded}
+        onPress={() => setExpanded((value) => !value)}
+      >
+        <View style={{ flex: 1 }}>
+          <ActivityText theme={theme}>{summary}</ActivityText>
+        </View>
+        <Icon
+          name={expanded ? 'ChevronDown' : 'ChevronRight'}
+          size={12}
+          color={theme.colors.foregroundMuted}
+        />
+      </ActivityButton>
+      {expanded && children}
+    </View>
+  );
+}
+
+function ModelSettings({
+  theme,
+  mode,
+  value,
+  choices,
+  disabled,
+  onChange,
+  children,
+}: {
+  theme: Theme;
+  mode: AuditMode;
+  value: AuditModel;
+  choices: AuditStatus['modelChoices'];
+  disabled: boolean;
+  onChange: (model: AuditModel) => void;
+  children?: ReactNode;
+}) {
+  const title = mode === 'manual' ? 'Manual' : 'Continuous';
+  const selected = choices.find(({ model }) => model === value.model);
+  const modelOptions = choices.map(({ label, model }) => ({ label, value: model }));
+  if (!selected) {
+    modelOptions.unshift({ label: `@${value.model} (unavailable)`, value: value.model });
+  }
+  const reasoningChoices = selected?.reasoning ?? [];
+  const reasoningOptions = reasoningChoices.map((reasoning) => ({
+    label: String(reasoning),
+    value: reasoning,
+  }));
+  if (!reasoningChoices.includes(value.reasoning)) {
+    reasoningOptions.unshift({ label: `${value.reasoning} (unavailable)`, value: value.reasoning });
+  }
+  return (
+    <AuditSection
+      theme={theme}
+      label={`${title} model settings`}
+      summary={`@${value.model} · ${value.reasoning}`}
+    >
+      <SettingsSelect
+        label={`${title} model`}
+        options={modelOptions}
+        value={value.model}
+        disabled={disabled || choices.length === 0}
+        onValueChange={(model) => {
+          const choice = choices.find((entry) => entry.model === model);
+          if (!choice || choice.model === value.model) return;
+          onChange({
+            model,
+            reasoning: choice.reasoning.includes(value.reasoning)
+              ? value.reasoning
+              : choice.defaultReasoning,
+          });
+        }}
+      />
+      <SettingsSelect
+        label={`${title} reasoning`}
+        options={reasoningOptions}
+        value={value.reasoning}
+        disabled={disabled || reasoningChoices.length === 0}
+        onValueChange={(reasoning) => {
+          if (reasoning !== value.reasoning && reasoningChoices.includes(reasoning)) {
+            onChange({ model: value.model, reasoning });
+          }
+        }}
+      />
+      {children}
+    </AuditSection>
+  );
+}
+
+export function AuditFindings({
+  theme,
+  workspaceId,
+  findings,
+  openFile,
+}: {
+  theme: Theme;
+  workspaceId: string;
+  findings: AuditFinding[];
+  openFile?: (target: AuditFileLocation) => void;
+}) {
+  const resolveSource = useRpc(auditSourceRpc);
+  const [error, setError] = useState<string>();
+  const [opening, setOpening] = useState<string>();
+  const active = useRef(true);
+  const sourceRequest = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
+  async function open(sourceId: string) {
+    if (!openFile || sourceRequest.current) return;
+    sourceRequest.current = sourceId;
+    setOpening(sourceId);
+    setError(undefined);
+    try {
+      const target = await resolveSource({ workspaceId, sourceId });
+      if (!active.current) return;
+      if (target) openFile(target);
+      else setError('The verified source is no longer available.');
+    } catch (failure) {
+      if (active.current) setError(errorMessage(failure));
+    } finally {
+      sourceRequest.current = undefined;
+      if (active.current) setOpening(undefined);
+    }
+  }
+
+  return (
+    <View style={sections}>
+      {findings.map((finding) => (
+        <View
+          key={finding.id}
+          style={{
+            gap: 4,
+            padding: 6,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            borderRadius: 4,
+          }}
+        >
+          <ActivityText theme={theme} strong>
+            {categoryLabel[finding.category]} · {finding.confidence} · {finding.status}
+          </ActivityText>
+          <ActivityText theme={theme}>{finding.explanation}</ActivityText>
+          {finding.sources.map((source) =>
+            openFile ? (
+              <ActivityButton
+                key={source.id}
+                theme={theme}
+                label={`Open source ${source.label}`}
+                disabled={opening !== undefined}
+                onPress={() => void open(source.id)}
+              >
+                <ActivityText theme={theme} tone="running">
+                  {opening === source.id ? 'Opening source…' : source.label}
+                </ActivityText>
+              </ActivityButton>
+            ) : (
+              <ActivityText key={source.id} theme={theme} tone="muted">
+                {source.label}
+              </ActivityText>
+            ),
+          )}
+        </View>
+      ))}
+      {error && (
+        <ActivityText theme={theme} tone="warning">
+          {error}
+        </ActivityText>
+      )}
+    </View>
+  );
+}
+
+function AuditWorkspace({
+  props,
+  workspaceId,
+  workspaceSelector,
+}: {
+  props: PluginSidebarItemProps;
+  workspaceId: string;
+  workspaceSelector: ReactNode;
+}) {
+  const { theme, openScreen } = props;
+  const command = useRpc(instructionAuditRpc);
+  const [status, setStatus] = useState<AuditStatus>();
+  const [dismissedApproval, setDismissedApproval] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const active = useRef(true);
+  const streamSequence = useRef(0);
+  const stream = useSubscription(instructionAuditSubscription, { workspaceId }, (next) => {
+    if (!active.current || next.workspaceId !== workspaceId) return;
+    streamSequence.current++;
+    setStatus(next);
+  });
+
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+
+  async function send(request: AuditCommand) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const sequence = streamSequence.current;
+    setBusy(true);
+    setError(undefined);
+    if (request.action === 'run' || (request.action === 'continuous' && request.enabled)) {
+      setDismissedApproval(undefined);
+    }
+    try {
+      const next = await command(request);
+      if (!active.current || next.workspaceId !== workspaceId) return;
+      if (sequence === streamSequence.current) setStatus(next);
+    } catch (failure) {
+      if (active.current) setError(errorMessage(failure));
+    } finally {
+      inFlight.current = false;
+      if (active.current) setBusy(false);
+    }
+  }
+
+  const disconnected = stream.status === 'error' || stream.status === 'closed';
+  if (!status) {
+    return (
+      <View style={sections}>
+        <AuditHeading theme={theme} />
+        {workspaceSelector}
+        <ActivityText theme={theme} tone={disconnected ? 'warning' : 'muted'}>
+          {disconnected ? 'Could not load Instruction Audit.' : 'Loading Instruction Audit…'}
+        </ActivityText>
+      </View>
+    );
+  }
+  const approval = status.approval;
+  const approvalKey = approval ? `${approval.mode}:${approval.boundary.revision}` : undefined;
+  const visibleApproval = approvalKey !== dismissedApproval ? approval : null;
+  const disabled = disconnected || busy || visibleApproval !== null;
+  const count = status.conflictCount === null ? 'unknown' : String(status.conflictCount);
+  const openFile = auditSourceNavigation(props);
+
+  return (
+    <View style={sections}>
+      <AuditHeading theme={theme} phase={status.phase} />
+      {workspaceSelector}
+      {disconnected && (
+        <ActivityText theme={theme} tone="warning">
+          Instruction Audit updates are disconnected.
+        </ActivityText>
+      )}
+      {status.detail && <ActivityText theme={theme}>{status.detail}</ActivityText>}
+      {error && (
+        <ActivityText theme={theme} tone="warning">
+          {error}
+        </ActivityText>
+      )}
+      <SettingsSwitch
+        label="Continuous Audit"
+        value={status.settings.enabled}
+        disabled={disabled || !status.continuousAvailable}
+        onValueChange={(enabled) => void send({ action: 'continuous', workspaceId, enabled })}
+      />
+      <ModelSettings
+        theme={theme}
+        mode="continuous"
+        value={status.settings.continuous}
+        choices={status.modelChoices}
+        disabled={disabled}
+        onChange={(model) =>
+          void send({ action: 'configure', mode: 'continuous', workspaceId, model })
+        }
+      />
+      <View style={row}>
+        <View style={{ flex: 1 }}>
+          <ActivityText theme={theme}>Manual Audit</ActivityText>
+        </View>
+        <ActivityButton
+          theme={theme}
+          label="Run Manual Audit"
+          disabled={disabled || status.manualRunning}
+          onPress={() => void send({ action: 'run', workspaceId })}
+        >
+          <Icon name="Play" size={11} color={theme.colors.accent} />
+          <ActivityText theme={theme} strong>
+            {status.manualRunning ? 'Running…' : 'Run'}
+          </ActivityText>
+        </ActivityButton>
+      </View>
+      <ModelSettings
+        theme={theme}
+        mode="manual"
+        value={status.settings.manual}
+        choices={status.modelChoices}
+        disabled={disabled}
+        onChange={(model) => void send({ action: 'configure', mode: 'manual', workspaceId, model })}
+      >
+        <ConsentButton
+          theme={theme}
+          label="Run local static checks"
+          disabled={disabled || status.manualRunning}
+          onPress={() => void send({ action: 'run', workspaceId, consent: 'static' })}
+        />
+      </ModelSettings>
+      {visibleApproval && (
+        <View style={sections}>
+          <ActivityText theme={theme} strong>
+            {visibleApproval.mode === 'manual'
+              ? 'Allow hosted Manual Audit?'
+              : 'Allow recurring hosted Continuous Audit?'}
+          </ActivityText>
+          <ActivityText theme={theme}>
+            {[
+              visibleApproval.boundary.provider,
+              visibleApproval.boundary.endpoint,
+              visibleApproval.boundary.dataHandling,
+              ...visibleApproval.boundary.sources,
+            ].join(' · ')}
+          </ActivityText>
+          {visibleApproval.mode === 'manual' ? (
+            <>
+              <ConsentButton
+                theme={theme}
+                label="Allow this audit only"
+                disabled={busy || disconnected}
+                onPress={() =>
+                  void send({
+                    action: 'run',
+                    workspaceId,
+                    consent: 'once',
+                    boundaryRevision: visibleApproval.boundary.revision,
+                  })
+                }
+              />
+              <ConsentButton
+                theme={theme}
+                label="Remember for this workspace and source scope"
+                disabled={busy || disconnected}
+                onPress={() =>
+                  void send({
+                    action: 'run',
+                    workspaceId,
+                    consent: 'remember',
+                    boundaryRevision: visibleApproval.boundary.revision,
+                  })
+                }
+              />
+              <ConsentButton
+                theme={theme}
+                label="Run local static checks"
+                disabled={busy || disconnected}
+                onPress={() => void send({ action: 'run', workspaceId, consent: 'static' })}
+              />
+            </>
+          ) : (
+            <ConsentButton
+              theme={theme}
+              label="Allow recurring hosted audits"
+              disabled={busy || disconnected}
+              onPress={() =>
+                void send({
+                  action: 'continuous',
+                  workspaceId,
+                  enabled: true,
+                  boundaryRevision: visibleApproval.boundary.revision,
+                })
+              }
+            />
+          )}
+          <ConsentButton
+            theme={theme}
+            label="Cancel"
+            disabled={busy}
+            onPress={() => setDismissedApproval(approvalKey)}
+          />
+        </View>
+      )}
+      {(['manual', 'continuous'] as const)
+        .filter((mode) => status.grant[mode])
+        .map((mode) => (
+          <ConsentButton
+            key={mode}
+            theme={theme}
+            label={`Revoke hosted ${mode === 'manual' ? 'Manual' : 'Continuous'} Audit access`}
+            disabled={disabled}
+            onPress={() => void send({ action: 'revoke', workspaceId, mode })}
+          />
+        ))}
+      <AuditSection
+        theme={theme}
+        label="Instruction conflicts"
+        summary={`Instruction conflicts · ${count}${status.partial && status.conflictCount !== null ? ' (partial)' : ''}`}
+      >
+        {status.conflicts.length ? (
+          <AuditFindings
+            theme={theme}
+            workspaceId={workspaceId}
+            findings={status.conflicts}
+            openFile={openFile}
+          />
+        ) : (
+          <ActivityText theme={theme} tone="muted">
+            {status.conflictCount === null
+              ? 'No complete conflict baseline yet.'
+              : 'No known conflicts.'}
+          </ActivityText>
+        )}
+      </AuditSection>
+      {status.lastAudit ? (
+        <ReportButton
+          theme={theme}
+          label="Last full audit"
+          report={status.lastAudit}
+          workspaceId={workspaceId}
+          openScreen={openScreen}
+        />
+      ) : (
+        <ActivityText theme={theme} tone="muted">
+          Last full audit · —
+        </ActivityText>
+      )}
+      {status.latestReport && status.latestReport.id !== status.lastAudit?.id && (
+        <ReportButton
+          theme={theme}
+          label="Latest audit report"
+          report={status.latestReport}
+          workspaceId={workspaceId}
+          openScreen={openScreen}
+        />
+      )}
+    </View>
+  );
+}
+
+function ReportButton({
+  theme,
+  label,
+  report,
+  workspaceId,
+  openScreen,
+}: {
+  theme: Theme;
+  label: string;
+  report: NonNullable<AuditStatus['lastAudit']>;
+  workspaceId: string;
+  openScreen: PluginSidebarItemProps['openScreen'];
+}) {
+  return (
+    <ActivityButton
+      theme={theme}
+      label={`Open ${label.toLowerCase()}`}
+      onPress={() =>
+        openScreen({
+          screenId: INSTRUCTION_AUDIT_REPORT_SCREEN,
+          params: { workspaceId, runId: report.id },
+        })
+      }
+    >
+      <ActivityText theme={theme} tone="running">
+        {label} · {new Date(report.finishedAt).toLocaleString()}
+      </ActivityText>
+    </ActivityButton>
+  );
+}
+
+function AuditHeading({ theme, phase }: { theme: Theme; phase?: AuditStatus['phase'] }) {
+  return (
+    <View style={row}>
+      <View style={{ flex: 1 }}>
+        <ActivityText theme={theme} strong size={12}>
+          Instruction Audit
+        </ActivityText>
+      </View>
+      {phase && <ActivityStatus theme={theme} label={phaseLabel[phase]} />}
+    </View>
+  );
+}
+
+function ConsentButton({
+  theme,
+  label,
+  onPress,
+  disabled,
+}: {
+  theme: Theme;
+  label: string;
+  onPress: () => void;
+  disabled: boolean;
+}) {
+  return (
+    <ActivityButton theme={theme} label={label} onPress={onPress} disabled={disabled}>
+      <ActivityText theme={theme}>{label}</ActivityText>
+    </ActivityButton>
+  );
+}
+
+export function InstructionAudit(props: PluginSidebarItemProps) {
+  const { theme } = props;
+  const list = useRpc(auditWorkspacesRpc);
+  const [workspaces, setWorkspaces] = useState<Awaited<ReturnType<typeof list>>>();
+  const [selected, setSelected] = useState('');
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let active = true;
+    void list({}).then(
+      (entries) => {
+        if (active) setWorkspaces(entries);
+      },
+      (failure: unknown) => {
+        if (active) setError(errorMessage(failure));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [list]);
+
+  const workspace =
+    workspaces?.find(({ id }) => id === selected) ??
+    (workspaces?.length === 1 ? workspaces[0] : undefined);
+  const workspaceSelector = workspaces?.length ? (
+    <SettingsSelect
+      label="Audit workspace"
+      options={[
+        ...(!workspace ? [{ value: '', label: 'Select workspace' }] : []),
+        ...workspaces.map(({ id, label, directory }) => ({
+          value: id,
+          label: `${label} · ${directory}`,
+        })),
+      ]}
+      value={workspace?.id ?? ''}
+      onValueChange={setSelected}
+    />
+  ) : null;
+
+  return (
+    <View
+      style={{
+        gap: 6,
+        padding: 7,
+        backgroundColor: theme.colors.surface1,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        borderRadius: 6,
+      }}
+    >
+      {workspace ? (
+        <AuditWorkspace
+          key={`${props.host.id}:${workspace.id}`}
+          props={props}
+          workspaceId={workspace.id}
+          workspaceSelector={workspaceSelector}
+        />
+      ) : (
+        <>
+          <AuditHeading theme={theme} />
+          {workspaceSelector ?? (
+            <ActivityText theme={theme} tone={error ? 'warning' : 'muted'}>
+              {error ??
+                (workspaces ? 'No audit workspaces are available.' : 'Loading audit workspaces…')}
+            </ActivityText>
+          )}
+        </>
+      )}
+    </View>
+  );
+}

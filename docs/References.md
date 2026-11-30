@@ -5,6 +5,7 @@
 - [Project and commands](#project-and-commands)
   - [Project paths](#project-paths)
   - [Command reference](#command-reference)
+  - [Instruction Audit service](#instruction-audit-service)
   - [Installer reference](#installer-reference)
   - [Uninstaller reference](#uninstaller-reference)
   - [Installation placement](#installation-placement)
@@ -125,6 +126,23 @@ deployment/database paths, actual Paseo listener, and log paths.
 `POST /v1/runtime/stop` accepts `{"instanceId":"<observed UUID>"}`; a stale UUID
 is rejected rather than stopping a replacement. Agent-scoped credentials cannot
 stop the runtime. These endpoints do not provide network-wide discovery.
+
+## Instruction Audit service
+
+The **Services** sidebar stores Manual settings and findings by Paseo workspace.
+The default Manual model is `@mid high`. The Continuous configuration defaults to
+`@smol high` with automatic work disabled.
+
+A report records discovered and assessable sources, settings, model, audit status
+and findings. A missing baseline yields an unknown conflict count. A partial
+report may still contain verified findings. Finding states are active, stale,
+disputed and resolved. Runtime and provider failures are audit status messages.
+
+Hosted permission is checked independently from local file access. A remembered
+Manual grant applies to its actual provider, endpoint, data boundary and source
+scope. Revocation prevents further dispatch and current publication for the
+affected mode. Source navigation resolves evidence against current authorized
+roots when the reference is selected.
 
 ## Installer reference
 

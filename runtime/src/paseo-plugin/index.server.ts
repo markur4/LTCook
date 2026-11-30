@@ -3,6 +3,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { PaseoAgent, PaseoApi } from '@getpaseo/client';
 import { z } from 'zod';
 import { defineRpc, PluginAttachmentItemSchema } from '@getpaseo/plugin';
+import {
+  auditReportRpc,
+  auditSourceRpc,
+  auditStatusSchema,
+  auditWorkspacesRpc,
+  instructionAuditRpc,
+  instructionAuditSubscription,
+} from './shared/instruction-audit';
 import { EvalRequestSchema, EvalResponseSchema } from './shared/evals';
 import {
   RagIndexActivitySchema,
@@ -344,6 +352,64 @@ export default function contribute(server: PluginServerContext) {
     diagnosticEndpoint && diagnosticToken
       ? createPaseoDiagnosticReporter(diagnosticEndpoint, diagnosticToken)
       : undefined;
+  server.handle(auditWorkspacesRpc, async (_input, { paseo }) => {
+    const workspaces = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await paseo.workspaces.list({ page: { cursor, limit: 200 } });
+      for (const workspace of page.entries) {
+        const directory = workspace.workspaceDirectory ?? workspace.projectRootPath;
+        if (!directory || workspace.internal || workspace.archivingAt) continue;
+        workspaces.push({
+          id: workspace.id,
+          directory,
+          label: workspace.title || workspace.name || path.basename(directory),
+        });
+      }
+      cursor = page.pageInfo.nextCursor ?? undefined;
+      if (cursor && seen.has(cursor))
+        throw new Error('Paseo returned a repeated workspace cursor.');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return auditWorkspacesRpc.output.parse(workspaces);
+  });
+  server.handle(instructionAuditRpc, async (input) =>
+    auditStatusSchema.parse(await runtimeJson('/v1/instruction-audit/command', input)),
+  );
+  server.handle(auditSourceRpc, async (input) =>
+    auditSourceRpc.output.parse(await runtimeJson('/v1/instruction-audit/source', input)),
+  );
+  server.handle(auditReportRpc, async (input) =>
+    auditReportRpc.output.parse(await runtimeJson('/v1/instruction-audit/report', input)),
+  );
+  server.handle(instructionAuditSubscription, async (input, { push, signal }) => {
+    const { endpoint, headers } = runtimeConfig();
+    const response = await fetch(endpoint + '/v1/instruction-audit/observe', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(input),
+      signal: signal as NonNullable<Parameters<typeof fetch>[1]>['signal'],
+    });
+    if (!response.ok || !response.body)
+      throw new Error('Could not observe Instruction Audit in this workspace.');
+    const stream = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await stream.read();
+        if (done) break;
+        pending += decoder.decode(value, { stream: true });
+        const lines = pending.split('\n');
+        pending = lines.pop() ?? '';
+        for (const line of lines) if (line) push(auditStatusSchema.parse(JSON.parse(line)));
+        if (pending.length > 1_048_576) throw new Error('Invalid Instruction Audit status stream.');
+      }
+    } finally {
+      await stream.cancel().catch(() => undefined);
+    }
+  });
   server.handle(workspaceActivityRpc, async (input) =>
     workspaceActivityRpc.output.parse(await runtimeJson('/v1/activity/workspace-touch', input)),
   );

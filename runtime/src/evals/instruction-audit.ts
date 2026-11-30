@@ -16,6 +16,11 @@ import {
   type PaseoComparisonQualification,
 } from './contracts.js';
 import { hash, resourceIdentity } from './setup.js';
+import {
+  duplicateInstructionResources,
+  instructionResourceWarningWords,
+  instructionWordCount,
+} from '../services/instruction-audit/contracts.js';
 
 /** Native resource parsing and guidance composition without a model or executable extensions. */
 export async function staticAudit(input: {
@@ -88,8 +93,8 @@ export async function staticAudit(input: {
     }
     for (const resource of guidance.inspection.resources) {
       if (resource.loaded) {
-        const words = (await readFile(resource.path, 'utf8')).split(/\s+/).length;
-        if (words > 3000)
+        const words = instructionWordCount(await readFile(resource.path, 'utf8'));
+        if (words > instructionResourceWarningWords)
           findings.push({
             kind: 'large_resource',
             member: member.key,
@@ -106,19 +111,14 @@ export async function staticAudit(input: {
       });
     }
   }
-  const seen = new Map<string, string>();
-  for (const resource of resources)
-    if (resource.sha256) {
-      const prior = seen.get(resource.sha256);
-      if (prior && prior !== resource.path)
-        findings.push({ kind: 'duplicate', sources: [prior, resource.path] });
-      seen.set(resource.sha256, resource.path);
-    }
+  for (const [prior, resource] of duplicateInstructionResources(resources))
+    findings.push({ kind: 'duplicate', sources: [prior.path, resource.path] });
+  const hashes = new Set(resources.flatMap(({ sha256 }) => (sha256 ? [sha256] : [])));
   return {
     resources,
     resourceCount: resources.length,
     loadedResourceCount: resources.filter((resource) => resource.loaded).length,
-    uniqueContentCount: seen.size,
+    uniqueContentCount: hashes.size,
     findings,
     coverageComplete: false,
     coverageNote:

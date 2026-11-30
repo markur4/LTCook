@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Manual Instruction Audit in Paseo's Services sidebar with workspace-scoped
+  settings, hosted authorization, coverage reports, and native source navigation.
+
 - The opt-in Inspect tool gives agents compact overviews of JSON, TOML, YAML,
   XML, and CSV with reusable paths. It can retrieve exact values, select and
   project records, find literal matches, and profile collections.

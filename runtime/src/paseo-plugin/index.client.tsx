@@ -18,6 +18,11 @@ import {
 import { InstallationBugHunter, WorkspaceServices } from './client/components/WorkspaceServices';
 import { ActivityText } from './client/components/ActivityCard';
 import {
+  INSTRUCTION_AUDIT_REPORT_SCREEN,
+  InstructionAudit,
+} from './client/components/InstructionAudit';
+import { InstructionAuditReportScreen } from './client/screens/Diagnostics';
+import {
   clearPendingSkillDocuments,
   SKILL_DOCUMENT_PANEL_ID,
   SkillDocument,
@@ -43,7 +48,8 @@ function loadedWebBuild(): string | undefined {
   return build && /^[a-f0-9]{64}$/.test(build) ? build.slice(0, 12) : undefined;
 }
 
-function ServicesSidebar({ theme, layout }: PluginSidebarItemProps) {
+function ServicesSidebar(props: PluginSidebarItemProps) {
+  const { theme, layout } = props;
   const [open, setOpen] = useState(false);
   const { height } = useWindowDimensions();
   return (
@@ -60,6 +66,7 @@ function ServicesSidebar({ theme, layout }: PluginSidebarItemProps) {
         >
           <InstallationBugHunter theme={theme} />
           <WorkspaceServices theme={theme} />
+          <InstructionAudit key={props.host.id} {...props} />
         </ScrollView>
       )}
     </>
@@ -80,6 +87,11 @@ export default function contribute(client: PluginClientContext) {
           onPress={() => openScreen({ screenId: 'teams-browser' })}
         />
       ),
+    }),
+    client.addScreen({
+      id: INSTRUCTION_AUDIT_REPORT_SCREEN,
+      title: 'Instruction Audit report',
+      Component: InstructionAuditReportScreen,
     }),
     client.addSidebarHeaderItem({
       id: 'services',

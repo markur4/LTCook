@@ -1,8 +1,11 @@
 import { defineRpc } from '@getpaseo/plugin';
-import { useRpc, type PluginHostProps } from '@getpaseo/plugin/client';
+import { useRpc, type PluginHostProps, type PluginScreenProps } from '@getpaseo/plugin/client';
 import { useCallback, useEffect, useState } from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { ScrollView, Text, TextInput, View } from 'react-native';
 import { EvalRequestSchema, EvalResponseSchema } from '../../shared/evals';
+import { auditReportRpc, type AuditReport } from '../../shared/instruction-audit';
+import { auditSourceNavigation } from '../audit-source-navigation';
+import { AuditFindings } from '../components/InstructionAudit';
 import { Action, Card, Label } from '../components/PanelChrome';
 
 const evalsRpc = defineRpc({
@@ -481,5 +484,87 @@ export function Diagnostics({
         </Card>
       )}
     </View>
+  );
+}
+
+export function InstructionAuditReportScreen(props: PluginScreenProps) {
+  const { theme, params } = props;
+  const { workspaceId, runId } = params;
+  const requestReport = useRpc(auditReportRpc);
+  const [report, setReport] = useState<AuditReport | null>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (!workspaceId || !runId) return;
+    let active = true;
+    setReport(undefined);
+    setError(undefined);
+    void requestReport({ workspaceId, runId }).then(
+      (result) => {
+        if (active) setReport(result);
+      },
+      (failure: unknown) => {
+        if (active) setError(failure instanceof Error ? failure.message : String(failure));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [requestReport, runId, workspaceId]);
+
+  const visible = report?.id === runId ? report : undefined;
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+      contentContainerStyle={{ padding: props.layout.compact ? 12 : 20, gap: 12 }}
+    >
+      <Label theme={theme} heading>
+        Instruction Audit report
+      </Label>
+      {visible && workspaceId ? (
+        <>
+          <Card theme={theme}>
+            <Label theme={theme}>
+              {visible.mode === 'manual' ? 'Manual' : 'Continuous'} · {visible.status}
+            </Label>
+            <Label theme={theme} muted>
+              {new Date(visible.finishedAt).toLocaleString()}
+              {visible.model ? ` · ${visible.model}` : ''}
+            </Label>
+            {visible.detail && <Label theme={theme}>{visible.detail}</Label>}
+          </Card>
+          {visible.coverage.length > 0 && (
+            <Card theme={theme}>
+              <Label theme={theme}>Coverage</Label>
+              {visible.coverage.map(({ category, status, detail }, index) => (
+                <Label key={`${category}:${index}`} theme={theme}>
+                  {category} · {status.replace('-', ' ')} · {detail}
+                </Label>
+              ))}
+            </Card>
+          )}
+          {visible.findings.length ? (
+            <AuditFindings
+              key={`${workspaceId}:${runId}`}
+              theme={theme}
+              workspaceId={workspaceId}
+              findings={visible.findings}
+              openFile={auditSourceNavigation(props)}
+            />
+          ) : (
+            <Label theme={theme} muted>
+              No findings in this report.
+            </Label>
+          )}
+        </>
+      ) : (
+        <Label theme={theme} muted>
+          {error ??
+            (!workspaceId || !runId || report === null
+              ? 'Instruction Audit report unavailable.'
+              : 'Loading audit report…')}
+        </Label>
+      )}
+    </ScrollView>
   );
 }
