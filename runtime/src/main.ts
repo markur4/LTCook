@@ -537,9 +537,10 @@ async function run(): Promise<void> {
       memory,
       memoryDelegation: process.env.LTCOOK_SESSION_MEMORY_DELEGATION === 'true',
       onEvent(event) {
+        if (event.type === 'session.created' || event.type === 'worktree.changed')
+          instructionAudit?.workspaceChanged();
         if (event.type === 'worktree.changed') {
           worktrees.changed(event.sessionId);
-          instructionAudit?.workspaceChanged();
           void activation
             .refreshPassIndexes(
               event.sessionId,

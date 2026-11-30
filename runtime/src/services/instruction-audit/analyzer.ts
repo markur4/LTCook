@@ -270,6 +270,7 @@ function addKnownFindings(
   facts: InstructionAuditFacts | undefined,
   changed: ReadonlySet<string> | undefined,
   findings: Map<string, InstructionFinding>,
+  conflictOnly: boolean,
 ): void {
   const opposite = new Map<string, { allow: boolean; evidence: InstructionFindingEvidence }[]>();
   for (const source of sources) {
@@ -314,6 +315,7 @@ function addKnownFindings(
       }
     }
   }
+  if (conflictOnly) return;
   const duplicateCandidates = sources
     .filter(({ applicability }) => applicability === 'applies')
     .map((source) => ({
@@ -594,7 +596,7 @@ export async function analyzeInstructions({
   const sources = inventory.sources.filter(({ applicability }) => applicability !== 'excluded');
   const findings = new Map<string, InstructionFinding>();
   const resolutions = new Set<string>();
-  if (!conflictOnly) addKnownFindings(sources, facts, changedSourceIds, findings);
+  addKnownFindings(sources, facts, changedSourceIds, findings, conflictOnly);
   const parts: Part[] = [];
   const partsBySource = new Map<string, Part[]>();
   let omitted = false;

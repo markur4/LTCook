@@ -180,15 +180,26 @@ function storedFinding(
   };
 }
 
-function staleEvidence(finding: StoredAuditFinding, inventory: InstructionInventory): boolean {
+function staleEvidence(
+  finding: StoredAuditFinding,
+  workspace: AuditWorkspace,
+  inventory: InstructionInventory,
+): boolean {
   return finding.evidence.some((evidence) => {
     const source = inventory.sources.find(({ id }) => id === evidence.sourceId);
     return (
       !source ||
+      !hasEvidenceRoot(workspace, evidence) ||
       source.hash !== evidence.anchor.fileHash ||
       sourceScopeHash(source) !== evidence.scopeHash
     );
   });
+}
+
+function hasEvidenceRoot(workspace: AuditWorkspace, evidence: StoredAuditEvidence): boolean {
+  return workspace.roots.some(
+    (root) => root.id === evidence.rootId && root.workspace.cacheIdentity === evidence.rootIdentity,
+  );
 }
 
 function sourceFingerprints(inventory: InstructionInventory) {
@@ -217,10 +228,12 @@ export class InstructionAuditService {
   private readonly monitor: InstructionAuditMonitor;
   private readonly enrolled = new Map<string, string>();
   private readonly observationRevision = new Map<string, number>();
+  private nextObservationRevision = 0;
   private readonly observations = new Map<string, Promise<void>>();
-  private readonly unavailableWatchers = new Set<string>();
+  private readonly observationRetries = new Set<string>();
   private readonly foregroundAllowed: () => Promise<boolean>;
   private foregroundBusy = false;
+  private foregroundRevision = 0;
   private foregroundCheck?: Promise<boolean>;
   private admission?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
@@ -247,7 +260,7 @@ export class InstructionAuditService {
       (id) => this.invalidate(id),
       (id) => this.observeRevision(id),
       (id) => {
-        this.unavailableWatchers.add(id);
+        this.observationRetries.add(id);
         this.workspaceChanged(id);
       },
       options.debounceMs ?? 250,
@@ -580,6 +593,7 @@ export class InstructionAuditService {
 
   foregroundChanged(): void {
     if (this.closed || !this.enrolled.size) return;
+    this.foregroundRevision++;
     void this.checkForeground().then(() => {
       for (const id of this.enrolled.keys()) this.emit(id);
       this.schedule();
@@ -600,7 +614,7 @@ export class InstructionAuditService {
     this.monitor.forget(id);
     this.enrolled.delete(id);
     this.observationRevision.delete(id);
-    this.unavailableWatchers.delete(id);
+    this.observationRetries.delete(id);
     this.schedule();
   }
 
@@ -673,7 +687,7 @@ export class InstructionAuditService {
   private invalidate(id: string): void {
     const identity = this.enrolled.get(id);
     if (!identity || this.closed) return;
-    this.observationRevision.set(id, (this.observationRevision.get(id) ?? 0) + 1);
+    this.observationRevision.set(id, ++this.nextObservationRevision);
     try {
       const state = this.options.state.workspace(id, identity);
       if (!state.automatic.dirty) {
@@ -688,10 +702,20 @@ export class InstructionAuditService {
   }
 
   private observeRevision(id: string): void {
-    if (this.closed || !this.enrolled.has(id) || this.observations.has(id)) return;
+    const identity = this.enrolled.get(id);
+    if (this.closed || !identity || this.observations.has(id)) return;
     const revision = this.observationRevision.get(id);
     const work = this.reconcileRevision(id, revision)
-      .catch((error: unknown) => this.backgroundError(id, error))
+      .catch((error: unknown) => {
+        if (
+          this.closed ||
+          this.enrolled.get(id) !== identity ||
+          this.observationRevision.get(id) !== revision
+        )
+          return;
+        this.observationRetries.add(id);
+        this.backgroundError(id, error);
+      })
       .finally(() => {
         this.observations.delete(id);
         if (this.observationRevision.get(id) !== revision && this.enrolled.has(id))
@@ -704,15 +728,23 @@ export class InstructionAuditService {
   private async reconcileRevision(id: string, stamp: number | undefined): Promise<void> {
     const expected = this.enrolled.get(id);
     const workspace = await this.options.workspace(id);
-    if (!workspace || workspace.identity !== expected) {
-      if (this.enrolled.get(id) === expected) this.unenroll(id);
+    if (
+      this.closed ||
+      !expected ||
+      this.enrolled.get(id) !== expected ||
+      this.observationRevision.get(id) !== stamp
+    )
+      return;
+    if (!workspace) {
+      this.monitor.forget(id);
+      throw new Error('The selected Paseo workspace is unavailable.');
+    }
+    if (workspace.identity !== expected) {
+      this.unenroll(id);
       return;
     }
-    if (this.closed || this.enrolled.get(id) !== expected) return;
     const directories = workspace.roots.map(({ workspace: root }) => root.root);
     const watching = this.options.observeFiles === false || this.monitor.follow(id, directories);
-    if (watching) this.unavailableWatchers.delete(id);
-    else this.unavailableWatchers.add(id);
     const inventory = await this.load(workspace);
     const config = this.state(workspace);
     const model = await this.model(config.settings.continuous);
@@ -732,16 +764,18 @@ export class InstructionAuditService {
       this.requireNewContinuousGrant(workspace);
       return;
     }
+    const recovered = watching && this.observationRetries.delete(id);
+    if (!watching) this.observationRetries.add(id);
     this.options.state.update(id, workspace.identity, (state) => {
       if (!state.settings.enabled) return;
       for (const finding of state.findings)
-        if (finding.status !== 'resolved' && staleEvidence(finding, inventory))
+        if (finding.status !== 'resolved' && staleEvidence(finding, workspace, inventory))
           finding.status = 'stale';
       if (state.snapshotRevision !== inventory.revision) state.partial = true;
       state.automatic.dirty =
         state.automatic.checked?.revision !== inventory.revision ||
         state.automatic.checked?.modelKey !== this.automaticModelKey(workspace, model);
-      if (watching && state.automatic.pause === 'Source monitoring is unavailable.') {
+      if (recovered) {
         state.automatic.pause = undefined;
         state.automatic.retryAt = undefined;
       }
@@ -797,8 +831,7 @@ export class InstructionAuditService {
 
   private checkForeground(): Promise<boolean> {
     if (this.foregroundCheck) return this.foregroundCheck;
-    this.foregroundCheck = this.foregroundAllowed()
-      .catch(() => false)
+    this.foregroundCheck = this.readForegroundAdmission()
       .then((allowed) => {
         this.foregroundBusy = !allowed;
         if (!allowed)
@@ -811,6 +844,15 @@ export class InstructionAuditService {
         this.foregroundCheck = undefined;
       });
     return this.foregroundCheck;
+  }
+
+  private async readForegroundAdmission(): Promise<boolean> {
+    while (!this.closed) {
+      const revision = this.foregroundRevision;
+      const allowed = await this.foregroundAllowed().catch(() => false);
+      if (!allowed || revision === this.foregroundRevision) return allowed;
+    }
+    return false;
   }
 
   private schedule(at = this.now()): void {
@@ -847,7 +889,7 @@ export class InstructionAuditService {
     for (const [id, identity] of this.enrolled) {
       if (this.active.has(id) || this.observations.has(id) || this.monitor.queued(id)) continue;
       const automatic = this.options.state.workspace(id, identity).automatic;
-      if (this.unavailableWatchers.has(id)) {
+      if (this.observationRetries.has(id)) {
         if ((automatic.retryAt ?? 0) <= this.now()) this.observeRevision(id);
         else parked.push(automatic.retryAt!);
         continue;
@@ -873,7 +915,11 @@ export class InstructionAuditService {
     this.afterWorkspaceId = id;
     const identity = this.enrolled.get(id);
     const workspace = await this.options.workspace(id);
-    if (!workspace || workspace.identity !== identity) {
+    if (!workspace) {
+      this.observeRevision(id);
+      return;
+    }
+    if (workspace.identity !== identity) {
       if (this.enrolled.get(id) === identity) this.unenroll(id);
       return;
     }
@@ -886,9 +932,13 @@ export class InstructionAuditService {
         this.closed ||
         this.pendingManual ||
         this.active.has(id) ||
+        this.observations.has(id) ||
+        this.monitor.queued(id) ||
+        this.observationRetries.has(id) ||
         this.active.size >= this.limits.concurrentRequests ||
         this.enrolled.get(id) !== identity ||
         !current.settings.enabled ||
+        !current.automatic.dirty ||
         current.generation.continuous !== original.generation.continuous ||
         current.authorizationRevision.continuous !== original.authorizationRevision.continuous
       )
@@ -922,6 +972,7 @@ export class InstructionAuditService {
         pause: 'The hosted boundary changed. Approve it before enabling Continuous Audit.',
       };
     });
+    this.abort(workspace, 'continuous');
     this.unenroll(workspace.id);
     this.emit(workspace.id);
   }
@@ -993,8 +1044,10 @@ export class InstructionAuditService {
       const checked = generation.automatic.checked;
       const previous = generation.findings
         .filter(
-          ({ status, category }) =>
-            status !== 'resolved' && (!automatic || category === 'contradiction'),
+          ({ status, category, evidence }) =>
+            status !== 'resolved' &&
+            (!automatic || category === 'contradiction') &&
+            evidence.every((entry) => hasEvidenceRoot(workspace, entry)),
         )
         .map(({ id, category, explanation, evidence }) => ({
           id,
@@ -1069,15 +1122,18 @@ export class InstructionAuditService {
           complete: async (request, callSignal) => {
             signal.throwIfAborted();
             if (!current()) throw new Error('Audit authorization or settings changed.');
+            const prepared = await this.model(generation.settings[mode]);
+            const foregroundRevision = this.foregroundRevision;
+            if (automatic) await this.checkForeground();
             const latest = await this.requireWorkspace(workspace.id);
             if (
               latest.identity !== workspace.identity ||
               rootRevision(latest) !== rootRevision(workspace)
             )
               throw new Error('The authorized source scope changed during Instruction Audit.');
-            const prepared = await this.model(generation.settings[mode]);
-            if (automatic) await this.checkForeground();
             signal.throwIfAborted();
+            if (automatic && this.foregroundRevision !== foregroundRevision)
+              throw new AutomaticAuditDeferred('Foreground admission changed.');
             if (!current() || prepared.identity !== model.identity)
               throw new Error('Audit authorization or provider changed.');
             if (
@@ -1322,7 +1378,7 @@ export class InstructionAuditService {
     const old = new Map(state.findings.map((finding) => [finding.id, finding]));
     for (const finding of evidence) {
       const previous = old.get(finding.id);
-      if (previous?.status === 'disputed' && !staleEvidence(previous, inventory))
+      if (previous?.status === 'disputed' && !staleEvidence(previous, workspace, inventory))
         finding.status = 'disputed';
     }
     const currentIds = new Set(evidence.map(({ id }) => id));
@@ -1337,16 +1393,18 @@ export class InstructionAuditService {
       const removed =
         inventory.complete &&
         finding.evidence.some(
-          (entry) => !inventory.sources.some(({ id }) => id === entry.sourceId),
+          (entry) =>
+            hasEvidenceRoot(workspace, entry) &&
+            !inventory.sources.some(({ id }) => id === entry.sourceId),
         );
       if (analysis.complete && (removed || resolved.has(finding.id))) {
         finding.status =
           !removed &&
           (finding.modelIdentity ?? finding.lastModel) !== (model?.identity ?? model?.label) &&
-          !staleEvidence(finding, inventory)
+          !staleEvidence(finding, workspace, inventory)
             ? 'disputed'
             : 'resolved';
-      } else if (staleEvidence(finding, inventory)) finding.status = 'stale';
+      } else if (staleEvidence(finding, workspace, inventory)) finding.status = 'stale';
     }
     state.findings = [...evidence, ...prior];
   }

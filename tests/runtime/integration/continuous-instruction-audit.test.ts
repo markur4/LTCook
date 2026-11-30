@@ -66,13 +66,16 @@ async function fixture(
   let dismiss = false;
   let endpoint = 'https://fixture.invalid/api';
   let requireFailure = false;
+  let workspaceAvailable = true;
+  let sharedAuthorized = true;
+  let foregroundRead: ((allowed: boolean) => Promise<boolean>) | undefined;
   let service: InstructionAuditService;
   function start() {
     service = new InstructionAuditService({
       state: new InstructionAuditState(statePath),
       now: () => stamp,
       continuous: { cooldownMs: 0, ...continuous },
-      foregroundAllowed: async () => !fg,
+      foregroundAllowed: async () => (foregroundRead ? foregroundRead(!fg) : !fg),
       observeFiles: options.watch ?? false,
       debounceMs: 10,
       environment: {
@@ -81,13 +84,15 @@ async function fixture(
       },
       async workspace(id) {
         const workspace = concrete.get(id);
-        if (!workspace) return;
+        if (!workspace || !workspaceAvailable) return;
         return {
           id,
           identity: workspace.cacheIdentity,
           roots: [
             { id: 'workspace', kind: 'workspace', workspace },
-            { id: 'shared', kind: 'global', workspace: global },
+            ...(sharedAuthorized
+              ? [{ id: 'shared', kind: 'global' as const, workspace: global }]
+              : []),
           ],
           seeds: [
             {
@@ -102,11 +107,15 @@ async function fixture(
               applicability: 'applies',
               scope: { phases: ['review'] },
             },
-            {
-              rootId: 'shared',
-              path: 'INSTRUCTIONS.md',
-              applicability: 'applies',
-            },
+            ...(sharedAuthorized
+              ? [
+                  {
+                    rootId: 'shared',
+                    path: 'INSTRUCTIONS.md',
+                    applicability: 'applies' as const,
+                  },
+                ]
+              : []),
             ...Array.from({ length: options.extra ?? 0 }, (_, index) => ({
               rootId: 'workspace',
               path: `policy-${index}.md`,
@@ -204,6 +213,17 @@ async function fixture(
       fg = value;
       service.foregroundChanged();
     },
+    interceptForegroundRead(value: (allowed: boolean) => Promise<boolean>) {
+      foregroundRead = value;
+    },
+    setWorkspaceAvailable(value: boolean) {
+      workspaceAvailable = value;
+      service.workspaceChanged('1');
+    },
+    removeSharedScope() {
+      sharedAuthorized = false;
+      service.workspaceChanged();
+    },
     advance(ms: number) {
       stamp += ms;
       service.foregroundChanged();
@@ -240,8 +260,9 @@ async function fixture(
         boundaryRevision: status.approval.boundary.revision,
       });
     },
-    async restart() {
+    async restart(whileStopped?: () => Promise<void>) {
       await service.close();
+      await whileStopped?.();
       start();
     },
     async close() {
@@ -281,7 +302,7 @@ test('an actual file event compares the single edit with unchanged evidence and 
 });
 
 test('shared edits and activation changes invalidate all enabled scopes, and restart recovers missed writes', async () => {
-  const f = await fixture({}, { count: 2 });
+  const f = await fixture({}, { count: 2, watch: true });
   try {
     await f.enable('1');
     await f.enable('2');
@@ -290,7 +311,7 @@ test('shared edits and activation changes invalidate all enabled scopes, and res
       (statuses) =>
         statuses.every((status) => status.phase === 'monitoring' && status.conflictCount === 0),
     );
-    await f.edit('shared', 'INSTRUCTIONS.md', conflicting);
+    await f.edit('shared', 'INSTRUCTIONS.md', conflicting, false);
     await until(
       () => Promise.all([f.status('1'), f.status('2')]),
       (statuses) =>
@@ -301,8 +322,7 @@ test('shared edits and activation changes invalidate all enabled scopes, and res
     await until(f.status, (status) => status.phase === 'monitoring' && status.conflictCount === 1);
     f.setPhase('deploy');
     await until(f.status, (status) => status.phase === 'monitoring' && status.conflictCount === 0);
-    await f.edit('shared', 'INSTRUCTIONS.md', conflicting, false);
-    await f.restart();
+    await f.restart(() => f.edit('shared', 'INSTRUCTIONS.md', conflicting, false));
     await until(
       () => Promise.all([f.status('1'), f.status('2')]),
       (statuses) =>
@@ -441,6 +461,100 @@ test('partial and failed runs keep evidence unresolved and conclusive removal re
     await f.edit('1', 'AGENTS.md', null);
     f.advance(60_000);
     await until(f.status, (status) => status.phase === 'monitoring' && status.conflictCount === 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('removing a hosted source scope preserves its finding as stale after an audit of the narrower scope', async () => {
+  const f = await fixture();
+  try {
+    await f.edit('shared', 'INSTRUCTIONS.md', conflicting);
+    await f.enable();
+    const baseline = await until(
+      f.status,
+      (status) => status.phase === 'monitoring' && status.conflictCount === 1,
+    );
+    const requests = f.calls.length;
+    f.removeSharedScope();
+    await until(f.status, (status) => !status.settings.enabled && status.phase === 'paused');
+    expect(f.calls).toHaveLength(requests);
+
+    const review = await f.service.command({ action: 'run', workspaceId: '1' });
+    await f.service.command({
+      action: 'run',
+      workspaceId: '1',
+      consent: 'once',
+      boundaryRevision: review.approval?.boundary.revision,
+    });
+    const narrowed = await until(f.status, (status) => !status.manualRunning && status.lastAudit);
+    expect(narrowed.conflicts[0]?.id).toBe(baseline.conflicts[0]?.id);
+    expect(narrowed.conflicts[0]?.status).toBe('stale');
+    expect(f.calls.at(-1)?.prompt.cases.some(({ prior }) => prior !== undefined)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('the same enabled Paseo workspace recovers after a transient availability loss', async () => {
+  const f = await fixture();
+  try {
+    await f.enable();
+    await until(f.status, (status) => status.phase === 'monitoring');
+    f.setWorkspaceAvailable(false);
+    await until(() => {
+      const state = f.persisted();
+      const [identity] = state.identities();
+      return identity && state.workspace('1', identity.identity).automatic.pause;
+    }, Boolean);
+    await f.edit('1', 'AGENTS.md', conflicting, false);
+    expect(f.calls).toHaveLength(1);
+    f.setWorkspaceAvailable(true);
+    await until(f.status, (status) => status.phase === 'monitoring' && status.conflictCount === 1);
+    expect(f.calls).toHaveLength(2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('foreground lifecycle invalidates a still-pending request admission', async () => {
+  const f = await fixture();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  f.interceptForegroundRead(async (allowed) => {
+    if (++reads === 2) {
+      entered.resolve();
+      await release.promise;
+    }
+    return allowed;
+  });
+  try {
+    await f.enable();
+    await entered.promise;
+    f.foreground(true);
+    release.resolve();
+    await until(f.status, (status) => status.phase === 'paused');
+    expect(f.calls).toHaveLength(0);
+    expect(f.persisted().dispatches()).toHaveLength(0);
+    f.foreground(false);
+    await until(f.status, (status) => status.phase === 'monitoring');
+    expect(f.calls).toHaveLength(1);
+  } finally {
+    release.resolve();
+    await f.close();
+  }
+});
+
+test('Continuous Audit retains deterministic scoped contradictions alongside model results', async () => {
+  const f = await fixture();
+  try {
+    await f.edit('1', 'AGENTS.md', 'Always write a plain status line.');
+    await f.edit('1', 'CONTRIBUTING.md', 'Never write a plain status line.');
+    await f.enable();
+    const status = await until(f.status, (value) => value.phase === 'monitoring');
+    expect(status.conflictCount).toBe(1);
+    expect(status.conflicts[0]?.confidence).toBe('confirmed');
   } finally {
     await f.close();
   }
