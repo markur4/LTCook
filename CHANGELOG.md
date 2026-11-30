@@ -422,6 +422,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- BugHunter displays Paseo diagnostic counts and intake gaps, queues qualifying
+  timeouts during foreground work, and exposes read-only scans in installations
+  without a configured checkout.
+
 - ColGREP indexing recovers in the background for active worktrees, independently
   of query deadlines. A compatible completed index survives ordinary updates and
   WSL remounts, and remains searchable while a refresh builds its replacement.

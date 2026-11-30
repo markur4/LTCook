@@ -17,6 +17,8 @@ import {
   type TimelineItem,
 } from './activity-uses';
 import { isSkillDocumentCandidate } from './skill-paths';
+import { BUG_HUNTER_AGENT_METADATA } from '../shared/bughunter';
+import { observePaseoTimeline, type PaseoDiagnosticReporter } from '../shared/paseo-diagnostics';
 
 type AgentEvents = Pick<AgentActivity, 'tools' | 'skills'> & {
   epoch?: string;
@@ -93,6 +95,8 @@ class AgentTimeline {
     private readonly agent: PaseoAgentHandle,
     private readonly signal: AbortSignal,
     private readonly provider: PaseoAgent['provider'],
+    private readonly reportPaseo?: PaseoDiagnosticReporter,
+    private readonly internal = false,
   ) {
     this.stop = agent.timeline.subscribe((update) => {
       const { event } = update;
@@ -175,11 +179,13 @@ class AgentTimeline {
       await this.stop.ready.catch(() => {});
       if (this.signal.aborted || this.subscriptionFailed) return;
       const generation = this.timelineGeneration;
-      const tail = await this.agent.timeline.refetch({
-        direction: 'tail',
-        projection: 'canonical',
-        limit: timelinePageSize,
-      });
+      const diagnostics = { signal: this.signal, internal: this.internal };
+      const tail = await observePaseoTimeline(
+        this.agent.timeline,
+        { direction: 'tail', projection: 'canonical', limit: timelinePageSize },
+        this.reportPaseo,
+        diagnostics,
+      );
       if (this.signal.aborted || generation !== this.timelineGeneration) return;
       if (tail.error) throw new Error('Timeline unavailable.');
       const turn = tail.agent ? tail.agent.activeTurn : activeTurn;
@@ -202,14 +208,12 @@ class AgentTimeline {
           toolsPartial = true;
           break;
         }
-        const older = await this.agent.timeline
-          .refetch({
-            direction: 'before',
-            cursor,
-            projection: 'canonical',
-            limit: timelinePageSize,
-          })
-          .catch(() => undefined);
+        const older = await observePaseoTimeline(
+          this.agent.timeline,
+          { direction: 'before', cursor, projection: 'canonical', limit: timelinePageSize },
+          this.reportPaseo,
+          diagnostics,
+        ).catch(() => undefined);
         if (this.signal.aborted || generation !== this.timelineGeneration) return;
         if (
           !older ||
@@ -386,6 +390,7 @@ export async function observeActivity(
     agent: PaseoAgent,
     signal: AbortSignal,
   ) => Promise<RegisteredSkill[] | undefined>,
+  reportPaseo?: PaseoDiagnosticReporter,
 ): Promise<void> {
   const observations = new Map<string, AgentTimeline>();
   const close = () => {
@@ -419,7 +424,13 @@ export async function observeActivity(
       let observation = observations.get(agent.id);
       if (!observation || observation.subscriptionFailed) {
         observation?.close();
-        observation = new AgentTimeline(paseo.agents.ref(agent), signal, agent.provider);
+        observation = new AgentTimeline(
+          paseo.agents.ref(agent),
+          signal,
+          agent.provider,
+          reportPaseo,
+          agent.metadata?.[BUG_HUNTER_AGENT_METADATA] === true,
+        );
         observations.set(agent.id, observation);
       }
       if (['pi', 'ltcook', 'codex'].includes(agent.provider))

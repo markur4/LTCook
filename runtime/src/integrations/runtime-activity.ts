@@ -142,28 +142,54 @@ function describeBugFix(fix?: BugFixBatch) {
   };
 }
 
+function scanSummary(scan: BugScanActivity, enabled: boolean) {
+  const hunts = scan.service.list().filter(({ scope }) => scope === scan.scope);
+  const hunt =
+    hunts.findLast(({ status }) => status === 'running') ??
+    hunts.find(({ status }) => status === 'queued') ??
+    hunts.findLast(({ status }) => status === 'paused') ??
+    hunts.at(-1);
+  return {
+    status: hunt?.status ?? 'idle',
+    id: hunt?.id,
+    enabled,
+    failure: hunt?.failure,
+    findings: hunt?.findings.map(describeFinding) ?? [],
+  };
+}
+
 const activityRoutes = {
   async '/v1/activity/bugscan'(parsed, response, dependencies) {
     const input = z
-      .object({
-        nativeAgentId: z.string().min(1),
-        sessionId: z.string().optional(),
-        action: z.enum(['run', 'pause', 'resume', 'pause-fix', 'resume-fix']).default('run'),
-        id: z.string().optional(),
-      })
+      .union([
+        z.strictObject({
+          nativeAgentId: z.string().min(1),
+          sessionId: z.string().optional(),
+          action: z.enum(['run', 'pause', 'resume', 'pause-fix', 'resume-fix']).default('run'),
+          id: z.string().min(1).optional(),
+        }),
+        z.strictObject({
+          scope: z.literal('installation'),
+          action: z.enum(['run', 'pause', 'resume']),
+          id: z.string().min(1).optional(),
+        }),
+      ])
       .parse(parsed);
-    const scope = await activityRepositoryScope(input.nativeAgentId, input.sessionId, dependencies);
     const bugScan = dependencies.bugScan;
-    if (
-      !bugScan ||
-      !scope ||
-      dependencies.activity?.preferences.enabled('bughunter') === false ||
-      (bugScan.requireWorkspace && scope.workspace?.root !== bugScan.scope)
-    ) {
+    const installation = 'scope' in input;
+    const scope = installation
+      ? undefined
+      : await activityRepositoryScope(input.nativeAgentId, input.sessionId, dependencies);
+    const inScope =
+      bugScan &&
+      (installation
+        ? !bugScan.requireWorkspace
+        : scope && (!bugScan.requireWorkspace || scope.workspace?.root === bugScan.scope));
+    if (!bugScan || !inScope || dependencies.activity?.preferences.enabled('bughunter') === false) {
       response.writeHead(403).end('{"error":"BugScan is unavailable for this scope"}');
       return;
     }
-    const fixes = dependencies.bugFix;
+    const fixes = bugScan.requireWorkspace ? dependencies.bugFix : undefined;
     switch (input.action) {
       case 'run':
         await bugScan.service.trigger(bugScan.scope);
@@ -180,9 +206,13 @@ const activityRoutes = {
         break;
       case 'pause-fix':
       case 'resume-fix':
+        if (!fixes) {
+          response.writeHead(403).end('{"error":"BugFix is unavailable for this scope"}');
+          return;
+        }
         if (
           input.id &&
-          fixes?.list().some(({ id, scope }) => id === input.id && scope === bugScan.scope)
+          fixes.list().some(({ id, scope }) => id === input.id && scope === bugScan.scope)
         ) {
           if (input.action === 'pause-fix') fixes.pause(input.id);
           else fixes.resume(input.id);
@@ -343,10 +373,16 @@ const activityRoutes = {
     }
   },
   async '/v1/activity/bughunter'(parsed, response, dependencies) {
-    const { workspaceRoot } = z.strictObject({ workspaceRoot: paseoWorkspaceRoot }).parse(parsed);
-    const workspace = await openPaseoRepositoryWorkspace(workspaceRoot);
+    const { workspaceRoot } = z
+      .strictObject({ workspaceRoot: paseoWorkspaceRoot.optional() })
+      .parse(parsed);
     const scan = dependencies.bugScan;
-    if (!scan || !workspace || (scan.requireWorkspace && workspace.root !== scan.scope)) {
+    if (
+      !scan ||
+      (scan.requireWorkspace &&
+        (!workspaceRoot ||
+          (await openPaseoRepositoryWorkspace(workspaceRoot))?.root !== scan.scope))
+    ) {
       response.writeHead(200).end(JSON.stringify({ available: false, hunts: [] }));
       return;
     }
@@ -355,8 +391,9 @@ const activityRoutes = {
       .filter(({ scope }) => scope === scan.scope)
       .slice(-30)
       .reverse();
+    const fixes = scan.requireWorkspace ? dependencies.bugFix : undefined;
     const repairs = new Map(
-      dependencies.bugFix
+      fixes
         ?.list()
         .filter(({ scope }) => scope === scan.scope)
         .map((fix) => [fix.huntId, fix]),
@@ -365,10 +402,13 @@ const activityRoutes = {
       scan.scope,
       hunts.map(({ id }) => ({ id, fixId: repairs.get(id)?.id })),
     );
+    const enabled = dependencies.activity?.preferences.enabled('bughunter') ?? true;
     response.writeHead(200).end(
       JSON.stringify({
         available: true,
-        enabled: dependencies.activity?.preferences.enabled('bughunter') ?? true,
+        enabled,
+        installationScan: scan.requireWorkspace ? undefined : scanSummary(scan, enabled),
+        diagnostics: scan.service.diagnostics(scan.scope),
         hunts: hunts.map((hunt) => ({
           id: hunt.id,
           createdAt: hunt.createdAt,
@@ -419,8 +459,10 @@ const activityRoutes = {
     const task = session?.tasks.find((value) => value.id === assignment?.taskId);
     const bugScan = dependencies.bugScan;
     const showBugScan = bugScan && (!bugScan.requireWorkspace || workspace?.root === bugScan.scope);
-    const hunt = showBugScan ? bugScan.service.list().at(-1) : undefined;
-    const fixes = showBugScan ? dependencies.bugFix?.list() : undefined;
+    const fixes =
+      showBugScan && bugScan.requireWorkspace
+        ? dependencies.bugFix?.list().filter(({ scope }) => scope === bugScan.scope)
+        : undefined;
     const fix =
       fixes?.findLast(({ status }) => status === 'queued' || status === 'running') ??
       fixes?.findLast(({ status }) => status === 'paused' || status === 'blocked') ??
@@ -441,12 +483,12 @@ const activityRoutes = {
         ...(showBugScan
           ? {
               bugScan: {
-                status: hunt?.status ?? 'idle',
-                id: hunt?.id,
-                enabled: dependencies.activity?.preferences.enabled('bughunter') ?? true,
-                failure: hunt?.failure,
+                ...scanSummary(
+                  bugScan,
+                  dependencies.activity?.preferences.enabled('bughunter') ?? true,
+                ),
                 fix: describeBugFix(fix),
-                findings: hunt?.findings.map(describeFinding) ?? [],
+                diagnostics: bugScan.service.diagnostics(bugScan.scope),
               },
             }
           : {}),

@@ -133,39 +133,135 @@ function ActivityTimestamp({
   );
 }
 
+type Scan = NonNullable<ActivitySnapshot['bugScan']>;
+
+export function BugScanControls({
+  theme,
+  scan,
+  agentId,
+  installation,
+}: {
+  theme: Theme;
+  scan: Scan;
+  agentId?: string;
+  installation?: boolean;
+}) {
+  const run = useRpc(bugScanRunRpc);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canControl = Boolean((installation || agentId) && scan.enabled && !pending);
+  const fix = installation ? undefined : scan.fix;
+  const fixRunning = fix?.status === 'queued' || fix?.status === 'running';
+
+  async function trigger(
+    action: 'run' | 'pause' | 'resume' | 'pause-fix' | 'resume-fix',
+    id?: string,
+  ) {
+    setPending(true);
+    setError(null);
+    try {
+      if (installation) {
+        if (action === 'pause-fix' || action === 'resume-fix') return;
+        await run({ scope: 'installation', action, id });
+      } else if (agentId) {
+        await run({ agentId, action, id });
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not update BugScan.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <View style={{ gap: 6 }}>
+      <ActivitySwitch
+        theme={theme}
+        label="BugHunter execution"
+        enabled={scan.enabled}
+        feature="bughunter"
+      />
+      {canControl && (
+        <ActivityButton theme={theme} label="Run BugScan" onPress={() => void trigger('run')}>
+          <ActivityText theme={theme} strong>
+            Run BugScan
+          </ActivityText>
+        </ActivityButton>
+      )}
+      {canControl && scan.status === 'running' && (
+        <ActivityButton theme={theme} label="Pause BugScan" onPress={() => void trigger('pause')}>
+          <ActivityText theme={theme}>Pause BugScan</ActivityText>
+        </ActivityButton>
+      )}
+      {canControl && ['paused', 'blocked'].includes(scan.status) && scan.id && (
+        <ActivityButton
+          theme={theme}
+          label="Resume BugScan"
+          onPress={() => void trigger('resume', scan.id)}
+        >
+          <ActivityText theme={theme}>Resume BugScan</ActivityText>
+        </ActivityButton>
+      )}
+      {fix && (
+        <>
+          <ActivityField theme={theme} label="BugFix">
+            {statusLabel(fix.status)}
+          </ActivityField>
+          <ActivityField theme={theme} label="Delivery">
+            {[
+              fix.implemented && 'Implemented',
+              fix.verified && 'Verified',
+              fix.integrated && 'Integrated',
+              fix.installed && 'Installed',
+              fix.recovered && 'Recovery verified',
+            ]
+              .filter(Boolean)
+              .join(' · ') || 'Pending'}
+          </ActivityField>
+          {fix.failure && (
+            <ActivityText theme={theme} tone="warning">
+              {fix.failure}
+            </ActivityText>
+          )}
+          {canControl && ['queued', 'running', 'paused', 'blocked'].includes(fix.status) && (
+            <ActivityButton
+              theme={theme}
+              label={fixRunning ? 'Pause BugFix' : 'Resume BugFix'}
+              onPress={() => void trigger(fixRunning ? 'pause-fix' : 'resume-fix', fix.id)}
+            >
+              <ActivityText theme={theme}>
+                {fixRunning ? 'Pause BugFix' : 'Resume BugFix'}
+              </ActivityText>
+            </ActivityButton>
+          )}
+        </>
+      )}
+      {(error || scan.failure) && (
+        <ActivityText theme={theme} tone="warning">
+          {error || scan.failure}
+        </ActivityText>
+      )}
+    </View>
+  );
+}
+
 export function BugHunterActivity({
   theme,
   agentId,
   scan,
   onOpen,
+  installation,
 }: {
   theme: Theme;
   agentId?: string;
-  scan?: ActivitySnapshot['bugScan'];
-  onOpen: () => void;
+  scan?: Scan;
+  onOpen?: () => void;
+  installation?: boolean;
 }) {
-  const run = useRpc(bugScanRunRpc);
   const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const canControl = Boolean(agentId && scan?.enabled && !pending);
-  const canRun = canControl && scan?.status !== 'running' && scan?.status !== 'queued';
-  const fix = scan?.fix;
-  const fixRunning = fix?.status === 'queued' || fix?.status === 'running';
-  async function trigger(
-    action: 'run' | 'pause' | 'resume' | 'pause-fix' | 'resume-fix',
-    id?: string,
-  ) {
-    if (!agentId) return;
-    setPending(true);
-    setError(null);
-    try {
-      await run({ agentId, action, id });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not start BugScan.');
-    } finally {
-      setPending(false);
-    }
+  const blocker = scan?.diagnostics?.blocker;
+  function toggle() {
+    setOpen((value) => !value);
   }
   return (
     <View
@@ -176,8 +272,16 @@ export function BugHunterActivity({
         borderRadius: 6,
       }}
     >
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingRight: scan ? 5 : 0 }}>
-        <ActivityButton theme={theme} label="Open BugHunter" onPress={onOpen} header>
+      <View
+        style={{ flexDirection: 'row', alignItems: 'center', paddingRight: scan && onOpen ? 5 : 0 }}
+      >
+        <ActivityButton
+          theme={theme}
+          label={onOpen ? 'Open BugHunter' : 'BugHunter controls'}
+          onPress={onOpen ?? toggle}
+          expanded={onOpen ? undefined : open}
+          header
+        >
           <Icon name="Bug" size={15} color={theme.colors.accent} />
           <View style={{ flex: 1, gap: 3 }}>
             <ActivityText theme={theme} strong size={12}>
@@ -185,26 +289,26 @@ export function BugHunterActivity({
             </ActivityText>
             {scan && (
               <ActivityText theme={theme} tone="muted">
-                {scan.findings.length === 1 ? '1 finding' : `${scan.findings.length} findings`}
+                {blocker ??
+                  (scan.findings.length === 1 ? '1 finding' : `${scan.findings.length} findings`)}
               </ActivityText>
             )}
           </View>
           {scan && (
             <ActivityStatus
               theme={theme}
-              label={scan.enabled ? statusLabel(scan.status) : 'Disabled'}
+              label={scan.enabled ? statusLabel(scan.status.replaceAll('-', ' ')) : 'Disabled'}
               tone={scan.status === 'running' ? 'running' : scan.failure ? 'warning' : 'muted'}
             />
           )}
-          <Icon name="ArrowUpRight" size={13} color={theme.colors.foregroundMuted} />
+          <Icon
+            name={onOpen ? 'ArrowUpRight' : open ? 'ChevronDown' : 'ChevronRight'}
+            size={13}
+            color={theme.colors.foregroundMuted}
+          />
         </ActivityButton>
-        {scan && (
-          <ActivityButton
-            theme={theme}
-            label="BugHunter controls"
-            expanded={open}
-            onPress={() => setOpen((value) => !value)}
-          >
+        {scan && onOpen && (
+          <ActivityButton theme={theme} label="BugHunter controls" expanded={open} onPress={toggle}>
             <Icon
               name={open ? 'ChevronDown' : 'ChevronRight'}
               size={13}
@@ -214,77 +318,13 @@ export function BugHunterActivity({
         )}
       </View>
       {open && scan && (
-        <View style={{ paddingHorizontal: 10, paddingBottom: 10, gap: 6 }}>
-          <ActivitySwitch
+        <View style={{ paddingHorizontal: 10, paddingBottom: 10 }}>
+          <BugScanControls
             theme={theme}
-            label="BugHunter execution"
-            enabled={scan.enabled}
-            feature="bughunter"
+            scan={scan}
+            agentId={agentId}
+            installation={installation}
           />
-          {canRun && (
-            <ActivityButton theme={theme} label="Run BugScan" onPress={() => void trigger('run')}>
-              <ActivityText theme={theme} strong>
-                Run BugScan
-              </ActivityText>
-            </ActivityButton>
-          )}
-          {canControl && scan.status === 'running' && (
-            <ActivityButton
-              theme={theme}
-              label="Pause BugScan"
-              onPress={() => void trigger('pause')}
-            >
-              <ActivityText theme={theme}>Pause BugScan</ActivityText>
-            </ActivityButton>
-          )}
-          {canControl && scan.status === 'paused' && scan.id && (
-            <ActivityButton
-              theme={theme}
-              label="Resume BugScan"
-              onPress={() => void trigger('resume', scan.id)}
-            >
-              <ActivityText theme={theme}>Resume BugScan</ActivityText>
-            </ActivityButton>
-          )}
-          {fix && (
-            <>
-              <ActivityField theme={theme} label="BugFix">
-                {statusLabel(fix.status)}
-              </ActivityField>
-              <ActivityField theme={theme} label="Delivery">
-                {[
-                  fix.implemented && 'Implemented',
-                  fix.verified && 'Verified',
-                  fix.integrated && 'Integrated',
-                  fix.installed && 'Installed',
-                  fix.recovered && 'Recovery verified',
-                ]
-                  .filter(Boolean)
-                  .join(' · ') || 'Pending'}
-              </ActivityField>
-              {fix.failure && (
-                <ActivityText theme={theme} tone="warning">
-                  {fix.failure}
-                </ActivityText>
-              )}
-              {canControl && ['queued', 'running', 'paused', 'blocked'].includes(fix.status) && (
-                <ActivityButton
-                  theme={theme}
-                  label={fixRunning ? 'Pause BugFix' : 'Resume BugFix'}
-                  onPress={() => void trigger(fixRunning ? 'pause-fix' : 'resume-fix', fix.id)}
-                >
-                  <ActivityText theme={theme}>
-                    {fixRunning ? 'Pause BugFix' : 'Resume BugFix'}
-                  </ActivityText>
-                </ActivityButton>
-              )}
-            </>
-          )}
-          {(error || scan.failure) && (
-            <ActivityText theme={theme} tone="warning">
-              {error || scan.failure}
-            </ActivityText>
-          )}
         </View>
       )}
     </View>

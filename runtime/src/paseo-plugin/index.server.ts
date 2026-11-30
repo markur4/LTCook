@@ -22,6 +22,7 @@ import {
 import { observeActivity, observedTimestamp } from './server/activity';
 import { readTurnSkills, type RegisteredSkill } from './server/activity-uses';
 import { observeBugHunter } from './server/bughunter';
+import { createPaseoDiagnosticReporter, observePaseoTimeline } from './shared/paseo-diagnostics';
 import { readSkillDocument } from './server/skill-documents';
 import { WORKSPACE_MCP_SERVER } from './shared/workspace-tools';
 import { SessionWorktreesSchema, sessionWorktreesSubscription } from './shared/session-worktrees';
@@ -335,6 +336,12 @@ async function repositoryWorkspaceRoot(paseo: PaseoApi, workspaceId: string) {
 }
 
 export default function contribute(server: PluginServerContext) {
+  const diagnosticEndpoint = process.env.LTCOOK_RUNTIME_API_URL;
+  const diagnosticToken = process.env.LTCOOK_RUNTIME_USER_TOKEN;
+  const reportPaseo =
+    diagnosticEndpoint && diagnosticToken
+      ? createPaseoDiagnosticReporter(diagnosticEndpoint, diagnosticToken)
+      : undefined;
   server.handle(workspaceActivityRpc, async (input) =>
     workspaceActivityRpc.output.parse(await runtimeJson('/v1/activity/workspace-touch', input)),
   );
@@ -345,23 +352,36 @@ export default function contribute(server: PluginServerContext) {
     activityToggleRpc.output.parse(await runtimeJson('/v1/activity/toggle', input)),
   );
   server.handle(bugHunterSubscription, (input, { paseo, signal, push }) =>
-    observeBugHunter(paseo, input, signal, push, async () => {
-      const workspace = await paseo.workspaces.ref(input.workspaceId).refresh();
-      if (workspace && !workspace.internal && !workspace.archivingAt) {
-        const roots = new Set([workspace.workspaceDirectory, workspace.projectRootPath]);
-        for (const workspaceRoot of roots) {
-          if (!workspaceRoot || signal.aborted) continue;
-          const details = bugHunterDetailsSchema.parse(
-            await runtimeJson('/v1/activity/bughunter', { workspaceRoot }, signal),
+    observeBugHunter(
+      paseo,
+      input,
+      signal,
+      push,
+      async () => {
+        if (!input.workspaceId)
+          return bugHunterDetailsSchema.parse(
+            await runtimeJson('/v1/activity/bughunter', {}, signal),
           );
-          if (details.available) return details;
+        const workspace = await paseo.workspaces.ref(input.workspaceId).refresh();
+        if (workspace && !workspace.internal && !workspace.archivingAt) {
+          const roots = new Set([workspace.workspaceDirectory, workspace.projectRootPath]);
+          for (const workspaceRoot of roots) {
+            if (!workspaceRoot || signal.aborted) continue;
+            const details = bugHunterDetailsSchema.parse(
+              await runtimeJson('/v1/activity/bughunter', { workspaceRoot }, signal),
+            );
+            if (details.available) return details;
+          }
         }
-      }
-      return { available: false, hunts: [] };
-    }),
+        return { available: false, hunts: [] };
+      },
+      reportPaseo,
+    ),
   );
-  server.handle(bugScanRunRpc, async ({ agentId, action, id }, { paseo }) => {
-    const current = await paseo.agents.ref(agentId).refresh();
+  server.handle(bugScanRunRpc, async (input, { paseo }) => {
+    if ('scope' in input)
+      return bugScanRunRpc.output.parse(await runtimeJson('/v1/activity/bugscan', input));
+    const current = await paseo.agents.ref(input.agentId).refresh();
     if (!current) throw new Error('The selected agent is unavailable.');
     const agent = current.agent;
     const sessionId = agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'];
@@ -369,8 +389,8 @@ export default function contribute(server: PluginServerContext) {
       await runtimeJson('/v1/activity/bugscan', {
         nativeAgentId: agent.id,
         sessionId,
-        action,
-        id,
+        action: input.action,
+        id: input.id,
       }),
     );
   });
@@ -592,6 +612,7 @@ export default function contribute(server: PluginServerContext) {
         };
       },
       registeredSkills,
+      reportPaseo,
     ),
   );
 
@@ -647,11 +668,12 @@ export default function contribute(server: PluginServerContext) {
       try {
         const handle = paseo.agents.ref(agent.id);
         const timeline = handle.timeline;
-        const page = await timeline.refetch({
-          direction: 'tail',
-          projection: 'canonical',
-          limit: 48,
-        });
+        const page = await observePaseoTimeline(
+          timeline,
+          { direction: 'tail', projection: 'canonical', limit: 48 },
+          reportPaseo,
+          { signal },
+        );
         if (!page.agent || page.agent.archivedAt || page.error || page.reset || signal.aborted) {
           return;
         }

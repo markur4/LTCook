@@ -63,3 +63,10 @@ The local control route accepts the runtime owner credential. It temporarily
 reserves an idle daemon, rechecks observed work at commit, and requests
 Paseo's graceful supervisor shutdown. An abandoned reservation expires after
 30 seconds.
+
+The managed worker also forwards a bounded sample of slow Paseo handlers,
+source frame delivery failures, and missing Copilot discovery or launch
+observations to LTCook Telemetry. The forwarding hooks run independently of
+idle restart settings. They preserve tagged request identity when the client
+and daemon share it and leave handler duration separate from client reply
+outcome. The worker never waits for a diagnostic receipt.

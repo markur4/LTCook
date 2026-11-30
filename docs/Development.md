@@ -373,18 +373,37 @@ registered editable installation. A host-wide mode setting takes precedence.
 In `user` mode, set the host-wide
 `runtime.services.bughunter.enabled` setting to `true` to start it. An explicit
 `false` disables it in either mode. Use `runtime.services.bughunter.workspace`
-to name the checkout to investigate. The service queues a hunt after three
-distinct failed or degraded operations in a component within 30 minutes, an
-unexpected critical failure, or a single indexing stall. It holds new background work
-while a foreground agent is running. Open Activity → Services to manually run,
-pause, or resume a hunt. The card shows the current
-status, supported causes or hypotheses, remedies, and explicit immediate or
-deferred architecture decisions. Native builds include the source revision in
-their verified deployment assets. A clean checkout running the runtime directly
-can also provide a source revision. BugScan looks up that commit in the
-authorized repository and reads tracked content from its snapshot. Where
-provenance is unavailable, it reports the gap and limits source conclusions.
-Automatic model dispatch remains gated by model usage qualification.
+to name the checkout to investigate. With no configured checkout, BugScan
+collects installation evidence and runs read-only investigations. Its scan
+controls are available from the host-wide Services sidebar.
+
+The service qualifies three distinct failed or degraded operations within
+30 minutes, an unexpected critical failure, or a single indexing stall.
+Paseo timeline response timeouts count by operation and failure code on the
+affected build. Slow replies, daemon timing records, and missing optional
+providers appear as observations. Requesting an unavailable provider shows
+an actionable configuration problem. Diagnostic forwarding is best-effort,
+and Paseo evidence retains its own source provenance.
+
+Qualification persists while foreground agents are busy or inventory is
+unavailable. A current eligibility check is required to start a queued hunt.
+Continuous failures remain available to a manual investigation even after
+the earlier hunt has ended. BugScan can queue a new automatic investigation
+after a fresh qualifying burst separated by at least 30 minutes, or when
+the evidence changes materially. An ordinary successful timeline request
+does not dismiss a qualified timeout hunt.
+
+Open Activity or the BugHunter tab to see recent diagnostic counts,
+intake and source coverage, queued hunts, and execution blockers. A
+successful read with no qualifying events describes the evidence available
+to BugScan. The card also shows supported causes or hypotheses, remedies,
+and explicit immediate or deferred architecture decisions. Native builds
+include the source revision in their verified deployment assets. A clean
+checkout running the runtime directly can also provide a source revision.
+BugScan uses the affected revision for LTCook source analysis when the
+authorized checkout contains it. Paseo-origin evidence remains available for
+operational investigation. Automatic model dispatch remains gated by model
+usage qualification.
 
 Dev mode additionally supports eligible source fixes under a standing grant.
 Use `ltcook services bughunter-authorization status` to inspect its current

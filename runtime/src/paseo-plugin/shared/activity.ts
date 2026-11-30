@@ -88,6 +88,29 @@ const handoff = z.object({
   sourceName: z.string().nullable(),
   aab: count,
 });
+export const bugScanDiagnostics = z.object({
+  intake: z.enum(['waiting', 'ready', 'error']),
+  lastSuccessfulIntake: timestamp.optional(),
+  paseoLastObservedAt: timestamp.optional(),
+  intakeError: z.string().optional(),
+  blocker: z.string().optional(),
+  aggregates: z.array(
+    z.object({
+      key: id,
+      component: id,
+      operation: id,
+      code: id,
+      count,
+      threshold: count.optional(),
+      firstAt: timestamp,
+      lastAt: timestamp,
+      minDurationMs: z.number().nonnegative().optional(),
+      maxDurationMs: z.number().nonnegative().optional(),
+      huntId: id.optional(),
+      status: z.enum(['observed', 'below-threshold', 'queued', 'investigated']),
+    }),
+  ),
+});
 export const bugScanActivity = z.object({
   id: z.string().optional(),
   enabled: z.boolean().default(true),
@@ -100,8 +123,10 @@ export const bugScanActivity = z.object({
     'failed',
     'paused',
     'budget-exhausted',
+    'recovered-before-investigation',
   ]),
   failure: z.string().optional(),
+  diagnostics: bugScanDiagnostics.optional(),
   fix: z
     .object({
       id: z.string(),
@@ -156,11 +181,18 @@ export const activityToggleRpc = defineRpc({
 
 export const bugScanRunRpc = defineRpc({
   name: 'ltcook.activity.bugscan',
-  input: z.strictObject({
-    agentId: id,
-    action: z.enum(['run', 'pause', 'resume', 'pause-fix', 'resume-fix']).optional(),
-    id: z.string().optional(),
-  }),
+  input: z.union([
+    z.strictObject({
+      agentId: id,
+      action: z.enum(['run', 'pause', 'resume', 'pause-fix', 'resume-fix']).optional(),
+      id: id.optional(),
+    }),
+    z.strictObject({
+      scope: z.literal('installation'),
+      action: z.enum(['run', 'pause', 'resume']),
+      id: id.optional(),
+    }),
+  ]),
   output: z.object({ accepted: z.literal(true) }),
 });
 

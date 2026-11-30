@@ -3,6 +3,7 @@ import type { PaseoAgentHandle, PaseoApi } from '@getpaseo/client';
 import type { z } from 'zod';
 import type { bugHunterDetailsSchema, bugHunterSubscription } from '../shared/bughunter';
 import { redactDiagnosticText } from '../shared/diagnostic-redaction';
+import { observePaseoTimeline, type PaseoDiagnosticReporter } from '../shared/paseo-diagnostics';
 
 type Details = z.infer<typeof bugHunterDetailsSchema>;
 type Snapshot = z.infer<typeof bugHunterSubscription.event>;
@@ -13,6 +14,15 @@ const refreshMs = 1_000;
 const tailLimit = 60;
 const messageLimit = 24;
 const textLimit = 4_000;
+
+function describeDetailsError(error: unknown): string {
+  if (error instanceof Error) {
+    const status = /^LTCook request failed \(([1-5][0-9]{2})\)/.exec(error.message)?.[1];
+    if (status) return `LTCook could not provide BugHunter details (HTTP ${status}). Retrying…`;
+    if (error.name === 'TimeoutError') return 'BugHunter details request timed out. Retrying…';
+  }
+  return 'Could not read BugHunter details. Retrying…';
+}
 
 type MessagePart = {
   sequence: number;
@@ -36,7 +46,12 @@ function messagePart(item: MessageItem, sequence: number): MessagePart {
   };
 }
 
-function observeConversation(agentId: string, timeline: Timeline, signal: AbortSignal) {
+function observeConversation(
+  agentId: string,
+  timeline: Timeline,
+  signal: AbortSignal,
+  report?: PaseoDiagnosticReporter,
+) {
   let epoch: string | undefined;
   let generation = 0;
   let seeded = false;
@@ -128,11 +143,12 @@ function observeConversation(agentId: string, timeline: Timeline, signal: AbortS
           if (!subscribed) await observation.ready;
           if (signal.aborted || released || generation !== observedGeneration)
             return { agentId, messages: renderMessages() };
-          const tail = await timeline.refetch({
-            direction: 'tail',
-            projection: 'canonical',
-            limit: tailLimit,
-          });
+          const tail = await observePaseoTimeline(
+            timeline,
+            { direction: 'tail', projection: 'canonical', limit: tailLimit },
+            report,
+            { signal, internal: true },
+          );
           if (signal.aborted || released || generation !== observedGeneration)
             return { agentId, messages: renderMessages() };
           if (tail.error || tail.agentId !== agentId) throw new Error('Timeline unavailable.');
@@ -166,13 +182,17 @@ export async function observeBugHunter(
   signal: AbortSignal,
   push: (snapshot: Snapshot) => Promise<void>,
   readDetails: () => Promise<Details>,
+  report?: PaseoDiagnosticReporter,
 ): Promise<void> {
   let observation: ReturnType<typeof observeConversation> | undefined;
   let previous: string | undefined;
   let archivedMessages: Chat['messages'] = [];
   try {
     while (!signal.aborted) {
-      const details = await readDetails().catch(() => ({ available: false, hunts: [] }));
+      const details: Snapshot = await readDetails().catch((error: unknown) => ({
+        detailsError: describeDetailsError(error),
+        hunts: [],
+      }));
       if (signal.aborted) return;
       const hunt = details.available && details.hunts.find(({ id }) => id === input.huntId);
       const conversation = hunt && hunt.conversations.find(({ id }) => id === input.agentId);
@@ -184,7 +204,7 @@ export async function observeBugHunter(
       } else if (!observation) {
         archivedMessages = [];
         const { id } = conversation;
-        observation = observeConversation(id, paseo.agents.ref(id).timeline, signal);
+        observation = observeConversation(id, paseo.agents.ref(id).timeline, signal, report);
       }
       const chat =
         conversation &&

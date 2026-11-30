@@ -1,4 +1,6 @@
 import type { Telemetry } from '../diagnostics/telemetry.js';
+import { paseoDiagnosticEvent } from '../diagnostics/paseo.js';
+import { paseoDiagnostic } from '../paseo-plugin/shared/paseo-diagnostics.js';
 import type { BugScanService } from '../services/bugscan.js';
 import type { BugFixService } from '../services/bugfix.js';
 import type { BugFixAuthorization } from '../core/bugfix-authorization.js';
@@ -61,6 +63,10 @@ const modelSelectionRequest = ModelCatalogRequestSchema.extend({
   reasoning: z.string().optional(),
 });
 
+const paseoDiagnosticsRequest = z.strictObject({
+  observations: z.array(paseoDiagnostic).min(1).max(16),
+});
+
 const worktreeRequest = z.object({
   nativeAgentId: z.string().min(1),
   workspaceRoot: z.string().min(1),
@@ -101,6 +107,7 @@ export class RuntimeApi {
   private pastedDocuments?: PastedDocuments;
   private providerSubagents?: PaseoHost['listProviderSubagents'];
   private workspaceServices?: PaseoWorkspaceServices;
+  private paseoDiagnosticWrites = 0;
 
   setWorkspaceServices(service: PaseoWorkspaceServices): void {
     this.workspaceServices = service;
@@ -350,6 +357,7 @@ export class RuntimeApi {
         '/v1/activity/bugfix-authorization',
         '/v1/session/worktrees',
         '/v1/runtime/stop',
+        '/v1/diagnostics/paseo',
         '/v1/session-memory/observe',
         '/v1/session-memory/paste',
         '/v1/tracker/snapshot',
@@ -386,7 +394,10 @@ export class RuntimeApi {
       response.writeHead(200).end(JSON.stringify(this.lifecycle));
       return;
     }
-    if (request.url === '/v1/runtime/stop' && !equalToken(bearer, this.secret)) {
+    if (
+      (request.url === '/v1/runtime/stop' || request.url === '/v1/diagnostics/paseo') &&
+      !equalToken(bearer, this.secret)
+    ) {
       response.writeHead(401).end('{"error":"user authentication required"}');
       return;
     }
@@ -396,7 +407,9 @@ export class RuntimeApi {
           ? 2_097_152
           : sessionRoute === SESSION_OPEN_PATH
             ? 1_048_576
-            : 64_000;
+            : request.url === '/v1/diagnostics/paseo'
+              ? 8_192
+              : 64_000;
       let body = '';
       request.setEncoding('utf8');
       for await (const chunk of request) {
@@ -406,6 +419,28 @@ export class RuntimeApi {
       const parsed: unknown = JSON.parse(body);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('request must be a JSON object');
+      }
+      if (request.url === '/v1/diagnostics/paseo') {
+        if (!telemetry || this.stopping || this.paseoDiagnosticWrites >= 4) {
+          response.writeHead(503).end('{}');
+          return;
+        }
+        const input = paseoDiagnosticsRequest.safeParse(parsed);
+        if (!input.success) {
+          response.writeHead(400).end('{}');
+          return;
+        }
+        this.paseoDiagnosticWrites++;
+        try {
+          for (const observation of input.data.observations)
+            await telemetry.record(paseoDiagnosticEvent(observation));
+          response.writeHead(204).end();
+        } catch {
+          response.writeHead(503).end('{}');
+        } finally {
+          this.paseoDiagnosticWrites--;
+        }
+        return;
       }
       if (request.url === '/v1/runtime/stop') {
         if (

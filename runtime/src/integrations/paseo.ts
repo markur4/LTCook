@@ -1,4 +1,9 @@
 import type { Telemetry } from '../diagnostics/telemetry.js';
+import { paseoDiagnosticEvent } from '../diagnostics/paseo.js';
+import {
+  observePaseoTimeline,
+  type PaseoDiagnosticReporter,
+} from '../paseo-plugin/shared/paseo-diagnostics.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
 import { createHostClient } from '@getpaseo/client/node';
 import type { ProviderSubagentDescriptorPayload } from '@getpaseo/protocol/messages';
@@ -176,6 +181,7 @@ export async function startPaseoHost(input: {
   pluginDirectory: string;
   environment?: NodeJS.ProcessEnv;
   piCommand?: string;
+  telemetry?: Telemetry;
 }): Promise<PaseoHost> {
   const deploymentRoot = await realpath(input.deploymentRoot);
   const home = await resolvedPath(input.home);
@@ -302,6 +308,31 @@ export async function startPaseoHost(input: {
     await client.connect();
     const connectedClient = client;
     const api = createPaseoApi(connectedClient);
+    const telemetry = input.telemetry;
+    if (telemetry) {
+      let pendingReports = 0;
+      const report: PaseoDiagnosticReporter = (observation) => {
+        if (pendingReports >= 64) return;
+        pendingReports++;
+        void telemetry
+          .record(paseoDiagnosticEvent(observation))
+          .catch(() => {})
+          .finally(() => {
+            pendingReports--;
+          });
+      };
+      const nativeRef = api.agents.ref;
+      api.agents.ref = (agent) => {
+        const handle = nativeRef(agent);
+        const refetch = handle.timeline.refetch;
+        handle.timeline.refetch = (options) =>
+          observePaseoTimeline({ refetch }, options, report, {
+            connected: () => connectedClient.getConnectionState().status === 'connected',
+            internal: handle.metadata?.[BUG_HUNTER_AGENT_METADATA] === true,
+          });
+        return handle;
+      };
+    }
     const [maintenance, workspaceNaming] = hasMaintenanceLoader
       ? await Promise.all([
           connectPaseoMaintenance(instance.listen, input.userToken),
@@ -572,8 +603,20 @@ export async function createPaseoAgentBackend(input: {
       });
     },
     async list() {
-      const result = await input.api.agents.list();
-      return result.entries.map((entry) => state(entry.agent));
+      const agents: NativeAgent[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const result = cursor
+          ? await input.api.agents.list({ page: { limit: 200, cursor } })
+          : await input.api.agents.list();
+        agents.push(...result.entries.map((entry) => state(entry.agent)));
+        if (!result.pageInfo.hasMore) return agents;
+        cursor = result.pageInfo.nextCursor ?? undefined;
+        if (!cursor || seen.has(cursor)) throw new Error('Agent inventory is incomplete.');
+        seen.add(cursor);
+      } while (cursor);
+      return agents;
     },
     async create(options: CreateAgentOptions) {
       const span = input.telemetry?.begin(

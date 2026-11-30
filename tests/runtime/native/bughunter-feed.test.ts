@@ -3,7 +3,7 @@ import type { PaseoApi } from '@getpaseo/client';
 import type { BugHunterSnapshot } from '../../../runtime/src/paseo-plugin/shared/bughunter.js';
 import { observeBugHunter } from '../../../runtime/src/paseo-plugin/server/bughunter.js';
 
-const details: BugHunterSnapshot = {
+const details = {
   available: true,
   hunts: [
     {
@@ -25,7 +25,38 @@ const details: BugHunterSnapshot = {
       conversations: [{ id: 'other-agent', role: 'Investigator', stage: 'scan' }],
     },
   ],
-};
+} satisfies BugHunterSnapshot;
+
+test('BugHunter distinguishes a failed details request and retries without exposing its error', async () => {
+  const stop = new AbortController();
+  const events: BugHunterSnapshot[] = [];
+  let reads = 0;
+  const deadline = setTimeout(() => stop.abort(), 4_000);
+  try {
+    await observeBugHunter(
+      {} as PaseoApi,
+      {},
+      stop.signal,
+      async (snapshot) => {
+        events.push(snapshot);
+        if (events.length === 2) stop.abort();
+      },
+      async () => {
+        if (reads++ === 0) throw new Error('LTCook request failed (503): token=fixture-secret');
+        return { available: false, hunts: [] };
+      },
+    );
+    expect(events).toEqual([
+      {
+        detailsError: 'LTCook could not provide BugHunter details (HTTP 503). Retrying…',
+        hunts: [],
+      },
+      { available: false, hunts: [] },
+    ]);
+  } finally {
+    clearTimeout(deadline);
+  }
+});
 
 test('BugHunter follows only the selected hunt’s authorized native chat and redacts it', async () => {
   const opened: string[] = [];
