@@ -2,10 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {
-  parseInspectDocuments,
-  type InspectFormat,
-} from '../../../runtime/src/repository/inspect/adapters.js';
+import { parseInspectDocuments } from '../../../runtime/src/repository/inspect/adapters.js';
 import {
   inspectDocuments,
   type InspectOptions,
@@ -126,7 +123,11 @@ test('the parser supervisor bounds a stalled or memory-exhausted process', async
   }
 }, 20_000);
 
-function inspect(text: string, format: InspectFormat, options: Partial<InspectOptions> = {}) {
+function inspect(
+  text: string,
+  format: Parameters<typeof parseInspectDocuments>[1],
+  options: Partial<InspectOptions> = {},
+) {
   return inspectDocuments(parseInspectDocuments(text, format), {
     file: 'fixture.' + format,
     format,
@@ -300,4 +301,168 @@ test('separates an incomplete traversal from output pagination and sampling', ()
     diagnostics: [{ code: 'query-limit' }],
   });
   expect(result.totalMatches).toBeUndefined();
+});
+
+test('selects literal comparisons in order and projects rows with explicit missing cells', () => {
+  const source = JSON.stringify({
+    items: [
+      { enabled: true, metadata: { name: 'first' }, note: null },
+      { enabled: false, metadata: { name: 'skip' } },
+      { enabled: true, metadata: { name: 'second' } },
+    ],
+  });
+  const options: Partial<InspectOptions> = {
+    mode: 'select',
+    paths: ['$.items[?(@.enabled == true)]'],
+    fields: ['$.metadata.name', '$.note'],
+    limit: 1,
+  };
+  const first = inspect(source, 'json', options);
+  expect(first).toMatchObject({
+    columns: ['$.metadata.name', '$.note'],
+    entries: [{ path: "$['items'][0]", row: ['first', null] }],
+    totalMatches: 2,
+    nextOffset: 1,
+  });
+  expect(inspect(source, 'json', { ...options, offset: first.nextOffset })).toMatchObject({
+    entries: [{ path: "$['items'][2]", row: ['second', null], missing: [1] }],
+    totalMatches: 2,
+  });
+  expect(() =>
+    inspect(source, 'json', { ...options, paths: ['$.items[?length(@.note) > 1]'] }),
+  ).toThrow();
+});
+
+test('compares exact numeric lexemes and keeps CSV numeric coercion opt-in', () => {
+  expect(
+    inspect('[9007199254740992,9007199254740993,2e1000]', 'json', {
+      mode: 'select',
+      paths: ['$[? @ > 9007199254740992]'],
+    }),
+  ).toMatchObject({
+    entries: [
+      { path: '$[1]', value: '9007199254740993', types: [{ path: '$[1]', type: 'number' }] },
+      { path: '$[2]', value: '2e1000', types: [{ path: '$[2]', type: 'number' }] },
+    ],
+  });
+  const csv = parseInspectDocuments('{"columns":["n"],"rows":[{"n":"2"},{"n":"10"}]}', 'json');
+  const options: InspectOptions = {
+    file: 'fixture.csv',
+    format: 'csv',
+    mode: 'select',
+    paths: ['$.rows[?@.n >= 10]'],
+    fields: ['$.n'],
+    budgetBytes: 4_000,
+  };
+  expect(inspectDocuments(csv, options).entries).toEqual([]);
+  expect(inspectDocuments(csv, { ...options, numericColumns: ['n'] })).toMatchObject({
+    entries: [{ path: "$['rows'][1]", row: ['10'] }],
+  });
+});
+
+test('finds literal key, path, and scalar substrings without case sensitivity', () => {
+  const source = '{"requestTimeout":120,"nested":{"name":"TIMEOUT elapsed"}}';
+  expect(inspect(source, 'json', { mode: 'find', match: 'timeOUT' })).toMatchObject({
+    entries: [
+      { path: "$['requestTimeout']", value: 120 },
+      { path: "$['nested']['name']", value: 'TIMEOUT elapsed' },
+    ],
+    totalMatches: 2,
+  });
+  expect(inspect(source, 'json', { mode: 'find', match: 'time.*' }).entries).toEqual([]);
+});
+
+test('profiles counts and numeric summaries while labeling sampled observations', () => {
+  const exact = inspect('[{"n":2},{"n":4},{"n":null},{"n":""},{}]', 'json', {
+    mode: 'profile',
+    fields: ['$.n'],
+  });
+  expect(exact).toMatchObject({
+    sampled: false,
+    entries: [
+      {
+        profile: {
+          count: 5,
+          observed: 5,
+          sampled: false,
+          fields: [
+            {
+              selector: '$.n',
+              missing: 1,
+              nulls: 1,
+              empty: 1,
+              distinct: 4,
+              numeric: { count: 2, min: 2, max: 4, mean: 3, median: 3 },
+            },
+          ],
+        },
+      },
+    ],
+  });
+  const values = JSON.stringify(Array.from({ length: 520 }, () => ({ n: 2 })));
+  expect(inspect(values, 'json', { mode: 'profile', fields: ['$.n'] })).toMatchObject({
+    sampled: true,
+    queryComplete: true,
+    entries: [{ profile: { count: 520, observed: 512, sampled: true, method: 'prefix' } }],
+  });
+});
+
+test('describes CSV columns and retains raw cells in exact retrieval', () => {
+  const csv = parseInspectDocuments(
+    '{"columns":["name","total"],"rows":[{"name":"a","total":"02"},{"name":"b","total":"8"},{"name":""}]}',
+    'json',
+  );
+  const options: InspectOptions = { file: 'fixture.csv', format: 'csv', budgetBytes: 4_000 };
+  expect(inspectDocuments(csv, options)).toMatchObject({
+    entries: [
+      {
+        path: "$['rows']",
+        profile: {
+          count: 3,
+          fields: [
+            { selector: "$['name']", path: "$['rows'][*]['name']", empty: 1, missing: 0 },
+            {
+              selector: "$['total']",
+              path: "$['rows'][*]['total']",
+              types: { integer: 2 },
+              missing: 1,
+              numeric: { mean: 5 },
+            },
+          ],
+        },
+      },
+    ],
+  });
+  expect(
+    inspectDocuments(csv, { ...options, mode: 'get', paths: ['$.rows[0].total'] }),
+  ).toMatchObject({
+    entries: [{ path: "$['rows'][0]['total']", value: '02' }],
+  });
+  expect(
+    inspectDocuments(csv, { ...options, mode: 'get', paths: ["$['rows'][*]['total']"] }),
+  ).toMatchObject({
+    entries: [
+      { path: "$['rows'][0]['total']", value: '02' },
+      { path: "$['rows'][1]['total']", value: '8' },
+    ],
+  });
+});
+
+test('profiles numerically equivalent lexemes without changing their displayed values', () => {
+  expect(inspect('[1.0, 1, 1e0]', 'json', { mode: 'profile' })).toMatchObject({
+    entries: [
+      {
+        profile: {
+          fields: [{ distinct: 1, common: [{ type: 'number', value: '1.0', count: 3 }] }],
+        },
+      },
+    ],
+  });
+  expect(inspect('n = [1_000, 2_000]', 'toml', { mode: 'profile', paths: ['$.n'] })).toMatchObject({
+    entries: [
+      {
+        profile: { fields: [{ numeric: { count: 2, min: 1000, max: 2000, mean: 1500 } }] },
+      },
+    ],
+  });
 });

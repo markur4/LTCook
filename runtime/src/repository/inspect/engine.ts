@@ -1,12 +1,21 @@
 import type { InspectFormat, InspectNode, InspectSpan } from './adapters.js';
 import {
+  compileInspectFilter,
+  profileInspectNode,
+  resolveInspectField,
+  type InspectProfile,
+} from './advanced.js';
+import {
   inspectIndexPath,
   inspectMemberPath,
   InspectSelectorError,
   MAX_INSPECT_SELECTOR_LENGTH,
   MAX_INSPECT_SELECTORS,
+  parseInspectField,
   parseInspectSelector,
+  type InspectFilter,
   type InspectStep,
+  type SingularStep,
 } from './selectors.js';
 
 export const MAX_INSPECT_DEPTH = 6;
@@ -44,7 +53,10 @@ export class InspectQueryError extends Error {
 export interface InspectOptions {
   file: string;
   format: InspectFormat;
-  mode?: 'auto' | 'structure' | 'get';
+  mode?: 'auto' | 'structure' | 'get' | 'select' | 'find' | 'profile';
+  fields?: string[];
+  match?: string;
+  numericColumns?: string[];
   paths?: string[];
   document?: number;
   depth?: number;
@@ -56,7 +68,17 @@ export interface InspectOptions {
 type ValueType = 'number' | 'date' | 'time' | 'datetime';
 type ValueAnnotation = { path: string; type: ValueType };
 type Evidence = { path: string; document?: number; selector?: string; span?: InspectSpan };
-type Entry = Evidence & ({ value: unknown; types?: ValueAnnotation[] } | { structure: Structure });
+type ExactEntry = Evidence & { value: unknown; types?: ValueAnnotation[] };
+type Entry =
+  | ExactEntry
+  | (Evidence &
+      (
+        | { structure: Structure }
+        | { row: unknown[]; missing?: number[]; types?: ValueAnnotation[] }
+        | { profile: InspectProfile }
+      ));
+type Projection = { selector: string; steps: SingularStep[] };
+type FilterTest = ReturnType<typeof compileInspectFilter>;
 
 interface Structure {
   kind: InspectNode['kind'];
@@ -97,6 +119,7 @@ export interface InspectResult {
   nextOffset?: number;
   diagnostics?: Diagnostic[];
   documentCount?: number;
+  columns?: string[];
 }
 
 type Match = { node: InspectNode; path: string; selector: string; document?: number };
@@ -114,9 +137,9 @@ function reusable(path: string): boolean {
   }
 }
 
-function take(work: Work): boolean {
-  if (work.remaining > 0) {
-    work.remaining--;
+function take(work: Work, amount = 1): boolean {
+  if (work.complete && work.remaining >= amount) {
+    work.remaining -= amount;
     return true;
   }
   work.complete = false;
@@ -129,35 +152,56 @@ function walk(
   steps: readonly InspectStep[],
   position: number,
   work: Work,
-  match: (node: InspectNode, path: string) => void,
+  filters: ReadonlyMap<InspectFilter, FilterTest>,
+  match: (node: InspectNode, path: string, key?: string) => void,
+  key?: string,
 ): void {
   if (!take(work)) return;
   const step = steps[position];
   if (!step) {
-    match(node, path);
+    match(node, path, key);
     return;
   }
   const next = position + 1;
+  if (step.kind === 'filter') {
+    const test = filters.get(step)!;
+    const visit = (child: InspectNode, childPath: string, key?: string) => {
+      if (take(work) && test(child, (amount) => take(work, amount)) && work.complete)
+        walk(child, childPath, steps, next, work, filters, match, key);
+    };
+    if (node.kind === 'array') {
+      for (const [index, child] of node.items.entries()) {
+        visit(child, boundedIndex(path, index));
+        if (!work.complete) break;
+      }
+    } else if (node.kind === 'object') {
+      for (const { key, node: child } of node.entries) {
+        visit(child, boundedMember(path, key), key);
+        if (!work.complete) break;
+      }
+    }
+    return;
+  }
   if (node.kind === 'object' && (step.kind === 'member' || step.kind === 'wildcard')) {
     for (const { key, node: child } of node.entries) {
       if (!take(work)) break;
       if (step.kind === 'member' && key !== step.key) continue;
-      walk(child, boundedMember(path, key), steps, next, work, match);
+      walk(child, boundedMember(path, key), steps, next, work, filters, match, key);
       if (step.kind === 'member' || !work.complete) break;
     }
   } else if (node.kind === 'array' && step.kind === 'index') {
     const index = step.index < 0 ? node.items.length + step.index : step.index;
     const child = node.items[index];
-    if (child) walk(child, boundedIndex(path, index), steps, next, work, match);
+    if (child) walk(child, boundedIndex(path, index), steps, next, work, filters, match);
   } else if (node.kind === 'array' && step.kind === 'wildcard') {
     for (const [index, child] of node.items.entries()) {
-      walk(child, boundedIndex(path, index), steps, next, work, match);
+      walk(child, boundedIndex(path, index), steps, next, work, filters, match);
       if (!work.complete) break;
     }
   }
 }
 
-function exactEntry(match: Match, budget: number): Entry | undefined {
+function exactEntry(match: Match, budget: number): ExactEntry | undefined {
   let remaining = budget;
   const types: ValueAnnotation[] = [];
   const charge = (bytes: number) => {
@@ -379,15 +423,119 @@ function summaryOmitted(structure: Structure): boolean {
   );
 }
 
+function findWithin(
+  node: InspectNode,
+  path: string,
+  key: string | undefined,
+  match: string,
+  work: Work,
+  report: (node: InspectNode, path: string) => void,
+): void {
+  if (!take(work)) return;
+  const value = 'value' in node ? String(node.value) : node.kind === 'null' ? 'null' : '';
+  if (!take(work, Math.ceil((value.length + path.length + (key?.length ?? 0)) / 32))) return;
+  if (
+    key?.toLowerCase().includes(match) ||
+    path.toLowerCase().includes(match) ||
+    value.toLowerCase().includes(match)
+  )
+    report(node, path);
+  if (node.kind === 'object') {
+    for (const { key: childKey, node: child } of node.entries) {
+      findWithin(child, boundedMember(path, childKey), childKey, match, work, report);
+      if (!work.complete) break;
+    }
+  } else if (node.kind === 'array') {
+    for (const [index, child] of node.items.entries()) {
+      findWithin(child, boundedIndex(path, index), undefined, match, work, report);
+      if (!work.complete) break;
+    }
+  }
+}
+
+function projectedEntry(
+  match: Match,
+  fields: readonly Projection[],
+  budget: number,
+  work: Work,
+): Entry | undefined {
+  const row: unknown[] = [];
+  const missing: number[] = [];
+  const types: ValueAnnotation[] = [];
+  let remaining = budget;
+  for (const { steps } of fields) {
+    const node = resolveInspectField(match.node, steps, (amount) => take(work, amount));
+    if (!work.complete) return;
+    if (!node) {
+      missing.push(row.length);
+      row.push(null);
+      continue;
+    }
+    const path = steps.reduce((parent, step) => {
+      if (step.kind === 'member') return boundedMember(parent, step.key);
+      // > The projection may use negative indices. Its source evidence is the enclosing row.
+      return parent + '[' + step.index + ']';
+    }, '$');
+    const entry = exactEntry({ ...match, node, path, selector: path }, remaining);
+    if (!entry) return;
+    row.push(entry.value);
+    if (entry.types) types.push(...entry.types);
+    remaining -= byteSize(entry);
+    if (remaining < 0) return;
+  }
+  return {
+    ...evidence(match),
+    row,
+    ...(missing.length ? { missing } : {}),
+    ...(types.length ? { types } : {}),
+  };
+}
+
+function childMember(node: InspectNode, key: string): InspectNode | undefined {
+  return node.kind === 'object' ? node.entries.find((entry) => entry.key === key)?.node : undefined;
+}
+
+function csvProfileFields(root: InspectNode): Projection[] {
+  const columns = childMember(root, 'columns');
+  if (columns?.kind !== 'array') return [];
+  return columns.items.flatMap((column) => {
+    if (column.kind !== 'string') return [];
+    const selector = boundedMember('$', column.value);
+    return reusable(selector)
+      ? [{ selector, steps: [{ kind: 'member' as const, key: column.value }] }]
+      : [];
+  });
+}
+
 function collectMatches(
   documents: InspectNode[],
   options: InspectOptions,
   diagnostics: Diagnostic[],
 ) {
-  const paths = options.paths ?? ['$'];
+  const mode = options.mode ?? 'auto';
+  const defaultPath =
+    mode === 'select'
+      ? options.format === 'csv'
+        ? '$.rows[*]'
+        : '$[*]'
+      : mode === 'profile' && options.format === 'csv'
+        ? '$.rows'
+        : '$';
+  const paths = options.paths ?? [defaultPath];
+  const needle = options.match?.toLowerCase();
   if (paths.length === 0 || paths.length > MAX_INSPECT_SELECTORS)
     throw new InspectQueryError('selector-count', 'Supply between one and sixteen selectors.');
-  const queries = paths.map((selector) => ({ selector, steps: parseInspectSelector(selector) }));
+  const queries = paths.map((selector) => ({
+    selector,
+    steps: parseInspectSelector(selector, mode === 'select'),
+  }));
+  const numericColumns = new Set(options.numericColumns);
+  const filters = new Map<InspectFilter, FilterTest>();
+  for (const { steps } of queries) {
+    for (const step of steps) {
+      if (step.kind === 'filter') filters.set(step, compileInspectFilter(step, numericColumns));
+    }
+  }
   if (options.format !== 'yaml' && options.document !== undefined)
     throw new InspectQueryError(
       'document-format',
@@ -397,7 +545,7 @@ function collectMatches(
     options.format === 'yaml' &&
     documents.length > 1 &&
     options.document === undefined &&
-    (options.paths !== undefined || options.mode === 'get')
+    (options.paths !== undefined || ['get', 'select', 'find', 'profile'].includes(mode))
   ) {
     throw new InspectQueryError(
       'document-required',
@@ -423,13 +571,18 @@ function collectMatches(
     }
     const document = options.format === 'yaml' ? index : undefined;
     for (const { selector, steps } of queries) {
-      const before = count;
-      walk(root, '$', steps, 0, work, (node, path) => {
+      let matchedScope = false;
+      const report = (node: InspectNode, path: string) => {
         if (count >= offset && page.length < limit) page.push({ node, path, selector, document });
         count++;
+      };
+      walk(root, '$', steps, 0, work, filters, (node, path, key) => {
+        matchedScope = true;
+        if (needle !== undefined) findWithin(node, path, key, needle, work, report);
+        else report(node, path);
       });
       if (!work.complete) break;
-      if (count === before && !steps.some(({ kind }) => kind === 'wildcard')) {
+      if (!matchedScope && !steps.some(({ kind }) => kind === 'wildcard' || kind === 'filter')) {
         diagnostics.push({
           code: 'path-missing',
           message: 'The selected node does not exist.',
@@ -447,6 +600,39 @@ function collectMatches(
 
 /** Project a bounded, plain JSON response from the parsed snapshot. */
 export function inspectDocuments(documents: InspectNode[], options: InspectOptions): InspectResult {
+  const mode = options.mode ?? 'auto';
+  if (mode === 'find' && !options.match)
+    throw new InspectQueryError('match-required', 'Provide a nonempty literal match for find.');
+  if (options.match !== undefined && mode !== 'find')
+    throw new InspectQueryError('match-mode', 'Match is only available in find mode.');
+  if (options.fields !== undefined && mode !== 'profile' && mode !== 'select')
+    throw new InspectQueryError(
+      'fields-mode',
+      'Fields are only available in select or profile mode.',
+    );
+  if (options.numericColumns !== undefined && (mode !== 'select' || options.format !== 'csv'))
+    throw new InspectQueryError(
+      'numeric-columns-mode',
+      'Numeric columns are only available for CSV select.',
+    );
+  if ((options.fields?.length ?? 0) > MAX_INSPECT_SELECTORS || (options.match?.length ?? 0) > 1_024)
+    throw new InspectQueryError('advanced-query-limit', 'The field or match limit was exceeded.');
+  const fields = (options.fields ?? []).map((selector) => ({
+    selector,
+    steps: parseInspectField(selector),
+  }));
+  const csv = options.format === 'csv' ? documents[0] : undefined;
+  const csvColumns = csv ? csvProfileFields(csv) : [];
+  if (
+    options.numericColumns?.some(
+      (column) =>
+        !csvColumns.some(({ steps: [step] }) => step?.kind === 'member' && step.key === column),
+    )
+  )
+    throw new InspectQueryError(
+      'numeric-column-missing',
+      'A requested CSV numeric column does not exist.',
+    );
   const diagnostics: Diagnostic[] = [];
   const { page, count, offset, complete } = collectMatches(documents, options, diagnostics);
   const entries: Entry[] = [];
@@ -459,17 +645,21 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
     sampled: false,
     returnedMatches: 0,
     ...(complete ? { totalMatches: count } : {}),
+    ...(mode === 'select' && fields.length
+      ? { columns: fields.map(({ selector }) => selector) }
+      : {}),
     ...(options.format === 'yaml' ? { documentCount: documents.length } : {}),
   };
   // > Reserve room for a compact diagnostic and page position.
   const entryBudget = Math.max(0, options.budgetBytes - 160);
   const emptySize = byteSize(result);
-  const mode = options.mode ?? 'auto';
   const documentOverview =
     options.format === 'yaml' && options.document === undefined && documents.length > 1;
   const depth = options.depth ?? 3;
   let consumed = 0;
   const responseDiagnostics: Diagnostic[] = [];
+  const projectionWork = { remaining: MAX_QUERY_OPERATIONS, complete: true };
+  const profileWork = { remaining: MAX_QUERY_OPERATIONS, complete: true };
   const add = (entry: Entry) => {
     entries.push(entry);
     if (byteSize(result) <= entryBudget) return true;
@@ -482,21 +672,59 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
     const before = entries.length;
     const pathFits = reusable(path);
     let fitsEmptyPage = false;
-    if (
+    const csvOverview = options.format === 'csv' && mode === 'auto' && options.paths === undefined;
+    if (pathFits && (mode === 'profile' || csvOverview)) {
+      const rows = csvOverview ? (childMember(node, 'rows') ?? node) : node;
+      const defaultCsvProfile = csv !== undefined && options.paths === undefined && !fields.length;
+      const candidates = csvOverview || defaultCsvProfile ? csvColumns : fields;
+      const profile = profileInspectNode(
+        rows,
+        candidates.slice(0, MAX_FIELDS),
+        options.format === 'csv',
+        (amount) => take(profileWork, amount),
+      );
+      const profilePath = csvOverview ? boundedMember(path, 'rows') : path;
+      const fieldBase = rows.kind === 'array' ? profilePath + '[*]' : profilePath;
+      const profiledFields = profile.fields.map((field) => {
+        const fieldPath = fieldBase + field.selector.slice(1);
+        return { ...field, ...(reusable(fieldPath) ? { path: fieldPath } : {}) };
+      });
+      for (let size = profiledFields.length; size >= 0; size--) {
+        const subset = { ...profile, fields: profiledFields.slice(0, size) };
+        const entry = { ...location, path: profilePath, profile: subset };
+        if (add(entry)) {
+          result.sampled ||= profile.sampled;
+          result.outputOmitted ||= size < profile.fields.length || candidates.length > MAX_FIELDS;
+          break;
+        }
+        fitsEmptyPage ||= emptySize + byteSize(entry) <= entryBudget;
+      }
+    } else if (pathFits && mode === 'select' && fields.length) {
+      const entry = projectedEntry(match, fields, entryBudget, projectionWork);
+      if (!projectionWork.complete) {
+        if (consumed === 0) consumed++;
+        break;
+      }
+      if (entry && !add(entry)) fitsEmptyPage = emptySize + byteSize(entry) <= entryBudget;
+    } else if (
       pathFits &&
       mode !== 'structure' &&
       !documentOverview &&
       (mode === 'get' ||
+        mode === 'select' ||
         ((node.kind !== 'array' || node.items.length <= 12) &&
           (node.kind !== 'object' || node.entries.length <= 12)))
     ) {
-      const entry = exactEntry(match, mode === 'get' ? entryBudget : AUTO_VALUE_BYTES);
+      const entry = exactEntry(
+        match,
+        mode === 'get' || mode === 'select' ? entryBudget : AUTO_VALUE_BYTES,
+      );
       if (entry) {
         const bytes = byteSize(entry);
         const small =
           bytes <= AUTO_VALUE_BYTES &&
           (node.kind !== 'string' || node.value.length <= STRING_PREVIEW_LENGTH);
-        if (mode === 'get' || small) {
+        if (mode === 'get' || mode === 'select' || small) {
           if (add(entry)) {
             consumed++;
             continue;
@@ -505,7 +733,11 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
         }
       }
     }
-    if (pathFits && mode !== 'get') {
+    if (entries.length > before) {
+      consumed++;
+      continue;
+    }
+    if (pathFits && !csvOverview && (mode === 'auto' || mode === 'structure' || mode === 'find')) {
       for (let level = depth; level >= 0; level--) {
         const work = { remaining: MAX_SUMMARY_NODES, sampled: false, omitted: false };
         const structure = shape(node, path, level, work);
@@ -534,6 +766,14 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
       ...(match.document !== undefined ? { document: match.document } : {}),
     });
     consumed++;
+  }
+  if (!projectionWork.complete) {
+    result.queryComplete = false;
+    result.outputOmitted = true;
+    responseDiagnostics.push({
+      code: 'query-limit',
+      message: 'The projection work limit was reached.',
+    });
   }
   result.returnedMatches = entries.length;
   if (count > offset + consumed) {
