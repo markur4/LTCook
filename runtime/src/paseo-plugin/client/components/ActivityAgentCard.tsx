@@ -597,7 +597,7 @@ export function ActivityAgentCard({
             {contextObservation(agent.context)}
           </ActivityField>
         )}
-        <ActivityField theme={theme} label="Worktree path">
+        <ActivityField theme={theme} label="Native working directory">
           {agent.worktree?.path ?? 'Unavailable'}
         </ActivityField>
       </View>

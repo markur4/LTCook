@@ -427,6 +427,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- **Follow Worktree** tracks the focused agent's checkout through managed Pass
+  preparation, reconnects, and runtime restarts. The chat diff count uses the
+  checkout and comparison opened in Changes. Unavailable assignments and
+  removed review pins now show explicit status.
+
 - BugHunter displays Paseo diagnostic counts and intake gaps, queues qualifying
   timeouts during foreground work, and exposes read-only scans in installations
   without a configured checkout.

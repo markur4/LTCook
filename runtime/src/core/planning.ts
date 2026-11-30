@@ -253,6 +253,7 @@ export class PlanningWorkflow {
           )
             throw new Error('Final Plan must register all six coverage topics exactly once');
           record.coverage = coverage as PlanCoverage[];
+          record.checkout = command.checkout;
         }
         this.save(record);
         this.store.createReport(sessionId, {
@@ -278,8 +279,18 @@ export class PlanningWorkflow {
           return record;
         }
         if (record.stage === 'approved') {
-          await this.dependencies.scheduleExecution(session, record);
-          return record;
+          if (
+            record.checkout &&
+            command.checkout &&
+            JSON.stringify(record.checkout) !== JSON.stringify(command.checkout)
+          )
+            throw new Error('The approved Pass checkout cannot be changed');
+          const approved =
+            !record.checkout && command.checkout
+              ? this.save({ ...record, checkout: command.checkout })
+              : record;
+          await this.dependencies.scheduleExecution(session, approved);
+          return approved;
         }
         if (record.stage !== 'awaiting-approval')
           throw new Error('Plan finalization must finish before approval');
@@ -298,7 +309,9 @@ export class PlanningWorkflow {
           throw new Error('All mandatory question categories require recorded user answers');
         if (decisions.some((item) => item.blocking && item.answer === undefined))
           throw new Error('Blocking decisions remain unanswered');
-        const approved = this.store.approvePlan(record);
+        const approved = this.store.approvePlan(
+          command.checkout ? { ...record, checkout: command.checkout } : record,
+        );
         await this.dependencies.scheduleExecution(session, approved);
         return approved;
       }
@@ -406,6 +419,7 @@ export class PlanningWorkflow {
     nativeAgentId: string,
     toolName: string,
     input: Record<string, unknown>,
+    allowExecution = true,
   ): ToolAuthorization {
     const sessionId = session.id;
     if (allowsRestrictedTool(toolName))
@@ -428,6 +442,11 @@ export class PlanningWorkflow {
         }
       }
     }
+    if (!allowExecution)
+      return {
+        allowed: false,
+        reason: 'Use a checkout-bound Pass execution assignment to edit source',
+      };
     const passes = this.store
       .listPasses(sessionId)
       .filter(

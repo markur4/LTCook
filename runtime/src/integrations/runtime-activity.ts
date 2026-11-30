@@ -2,6 +2,7 @@ import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { z } from 'zod';
 import { activityToggleRpc } from '../paseo-plugin/shared/activity.js';
+import { ReviewWorktreeSchema } from '../paseo-plugin/shared/session-worktrees.js';
 import {
   repositoryAgentQueryInput,
   repositoryQueryWorkspaceSubscription,
@@ -27,6 +28,11 @@ import type { ActivityPreferences } from './activity-preferences.js';
 import type { WorkspaceMcp } from './mcp.js';
 import type { PaseoHost } from './paseo.js';
 import type { PaseoWorkspaceServices } from './paseo-workspace-services.js';
+import {
+  reviewWorktreeIdentity,
+  type ReviewWorktree,
+  type SessionWorktrees,
+} from './session-worktrees.js';
 import {
   workspaceActivityRpc,
   workspaceServicesRpc,
@@ -54,9 +60,11 @@ interface ActivityDependencies {
   bugFix?: BugFixService;
   catalog?: ToolCatalog;
   workspaceServices?: PaseoWorkspaceServices;
+  worktrees?: SessionWorktrees;
   lastDelivered: ConversationRecords['lastDelivered'];
   readSession(sessionId: string): SessionSnapshot | undefined;
   registeredWorkspace(sessionId: string): string | undefined;
+  managedSessionForAgent(agentId: string): string | undefined;
   readGrantedWorkspace(
     agentId: string,
   ): ReturnType<WorkspaceMcp['repositorySearchWorkspace']> | undefined;
@@ -76,13 +84,12 @@ const repositoryWorkspaceRequest = repositoryQueryWorkspaceSubscription.input.ex
   workspaceRoot: paseoWorkspaceRoot,
 });
 const repositoryQueryRequest = z.union([
-  repositoryAgentQueryInput.extend({ sessionId: z.string().min(1).max(1024).optional() }),
+  repositoryAgentQueryInput.extend({
+    sessionId: z.string().min(1).max(1024).optional(),
+    workspaceRoot: paseoWorkspaceRoot.optional(),
+  }),
   repositoryWorkspaceQueryInput.extend({ workspaceRoot: paseoWorkspaceRoot }),
 ]);
-
-function activityWorkspaceIdentity(workspace: RepositoryWorkspace): string {
-  return JSON.stringify([workspace.identity, workspace.cacheIdentity]);
-}
 
 async function openPaseoRepositoryWorkspace(root: string) {
   const workspace = await openRepositoryWorkspace(root).catch(() => undefined);
@@ -95,9 +102,10 @@ function boundActivitySession(
   dependencies: ActivityDependencies,
 ): SessionSnapshot | undefined {
   const session = dependencies.readSession(sessionId);
-  return session?.members.some(
-    ({ binding }) => binding?.state === 'bound' && binding.nativeAgentId === agentId,
-  )
+  return dependencies.managedSessionForAgent(agentId) === sessionId ||
+    session?.members.some(
+      ({ binding }) => binding?.state === 'bound' && binding.nativeAgentId === agentId,
+    )
     ? session
     : undefined;
 }
@@ -106,18 +114,39 @@ async function activityRepositoryScope(
   agentId: string,
   sessionId: string | undefined,
   dependencies: ActivityDependencies,
+  reviewWorktree?: ReviewWorktree,
+  signal?: AbortSignal,
 ) {
-  if (!sessionId) return { workspace: await dependencies.readGrantedWorkspace(agentId) };
-  const session = boundActivitySession(agentId, sessionId, dependencies);
-  if (!session) return undefined;
-  const root = dependencies.registeredWorkspace(sessionId);
-  const workspace =
-    root === session.session.workspaceRoot
-      ? await openRepositoryWorkspace(root)
-          .then((opened) => (opened.root === root ? opened : undefined))
-          .catch(() => undefined)
-      : undefined;
-  return { session, workspace };
+  const managedId = dependencies.managedSessionForAgent(agentId);
+  if (managedId && sessionId && managedId !== sessionId) return;
+  const boundId = managedId ?? sessionId;
+  const session = boundId && boundActivitySession(agentId, boundId, dependencies);
+  if (boundId && !session) return;
+  const grant = session ? undefined : await dependencies.readGrantedWorkspace(agentId);
+  const original = session ? session.session.workspaceRoot : grant?.root;
+  let workspace: RepositoryWorkspace | undefined;
+  if (original && dependencies.worktrees) {
+    workspace = await dependencies.worktrees.repositoryWorkspace(
+      { agentId, workspaceRoot: original, sessionId: boundId },
+      reviewWorktree,
+      signal,
+    );
+    if (workspace && grant) {
+      const selected = workspace;
+      workspace = {
+        ...selected,
+        async assertUnchanged() {
+          await grant.assertUnchanged();
+          await selected.assertUnchanged();
+        },
+      };
+    }
+  } else if (!reviewWorktree) {
+    if (!session) workspace = grant;
+    else if (dependencies.registeredWorkspace(session.session.id) === original && original)
+      workspace = await openPaseoRepositoryWorkspace(original);
+  }
+  return { session: session || undefined, workspace, original };
 }
 
 function describeFinding({ confidence, cause, remedy, technicalDebt }: BugScanFinding) {
@@ -184,7 +213,7 @@ const activityRoutes = {
       bugScan &&
       (installation
         ? !bugScan.requireWorkspace
-        : scope && (!bugScan.requireWorkspace || scope.workspace?.root === bugScan.scope));
+        : scope && (!bugScan.requireWorkspace || scope.original === bugScan.scope));
     if (!bugScan || !inScope || dependencies.activity?.preferences.enabled('bughunter') === false) {
       response.writeHead(403).end('{"error":"BugScan is unavailable for this scope"}');
       return;
@@ -290,8 +319,7 @@ const activityRoutes = {
     response.once('close', cleanup);
     shutdownSignal.addEventListener('abort', close, { once: true });
     response.write(
-      JSON.stringify({ identity: activityWorkspaceIdentity(workspace), path: workspace.root }) +
-        '\n',
+      JSON.stringify({ identity: reviewWorktreeIdentity(workspace), path: workspace.root }) + '\n',
     );
   },
   async '/v1/activity/repository-query'(parsed, response, dependencies) {
@@ -307,30 +335,37 @@ const activityRoutes = {
     }
     const query = input.data;
     const { workspaceIdentity, request } = query;
-    const readWorkspace =
+    const readWorkspace = (signal: AbortSignal) =>
       'agentId' in query
-        ? async () =>
-            (await activityRepositoryScope(query.agentId, query.sessionId, dependencies))?.workspace
-        : () => openPaseoRepositoryWorkspace(query.workspaceRoot);
+        ? activityRepositoryScope(
+            query.agentId,
+            query.sessionId,
+            dependencies,
+            query.reviewWorktree,
+            signal,
+          ).then((scope) => scope?.workspace)
+        : openPaseoRepositoryWorkspace(query.workspaceRoot);
     const connection = new AbortController();
     const cancel = () => connection.abort();
     response.once('close', cancel);
     if (response.destroyed) cancel();
     const deadline = AbortSignal.timeout(REPO_SEARCH_TIMEOUT_MS);
     const signal = AbortSignal.any([connection.signal, deadline, dependencies.shutdownSignal]);
+    let release: (() => void) | undefined;
     try {
-      const workspace = await readWorkspace();
+      const workspace = await readWorkspace(signal);
       signal.throwIfAborted();
       if (!workspace) {
         response.writeHead(403).end('{"error":"The repository search scope is unavailable."}');
         return;
       }
-      if (activityWorkspaceIdentity(workspace) !== workspaceIdentity) {
+      if (reviewWorktreeIdentity(workspace) !== workspaceIdentity) {
         response
           .writeHead(409)
           .end('{"error":"The worktree changed. Reopen Query Repo for the current worktree."}');
         return;
       }
+      release = dependencies.activity?.colgrep.indexService.activate(workspace);
       const name = request.tool === 'search' ? REPO_SEARCH_TOOL_NAME : REPO_LOCATE_TOOL_NAME;
       const result = await catalog.invoke(name, request.input, {
         agentId: 'agentId' in query ? query.agentId : query.workspaceId,
@@ -342,12 +377,12 @@ const activityRoutes = {
         signal,
       });
       await workspace.assertUnchanged();
-      const current = await readWorkspace();
+      const current = await readWorkspace(signal);
       signal.throwIfAborted();
       if (
         !current ||
         current.root !== workspace.root ||
-        activityWorkspaceIdentity(current) !== workspaceIdentity
+        reviewWorktreeIdentity(current) !== workspaceIdentity
       ) {
         response.writeHead(403).end('{"error":"The repository search scope is unavailable."}');
         return;
@@ -370,6 +405,7 @@ const activityRoutes = {
           : 'The repository tool could not run. Check its arguments and workspace access.';
       response.writeHead(400).end(JSON.stringify({ error: message }));
     } finally {
+      release?.();
       response.off('close', cancel);
     }
   },
@@ -430,13 +466,25 @@ const activityRoutes = {
     );
   },
   async '/v1/activity/services'(parsed, response, dependencies) {
-    const input = parsed as { nativeAgentId?: string; sessionId?: string };
-    const agentId = input.nativeAgentId;
-    if (typeof agentId !== 'string' || !agentId) {
+    const input = z
+      .object({
+        nativeAgentId: z.string().min(1),
+        sessionId: z.string().min(1).optional(),
+        reviewWorktree: ReviewWorktreeSchema.optional(),
+      })
+      .safeParse(parsed);
+    if (!input.success) {
       response.writeHead(400).end('{}');
       return;
     }
-    const scope = await activityRepositoryScope(agentId, input.sessionId, dependencies);
+    const { nativeAgentId: agentId, sessionId, reviewWorktree } = input.data;
+    const scope = await activityRepositoryScope(
+      agentId,
+      sessionId,
+      dependencies,
+      reviewWorktree,
+      AbortSignal.any([dependencies.shutdownSignal, AbortSignal.timeout(3500)]),
+    );
     if (!scope) {
       response.writeHead(403).end('{}');
       return;
@@ -459,7 +507,7 @@ const activityRoutes = {
     );
     const task = session?.tasks.find((value) => value.id === assignment?.taskId);
     const bugScan = dependencies.bugScan;
-    const showBugScan = bugScan && (!bugScan.requireWorkspace || workspace?.root === bugScan.scope);
+    const showBugScan = bugScan && (!bugScan.requireWorkspace || scope.original === bugScan.scope);
     const fixes =
       showBugScan && bugScan.requireWorkspace
         ? dependencies.bugFix?.list().filter(({ scope }) => scope === bugScan.scope)
@@ -478,7 +526,7 @@ const activityRoutes = {
         subagents,
         workspace: workspace && {
           root: workspace.root,
-          identity: activityWorkspaceIdentity(workspace),
+          identity: reviewWorktreeIdentity(workspace),
         },
         lastDelivered: session && dependencies.lastDelivered(session.session.id, agentId),
         ...(showBugScan

@@ -2,7 +2,11 @@ import { statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { canonicalWorkspace } from '../core/workspace.js';
 import type { Telemetry } from '../diagnostics/telemetry.js';
-import { openRepositoryWorkspace, repositoryWorkspaceIdentity } from '../repository/workspace.js';
+import {
+  openRepositoryWorkspace,
+  repositoryWorkspaceIdentity,
+  type RepositoryWorkspace,
+} from '../repository/workspace.js';
 import type { RepositoryIndexService } from '../services/repository-index.js';
 import type { RuntimeController, SessionSnapshot } from '../workflow-api/index.js';
 import { captureShellEnvironment } from './shell-environment.js';
@@ -24,6 +28,8 @@ type IndexAuthorization = { identity: string; stopIndexing?: () => void };
 export class SessionActivation {
   private readonly registered = new Map<string, string>();
   private readonly indexAuthorizations = new Map<string, IndexAuthorization>();
+  private readonly passIndexes = new Map<string, Map<string, () => void>>();
+  private readonly passIndexRefresh = new Map<string, AbortController>();
   private readonly pending = new Map<
     string,
     { workspaceRoot: string; snapshot: Promise<SessionSnapshot> }
@@ -68,6 +74,39 @@ export class SessionActivation {
     const authorization = this.indexAuthorizations.get(sessionId);
     this.indexAuthorizations.delete(sessionId);
     authorization?.stopIndexing?.();
+  }
+
+  async refreshPassIndexes(
+    sessionId: string,
+    read: (signal: AbortSignal) => Promise<RepositoryWorkspace[]>,
+    shutdown: AbortSignal,
+  ): Promise<void> {
+    const service = this.repositoryIndex;
+    if (!service || shutdown.aborted) return;
+    this.passIndexRefresh.get(sessionId)?.abort();
+    const refresh = new AbortController();
+    this.passIndexRefresh.set(sessionId, refresh);
+    const signal = AbortSignal.any([refresh.signal, shutdown, AbortSignal.timeout(5000)]);
+    try {
+      const workspaces = await read(signal);
+      if (signal.aborted) return;
+      const leases = this.passIndexes.get(sessionId) ?? new Map<string, () => void>();
+      const active = new Set<string>();
+      for (const workspace of workspaces) {
+        const key = JSON.stringify([workspace.root, workspace.identity, workspace.cacheIdentity]);
+        active.add(key);
+        if (!leases.has(key)) leases.set(key, service.activate(workspace));
+      }
+      for (const [key, release] of leases) {
+        if (active.has(key)) continue;
+        release();
+        leases.delete(key);
+      }
+      if (leases.size) this.passIndexes.set(sessionId, leases);
+      else this.passIndexes.delete(sessionId);
+    } finally {
+      if (this.passIndexRefresh.get(sessionId) === refresh) this.passIndexRefresh.delete(sessionId);
+    }
   }
 
   private registerIndexScope(sessionId: string, root: string): void {

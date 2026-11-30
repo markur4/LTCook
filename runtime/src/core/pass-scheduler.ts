@@ -256,9 +256,9 @@ export class PassScheduler {
       )
     )
       return;
-    let binding = this.store.listBindings(session.id).find((item) => item.memberKey === selected);
-    if (binding?.state !== 'bound' && this.dependencies.prepareMember)
-      binding = await this.dependencies.prepareMember(session, task, selected);
+    const binding = this.dependencies.prepareMember
+      ? await this.dependencies.prepareMember(session, task, selected)
+      : this.store.listBindings(session.id).find((item) => item.memberKey === selected);
     if (binding?.state !== 'bound' || !binding.nativeAgentId) return;
     if (this.dependencies.canAssign?.(session, binding, previous) === false) return;
     if (

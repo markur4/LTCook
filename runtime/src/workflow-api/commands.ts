@@ -57,6 +57,17 @@ const VerificationEntrySchema = Type.Object(
   { additionalProperties: false },
 );
 const planContext = { planId: Type.String({ minLength: 1 }) };
+const PassCheckoutIntentSchema = Type.Object(
+  {
+    kind: Type.Union([Type.Literal('create'), Type.Literal('adopt')]),
+    path: Type.String({ minLength: 1 }),
+    branch: Type.String({ minLength: 1 }),
+    startRevision: Type.String({ pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }),
+    targetBranch: Type.String({ minLength: 1 }),
+  },
+  { additionalProperties: false },
+);
+export type PassCheckoutIntent = Static<typeof PassCheckoutIntentSchema>;
 /** The single command definition used by HTTP, native tools, and public types. */
 export const RuntimeCommandSchema = Type.Union([
   Type.Object(
@@ -76,7 +87,19 @@ export const RuntimeCommandSchema = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { type: Type.Literal('planning.approve'), ...planContext },
+    {
+      type: Type.Literal('planning.approve'),
+      ...planContext,
+      checkout: Type.Optional(PassCheckoutIntentSchema),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal('pass.worktree.release'),
+      passId: Type.String({ minLength: 1 }),
+      integratedRevision: Type.String({ pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }),
+    },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -91,6 +114,7 @@ export const RuntimeCommandSchema = Type.Union([
       summary: Type.String(),
       evidence: Type.String(),
       coverage: Type.Optional(CoverageSchema),
+      checkout: Type.Optional(PassCheckoutIntentSchema),
     },
     { additionalProperties: false },
   ),
@@ -340,6 +364,7 @@ const AgentNonTaskCommandSchema = Type.Exclude(
       Type.Literal('decision.answer'),
       Type.Literal('approval.create'),
       Type.Literal('pass.create'),
+      Type.Literal('pass.worktree.release'),
       Type.Literal('task.create'),
     ]),
   }),

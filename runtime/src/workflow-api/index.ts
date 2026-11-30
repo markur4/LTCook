@@ -9,6 +9,7 @@ import type { TeamDefinition, TeamMember } from '../team-api/index.js';
 export type { TeamDefinition, TeamMember, TeamPackage, ModelAlias } from '../team-api/index.js';
 /** Public, versioned contract shared by native hosts and interchangeable teams. */
 export type {
+  PassCheckoutIntent,
   WorkStatus,
   TaskPhase,
   RuntimeCommand,
@@ -25,6 +26,7 @@ export type {
   CreateApprovalInput,
 } from './commands.js';
 import type {
+  PassCheckoutIntent,
   WorkStatus,
   TaskPhase,
   RuntimeCommand,
@@ -157,6 +159,7 @@ export interface NativeBinding {
 export interface NativeAgent {
   id: string;
   status: string;
+  workspaceRoot?: string;
 }
 export type NativeLifecycleObservation =
   | {
@@ -171,6 +174,7 @@ export type NativeLifecycleObservation =
   | { state: 'missing' | 'unreachable'; id: string };
 
 export interface CreateAgentOptions {
+  passId?: string;
   parentAgentId?: string;
   leaderAgentId?: string;
   member: TeamMember;
@@ -234,7 +238,18 @@ export interface RuntimeEvent {
   assignmentId?: string;
   memberKey?: string;
 }
+export type PassWorktreeResolution =
+  | { kind: 'original'; path: string }
+  | { kind: 'assigned'; path: string; identity: string; passId: string; branch: string }
+  | { kind: 'pending' | 'invalid' | 'ambiguous' | 'unavailable'; reason: string; passId?: string };
+
 export interface RuntimeController {
+  managedSessionForAgent(nativeAgentId: string): string | undefined;
+  resolvePassWorktree(
+    sessionId: string,
+    nativeAgentId: string,
+    signal?: AbortSignal,
+  ): Promise<PassWorktreeResolution>;
   openSession(options: {
     id?: string;
     workspaceRoot: string;
@@ -340,6 +355,7 @@ export interface PlanningRecord {
   assignmentId?: string;
   passId?: string;
   coverage: PlanCoverage[];
+  checkout?: PassCheckoutIntent;
 }
 export interface Decision {
   id: string;
@@ -364,5 +380,5 @@ export interface ToolAuthorization {
   reason: string;
 }
 export type WorkspaceToolAuthorization =
-  | { allowed: true; reason: string; workspaceRoot: string }
+  | { allowed: true; reason: string; workspaceRoot: string; workspaceIdentity?: string }
   | { allowed: false; reason: string; unbound?: boolean };

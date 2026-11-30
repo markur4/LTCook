@@ -22,10 +22,7 @@ import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runti
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { ActivityPreferences } from '../../../runtime/src/integrations/activity-preferences.js';
 import type { PaseoWorkspaceServices } from '../../../runtime/src/integrations/paseo-workspace-services.js';
-import {
-  createWorktreeScopeResolver,
-  SessionWorktrees,
-} from '../../../runtime/src/integrations/session-worktrees.js';
+import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
 import {
   openRepositoryWorkspace,
@@ -565,28 +562,41 @@ describe('native runtime boundary', () => {
     const agentId = 'bound-worktree-agent';
     const sessionId = 'session-1';
     const snapshot = snapshotFor(agentId, false, sessionId, workspaceRoot);
-    const store = new SessionWorktrees(process.env.PATH ?? '');
-    const resolveScope = createWorktreeScopeResolver((id) =>
-      id === sessionId ? snapshot : undefined,
-    );
-    const report = createSessionWorktreeTool(store, resolveScope);
+    const assigned = await openRepositoryWorkspace(checkout);
+    let released = false;
+    const controller = {
+      managedSessionForAgent: (id: string) => (id === agentId ? sessionId : undefined),
+      snapshot: () => snapshot,
+      resolvePassWorktree: async () =>
+        released
+          ? ({ kind: 'original', path: workspaceRoot } as const)
+          : ({
+              kind: 'assigned',
+              path: checkout,
+              identity: assigned.identity,
+              passId: 'pass-1',
+              branch: 'fixture-linked',
+            } as const),
+    } as RuntimeController;
+    const store = new SessionWorktrees(process.env.PATH ?? '', () => controller);
+    const report = createSessionWorktreeTool(store);
     const api = new RuntimeApi(
-      undefined,
+      controller,
       secret,
       `127.0.0.1:${await freePort()}`,
       new SessionActivation({}),
       {},
       undefined,
-      {
-        worktrees: { store, resolveScope },
-      },
+      { worktrees: store },
     );
     const endpoint = await api.listen();
-    const read = (nativeAgentId: string, token = secret) =>
+    const connection = new AbortController();
+    const read = (nativeAgentId: string, token = secret, observe = false) =>
       fetch(`${endpoint}/v1/session/worktrees`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ nativeAgentId, workspaceRoot: directory, sessionId }),
+        body: JSON.stringify({ nativeAgentId, workspaceRoot: directory, sessionId, observe }),
+        signal: AbortSignal.any([connection.signal, AbortSignal.timeout(5000)]),
       });
     try {
       const context = {
@@ -594,23 +604,44 @@ describe('native runtime boundary', () => {
         workspaceRoot: directory,
         sessionId,
         workspaceFileAccess: false,
-        signal: new AbortController().signal,
+        signal: connection.signal,
       };
-      await expect(
-        report.invoke({ operation: 'use', path: checkout, passId: 'foreign-pass' }, context),
-      ).rejects.toThrow('The Pass does not belong to this session.');
-      await report.invoke({ operation: 'use', path: checkout }, context);
+      await expect(report.invoke({ operation: 'use', path: checkout }, context)).rejects.toThrow(
+        'Managed Pass worktrees are recorded by LTCook Core.',
+      );
       expect((await read(agentId, agentBearer(secret, agentId))).status).toBe(403);
-      expect((await read('unbound-agent')).status).toBe(400);
-      const response = await read(agentId);
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({
-        original: workspaceRoot,
-        following: { path: checkout, branch: 'fixture-linked' },
+      expect(await (await read('unbound-agent')).json()).toMatchObject({
+        resolution: { kind: 'unavailable' },
       });
-      await report.invoke({ operation: 'release', path: checkout }, context);
-      expect(await (await read(agentId)).json()).toMatchObject({ following: null });
+      const response = await read(agentId, secret, true);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/x-ndjson');
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffered = '';
+      const readFrame = async () => {
+        while (!buffered.includes('\n')) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error('Worktree observation closed before the next frame');
+          buffered += decoder.decode(chunk.value, { stream: true });
+        }
+        const newline = buffered.indexOf('\n');
+        const frame = JSON.parse(buffered.slice(0, newline));
+        buffered = buffered.slice(newline + 1);
+        return frame;
+      };
+      expect(await readFrame()).toMatchObject({
+        original: workspaceRoot,
+        resolution: { kind: 'assigned', path: checkout, branch: 'fixture-linked' },
+      });
+      released = true;
+      store.changed(sessionId);
+      expect(await readFrame()).toMatchObject({
+        resolution: { kind: 'original', path: workspaceRoot },
+      });
+      await reader.cancel();
     } finally {
+      connection.abort();
       await api.close();
     }
   });

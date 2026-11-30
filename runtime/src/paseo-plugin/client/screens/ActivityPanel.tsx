@@ -18,6 +18,7 @@ import {
   type SkillLoad,
   type SubagentLifecycleStatus,
 } from '../../shared/activity';
+import type { ReviewWorktree } from '../../shared/session-worktrees';
 import { ActivityButton, ActivityStatus, ActivityText } from '../components/ActivityCard';
 import { ActivityAgentCard } from '../components/ActivityAgentCard';
 import { ActivityServices, BugHunterActivity } from '../components/ActivityServices';
@@ -30,6 +31,11 @@ import { BUG_HUNTER_PANEL_ID } from './BugHunter';
 
 type ActivityPanelProps = PluginWorkspacePanelProps & {
   client: Pick<PluginClientContext, 'composers' | 'openPanel'>;
+  reviewWorktreeContext?: {
+    agentId: string;
+    worktree?: ReviewWorktree;
+    status?: string;
+  };
 };
 
 type ActivityNavigation = NonNullable<PluginWorkspacePanelProps['navigation']> & {
@@ -90,10 +96,16 @@ function ObservedActivity(
   const archivePending = useRef(false);
   const [archiving, setArchiving] = useState(false);
   const [archiveResult, setArchiveResult] = useState<SubagentLifecycleStatus[]>();
-  const stream = useSubscription(activitySubscription, { agentId: selectedAgentId }, (next) => {
-    if (next.selectedAgentId !== selectedAgentId || next.agent.id !== selectedAgentId) return;
-    setSnapshot((current) => (!current || next.revision > current.revision ? next : current));
-  });
+  const context = props.reviewWorktreeContext;
+  const selection = context?.agentId === selectedAgentId ? context : undefined;
+  const stream = useSubscription(
+    activitySubscription,
+    { agentId: selectedAgentId, reviewWorktree: selection?.worktree },
+    (next) => {
+      if (next.selectedAgentId !== selectedAgentId || next.agent.id !== selectedAgentId) return;
+      setSnapshot((current) => (!current || next.revision > current.revision ? next : current));
+    },
+  );
   const unavailable = stream.status === 'closed' || stream.status === 'error';
   const subagents = snapshot?.subagents
     ?.slice()
@@ -172,6 +184,7 @@ function ObservedActivity(
       openRepositoryQuery(client, host.id, selectedWorkspaceId, selectedAgentId, {
         identity: worktree.id,
         path: worktree.path,
+        reviewWorktree: selection?.worktree,
       });
     } catch {
       toast.error('Could not open the repository query tab.');
@@ -179,6 +192,8 @@ function ObservedActivity(
   }
 
   const ragWorktree = snapshot?.rag.worktree;
+  const reviewPath = selection?.worktree?.path;
+  const canQueryReview = !selection?.status && (!reviewPath || reviewPath === ragWorktree?.path);
   return (
     <>
       <BugHunterActivity
@@ -196,13 +211,23 @@ function ObservedActivity(
           {unavailable && (
             <ActivityStatus theme={theme} label="Activity snapshot is stale" tone="warning" />
           )}
+          {selection?.status && (
+            <ActivityStatus theme={theme} label={selection.status} tone="warning" />
+          )}
+          {reviewPath && (
+            <ActivityText theme={theme} tone="muted">
+              Review checkout · {reviewPath}
+            </ActivityText>
+          )}
           <ActivityServices
             theme={theme}
             rag={snapshot.rag}
             lastHandoff={snapshot.lastHandoff}
             agentWorktree={snapshot.agent.worktree?.path}
             onQueryRepo={
-              ragWorktree && !unavailable ? () => queryRepository(ragWorktree) : undefined
+              ragWorktree && !unavailable && canQueryReview
+                ? () => queryRepository(ragWorktree)
+                : undefined
             }
           />
           <Section theme={theme} title="Agent" />
@@ -343,7 +368,12 @@ function FocusedActivity(props: ActivityPanelProps) {
   return (
     <ObservedActivity
       {...props}
-      key={`${props.host.id}:${focused.id}`}
+      key={JSON.stringify([
+        props.host.id,
+        focused.id,
+        props.reviewWorktreeContext?.worktree?.identity,
+        props.reviewWorktreeContext?.worktree?.path,
+      ])}
       selectedAgentId={focused.id}
       selectedWorkspaceId={workspaceId}
       openBugHunter={openBugHunter}

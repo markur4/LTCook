@@ -1,157 +1,229 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { listGitWorktrees } from '../repository/providers/git.js';
-import { openRepositoryWorkspace } from '../repository/workspace.js';
-import type { SessionSnapshot } from '../workflow-api/index.js';
+import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
+import type { PassWorktreeResolution, RuntimeController } from '../workflow-api/index.js';
+import { hasGitCheckout } from './pass-worktree-preparation.js';
 
-export interface WorktreeScope {
-  sessionId: string;
+export interface WorktreeRequest {
   agentId: string;
   workspaceRoot: string;
-  passId?: string;
+  sessionId?: string;
 }
 
-export type WorktreeScopeResolver = (
-  context: { sessionId?: string; agentId: string; workspaceRoot: string },
-  requestedPassId?: string,
-) => WorktreeScope;
-
-export function createWorktreeScopeResolver(
-  readSnapshot: (sessionId: string) => SessionSnapshot | undefined,
-): WorktreeScopeResolver {
-  return ({ sessionId, agentId, workspaceRoot }, requestedPassId) => {
-    if (!sessionId) {
-      if (requestedPassId) throw new Error('This agent has no LTCook Pass.');
-      return { sessionId: agentId, agentId, workspaceRoot };
-    }
-    const snapshot = readSnapshot(sessionId);
-    if (
-      !snapshot?.members.some(
-        ({ binding }) => binding?.state === 'bound' && binding.nativeAgentId === agentId,
-      )
-    )
-      throw new Error('The agent is not bound to this session.');
-    if (requestedPassId && !snapshot.passes.some(({ id }) => id === requestedPassId))
-      throw new Error('The Pass does not belong to this session.');
-
-    const running = snapshot.passes.filter(({ status }) => status === 'running');
-    const runningIds = new Set(running.map(({ id }) => id));
-    const focused = new Set(
-      snapshot.assignments.flatMap((assignment) => {
-        if (assignment.nativeAgentId !== agentId || assignment.status === 'reported') return [];
-        const passId = snapshot.tasks.find(({ id }) => id === assignment.taskId)?.passId;
-        return passId && runningIds.has(passId) ? [passId] : [];
-      }),
-    );
-    const passId =
-      requestedPassId ??
-      (focused.size === 1 ? [...focused][0] : running.length === 1 ? running[0]?.id : undefined);
-    return { sessionId, agentId, workspaceRoot: snapshot.session.workspaceRoot, passId };
-  };
-}
-
-interface RegisteredWorktree {
+export interface ReviewWorktree {
   path: string;
   identity: string;
 }
 
-export interface SessionWorktree {
-  path: string;
+interface AvailableWorktree extends ReviewWorktree {
   branch?: string;
 }
+type ReviewResolution =
+  | (PassWorktreeResolution & { identity?: string; branch?: string })
+  | ({ kind: 'assigned'; passId?: string; branch?: string } & ReviewWorktree);
 
-function scopeKey({ agentId, passId }: WorktreeScope): string {
-  return passId ? `pass:${passId}` : `agent:${agentId}`;
+type ManagedWorktrees = Pick<
+  RuntimeController,
+  'managedSessionForAgent' | 'resolvePassWorktree' | 'snapshot'
+>;
+
+export function reviewWorktreeIdentity(workspace: RepositoryWorkspace): string {
+  return JSON.stringify([workspace.identity, workspace.cacheIdentity]);
 }
 
-/** Track the checkouts reported by agents without changing their workspace bindings. */
+/** Project Core's managed checkout and verify the agent-scoped unmanaged fallback. */
 export class SessionWorktrees {
-  private readonly sessions = new Map<string, Map<string, RegisteredWorktree>>();
+  private readonly reports = new Map<string, ReviewWorktree & { root: string }>();
+  private readonly listeners = new Map<string, Set<() => void>>();
 
-  constructor(private readonly gitPath: string) {}
+  constructor(
+    private readonly gitPath: string,
+    private readonly runtime: () => ManagedWorktrees | undefined = () => undefined,
+  ) {}
 
-  async register(scope: WorktreeScope, checkout: string, signal?: AbortSignal): Promise<void> {
-    if (!path.isAbsolute(checkout) || checkout.includes('\0'))
-      throw new Error('Report an absolute Git worktree path.');
-    const source = await openRepositoryWorkspace(scope.workspaceRoot);
-    const candidate = await openRepositoryWorkspace(checkout);
-    const entries = await listGitWorktrees(source, this.gitPath, signal);
-    if (
-      !entries.some(
-        (entry) => this.isAvailable(entry) && path.normalize(entry.path) === candidate.root,
-      )
-    )
-      throw new Error('The path is not an available worktree of the session repository.');
-
-    await candidate.assertUnchanged();
-    signal?.throwIfAborted();
-    let worktrees = this.sessions.get(scope.sessionId);
-    if (!worktrees) {
-      worktrees = new Map();
-      this.sessions.set(scope.sessionId, worktrees);
-    }
-    worktrees.set(scopeKey(scope), { path: candidate.root, identity: candidate.identity });
-  }
-
-  async clear(scope: WorktreeScope, checkout: string): Promise<void> {
-    const worktrees = this.sessions.get(scope.sessionId);
-    const key = scopeKey(scope);
-    const binding = worktrees?.get(key);
-    if (!worktrees || !binding || !path.isAbsolute(checkout)) return;
-    const canonical = await realpath(checkout).catch(() => path.normalize(checkout));
-    if (binding.path !== canonical || worktrees.get(key) !== binding) return;
-    worktrees.delete(key);
-    if (!worktrees.size) this.sessions.delete(scope.sessionId);
-  }
-
-  async read(scope: WorktreeScope, signal?: AbortSignal) {
-    const worktrees = this.sessions.get(scope.sessionId);
-    const bindings = worktrees ? [...worktrees] : [];
-    const source = await openRepositoryWorkspace(scope.workspaceRoot);
-    const entries = await listGitWorktrees(source, this.gitPath, signal).catch((error: unknown) => {
-      signal?.throwIfAborted();
-      if (worktrees?.size) throw error;
-      return [];
-    });
-    const available = entries
-      .filter((entry) => this.isAvailable(entry))
-      .map(({ path: checkout, branch }) => ({
-        path: path.normalize(checkout),
-        ...(branch ? { branch } : {}),
-      }));
-    if (!worktrees?.size) return { following: null, available };
-
-    const byPath = new Map(available.map((item) => [item.path, item]));
-    const registered = new Map<string, SessionWorktree>();
-    for (const [key, binding] of bindings) {
-      const entry = byPath.get(binding.path);
-      const checkout =
-        entry && (await openRepositoryWorkspace(binding.path).catch(() => undefined));
-      if (worktrees.get(key) !== binding) continue;
-      if (
-        !entry ||
-        !checkout ||
-        checkout.root !== binding.path ||
-        checkout.identity !== binding.identity
-      ) {
-        worktrees.delete(key);
-        continue;
-      }
-      registered.set(key, entry);
-    }
-    if (!worktrees.size && this.sessions.get(scope.sessionId) === worktrees)
-      this.sessions.delete(scope.sessionId);
-    const paths = new Set([...registered.values()].map(({ path }) => path));
-    const following = registered.get(scopeKey(scope)) ?? registered.get(`agent:${scope.agentId}`);
-    return {
-      following:
-        following ??
-        (!scope.passId && paths.size === 1 ? (registered.values().next().value ?? null) : null),
-      available,
+  observe(key: string, listener: () => void): () => void {
+    const listeners = this.listeners.get(key) ?? new Set();
+    this.listeners.set(key, listeners);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size) this.listeners.delete(key);
     };
   }
 
-  private isAvailable(entry: { bare?: true; prunable?: true }): boolean {
-    return !entry.bare && !entry.prunable;
+  changed(key: string): void {
+    for (const listener of this.listeners.get(key) ?? []) listener();
+  }
+
+  private requireUnmanaged(request: WorktreeRequest): void {
+    if (request.sessionId || this.runtime()?.managedSessionForAgent?.(request.agentId))
+      throw new Error('Managed Pass worktrees are recorded by LTCook Core.');
+  }
+
+  async register(request: WorktreeRequest, checkout: string, signal?: AbortSignal): Promise<void> {
+    this.requireUnmanaged(request);
+    if (!path.isAbsolute(checkout) || checkout.includes('\0'))
+      throw new Error('Report an absolute Git worktree path.');
+    const source = await openRepositoryWorkspace(request.workspaceRoot);
+    const candidate = await openRepositoryWorkspace(checkout);
+    const entries = await this.inventory(source, signal);
+    const identity = reviewWorktreeIdentity(candidate);
+    if (!entries.some((entry) => entry.path === candidate.root && entry.identity === identity))
+      throw new Error('The path is not an available worktree of the session repository.');
+    await candidate.assertUnchanged();
+    signal?.throwIfAborted();
+    this.requireUnmanaged(request);
+    this.reports.set(request.agentId, { path: candidate.root, identity, root: source.root });
+    this.changed(request.agentId);
+  }
+
+  async clear(request: WorktreeRequest, checkout: string): Promise<void> {
+    this.requireUnmanaged(request);
+    const report = this.reports.get(request.agentId);
+    if (!report || !path.isAbsolute(checkout)) return;
+    const [root, canonical] = await Promise.all([
+      realpath(request.workspaceRoot),
+      realpath(checkout).catch(() => path.normalize(checkout)),
+    ]);
+    if (
+      report.root !== root ||
+      report.path !== canonical ||
+      this.reports.get(request.agentId) !== report
+    )
+      return;
+    this.reports.delete(request.agentId);
+    this.changed(request.agentId);
+  }
+
+  async read(request: WorktreeRequest, signal?: AbortSignal) {
+    const runtime = this.runtime();
+    const managedId = runtime?.managedSessionForAgent?.(request.agentId);
+    const sessionId = managedId ?? request.sessionId ?? request.agentId;
+    const original =
+      managedId && runtime && (!request.sessionId || request.sessionId === managedId)
+        ? runtime.snapshot(managedId).session.workspaceRoot
+        : request.workspaceRoot;
+    const snapshot = { agentId: request.agentId, sessionId, original };
+    const unresolved = (reason: string) => ({
+      ...snapshot,
+      resolution: { kind: 'unavailable' as const, reason },
+      available: [],
+    });
+    if (request.sessionId && request.sessionId !== managedId)
+      return unresolved('The managed agent binding is unavailable.');
+    try {
+      const source = await openRepositoryWorkspace(original);
+      const resolution =
+        managedId && runtime
+          ? await runtime.resolvePassWorktree(managedId, request.agentId, signal)
+          : undefined;
+      const available = await this.inventory(source, signal);
+      let target: ReviewResolution;
+      if (resolution?.kind === 'assigned' || resolution?.kind === 'original') {
+        const checkout = available.find((entry) => entry.path === resolution.path);
+        const verified =
+          checkout && (await openRepositoryWorkspace(checkout.path).catch(() => undefined));
+        if (
+          resolution.kind === 'assigned' &&
+          (!verified ||
+            verified.identity !== resolution.identity ||
+            checkout?.identity !== reviewWorktreeIdentity(verified))
+        )
+          target = { kind: 'invalid', reason: 'The assigned worktree is no longer available.' };
+        else
+          target = {
+            ...resolution,
+            identity: checkout?.identity ?? reviewWorktreeIdentity(source),
+          };
+      } else if (resolution) {
+        target = resolution;
+      } else {
+        const report = this.reports.get(request.agentId);
+        if (report && report.root === source.root) {
+          const checkout = available.find(
+            (entry) => entry.path === report.path && entry.identity === report.identity,
+          );
+          target = checkout
+            ? { kind: 'assigned', ...checkout }
+            : { kind: 'invalid', reason: 'The reported worktree is no longer available.' };
+        } else {
+          target = {
+            kind: 'original',
+            path: source.root,
+            identity: reviewWorktreeIdentity(source),
+          };
+        }
+      }
+      return { ...snapshot, original: source.root, resolution: target, available };
+    } catch (error) {
+      signal?.throwIfAborted();
+      return unresolved(error instanceof Error ? error.message : 'Worktree resolution failed.');
+    }
+  }
+
+  async repositoryWorkspace(
+    request: WorktreeRequest,
+    pin?: ReviewWorktree,
+    signal?: AbortSignal,
+  ): Promise<RepositoryWorkspace | undefined> {
+    const snapshot = await this.read(request, signal);
+    if (snapshot.resolution.kind === 'unavailable') return;
+    const verified = snapshot.resolution;
+    const selection = pin
+      ? (snapshot.available.find(
+          (entry) => entry.path === pin.path && entry.identity === pin.identity,
+        ) ??
+        (verified.kind === 'original' &&
+        verified.path === pin.path &&
+        verified.identity === pin.identity
+          ? verified
+          : undefined))
+      : verified;
+    if (!selection || !('path' in selection)) return;
+    const workspace = await openRepositoryWorkspace(selection.path).catch(() => undefined);
+    if (!workspace || workspace.root !== selection.path) return;
+    if (selection.identity && reviewWorktreeIdentity(workspace) !== selection.identity) return;
+    return workspace;
+  }
+
+  async assignedRepositories(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<RepositoryWorkspace[]> {
+    const runtime = this.runtime();
+    if (!runtime) return [];
+    const snapshot = runtime.snapshot(sessionId);
+    const nativeIds = new Set(snapshot.assignments.map((assignment) => assignment.nativeAgentId));
+    const workspaces = new Map<string, RepositoryWorkspace>();
+    for (const nativeId of nativeIds) {
+      const target = await runtime.resolvePassWorktree(sessionId, nativeId, signal);
+      if (target.kind !== 'assigned' || workspaces.has(target.path)) continue;
+      const workspace = await openRepositoryWorkspace(target.path).catch(() => undefined);
+      if (workspace?.root === target.path && workspace.identity === target.identity)
+        workspaces.set(workspace.root, workspace);
+    }
+    return [...workspaces.values()];
+  }
+
+  private async inventory(
+    source: RepositoryWorkspace,
+    signal?: AbortSignal,
+  ): Promise<AvailableWorktree[]> {
+    if (!hasGitCheckout(source.root)) return [];
+    const entries = await listGitWorktrees(source, this.gitPath, signal);
+    const available: AvailableWorktree[] = [];
+    for (const entry of entries) {
+      if (entry.bare || entry.prunable) continue;
+      signal?.throwIfAborted();
+      const checkout = await openRepositoryWorkspace(entry.path).catch(() => undefined);
+      if (!checkout || checkout.root !== path.normalize(entry.path)) continue;
+      available.push({
+        path: checkout.root,
+        identity: reviewWorktreeIdentity(checkout),
+        ...(entry.branch ? { branch: entry.branch } : {}),
+      });
+    }
+    return available;
   }
 }

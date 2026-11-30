@@ -1,5 +1,6 @@
 import { defineRpc, defineSubscription } from '@getpaseo/plugin';
 import { z } from 'zod';
+import { ReviewWorktreeSchema } from './session-worktrees';
 
 const id = z.string().min(1);
 const count = z.number().int().nonnegative();
@@ -199,7 +200,7 @@ export const ActivitySnapshotSchema = z.object({
 
 export const activitySubscription = defineSubscription({
   name: 'ltcook.activity',
-  input: z.object({ agentId: id }),
+  input: z.object({ agentId: id, reviewWorktree: ReviewWorktreeSchema.optional() }),
   event: ActivitySnapshotSchema,
 });
 

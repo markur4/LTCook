@@ -1,6 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import { canonicalWorkspace } from '../core/workspace.js';
 import { validateRiedRequest } from '../repository/requests.js';
+import { openRepositoryWorkspace } from '../repository/workspace.js';
 import { isManagedWorkspaceTool } from '../tools/capabilities.js';
 import type { ToolCatalog } from '../tools/catalog.js';
 import {
@@ -66,6 +67,14 @@ const toolRoutes = {
     response.once('close', cancel);
     try {
       const repositorySearch = isRepositoryTool(toolName);
+      const repositoryWorkspace =
+        repositorySearch && authorization.workspaceIdentity
+          ? await openRepositoryWorkspace(authorization.workspaceRoot)
+          : undefined;
+      if (repositoryWorkspace && repositoryWorkspace.identity !== authorization.workspaceIdentity) {
+        response.writeHead(409).end('{"error":"The assigned checkout changed."}');
+        return;
+      }
       const timeoutMs =
         toolName === SESSION_MEMORY_TOOL_NAME
           ? 5_000
@@ -78,8 +87,26 @@ const toolRoutes = {
         sessionId: input.sessionId,
         workspaceFileAccess: false,
         repositorySearchAccess: repositorySearch,
+        repositoryWorkspace,
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
       });
+      if (repositoryWorkspace) {
+        await repositoryWorkspace.assertUnchanged();
+        const current = runtime.authorizeWorkspaceTool(
+          input.sessionId,
+          actor.nativeAgentId,
+          toolName,
+          input.toolArgs as Record<string, unknown>,
+        );
+        if (
+          !current.allowed ||
+          current.workspaceIdentity !== repositoryWorkspace.identity ||
+          current.workspaceRoot !== repositoryWorkspace.root
+        ) {
+          response.writeHead(409).end('{"error":"The assigned checkout changed."}');
+          return;
+        }
+      }
       response.writeHead(200).end(JSON.stringify(result));
     } finally {
       response.off('close', cancel);

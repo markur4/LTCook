@@ -12,10 +12,7 @@ import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
 import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
-import {
-  createWorktreeScopeResolver,
-  SessionWorktrees,
-} from '../../../runtime/src/integrations/session-worktrees.js';
+import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 
@@ -93,21 +90,22 @@ assert(address && typeof address !== 'string');
 const listen = `127.0.0.1:${address.port}`;
 const endpoint = `http://${listen}`;
 const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-const resolveScope = createWorktreeScopeResolver(() => undefined);
-const api = new RuntimeApi(
-  undefined,
-  secret,
-  listen,
-  new SessionActivation(environment),
-  environment,
-  undefined,
-  {
-    worktrees: { store: worktrees, resolveScope },
-  },
-);
-const tools = new ToolCatalog([createSessionWorktreeTool(worktrees, resolveScope)]);
-api.setWorkspaceTools(tools);
-api.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
+const tools = new ToolCatalog([createSessionWorktreeTool(worktrees)]);
+function createApi() {
+  const instance = new RuntimeApi(
+    undefined,
+    secret,
+    listen,
+    new SessionActivation(environment),
+    environment,
+    undefined,
+    { worktrees },
+  );
+  instance.setWorkspaceTools(tools);
+  instance.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
+  return instance;
+}
+let api = createApi();
 await api.listen();
 let host: Awaited<ReturnType<typeof startPaseoHost>> | undefined;
 try {
@@ -139,7 +137,10 @@ try {
     await run('git', ['worktree', 'add', '-b', `changes/${name}`, checkout], {
       cwd: gitWorkspace,
     });
-    await writeFile(path.join(checkout, `${name}-session.txt`), `${name} worktree change\n`);
+    await writeFile(
+      path.join(checkout, `${name}-session.txt`),
+      name === 'first' ? 'First worktree\n' : 'Second worktree\nwith\nfour\nlines\n',
+    );
     const grant = await fetch(`${endpoint}/v1/mcp/grant`, {
       method: 'POST',
       headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
@@ -191,11 +192,17 @@ try {
     body: JSON.stringify({ nativeAgentId: first.agent.id, workspaceRoot: gitWorkspace }),
   });
   assert.equal(report.status, 200);
-  assert.deepEqual((await report.json()).following, {
-    path: first.checkout,
-    branch: 'changes/first',
-  });
-  await clickButton('Working tree diff');
+  const reportSnapshot = await report.json();
+  assert.equal(reportSnapshot.resolution.kind, 'assigned');
+  assert.equal(reportSnapshot.resolution.path, first.checkout);
+  assert.equal(reportSnapshot.resolution.branch, 'changes/first');
+  const badge = '[data-testid="composer-diff-stat-pill"]';
+  const assertBadge = async (additions: number) => {
+    await browser('wait', `${badge} >> text=+${additions}`);
+    assert.match(await browser('get', 'text', badge), new RegExp(`\\+${additions}\\s*-0`));
+  };
+  await assertBadge(2);
+  await browser('click', badge);
   const worktreePicker = '[data-testid="changes-worktree-picker"]';
   const waitForFile = (name: string) => browser('wait', `[aria-label^="${name}-session.txt,"]`);
   const firstFile = '[aria-label^="first-session.txt,"][aria-expanded]';
@@ -210,6 +217,7 @@ try {
   await browser('click', worktreePicker);
   await browser('find', 'text', 'changes/second', 'click', '--exact');
   await browser('wait', `${secondFile}[aria-expanded="false"]`);
+  await assertBadge(4);
   await browser('click', worktreePicker);
   await browser('find', 'text', 'Original checkout', 'click', '--exact');
   await browser('wait', '[data-testid="changes-branch-switcher"]');
@@ -220,15 +228,27 @@ try {
   await browser('click', worktreePicker);
   await browser('find', 'text', 'Follow session', 'click', '--exact');
   await browser('wait', `${firstFile}[aria-expanded="false"]`);
+  await assertBadge(2);
+  await api.close();
+  await browser('wait', '--text', 'Checkout selection is stale');
+  await browser('wait', firstFile);
+  api = createApi();
+  await api.listen();
+  await assertBadge(2);
   await Promise.all([unlink(path.join(first.checkout, 'first-session.txt')), unlink(extraFile)]);
   await run('git', ['worktree', 'remove', first.checkout], { cwd: gitWorkspace });
+  await browser('wait', '--text', 'The reported worktree is no longer available.');
+  await worktrees.clear({ agentId: first.agent.id, workspaceRoot: gitWorkspace }, first.checkout);
   await browser('wait', '[data-testid="changes-branch-switcher"]');
   assert.equal(
     (await run('git', ['branch', '--show-current'], { cwd: gitWorkspace })).stdout.trim(),
     'main',
   );
   console.log(
-    JSON.stringify({ result: 'passed', changes: 'follow, pin, resume, and worktree removal' }),
+    JSON.stringify({
+      result: 'passed',
+      changes: 'follow, pin, badge, reconnect, removal, and release',
+    }),
   );
 } catch (error) {
   console.error(await browser('snapshot').catch(() => 'Browser unavailable'));

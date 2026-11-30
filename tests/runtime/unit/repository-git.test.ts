@@ -60,7 +60,7 @@ function commitAll(root: string, subject: string) {
 
 const gitPath = process.env.PATH ?? '';
 
-test('session worktrees follow distinct linked checkouts and fall back when one disappears', async () => {
+test('unmanaged worktrees follow distinct reports and wait for release when one disappears', async () => {
   const { fixture, root } = createRepository();
   writeFileSync(join(root, 'tracked.txt'), 'Initial\n');
   commitAll(root, 'Initial');
@@ -70,33 +70,45 @@ test('session worktrees follow distinct linked checkouts and fall back when one 
   git(root, 'worktree', 'add', '-qb', 'feature/second', second);
 
   const worktrees = new SessionWorktrees(gitPath);
-  const firstScope = { sessionId: 'session-one', agentId: 'agent-one', workspaceRoot: root };
-  const secondScope = { sessionId: 'session-two', agentId: 'agent-two', workspaceRoot: root };
+  const firstScope = { agentId: 'agent-one', workspaceRoot: root };
+  const secondScope = { agentId: 'agent-two', workspaceRoot: root };
   await worktrees.register(firstScope, first);
   await worktrees.register(secondScope, second);
 
   const firstState = await worktrees.read(firstScope);
-  expect(firstState.following).toEqual({ path: first, branch: 'feature/first' });
-  expect(firstState.available).toEqual([
+  expect(firstState.resolution).toMatchObject({
+    kind: 'assigned',
+    path: first,
+    branch: 'feature/first',
+  });
+  expect(firstState.available).toMatchObject([
     { path: root, branch: 'trunk' },
     { path: first, branch: 'feature/first' },
     { path: second, branch: 'feature/second' },
   ]);
-  expect((await worktrees.read(secondScope)).following).toEqual({
+  expect((await worktrees.read(secondScope)).resolution).toMatchObject({
     path: second,
     branch: 'feature/second',
   });
   expect(git(root, 'branch', '--show-current')).toBe('trunk');
 
   git(root, 'worktree', 'remove', first);
-  expect(await worktrees.read(firstScope)).toEqual({
-    following: null,
+  expect(await worktrees.read(firstScope)).toMatchObject({
+    resolution: { kind: 'invalid' },
     available: [
       { path: root, branch: 'trunk' },
       { path: second, branch: 'feature/second' },
     ],
   });
-  expect((await worktrees.read(secondScope)).following?.path).toBe(second);
+  expect((await worktrees.read(secondScope)).resolution).toMatchObject({
+    kind: 'assigned',
+    path: second,
+  });
+  await worktrees.clear(firstScope, first);
+  expect((await worktrees.read(firstScope)).resolution).toMatchObject({
+    kind: 'original',
+    path: root,
+  });
 });
 
 test('session worktrees preserve a replacement when an earlier checkout is released', async () => {
@@ -107,40 +119,62 @@ test('session worktrees preserve a replacement when an earlier checkout is relea
   const replacement = join(fixture, 'replacement');
   git(root, 'worktree', 'add', '-qb', 'feature/first', first);
   git(root, 'worktree', 'add', '-qb', 'feature/replacement', replacement);
-  const scope = { sessionId: 'session', agentId: 'agent', workspaceRoot: root };
+  const scope = { agentId: 'agent', workspaceRoot: root };
   const worktrees = new SessionWorktrees(gitPath);
 
   await worktrees.register(scope, first);
   await worktrees.register(scope, replacement);
   await worktrees.clear(scope, first);
-  expect((await worktrees.read(scope)).following?.path).toBe(replacement);
+  expect((await worktrees.read(scope)).resolution).toMatchObject({
+    kind: 'assigned',
+    path: replacement,
+  });
   await expect(worktrees.register(scope, fixture)).rejects.toThrow('session repository');
-  expect((await worktrees.read(scope)).following?.path).toBe(replacement);
+  expect((await worktrees.read(scope)).resolution).toMatchObject({
+    kind: 'assigned',
+    path: replacement,
+  });
 
   await worktrees.clear(scope, replacement);
-  expect((await worktrees.read(scope)).following).toBeNull();
+  expect((await worktrees.read(scope)).resolution).toMatchObject({ kind: 'original', path: root });
 });
 
-test('a focused Pass follows its own checkout and falls back even when another Pass has one', async () => {
+test('a report cannot replace a managed checkout and a recreated path invalidates a pin', async () => {
   const { fixture, root } = createRepository();
   writeFileSync(join(root, 'tracked.txt'), 'Initial\n');
   commitAll(root, 'Initial');
-  const first = join(fixture, 'first pass');
-  const second = join(fixture, 'second pass');
+  const first = join(fixture, 'pass checkout');
+  const second = join(fixture, 'review checkout');
   git(root, 'worktree', 'add', '-qb', 'feature/first', first);
   git(root, 'worktree', 'add', '-qb', 'feature/second', second);
-  const scope = { sessionId: 'one-session', agentId: 'one-agent', workspaceRoot: root };
-  const firstPass = { ...scope, passId: 'first-pass' };
-  const secondPass = { ...scope, passId: 'second-pass' };
-  const worktrees = new SessionWorktrees(gitPath);
+  const firstWorkspace = await openRepositoryWorkspace(first);
+  const scope = { sessionId: 'session', agentId: 'managed-agent', workspaceRoot: first };
+  const worktrees = new SessionWorktrees(gitPath, () => ({
+    managedSessionForAgent: (agentId) => (agentId === scope.agentId ? scope.sessionId : undefined),
+    resolvePassWorktree: async () => ({
+      kind: 'assigned',
+      path: first,
+      identity: firstWorkspace.identity,
+      passId: 'pass',
+      branch: 'feature/first',
+    }),
+    snapshot: () =>
+      ({ session: { workspaceRoot: root } }) as ReturnType<
+        import('../../../runtime/src/workflow-api/index.js').RuntimeController['snapshot']
+      >,
+  }));
 
-  await worktrees.register(firstPass, first);
-  expect((await worktrees.read(secondPass)).following).toBeNull();
-  await worktrees.register(secondPass, second);
-  expect((await worktrees.read(firstPass)).following?.path).toBe(first);
-  git(root, 'worktree', 'remove', first);
-  expect((await worktrees.read(firstPass)).following).toBeNull();
-  expect((await worktrees.read(secondPass)).following?.path).toBe(second);
+  await expect(worktrees.register(scope, second)).rejects.toThrow('recorded by LTCook Core');
+  const state = await worktrees.read(scope);
+  expect(state.resolution).toMatchObject({ kind: 'assigned', path: first, passId: 'pass' });
+  const pin = state.available.find(({ path }) => path === second)!;
+  expect((await worktrees.repositoryWorkspace(scope, pin))?.root).toBe(second);
+  expect((await worktrees.repositoryWorkspace(scope))?.root).toBe(first);
+
+  git(root, 'worktree', 'remove', second);
+  git(root, 'worktree', 'add', second, 'feature/second');
+  expect(await worktrees.repositoryWorkspace(scope, pin)).toBeUndefined();
+  expect((await worktrees.repositoryWorkspace(scope))?.root).toBe(first);
 });
 
 test.skipIf(process.platform === 'win32')(
@@ -174,7 +208,7 @@ test.skipIf(process.platform === 'win32')(
       ].join('\n'),
       { mode: 0o755 },
     );
-    const scope = { sessionId: 'session', agentId: 'agent', workspaceRoot: root };
+    const scope = { agentId: 'agent', workspaceRoot: root };
     const worktrees = new SessionWorktrees([bin, gitPath].join(delimiter));
     await worktrees.register(scope, first);
     writeFileSync(`${wrapper}.capture`, '');
@@ -190,7 +224,10 @@ test.skipIf(process.platform === 'win32')(
       writeFileSync(`${wrapper}.release`, '');
       await previous;
     }
-    expect((await worktrees.read(scope)).following?.path).toBe(second);
+    expect((await worktrees.read(scope)).resolution).toMatchObject({
+      kind: 'assigned',
+      path: second,
+    });
   },
 );
 
