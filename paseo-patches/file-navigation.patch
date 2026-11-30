@@ -1,0 +1,97 @@
+diff --git a/packages/plugin/src/client/contracts.ts b/packages/plugin/src/client/contracts.ts
+--- a/packages/plugin/src/client/contracts.ts
++++ b/packages/plugin/src/client/contracts.ts
+@@ -61,6 +61,13 @@
+   readonly target: PluginTimelineNavigationTarget;
+ }
+ 
++export type PluginOpenFileAtRange = (input: {
++  readonly workspaceId: string;
++  readonly path: string;
++  readonly lineStart: number;
++  readonly lineEnd?: number;
++}) => void;
++
+ interface PluginNavigableHostProps extends PluginHostProps {
+   /** Client-owned navigation. Undefined on older hosts; hide dependent affordances when absent. */
+   readonly navigation?: {
+@@ -73,6 +80,8 @@
+     readonly openAgent: (input: { readonly agentId: string; readonly serverId?: string }) => void;
+     /** Available on web hosts that can reveal a canonical row in the agent's chat. */
+     readonly revealTimelineItem?: (input: PluginRevealTimelineItemInput) => Promise<void>;
++    /** Opens a file range in the native file tab on this plugin's host. */
++    readonly openFileAtRange?: PluginOpenFileAtRange;
+     readonly openWorkspace: (input: {
+       readonly workspaceId: string;
+       readonly serverId?: string;
+@@ -106,6 +115,8 @@
+ }
+ 
+ export interface PluginSidebarItemProps extends PluginHostProps {
++  /** Available on hosts that expose the native file-range operation. */
++  readonly openFileAtRange?: PluginOpenFileAtRange;
+   /** This plugin's screen open on this item's host, with its params, else null. */
+   currentScreen: PluginScreenLocation | null;
+   openScreen(input: PluginOpenScreenInput): void;
+diff --git a/packages/app/src/plugins/host-navigation-model.ts b/packages/app/src/plugins/host-navigation-model.ts
+--- a/packages/app/src/plugins/host-navigation-model.ts
++++ b/packages/app/src/plugins/host-navigation-model.ts
+@@ -4,6 +4,10 @@
+ } from "@getpaseo/plugin/client";
+ import type { NavigateToWorkspaceInput } from "@/stores/navigation-active-workspace-store";
+ import { isHttpUrl } from "@/utils/http-url";
++import {
++  createWorkspaceFileTabTarget,
++  normalizeWorkspaceFileLocation,
++} from "@/workspace/file-open";
+ 
+ interface HostNavigationOwner {
+   browserAvailable: boolean;
+@@ -30,6 +34,23 @@
+     }),
+     openWorkspace: ({ workspaceId, serverId: targetServerId }) =>
+       owner.openWorkspace({ serverId: targetServerId ?? serverId, workspaceId }),
++    openFileAtRange: ({ workspaceId, path, lineStart, lineEnd }) => {
++      const destination = owner.resolveWorkspace({ serverId, workspaceId });
++      if (!destination) throw new Error("Workspace is unavailable on this host.");
++      if (
++        !Number.isSafeInteger(lineStart) || lineStart < 1 ||
++        (lineEnd !== undefined && (!Number.isSafeInteger(lineEnd) || lineEnd < lineStart))
++      ) {
++        throw new Error("A valid file range is required.");
++      }
++      const location = normalizeWorkspaceFileLocation({ path, lineStart, lineEnd });
++      if (!location) throw new Error("A file path is required.");
++      owner.openWorkspace({
++        serverId,
++        workspaceId: destination,
++        target: createWorkspaceFileTabTarget(location),
++      });
++    },
+     openBrowser: owner.browserAvailable
+       ? ({ url, workspaceId, serverId: targetServerId }) => {
+           if (!isHttpUrl(url)) throw new Error("Only absolute HTTP(S) URLs are supported.");
+diff --git a/packages/app/src/plugins/sidebar-items/index.tsx b/packages/app/src/plugins/sidebar-items/index.tsx
+--- a/packages/app/src/plugins/sidebar-items/index.tsx
++++ b/packages/app/src/plugins/sidebar-items/index.tsx
+@@ -39,6 +39,7 @@
+ import { SidebarItemFrameContext, type SidebarItemFrame } from "./frame";
+ import { LegacyPluginSidebarRow } from "./legacy";
+ import { resolvePluginPlatform } from "../platform";
++import { usePluginHostNavigation } from "../host-navigation";
+ 
+ export { SidebarRow, SidebarSeparator } from "./kit";
+ 
+@@ -216,9 +217,10 @@
+     }),
+     [anchorTo, item.id, item.title, offerAnchor, plugin, releaseAnchor, section],
+   );
++  const { openFileAtRange } = usePluginHostNavigation(plugin.serverId);
+   const itemProps = useMemo<PluginSidebarItemProps>(
+-    () => ({ ...hostProps, currentScreen, openScreen, openPopover }),
+-    [currentScreen, hostProps, openPopover, openScreen],
++    () => ({ ...hostProps, currentScreen, openScreen, openPopover, openFileAtRange }),
++    [currentScreen, hostProps, openFileAtRange, openPopover, openScreen],
+   );
+   const Item = item.Component;
+   const Popover = popover;

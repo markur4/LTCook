@@ -3,7 +3,7 @@
 - [x] Confirm `main` and create the Pass branch and worktree.
 - [x] Create and classify [issue #136](https://github.com/markur4/LTCook/issues/136).
 - [x] Install locked Bun dependencies and build the runtime in the Pass worktree.
-- [ ] Prove all five native source navigation cases on the pinned Paseo app.
+- [x] Prove all five native source navigation cases on the pinned Paseo app.
 - [ ] Implement the file-backed source inventory and shared conflict analyzer.
 - [ ] Implement hosted authorization and atomic reconciliation.
 - [ ] Integrate Manual Audit, compact sidebar controls and the full report.
@@ -22,4 +22,6 @@
 - Proposed optional `openFileAtRange` plugin contract capability uses Paseo's
   existing workspace tab navigation with a verified host, workspace, file
   and range. LTCook revalidates checkout and source authorization before calling
-  it. The extension and the five-case native acceptance remain pending approval.
+  it. The extension was approved. Linux Chromium acceptance passed all five
+  navigation cases on the rebuilt pinned app, including visible evidence at
+  the moved location. The existing native worktree acceptance also passed.
