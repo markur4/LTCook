@@ -30,11 +30,11 @@ The same pinned module loader used for idle restart installs the naming patch.
 The runtime retrieves pending first prompts and submits title proposals through
 the authenticated loopback workspace-naming endpoint.
 
-`workspace-activity.patch` reports human interaction with the selected Paseo
-workspace to LTCook's organizer. The web client coalesces actual interaction
-and identifies the workspace that received it. A clock tick generates no
-activity. The organizer uses this to distinguish active human use from an
-idle workspace or one receiving only agent output.
+`workspace-activity.patch` reports foreground use of the selected Paseo
+workspace to LTCook's organizer. The embedded web client coalesces visible
+workspace opens, focus and input events, including use of file and diff tabs.
+Each report identifies the workspace that received the activity. A clock
+tick generates no activity.
 
 ## Patch retirement criteria
 

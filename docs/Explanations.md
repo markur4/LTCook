@@ -225,7 +225,8 @@ a directory or viewing the Team panel alone does not create agents.
 Use supported Paseo interfaces for native capabilities Paseo already owns.
 LTCook owns the policy and the evidence required to authorize and verify its
 operations. This lets independently launched Codex sessions continue to use
-LTCook tools and guidance without a Paseo agent, host ID, or workspace binding.
+LTCook tools and guidance without a Paseo agent, host ID, or Paseo workspace
+binding.
 
 | Area | LTCook owns | Paseo can provide |
 | --- | --- | --- |
@@ -254,9 +255,10 @@ cost or enables a valuable integration. Proceed with viable integrations even
 when upstream might add equivalent features later. Defer work with substantial
 engineering, costly patch upkeep, unresolved ownership, or feature regressions.
 
-The [pin assessment](paseo-consolidation/PLAN.md) records specific adoption and
-deferral decisions. The [Paseo patch inventory](../paseo-patches/README.md) records
-what the bundled build relies on and the evidence required to retire a patch.
+The [pin assessment](paseo-consolidation/PLAN.md) records why this Pass retained or
+deferred each integration. The [Paseo patch inventory](../paseo-patches/README.md)
+records what the bundled build relies on and the evidence required to retire
+a patch.
 
 ## Pi authentication
 
