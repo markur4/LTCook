@@ -1,0 +1,237 @@
+import { afterEach, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  createDeliverGit,
+  type DeliverGitContext,
+  type DeliverGitIntent,
+} from '../../../runtime/src/operations/deliver-git.js';
+import {
+  runOperationalCommand,
+  type OperationalCommandInput,
+} from '../../../runtime/src/operations/process.js';
+
+const fixtures: string[] = [];
+
+afterEach(() => {
+  for (const fixture of fixtures.splice(0)) rmSync(fixture, { recursive: true, force: true });
+});
+
+function fixture() {
+  const worktree = realpathSync(mkdtempSync(join(tmpdir(), 'ltcook-deliver-git-')));
+  fixtures.push(worktree);
+  const env = {
+    PATH: process.env.PATH,
+    HOME: worktree,
+    GIT_CONFIG_GLOBAL: join(worktree, 'no-global-config'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
+  };
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: worktree, env, encoding: 'utf8' }).trim();
+
+  git('init', '-q', '-b', 'trunk');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  for (const name of ['selected.txt', 'other.txt'])
+    writeFileSync(join(worktree, name), 'Initial\n');
+  git('add', '--all');
+  git('commit', '-qm', 'Initial revision');
+  git('switch', '-qc', 'feature/selected');
+  const baseRevision = git('rev-parse', 'HEAD');
+  const intents: DeliverGitIntent[] = [];
+  const context: DeliverGitContext = {
+    worktree,
+    branch: 'feature/selected',
+    targetBranch: 'trunk',
+    baseRevision,
+    signal: AbortSignal.timeout(10_000),
+    beforeMutation: (intent) => {
+      intents.push(intent);
+    },
+  };
+  const commands: OperationalCommandInput[] = [];
+  const deliver = createDeliverGit((input) => {
+    commands.push(input);
+    return runOperationalCommand({ ...input, env });
+  });
+  const put = (name: string, value: string) => writeFileSync(join(worktree, name), value);
+  return { deliver, context, git, put, intents, commands, env };
+}
+
+test('explicit path commits preserve unrelated staged changes and include exact new files', async () => {
+  const { deliver, context, git, put, intents } = fixture();
+  put('selected.txt', 'Selected work\n');
+  put('other.txt', 'Must remain staged\n');
+  git('add', 'other.txt');
+  put('new.txt', 'New selection\n');
+  const result = await deliver.commit(context, {
+    paths: ['selected.txt', 'new.txt'],
+    message: 'Deliver scoped change',
+  });
+  expect(result).toEqual({ status: 'committed', revision: git('rev-parse', 'HEAD') });
+  expect(git('diff', '--cached', '--name-only')).toBe('other.txt');
+  expect(git('show', 'HEAD:other.txt')).toBe('Initial');
+  expect(git('show', 'HEAD:new.txt')).toBe('New selection');
+
+  const intent = intents.find((item) => item.action === 'commit');
+  expect(intent).toBeDefined();
+  if (intent) expect(await deliver.reconcileCommit(context, intent)).toEqual(result);
+});
+
+test('refuses selected partial index changes and preserves the exact staged variant when explicit', async () => {
+  const { deliver, context, git, put, intents } = fixture();
+  put('selected.txt', 'Staged snapshot\n');
+  git('add', 'selected.txt');
+  put('selected.txt', 'New worktree snapshot\n');
+
+  expect(
+    await deliver.commit(context, { paths: ['selected.txt'], message: 'Ambiguous' }),
+  ).toMatchObject({
+    status: 'blocked',
+  });
+  expect(intents).toEqual([]);
+  expect(git('show', ':selected.txt')).toBe('Staged snapshot');
+
+  put('message.txt', 'Commit the index only\n');
+  const result = await deliver.commit(context, { staged: true, messageFile: 'message.txt' });
+  expect(result).toMatchObject({ status: 'committed' });
+  expect(git('show', 'HEAD:selected.txt')).toBe('Staged snapshot');
+  expect(git('show', '-s', '--format=%s')).toBe('Commit the index only');
+  expect(git('diff', '--name-only')).toBe('selected.txt');
+});
+
+test('status, scoped rename summaries, bounded history and explicit patches use the authorized checkout', async () => {
+  const { deliver, context, git, put } = fixture();
+  git('mv', 'selected.txt', 'renamed.txt');
+  put('other.txt', 'Modified\n');
+  expect(await deliver.status(context)).toMatchObject({ staged: 2, modified: 1, untracked: 0 });
+  expect(await deliver.diff(context, { scope: 'staged' })).toMatchObject({
+    files: [{ status: 'R100', file: 'renamed.txt', original: 'selected.txt' }],
+  });
+  expect(await deliver.diff(context, { paths: ['other.txt'], detail: 'patch' })).toMatchObject({
+    patch: expect.stringContaining('+Modified'),
+    omitted: 0,
+    truncated: false,
+  });
+  expect(await deliver.history(context, { limit: 1 })).toEqual({
+    commits: [{ revision: context.baseRevision, subject: 'Initial revision' }],
+  });
+  await expect(deliver.status({ ...context, branch: 'wrong' })).rejects.toThrow(
+    'authorized branch',
+  );
+});
+
+test('a sign failure permits an unsigned retry only after reconciliation and explicit authority', async () => {
+  const { context, git, put, env } = fixture();
+  put('selected.txt', 'Sign this\n');
+  let attempts = 0;
+  let signerUnavailable = true;
+  const deliver = createDeliverGit(async (input) => {
+    if (input.args.includes('commit')) {
+      attempts += 1;
+      if (!input.args.includes('--no-gpg-sign'))
+        return {
+          code: 1,
+          stdout: '',
+          stderr: signerUnavailable
+            ? 'error: failed to sign, agent refused'
+            : 'error: pre-commit hook failed',
+        };
+    }
+    return runOperationalCommand({ ...input, env });
+  });
+
+  expect(await deliver.commit(context, { paths: ['selected.txt'], message: 'Sign' })).toMatchObject(
+    {
+      status: 'blocked',
+    },
+  );
+  expect(attempts).toBe(1);
+  signerUnavailable = false;
+  expect(
+    await deliver.commit(
+      { ...context, allowUnsigned: true },
+      { paths: ['selected.txt'], message: 'Sign' },
+    ),
+  ).toMatchObject({
+    status: 'blocked',
+  });
+  expect(attempts).toBe(2);
+
+  signerUnavailable = true;
+  expect(
+    await deliver.commit(
+      { ...context, allowUnsigned: true },
+      { paths: ['selected.txt'], message: 'Sign' },
+    ),
+  ).toEqual({
+    status: 'committed',
+    revision: git('rev-parse', 'HEAD'),
+    unsigned: true,
+  });
+  expect(attempts).toBe(4);
+});
+
+test('fast-forward refuses dirty state and accepts only the expected descendant', async () => {
+  const { deliver, context, git, put, intents } = fixture();
+  git('switch', '-q', 'trunk');
+  put('other.txt', 'Available on target\n');
+  git('add', 'other.txt');
+  git('commit', '-qm', 'Target advance');
+  const to = git('rev-parse', 'HEAD');
+  git('switch', '-q', context.branch);
+  put('selected.txt', 'Uncommitted work\n');
+
+  const input = { from: context.baseRevision, to };
+  expect(await deliver.fastForward(context, input)).toMatchObject({ status: 'blocked' });
+  expect(intents).toEqual([]);
+  put('selected.txt', 'Initial\n');
+  expect(await deliver.fastForward(context, input)).toEqual({ status: 'completed', revision: to });
+  expect(intents).toEqual([{ action: 'sync', ...input }]);
+  expect(git('show', 'HEAD:other.txt')).toBe('Available on target');
+});
+
+test.skipIf(process.platform === 'win32')(
+  'runs configured commit hooks and preserves the branch on a declined commit',
+  async () => {
+    const { deliver, context, git, put } = fixture();
+    put('selected.txt', 'Selected work\n');
+    const hook = join(context.worktree, '.git', 'hooks', 'pre-commit');
+    writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    expect(
+      await deliver.commit(context, { paths: ['selected.txt'], message: 'Declined' }),
+    ).toMatchObject({
+      status: 'blocked',
+    });
+    expect(git('rev-parse', 'HEAD')).toBe(context.baseRevision);
+    expect(git('diff', '--name-only')).toBe('selected.txt');
+  },
+);
+
+test('a lost commit reply is reconciled from Git and a timed-out attempt is never retried unsigned', async () => {
+  const { context, git, put, env } = fixture();
+  put('selected.txt', 'Changed\n');
+  let execution: 'unconfirmed' | 'complete' = 'unconfirmed';
+  let attempts = 0;
+  const deliver = createDeliverGit(async (input) => {
+    if (!input.args.includes('commit')) return runOperationalCommand({ ...input, env });
+    attempts += 1;
+    if (execution === 'complete') await runOperationalCommand({ ...input, env });
+    throw new Error('Configured process deadline expired');
+  });
+
+  const intent = { paths: ['selected.txt'], message: 'Recover scoped commit' };
+  const authorized = { ...context, allowUnsigned: true };
+  expect(await deliver.commit(authorized, intent)).toMatchObject({ status: 'unknown' });
+  expect(attempts).toBe(1);
+  expect(git('rev-parse', 'HEAD')).toBe(context.baseRevision);
+
+  execution = 'complete';
+  const verified = await deliver.commit(authorized, intent);
+  expect(verified).toEqual({ status: 'committed', revision: git('rev-parse', 'HEAD') });
+  expect(attempts).toBe(2);
+});
