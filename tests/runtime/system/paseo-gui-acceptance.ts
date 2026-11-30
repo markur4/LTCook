@@ -693,6 +693,50 @@ try {
   );
   await inspectStage('separate-native-leader-chat');
 
+  stage = 'native-team-temporary-archive';
+  const desktopLeaderUrl = (await browser('get', 'url')).trim();
+  await clickButton('Teams');
+  await clickTeamAction('Default', 'New Session');
+  const cleanupDeadline = Date.now() + 20_000;
+  let cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
+  while (!cleanupSession) {
+    if (Date.now() >= cleanupDeadline) throw new Error('The cleanup Team Session did not open');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
+  }
+  const cleanupLeaderRef = host.api.agents.ref(cleanupSession.id);
+  let cleanupLeader = (await cleanupLeaderRef.refresh())?.agent;
+  while (!cleanupLeader?.title || cleanupLeader.status === 'initializing') {
+    if (Date.now() >= cleanupDeadline)
+      throw new Error('The cleanup Team Leader did not finish native creation');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    cleanupLeader = (await cleanupLeaderRef.refresh())?.agent;
+  }
+  await waitForComposer(cleanupLeader.title);
+  const spawn = await runtime.execute(
+    cleanupSession.id,
+    { kind: 'user' },
+    { type: 'team.spawn', memberKey: 'explorer-tmp' },
+  );
+  assert(
+    spawn &&
+      typeof spawn === 'object' &&
+      'nativeAgentId' in spawn &&
+      typeof spawn.nativeAgentId === 'string',
+    'The packaged Team temporary Explorer has a native binding',
+  );
+  const temporaryId = spawn.nativeAgentId;
+  await openExplorerPanel('Activity');
+  const explorerCard = '[aria-label^="Explorer (temporary),"][aria-label*="Reusable"]';
+  await browser('wait', explorerCard);
+  await browser('click', explorerCard);
+  await browser('wait', '[aria-label="Archive Explorer (temporary)"]');
+  await browser('click', '[aria-label="Archive Explorer (temporary)"]');
+  await browser('wait', '--text', '1 archived');
+  assert((await host.api.agents.ref(temporaryId).refresh())?.agent.archivedAt);
+  await browser('open', desktopLeaderUrl);
+  await waitForComposer(separateLeader.agent.title);
+
   await browser('set', 'device', 'iPhone 14');
   await browser('wait', '--fn', 'window.innerWidth === 390');
   assert.equal(
@@ -767,7 +811,6 @@ try {
   await browser('set', 'viewport', '1440', '1000');
   await waitForComposer();
   const mobileLeader = await host.api.agents.ref(mobileSession.id).refresh();
-  const mobileWorkspaceUrl = (await browser('get', 'url')).trim();
   assert(mobileLeader?.agent.title);
   const adjutantId = runtime
     .snapshot(mobileSession.id)
@@ -1415,43 +1458,6 @@ try {
     environment.LTCOOK_MODEL_MEDIUM = 'fixture/test';
   }
 
-  stage = 'native-team-temporary-archive';
-  await browser('open', mobileWorkspaceUrl);
-  await waitForComposer();
-  await clickButton('Teams');
-  await clickTeamAction('Default', 'New Session');
-  const cleanupDeadline = Date.now() + 20_000;
-  let cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
-  while (!cleanupSession) {
-    if (Date.now() >= cleanupDeadline) throw new Error('The cleanup Team Session did not open');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
-  }
-  const cleanupLeader = (await host.api.agents.ref(cleanupSession.id).refresh())?.agent;
-  assert(cleanupLeader, 'The cleanup Team Leader has a native binding');
-  await waitForComposer(cleanupLeader.title ?? undefined);
-  const spawn = await runtime.execute(
-    cleanupSession.id,
-    { kind: 'user' },
-    { type: 'team.spawn', memberKey: 'explorer-tmp' },
-  );
-  assert(
-    spawn &&
-      typeof spawn === 'object' &&
-      'nativeAgentId' in spawn &&
-      typeof spawn.nativeAgentId === 'string',
-    'The packaged Team temporary Explorer has a native binding',
-  );
-  const temporaryId = spawn.nativeAgentId;
-  await openActivityPanel();
-  const explorerCard = '[aria-label^="Explorer (temporary),"][aria-label*="Reusable"]';
-  await browser('wait', explorerCard);
-  await browser('click', explorerCard);
-  await browser('wait', '[aria-label="Archive Explorer (temporary)"]');
-  await browser('click', '[aria-label="Archive Explorer (temporary)"]');
-  await browser('wait', '--text', '1 archived');
-  assert((await host.api.agents.ref(temporaryId).refresh())?.agent.archivedAt);
-
   stage = 'native-idle-restart';
   const rejected = await fetch(`http://${host.listen}/api/ltcook/idle-restart`, {
     method: 'POST',
@@ -1491,6 +1497,7 @@ try {
       teamsBrowser: 'reuse and New Session',
       childNavigation: 'native subagent track and contextual panel',
       panels: 'Activity Explorer, Team hierarchy, Task Board, Diagnostics',
+      temporaryArchive: 'Activity archive action on an owned packaged Team member',
       bugHunter: 'Activity entry, confirmed finding, and live native reply',
       conversationProducts: 'recorded Tracker notes and host-wide pause and resume',
       telemetry: 'existing Perfetto timings exported',
