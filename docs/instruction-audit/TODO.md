@@ -7,8 +7,8 @@
 - [x] Implement the file-backed source inventory and shared conflict analyzer.
 - [x] Implement hosted authorization and atomic reconciliation.
 - [x] Integrate Manual Audit, compact sidebar controls and the full report.
-- [ ] Qualify both default models and verify CLI compatibility.
-- [ ] Complete deterministic, native and full local verification and combined review.
+- [x] Qualify both default models and verify CLI compatibility.
+- [x] Complete deterministic, native and full local verification and combined review.
 - [ ] Merge into `main` and record the synchronized tip before starting Pass 2.
 - [ ] Reconcile the draft PR and clean up the eligible checkout.
 
