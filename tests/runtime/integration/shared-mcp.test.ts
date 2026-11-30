@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
@@ -10,6 +11,10 @@ import { ElicitRequestSchema, type ElicitResult } from '@modelcontextprotocol/sd
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
+import {
+  createWorktreeScopeResolver,
+  SessionWorktrees,
+} from '../../../runtime/src/integrations/session-worktrees.js';
 import { WORKSPACE_MCP_SERVER } from '../../../runtime/src/paseo-plugin/shared/workspace-tools.js';
 import {
   LFM3_SUMMARIZER_MODEL,
@@ -21,6 +26,8 @@ import {
 } from '../../../runtime/src/integrations/ollama.js';
 import { createTools, ToolCatalog } from '../../../runtime/src/tools/catalog.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
+import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
+import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
 import { createSummarizeTool } from '../../../runtime/src/tools/summarize.js';
 
 async function localAuthority(): Promise<string> {
@@ -187,10 +194,16 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
   const authority = await localAuthority();
   const base = `http://${authority}`;
   const secret = 'fixture-runtime-authority';
+  const worktrees = new SessionWorktrees(process.env.PATH ?? '');
+  const resolveWorktreeScope = createWorktreeScopeResolver(() => undefined);
   const createApi = async () => {
     const api = new RuntimeApi(undefined, secret, authority, new SessionActivation());
     const ried = new RiedService(path.join(root, 'cache'), undefined, () => ({ PATH: '' }));
-    const tools = createTools(ried);
+    const tools = new ToolCatalog([
+      ...createTools(ried).definitions,
+      createSessionWorktreeTool(worktrees, resolveWorktreeScope),
+      createInspectTool(),
+    ]);
     api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(new WorkspaceMcp(tools, authority));
     await api.listen();
@@ -322,6 +335,17 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     const piTools = (await one.sdk.listTools()).tools;
     const codexTools = (await two.sdk.listTools()).tools;
     expect(codexTools).toEqual(piTools);
+    expect(codexTools.find(({ name }) => name === 'ltcook_inspect')?.annotations).toMatchObject({
+      readOnlyHint: true,
+      openWorldHint: false,
+    });
+    expect((await unscoped.sdk.listTools()).tools.map(({ name }) => name)).not.toContain(
+      'ltcook_inspect',
+    );
+    expect(
+      (await unscoped.sdk.callTool({ name: 'ltcook_inspect', arguments: { file: 'fixture.json' } }))
+        .isError,
+    ).toBe(true);
     expect(codexTools.map(({ name }) => name)).toContain('ltcook_ried');
     expect(codexTools.find(({ name }) => name === 'ltcook_repo_search')?.annotations).toMatchObject(
       {
@@ -487,6 +511,62 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     ).toMatchObject({
       value: { value: { entries: [{ path: 'source.ts', kind: 'file' }] } },
     });
+    await writeFile(path.join(first, 'fixture.json'), '{"marker":"first-inspect-value"}');
+    await writeFile(path.join(second, 'fixture.json'), '{"marker":"second-inspect-value"}');
+    const inspect = (sdk: Client, file = 'fixture.json') =>
+      sdk.callTool({
+        name: 'ltcook_inspect',
+        arguments: { file, mode: 'get', paths: ['$.marker'] },
+      });
+    for (const { sdk, expected, excluded } of [
+      { sdk: reconnected.sdk, expected: 'first-inspect-value', excluded: 'second-inspect-value' },
+      { sdk: two.sdk, expected: 'second-inspect-value', excluded: 'first-inspect-value' },
+    ]) {
+      const result = await inspect(sdk);
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({ format: 'json' });
+      expect(JSON.stringify(result.content)).toContain(expected);
+      expect(JSON.stringify(result.content)).not.toContain(excluded);
+    }
+    expect(JSON.stringify(await inspect(two.sdk, '../first/fixture.json'))).not.toContain(
+      'first-inspect-value',
+    );
+    const git = Bun.which('git');
+    if (git) {
+      const runGit = (...args: string[]) =>
+        execFileSync(git, ['-C', first, ...args], { stdio: 'ignore' });
+      runGit('init', '--quiet');
+      runGit('add', 'fixture.json');
+      runGit(
+        '-c',
+        'user.name=Inspect Fixture',
+        '-c',
+        'user.email=inspect@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--quiet',
+        '-m',
+        'Fixture',
+      );
+      const follow = path.join(root, 'follow-checkout');
+      runGit('worktree', 'add', '--quiet', '--detach', follow);
+      await writeFile(path.join(follow, 'fixture.json'), '{"marker":"followed-inspect-value"}');
+      expect(
+        (
+          await reconnected.sdk.callTool({
+            name: 'ltcook_worktree',
+            arguments: { operation: 'use', path: follow },
+          })
+        ).structuredContent,
+      ).toMatchObject({ ok: true });
+      expect(
+        await worktrees.read(resolveWorktreeScope({ agentId: 'pi-one', workspaceRoot: first })),
+      ).toMatchObject({ following: { path: await realpath(follow) } });
+      const result = await inspect(reconnected.sdk);
+      expect(JSON.stringify(result.content)).toContain('first-inspect-value');
+      expect(JSON.stringify(result.content)).not.toContain('followed-inspect-value');
+    }
     expect(
       (
         await reconnected.sdk.callTool({
@@ -570,6 +650,18 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     expect((await reduced.sdk.listTools()).tools.map(({ name }) => name)).not.toContain(
       'ltcook_repo_search',
     );
+    expect((await reduced.sdk.listTools()).tools.map(({ name }) => name)).not.toContain(
+      'ltcook_inspect',
+    );
+    await rename(second, path.join(root, 'previous-second'));
+    await mkdir(second);
+    await writeFile(path.join(second, 'fixture.json'), '{"marker":"replaced-inspect-value"}');
+    expect((await resumed.sdk.listTools()).tools.map(({ name }) => name)).not.toContain(
+      'ltcook_inspect',
+    );
+    const staleInspect = await inspect(resumed.sdk);
+    expect(staleInspect.isError).toBe(true);
+    expect(JSON.stringify(staleInspect.content)).not.toContain('replaced-inspect-value');
   } finally {
     await Promise.all(clients.map((sdk) => sdk.close()));
     await api.close();

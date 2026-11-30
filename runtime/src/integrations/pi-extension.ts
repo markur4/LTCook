@@ -13,13 +13,15 @@ import { createColgrepProvider } from '../repository/providers/colgrep.js';
 import { redactDiagnosticText, Telemetry } from '../diagnostics/telemetry.js';
 import { repositoryIndexDiagnosticEvent } from '../services/repository-index.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
-import { openRepositoryWorkspace } from '../repository/workspace.js';
+import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
 import type { RiedRequest } from '../repository/requests.js';
+import { createInspectTool } from '../tools/inspect.js';
 import { createRepoSearchTool } from '../tools/repo-search.js';
 import { createRepoLocateTool } from '../tools/repo-locate.js';
 import { repositoryEvidenceText } from '../tools/repository-evidence-text.js';
 import type { ToolDefinition } from '../tools/types.js';
 import {
+  INSPECT_TOOL_NAME,
   isRepositoryTool,
   REPO_LOCATE_TOOL_NAME,
   REPO_SEARCH_TIMEOUT_MS,
@@ -427,6 +429,8 @@ export default async function activate(
     }
   });
   pi.on('tool_call', async (event, ctx) => {
+    if (event.toolName === INSPECT_TOOL_NAME)
+      return { block: true, reason: 'This managed session has no Inspect file-read grant.' };
     if (bugScan && !['read', 'write', 'edit', 'ltcook_team'].includes(event.toolName))
       return {
         block: true,
@@ -761,6 +765,33 @@ export function activateStandaloneRepoSearch(
       }),
     );
   }
+}
+
+/** Bind standalone Inspect to the trusted native workspace opened by the launcher. */
+export function activateStandaloneInspect(
+  pi: ExtensionAPI,
+  workspace: RepositoryWorkspace,
+  sessionId: string,
+): void {
+  const tool = createInspectTool();
+  pi.registerTool({
+    name: tool.name,
+    label: 'Inspect structured file',
+    description: tool.description,
+    parameters: tool.inputSchema,
+    async execute(_id, input, signal) {
+      await workspace.assertUnchanged();
+      const result = await tool.invoke(input, {
+        agentId: sessionId,
+        workspaceRoot: workspace.root,
+        repositoryWorkspace: workspace,
+        workspaceFileAccess: true,
+        signal: signal ?? new AbortController().signal,
+      });
+      await workspace.assertUnchanged();
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  });
 }
 
 /** Register the same read-only inventory contract for managed and standalone Pi. */

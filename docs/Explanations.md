@@ -475,6 +475,11 @@ own authorization and index lifecycle. The shared workspace and observation
 types give providers a common boundary for future composition. See the
 [RIED tool contract](References.md#repository-inventory).
 
+Inspect reads an authorized file snapshot and traverses its parsed structure.
+For a collection of repeated records, it can return a type and field overview
+with counts and reusable paths. Exact retrieval and structural overview share
+the same parser and read boundary. See the [Inspect contract](References.md#structured-file-inspection).
+
 Repository Core's ColGREP provider searches code locally with a managed
 LateOn-Code-edge model and ONNX Runtime. The repository search tool forwards
 authorized ranked requests to that provider. A runtime service schedules one

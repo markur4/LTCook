@@ -33,6 +33,8 @@ import {
 import type { TeamPackage } from '../team-api/index.js';
 import { isWithin } from '../path-containment.js';
 
+const INSPECT_GUIDANCE = 'rules/structured-file-inspection.md';
+
 /** Safe resource diagnostics contain only resource identity and failure reason. */
 export class NativeGuidanceError extends Error {}
 
@@ -92,8 +94,12 @@ export class NativeGuidance {
     const names = new Map<string, string>();
     for (const resource of resources) {
       const file = resource.url.startsWith('file:') ? fileURLToPath(resource.url) : resource.path;
+      // > Managed Pi has no workspace file-read grant for Inspect.
       const applicable =
-        resource.scope !== 'team' || [...member.rules, ...member.skills].includes(resource.path);
+        resource.scope === 'core'
+          ? resource.path !== INSPECT_GUIDANCE
+          : resource.scope !== 'team' ||
+            [...member.rules, ...member.skills].includes(resource.path);
       const row = {
         name: resource.path,
         path: file,
@@ -246,6 +252,10 @@ export function coreGuidanceDirectory(): string {
   return process.env.LTCOOK_JS_ROOT
     ? path.join(process.env.LTCOOK_JS_ROOT, 'runtime', 'resources')
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../resources');
+}
+
+export function readInspectGuidance(coreDirectory = coreGuidanceDirectory()): string {
+  return readFileSync(path.join(coreDirectory, INSPECT_GUIDANCE), 'utf8').trim();
 }
 
 export const paseoEvaluationEnvironment = {

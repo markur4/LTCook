@@ -1,0 +1,254 @@
+import { execFile } from 'node:child_process';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
+import { Type } from 'typebox';
+import type { InspectFormat } from '../repository/inspect/adapters.js';
+import type { InspectOptions, InspectResult } from '../repository/inspect/engine.js';
+import { RepositorySourceReader } from '../repository/evidence.js';
+import { findRepositoryExecutable } from '../repository/process.js';
+import { openRepositoryWorkspace } from '../repository/workspace.js';
+import { defineTool } from './types.js';
+import { INSPECT_TOOL_NAME } from './workspace-tools.js';
+
+const MAX_WORKERS = 4;
+const WORKER_TIMEOUT_MS = 5_000;
+const MAX_RESPONSE_BYTES = 16_000;
+const CURSOR_SPACE = 128;
+
+const formatSchema = Type.Union([Type.Literal('json'), Type.Literal('toml'), Type.Literal('yaml')]);
+const diagnosticSchema = Type.Object({
+  code: Type.String(),
+  message: Type.String(),
+  path: Type.Optional(Type.String()),
+  selector: Type.Optional(Type.String()),
+  document: Type.Optional(Type.Integer()),
+});
+
+type Diagnostic = { code: string; message: string };
+type WorkerReply = { result: InspectResult } | { diagnostic: Diagnostic };
+
+function packagedWorker() {
+  const relative = 'repository/inspect/worker.js';
+  const locations = ['./' + relative, '../' + relative, '../../dist/' + relative];
+  return locations
+    .map((location) => fileURLToPath(new URL(location, import.meta.url)))
+    .find(existsSync);
+}
+
+function inspectFormat(file: string, override?: InspectFormat): InspectFormat {
+  if (override) return override;
+  switch (path.extname(file).toLowerCase()) {
+    case '.json':
+      return 'json';
+    case '.toml':
+      return 'toml';
+    case '.yaml':
+    case '.yml':
+      return 'yaml';
+    default:
+      throw new Error('Inspect could not detect the format. Supply options.format.');
+  }
+}
+
+function runInspectWorker(
+  executable: string,
+  worker: string,
+  text: string,
+  options: InspectOptions,
+  signal: AbortSignal,
+): Promise<WorkerReply> {
+  return new Promise((resolve) => {
+    const child = execFile(
+      executable,
+      ['--max-old-space-size=96', '--max-semi-space-size=4', '--stack_size=1024', worker],
+      {
+        cwd: path.dirname(worker),
+        env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {},
+        timeout: WORKER_TIMEOUT_MS,
+        maxBuffer: MAX_RESPONSE_BYTES + 512,
+        killSignal: 'SIGKILL',
+        windowsHide: true,
+        signal,
+      },
+      (error, stdout) => {
+        if (!error) {
+          try {
+            resolve(JSON.parse(stdout) as WorkerReply);
+            return;
+          } catch {
+            // > Treat an incomplete worker response as a bounded failure.
+          }
+        }
+        resolve({
+          diagnostic: {
+            code: 'parser-unavailable',
+            message: 'The Inspect parser exceeded a resource limit or could not complete.',
+          },
+        });
+      },
+    );
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(JSON.stringify({ text, options }));
+  });
+}
+
+function pageToken(secret: Buffer, scope: string, offset: number): string {
+  const signature = createHmac('sha256', secret).update(scope).update(':').update(String(offset));
+  return String(offset) + '.' + signature.digest('base64url');
+}
+
+function pageOffset(secret: Buffer, scope: string, cursor?: string): number {
+  if (cursor === undefined) return 0;
+  const match = /^(\d{1,9})\.[\w-]{43}$/.exec(cursor);
+  const offset = Number(match?.[1]);
+  const expected = match ? pageToken(secret, scope, offset) : '';
+  if (
+    !match ||
+    expected.length !== cursor.length ||
+    !timingSafeEqual(Buffer.from(expected), Buffer.from(cursor))
+  ) {
+    throw new Error('Inspect cursor is stale or does not match this file and query.');
+  }
+  return offset;
+}
+
+export function createInspectTool(
+  configuration: { nodeExecutable?: string; workerPath?: string } = {},
+) {
+  const secret = randomBytes(32);
+  let active = 0;
+
+  return defineTool({
+    name: INSPECT_TOOL_NAME,
+    description:
+      'Inspect one JSON, TOML or YAML file. Start with just file for a compact overview. Reuse returned paths for structure or exact get.',
+    inputSchema: Type.Object(
+      {
+        file: Type.String({ minLength: 1, maxLength: 1024 }),
+        mode: Type.Optional(
+          Type.Union([Type.Literal('auto'), Type.Literal('structure'), Type.Literal('get')]),
+        ),
+        paths: Type.Optional(
+          Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
+            minItems: 1,
+            maxItems: 16,
+          }),
+        ),
+        depth: Type.Optional(Type.Integer({ minimum: 0, maximum: 6 })),
+        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+        maxOutputTokens: Type.Optional(Type.Integer({ minimum: 256, maximum: 4000 })),
+        cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+        options: Type.Optional(
+          Type.Object(
+            {
+              format: Type.Optional(formatSchema),
+              document: Type.Optional(Type.Integer({ minimum: 0, maximum: 10000 })),
+            },
+            { additionalProperties: false },
+          ),
+        ),
+      },
+      { additionalProperties: false },
+    ),
+    outputSchema: Type.Object({
+      file: Type.String(),
+      format: formatSchema,
+      entries: Type.Array(Type.Record(Type.String(), Type.Unknown())),
+      queryComplete: Type.Boolean(),
+      outputOmitted: Type.Boolean(),
+      sampled: Type.Boolean(),
+      totalMatches: Type.Optional(Type.Integer()),
+      returnedMatches: Type.Optional(Type.Integer()),
+      documentCount: Type.Optional(Type.Integer()),
+      diagnostics: Type.Optional(Type.Array(diagnosticSchema)),
+      cursor: Type.Optional(Type.String()),
+    }),
+    async execute(input, context) {
+      if (!context.workspaceFileAccess) throw new Error('Inspect requires authorized file access.');
+      if (active >= MAX_WORKERS) throw new Error('Inspect is busy. Retry the request.');
+      active++;
+      try {
+        const workspace =
+          context.repositoryWorkspace ?? (await openRepositoryWorkspace(context.workspaceRoot));
+        const node =
+          configuration.nodeExecutable ??
+          process.env.LTCOOK_NODE_EXECUTABLE ??
+          (process.versions.bun
+            ? findRepositoryExecutable('node', process.env.PATH ?? '', workspace)
+            : process.execPath);
+        const worker = configuration.workerPath ?? packagedWorker();
+        if (!node || !path.isAbsolute(node) || !worker)
+          throw new Error('The packaged Inspect parser is unavailable.');
+        const reader = new RepositorySourceReader(workspace, { preserveLineEndings: true });
+        const snapshot = await reader.readSnapshot(input.file, context.signal);
+        if (typeof snapshot === 'string')
+          throw new Error(
+            'Inspect requires a readable regular UTF-8 file up to 2 MiB in the authorized workspace.',
+          );
+        const { source, identity } = snapshot;
+        const format = inspectFormat(source.path, input.options?.format);
+        const maxBytes = Math.min(MAX_RESPONSE_BYTES, (input.maxOutputTokens ?? 1000) * 4);
+        const options: InspectOptions = {
+          file: source.path,
+          format,
+          mode: input.mode ?? 'auto',
+          paths: input.paths ?? ['$'],
+          document: input.options?.document,
+          depth: input.depth,
+          limit: input.limit,
+          budgetBytes: maxBytes - CURSOR_SPACE,
+        };
+        const scope = JSON.stringify([
+          workspace.root,
+          workspace.identity,
+          identity.dev.toString(),
+          identity.ino.toString(),
+          identity.mtimeNs.toString(),
+          identity.ctimeNs.toString(),
+          createHash('sha256').update(source.text).digest('base64url'),
+          options,
+        ]);
+        const offset = pageOffset(secret, scope, input.cursor);
+        const reply = await runInspectWorker(
+          node,
+          worker,
+          source.text,
+          { ...options, offset },
+          context.signal,
+        );
+        context.signal.throwIfAborted();
+        await workspace.assertUnchanged();
+        if (typeof (await reader.readSnapshot(input.file, context.signal)) === 'string')
+          throw new Error('The Inspect file changed during the request. Try again.');
+
+        const output =
+          'result' in reply
+            ? (() => {
+                const { nextOffset, ...result } = reply.result;
+                return {
+                  ...result,
+                  ...(nextOffset === undefined
+                    ? {}
+                    : { cursor: pageToken(secret, scope, nextOffset) }),
+                };
+              })()
+            : {
+                file: source.path,
+                format,
+                entries: [],
+                queryComplete: false,
+                outputOmitted: true,
+                sampled: false,
+                diagnostics: [reply.diagnostic],
+              };
+        if (Buffer.byteLength(JSON.stringify(output)) > maxBytes)
+          throw new Error('Inspect response exceeds the requested budget.');
+        return output;
+      } finally {
+        active--;
+      }
+    },
+  });
+}

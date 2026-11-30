@@ -14,7 +14,11 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolCatalog } from '../tools/catalog.js';
 import { WORKSPACE_MCP_SERVER } from '../paseo-plugin/shared/workspace-tools.js';
-import { isRepositoryTool, WORKTREE_TOOL_NAME } from '../tools/workspace-tools.js';
+import {
+  INSPECT_TOOL_NAME,
+  isRepositoryTool,
+  WORKTREE_TOOL_NAME,
+} from '../tools/workspace-tools.js';
 import { repositoryEvidenceText } from '../tools/repository-evidence-text.js';
 import { openRepositoryWorkspace, repositoryWorkspaceIdentity } from '../repository/workspace.js';
 import type { RepositoryIndexService } from '../services/repository-index.js';
@@ -58,8 +62,10 @@ const RESTART_TOOL: Tool = {
   },
 };
 
-function requiresRepositoryAccess(name: string): boolean {
-  return isRepositoryTool(name) || name === WORKTREE_TOOL_NAME;
+function allowsWorkspaceTool(grant: Grant, name: string): boolean {
+  if (name === INSPECT_TOOL_NAME) return grant.workspaceFileAccess;
+  if (isRepositoryTool(name) || name === WORKTREE_TOOL_NAME) return grant.repositorySearchAccess;
+  return true;
 }
 
 function directoryIdentity(directory: string): string {
@@ -89,7 +95,7 @@ export class WorkspaceMcp {
         description,
         inputSchema,
         outputSchema,
-        ...(isRepositoryTool(name)
+        ...(isRepositoryTool(name) || name === INSPECT_TOOL_NAME
           ? { annotations: { readOnlyHint: true, openWorldHint: false } }
           : {}),
       }),
@@ -141,9 +147,13 @@ export class WorkspaceMcp {
   async repositorySearchWorkspace(agentId: string) {
     const grant = this.grants.get(agentId);
     if (!grant?.repositorySearchAccess) return undefined;
+    return this.workspaceForGrant(grant);
+  }
+
+  private async workspaceForGrant(grant: Grant) {
     const workspace = await openRepositoryWorkspace(grant.workspaceRoot).catch(() => undefined);
     if (
-      this.grants.get(agentId) !== grant ||
+      this.grants.get(grant.agentId) !== grant ||
       workspace?.root !== grant.workspaceRoot ||
       workspace.identity !== grant.workspaceIdentity
     )
@@ -152,8 +162,8 @@ export class WorkspaceMcp {
       ...workspace,
       assertUnchanged: async () => {
         await workspace.assertUnchanged();
-        if (this.grants.get(agentId) !== grant)
-          throw new Error('The repository search grant is no longer active.');
+        if (this.grants.get(grant.agentId) !== grant)
+          throw new Error('The workspace grant is no longer active.');
       },
     };
   }
@@ -277,9 +287,13 @@ export class WorkspaceMcp {
     };
     const connection = { id, server, transport, grant };
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const tools = grant.repositorySearchAccess
-        ? this.descriptors
-        : this.descriptors.filter(({ name }) => !requiresRepositoryAccess(name));
+      const inspectAvailable =
+        grant.workspaceFileAccess &&
+        this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
+        Boolean(await this.workspaceForGrant(grant));
+      const tools = this.descriptors.filter(({ name }) =>
+        name === INSPECT_TOOL_NAME ? inspectAvailable : allowsWorkspaceTool(grant, name),
+      );
       return {
         tools:
           this.requestRestart && server.getClientCapabilities()?.elicitation?.form
@@ -294,15 +308,20 @@ export class WorkspaceMcp {
         if (params.name === RESTART_TOOL.name) {
           output = await this.approveRestart(params.arguments ?? {}, connection, requestId, signal);
         } else {
-          if (requiresRepositoryAccess(params.name) && !grant.repositorySearchAccess)
-            throw new Error('Unknown LTCook tool.');
+          if (!allowsWorkspaceTool(grant, params.name)) throw new Error('Unknown LTCook tool.');
+          const inspect = params.name === INSPECT_TOOL_NAME;
+          const repositoryWorkspace = inspect ? await this.workspaceForGrant(grant) : undefined;
+          if (inspect && !repositoryWorkspace)
+            throw new Error('The authorized workspace is no longer available.');
           output = await this.tools.invoke(params.name, params.arguments ?? {}, {
             agentId: grant.agentId,
             workspaceRoot: grant.workspaceRoot,
             workspaceFileAccess: grant.workspaceFileAccess,
             repositorySearchAccess: grant.repositorySearchAccess,
+            ...(repositoryWorkspace && { repositoryWorkspace }),
             signal,
           });
+          if (inspect) this.assertWorkspaceGrant(grant);
         }
         const text = isRepositoryTool(params.name)
           ? repositoryEvidenceText(params.name, output)

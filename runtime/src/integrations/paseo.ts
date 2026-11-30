@@ -27,6 +27,7 @@ import { resolveModel, type ResolvedModel } from '../models/aliases.js';
 import { piThinking } from '../models/adapters.js';
 import { RESOLVED_MODEL_METADATA_KEY } from '@ltcook/model-contracts';
 import {
+  isInspectEnabled,
   REPO_LOCATE_TOOL_NAME,
   WORKTREE_TOOL_NAME,
   REPO_SEARCH_TOOL_NAME,
@@ -35,7 +36,7 @@ import { agentEnvironment } from './native-policy.js';
 import { configurePiExtensions } from './pi-settings.js';
 import { isWithin } from '../path-containment.js';
 import { PASEO_EVAL_READ_ONLY_TOOLS } from '../guidance-api/index.js';
-import { paseoEvaluationEnvironment } from './native-guidance.js';
+import { paseoEvaluationEnvironment, readInspectGuidance } from './native-guidance.js';
 import { memoryDispatchId } from './paseo-memory.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import { BUG_HUNTER_AGENT_METADATA } from '../paseo-plugin/shared/bughunter.js';
@@ -338,6 +339,9 @@ export async function startPaseoHost(input: {
         `When you switch to a task worktree or remove it, report the path with ${WORKTREE_TOOL_NAME} so Changes follows your session.` +
         (input.password
           ? ' When the user requests an idle LTCook restart, discover ltcook_restart if available. Paseo asks the user to approve the request.'
+          : '') +
+        (!input.evaluation && isInspectEnabled(env)
+          ? `\n\n${readInspectGuidance(path.resolve(input.pluginDirectory, '../../resources'))}`
           : '') +
         (education ? `\n\n${education}` : ''),
       mcp: { enabled: enabledNativeTools, injectIntoAgents: enabledNativeTools },

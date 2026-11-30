@@ -8,6 +8,8 @@ import type { SessionSnapshot } from './workflow-api/index.js';
 import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
+import { createInspectTool } from './tools/inspect.js';
+import { isInspectEnabled } from './tools/workspace-tools.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
@@ -484,7 +486,8 @@ async function run(): Promise<void> {
               );
             })
         : undefined;
-    const tools = createTools(ried, summarization, web, memory, colgrep, worktreeTool);
+    const inspect = isInspectEnabled() ? createInspectTool({ nodeExecutable: node }) : undefined;
+    const tools = createTools(ried, summarization, web, memory, colgrep, worktreeTool, inspect);
     const workspaceMcp = new WorkspaceMcp(tools, apiListen, web, requestRestart, repositoryIndex);
     api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(workspaceMcp);

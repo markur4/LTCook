@@ -15,6 +15,23 @@ import { RepositoryBehaviorAnswer } from './repository-behavior-grade.js';
 
 const endpoint = process.env.LTCOOK_OLLAMA_ENDPOINT ?? 'http://127.0.0.1:11434';
 const toolCallLimit = 16;
+type PiUsage = { input: number; output: number; cacheRead: number; cacheWrite: number };
+
+/** Pi reports cached reads and writes separately from uncached input. */
+export function repositoryPiUsage(turns: readonly { usage: PiUsage }[]) {
+  const observed = turns.reduce(
+    (total, { usage }) => ({
+      uncachedInputTokens: total.uncachedInputTokens + usage.input,
+      cachedReadTokens: total.cachedReadTokens + usage.cacheRead,
+      cachedWriteTokens: total.cachedWriteTokens + usage.cacheWrite,
+      outputTokens: total.outputTokens + usage.output,
+    }),
+    { uncachedInputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 0 },
+  );
+  const inputTokens =
+    observed.uncachedInputTokens + observed.cachedReadTokens + observed.cachedWriteTokens;
+  return { ...observed, inputTokens, totalTokens: inputTokens + observed.outputTokens };
+}
 type SearchResult = {
   status: RepositoryRetrieval['value']['status'];
   results?: readonly RepositoryHit[];
@@ -225,20 +242,14 @@ export async function evaluateRepositoryWithPi({
     if (answer?.stopReason !== 'stop') {
       throw new Error(answer?.errorMessage ?? 'Pi did not return a complete answer.');
     }
-    const usage = turns.reduce(
-      (total, { usage }) => ({
-        inputTokens: total.inputTokens + usage.input + usage.cacheRead + usage.cacheWrite,
-        outputTokens: total.outputTokens + usage.output,
-      }),
-      { inputTokens: 0, outputTokens: 0 },
-    );
+    const { inputTokens, outputTokens } = repositoryPiUsage(turns);
     return {
       answer: parsed,
       elapsedMs: performance.now() - started,
       started,
       exitCode: 0,
       observedModel,
-      usage,
+      usage: { inputTokens, outputTokens },
       completedToolAttempts,
       toolErrors,
       toolBudgetReached: completedToolAttempts >= toolCallLimit,

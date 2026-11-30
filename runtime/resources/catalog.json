@@ -20,6 +20,11 @@
     "required": true
   },
   {
+    "path": "rules/structured-file-inspection.md",
+    "kind": "rule",
+    "required": true
+  },
+  {
     "path": "skills/ltcook-planning/SKILL.md",
     "kind": "skill",
     "required": true
