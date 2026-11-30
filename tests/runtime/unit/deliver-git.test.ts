@@ -235,3 +235,66 @@ test('a lost commit reply is reconciled from Git and a timed-out attempt is neve
   expect(verified).toEqual({ status: 'committed', revision: git('rev-parse', 'HEAD') });
   expect(attempts).toBe(2);
 });
+
+test('unused global clean and process filter configuration does not block delivery', async () => {
+  const { deliver, context, git, put } = fixture();
+  git('config', '--global', 'filter.fixture.clean', 'exit 29');
+  git('config', '--global', 'filter.fixture.process', 'exit 29');
+  put('selected.txt', 'Changed\n');
+
+  expect(await deliver.status(context)).toMatchObject({ modified: 1 });
+  expect(await deliver.diff(context, { paths: ['selected.txt'] })).toMatchObject({ count: 1 });
+  expect(
+    await deliver.commit(context, { paths: ['selected.txt'], message: 'No filter assigned' }),
+  ).toMatchObject({ status: 'committed' });
+});
+
+test('rejects active worktree and index filters and keeps scoped diffs independent', async () => {
+  const { deliver, context, git, put, intents } = fixture();
+  git('config', 'filter.fixture.clean', 'exit 29');
+  put('.gitattributes', '[attr]fixture filter=fixture\nselected.txt fixture\n');
+  put('selected.txt', 'Modified filtered file\n');
+  put('other.txt', 'Modified unfiltered file\n');
+
+  await expect(deliver.status(context)).rejects.toThrow('active Git process filters');
+  await expect(deliver.diff(context, { paths: ['selected.txt'] })).rejects.toThrow(
+    'active Git process filters',
+  );
+  expect(await deliver.diff(context, { paths: ['other.txt'] })).toMatchObject({ count: 1 });
+
+  git('add', '.gitattributes');
+  put('.gitattributes', '# Worktree removes the staged filter assignment\n');
+  await expect(deliver.status(context)).rejects.toThrow('active Git process filters');
+  expect(intents).toEqual([]);
+});
+
+test('checks selected new files before their intent-to-add mutation', async () => {
+  const { deliver, context, git, put, intents } = fixture();
+  git('config', 'filter.fixture.clean', 'exit 29');
+  put('.gitattributes', 'new.txt filter=fixture\n');
+  put('new.txt', 'Untracked data\n');
+
+  await expect(
+    deliver.commit(context, { paths: ['new.txt'], message: 'Untrusted filter' }),
+  ).rejects.toThrow('active Git process filters');
+  expect(intents).toEqual([]);
+  expect(git('diff', '--cached', '--name-only')).toBe('');
+});
+
+test('checks incoming tree attributes before a fast-forward can invoke smudge', async () => {
+  const { deliver, context, git, put, intents } = fixture();
+  git('switch', '-q', 'trunk');
+  put('.gitattributes', 'selected.txt filter=fixture\n');
+  put('selected.txt', 'Snapshot with a newly assigned filter\n');
+  git('add', '.gitattributes', 'selected.txt');
+  git('commit', '-qm', 'Assign incoming filter');
+  const to = git('rev-parse', 'HEAD');
+  git('switch', '-q', context.branch);
+  git('config', 'filter.fixture.smudge', 'exit 29');
+
+  await expect(deliver.fastForward(context, { from: context.baseRevision, to })).rejects.toThrow(
+    'active Git process filters',
+  );
+  expect(intents).toEqual([]);
+  expect(git('rev-parse', 'HEAD')).toBe(context.baseRevision);
+});

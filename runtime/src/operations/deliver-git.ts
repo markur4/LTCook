@@ -156,14 +156,78 @@ export function createDeliverGit(run: OperationalCommandRunner) {
     return exactRevision(await read(context, ['rev-parse', '--verify', 'HEAD']));
   }
 
-  async function checkFilters(context: DeliverGitContext) {
+  async function checkFilters(
+    context: DeliverGitContext,
+    {
+      paths = [],
+      additionalPaths = [],
+      target,
+    }: {
+      paths?: string[];
+      additionalPaths?: string[];
+      target?: string;
+    } = {},
+  ) {
+    const kinds = target ? 'clean|process|smudge' : 'clean|process';
     const result = await git(context, [
       'config',
+      '--null',
+      '--name-only',
       '--get-regexp',
-      '^filter\\..*\\.(clean|process)$',
+      `^filter\\..*\\.(${kinds})$`,
     ]);
-    if (result.code !== 1)
-      throw new Error('Local inspection requires a checkout without active Git process filters.');
+    if (result.code === 1 && !result.stdout) return;
+    if (result.code !== 0)
+      throw new Error('Git could not establish the configured process filters.');
+
+    const configured = new Set(
+      parsablePaths(result.stdout).map((key) => key.slice('filter.'.length, key.lastIndexOf('.'))),
+    );
+    if (!configured.size || configured.has(''))
+      throw new Error('Git returned an invalid process filter configuration.');
+
+    // > Enumerate paths and read attributes without opening file contents through Git filters.
+    const tracked = parsablePaths(
+      await read(context, ['ls-files', '--cached', '-z', '--', ...paths]),
+    );
+    const incoming = target
+      ? parsablePaths(await read(context, ['ls-tree', '-r', '--name-only', '-z', target, '--']))
+      : [];
+    const candidates = [...new Set([...tracked, ...additionalPaths, ...incoming])];
+    if (candidates.length > 8192)
+      throw new Error('Git process filter inspection exceeded its path limit.');
+
+    const attributeSources = [[], ['--cached'], ...(target ? [['--source', target]] : [])];
+    for (let cursor = 0; cursor < candidates.length;) {
+      const batch = [];
+      let bytes = 0;
+      while (cursor < candidates.length && batch.length < 64) {
+        const file = candidates[cursor]!;
+        const length = Buffer.byteLength(file) + 1;
+        if (!file || length > 12_000)
+          throw new Error('Git process filter inspection encountered an unsupported path.');
+        if (bytes + length > 12_000) break;
+        batch.push(file);
+        bytes += length;
+        cursor++;
+      }
+      for (const source of attributeSources) {
+        const fields = parsablePaths(
+          await read(context, ['check-attr', '-z', ...source, 'filter', '--', ...batch]),
+        );
+        if (fields.length !== batch.length * 3)
+          throw new Error('Git returned an incomplete process filter attribute report.');
+        for (const [index, file] of batch.entries()) {
+          const offset = index * 3;
+          if (fields[offset] !== file || fields[offset + 1] !== 'filter' || !fields[offset + 2])
+            throw new Error('Git returned an invalid process filter attribute report.');
+          if (configured.has(fields[offset + 2]!))
+            throw new Error(
+              'Local Git delivery requires selected paths without active Git process filters.',
+            );
+        }
+      }
+    }
   }
 
   async function ancestor(context: DeliverGitContext, from: string, to: string) {
@@ -255,15 +319,16 @@ export function createDeliverGit(run: OperationalCommandRunner) {
 
   async function diff(context: DeliverGitContext, input: DeliverGitDiff) {
     const head = await checkout(context);
-    await checkFilters(context);
     const scope = input.scope ?? 'worktree';
     if (scope !== 'commit' && (input.from !== undefined || input.to !== undefined))
       throw new Error('Explicit revisions require the commit comparison scope.');
     const paths = relativePaths(input.paths ?? [], true);
     let revisionArgs: string[];
     if (scope === 'staged') revisionArgs = ['--cached', head];
-    else if (scope === 'worktree') revisionArgs = [head];
-    else {
+    else if (scope === 'worktree') {
+      await checkFilters(context, { paths });
+      revisionArgs = [head];
+    } else {
       const from = exactRevision(scope === 'pass' ? context.baseRevision : (input.from ?? ''));
       const to = scope === 'pass' ? head : exactRevision(input.to ?? '');
       if (!(await ancestor(context, from, head)) || !(await ancestor(context, to, head)))
@@ -411,7 +476,8 @@ export function createDeliverGit(run: OperationalCommandRunner) {
       throw new Error('The commit message is empty or outside its allowed limits.');
 
     const head = await checkout(context);
-    await checkFilters(context);
+    const requestedPaths = relativePaths(input.paths ?? [], true);
+    await checkFilters(context, { additionalPaths: requestedPaths });
     await requireIdleHistory(context);
     const files = await worktreeChanges(context);
     if (files.some(({ flags }) => unmerged.has(flags) || flags.includes('U')))
@@ -419,7 +485,7 @@ export function createDeliverGit(run: OperationalCommandRunner) {
 
     const paths = input.staged
       ? files.filter(({ flags }) => ![' ', '?', '!'].includes(flags[0]!)).map(({ file }) => file)
-      : (input.paths ?? []);
+      : requestedPaths;
     relativePaths(paths, true);
     if (!paths.length) return { status: 'blocked', reason: 'No requested changes are available.' };
     const selected = paths.map((file) => files.find((item) => item.file === file));
@@ -514,7 +580,7 @@ export function createDeliverGit(run: OperationalCommandRunner) {
         status: 'blocked' as const,
         reason: 'The requested synchronization is not a fast-forward.',
       };
-    await checkFilters(context);
+    await checkFilters(context, { target: to });
     await requireIdleHistory(context);
     if ((await worktreeChanges(context)).length)
       return { status: 'blocked' as const, reason: 'Synchronization requires a clean checkout.' };
