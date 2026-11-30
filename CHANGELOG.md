@@ -271,6 +271,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- **Breaking:** 💥 Managed Git Passes use a checkout confirmed in Plan approval.
+  For an existing Pass without an association, approve its exact checkout
+  through the trusted planning workflow. Use the bundled Paseo plugin with the
+  runtime's updated checkout observation contract.
+
 - **Breaking:** 💥 The Terra model alias is now `@mid`. Update launch and custom
   Team selections that use `@medium`, and start a new LTCook Session for any
   saved `@medium` choice. AppRC still uses `runtime.medium_model`.

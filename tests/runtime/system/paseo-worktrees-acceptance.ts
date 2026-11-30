@@ -198,8 +198,13 @@ try {
   assert.equal(reportSnapshot.resolution.branch, 'changes/first');
   const badge = '[data-testid="composer-diff-stat-pill"]';
   const assertBadge = async (additions: number) => {
-    await browser('wait', `${badge} >> text=+${additions}`);
-    assert.match(await browser('get', 'text', badge), new RegExp(`\\+${additions}\\s*-0`));
+    const expected = new RegExp(`\\+${additions}\\s*-0`);
+    await browser(
+      'wait',
+      '--fn',
+      `${expected}.test(document.querySelector(${JSON.stringify(badge)})?.textContent ?? '')`,
+    );
+    assert.match(await browser('get', 'text', badge), expected);
   };
   await assertBadge(2);
   await browser('click', badge);
@@ -208,6 +213,16 @@ try {
   const firstFile = '[aria-label^="first-session.txt,"][aria-expanded]';
   const secondFile = '[aria-label^="second-session.txt,"][aria-expanded]';
   const extraCollapsed = '[aria-label^="first-extra.txt,"][aria-expanded="false"]';
+  const openTree = () => browser('click', '[data-testid="workspace-tab-changes_tree"]');
+  const closeWorkingDiff = async () => {
+    const close = '[data-testid^="workspace-working-diff-close-"]';
+    await browser('eval', `document.querySelector(${JSON.stringify(close)})?.click()`);
+    await browser('wait', close, '--state', 'detached');
+  };
+  await browser('wait', `${firstFile}[aria-expanded="false"]`);
+  await clickButton('Worktree fixture first');
+  await closeWorkingDiff();
+  await openTree();
   await browser('wait', worktreePicker);
   await browser('wait', `${firstFile}[aria-expanded="false"]`);
   await browser('wait', extraCollapsed);
@@ -217,7 +232,13 @@ try {
   await browser('click', worktreePicker);
   await browser('find', 'text', 'changes/second', 'click', '--exact');
   await browser('wait', `${secondFile}[aria-expanded="false"]`);
+  await clickButton('Worktree fixture first');
   await assertBadge(4);
+  await browser('click', badge);
+  await browser('wait', `${secondFile}[aria-expanded="false"]`);
+  await clickButton('Worktree fixture first');
+  await closeWorkingDiff();
+  await openTree();
   await browser('click', worktreePicker);
   await browser('find', 'text', 'Original checkout', 'click', '--exact');
   await browser('wait', '[data-testid="changes-branch-switcher"]');
@@ -228,13 +249,18 @@ try {
   await browser('click', worktreePicker);
   await browser('find', 'text', 'Follow session', 'click', '--exact');
   await browser('wait', `${firstFile}[aria-expanded="false"]`);
+  await clickButton('Worktree fixture first');
   await assertBadge(2);
+  await openTree();
   await api.close();
   await browser('wait', '--text', 'Checkout selection is stale');
   await browser('wait', firstFile);
   api = createApi();
   await api.listen();
+  await browser('wait', '[data-testid="changes-worktree-status"]', '--state', 'hidden');
+  await clickButton('Worktree fixture first');
   await assertBadge(2);
+  await openTree();
   await Promise.all([unlink(path.join(first.checkout, 'first-session.txt')), unlink(extraFile)]);
   await run('git', ['worktree', 'remove', first.checkout], { cwd: gitWorkspace });
   await browser('wait', '--text', 'The reported worktree is no longer available.');

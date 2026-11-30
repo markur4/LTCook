@@ -110,7 +110,7 @@ describe('authoritative planning workflow', () => {
         evidence: f.plan.plan.path,
       },
     );
-    const record = f.runtime.snapshot(first.sessionId).planning[0]!;
+    const record = f.runtime.snapshot(first.sessionId).planning.find(({ id }) => id === f.plan.id)!;
     const final = f.runtime
       .snapshot(first.sessionId)
       .assignments.find((item) => item.id === record.assignmentId)!;
@@ -146,100 +146,171 @@ describe('authoritative planning workflow', () => {
         },
       );
   }
-  test('prepares and retains the approved Git checkout across native dispatch and restart', async () => {
-    const f = await fixture(team, false, false, true);
-    const id = f.snapshot.session.id;
-    const main = f.snapshot.members[0]!.binding!.nativeAgentId!;
-    const leader = { kind: 'agent' as const, nativeAgentId: main };
-    const user = { kind: 'user' as const };
-    const git = (...args: string[]) =>
-      execFileSync('git', args, { cwd: f.original, encoding: 'utf8' });
-    const checkout = join(f.directory, 'pass-worktree');
-    const startRevision = git('rev-parse', 'HEAD').trim();
-    try {
-      await finishStages(f);
-      await answerMandatory(f);
-      const approved = (await f.runtime.execute(id, user, {
-        type: 'planning.approve',
-        planId: f.plan.id,
-      })) as { passId: string };
-      expect(await f.runtime.resolvePassWorktree(id, main)).toMatchObject({
-        kind: 'pending',
-        passId: approved.passId,
-      });
-      expect(f.runtime.authorizeTool(id, main, 'bash', {}).allowed).toBe(false);
-      await f.runtime.execute(id, user, {
-        type: 'planning.approve',
-        planId: f.plan.id,
-        checkout: {
-          kind: 'create',
-          path: checkout,
-          branch: 'pass',
-          startRevision,
-          targetBranch: 'main',
-        },
-      });
-      const scheduled = f.runtime.snapshot(id);
-      const handoff = scheduled.tasks.find((task) =>
-        task.requestId?.endsWith(':execution-handoff'),
-      )!;
-      const assignment = scheduled.assignments.find(({ taskId }) => taskId === handoff.id)!;
-      const implementation = (await f.runtime.execute(id, leader, {
-        type: 'task.create',
-        passId: approved.passId,
-        title: 'Change fixture',
-        description: 'Edit fixture source',
-        acceptance: 'Edit recorded',
-      })) as { id: string };
-      await f.runtime.execute(id, leader, {
-        type: 'report.create',
-        assignmentId: assignment.id,
-        summary: 'Scheduled',
-        evidence: 'Ready',
-      });
-      await f.runtime.execute(id, leader, {
-        type: 'task.update',
-        taskId: handoff.id,
-        status: 'completed',
-      });
-      const dispatched = f.runtime
-        .snapshot(id)
-        .assignments.find(({ taskId }) => taskId === implementation.id)!;
-      expect(dispatched.nativeAgentId).not.toBe(main);
-      expect(f.agents.agents.get(dispatched.nativeAgentId)?.workspaceRoot).toBe(checkout);
-      expect(await f.runtime.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
-        kind: 'assigned',
-        path: checkout,
-        passId: approved.passId,
-      });
-      const worktrees = git('worktree', 'list', '--porcelain');
-      await f.runtime.close();
-      const reopened = createRuntime({
-        databasePath: f.databasePath,
-        stateDirectory: f.stateDirectory,
-        team,
-        agents: f.agents,
-      });
+  test.each([false, true])(
+    'retains the approved checkout across restart and reconciles removal (integrated=%p)',
+    async (integrated) => {
+      const f = await fixture(team, false, false, true);
+      const id = f.snapshot.session.id;
+      const main = f.snapshot.members[0]!.binding!.nativeAgentId!;
+      const leader = { kind: 'agent' as const, nativeAgentId: main };
+      const user = { kind: 'user' as const };
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: f.original, encoding: 'utf8' });
+      const checkout = join(f.directory, 'pass-worktree');
+      const startRevision = git('rev-parse', 'HEAD').trim();
       try {
-        await reopened.openSession({ id, workspaceRoot: f.original });
-        expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
+        await finishStages(f);
+        await answerMandatory(f);
+        const approved = (await f.runtime.execute(id, user, {
+          type: 'planning.approve',
+          planId: f.plan.id,
+        })) as { passId: string };
+        expect(await f.runtime.resolvePassWorktree(id, main)).toMatchObject({
+          kind: 'pending',
+          passId: approved.passId,
+        });
+        expect(f.runtime.authorizeTool(id, main, 'bash', {}).allowed).toBe(false);
+        await f.runtime.execute(id, user, {
+          type: 'planning.approve',
+          planId: f.plan.id,
+          checkout: {
+            kind: 'create',
+            path: checkout,
+            branch: 'pass',
+            startRevision,
+            targetBranch: 'main',
+          },
+        });
+        const scheduled = f.runtime.snapshot(id);
+        const handoff = scheduled.tasks.find((task) =>
+          task.requestId?.endsWith(':execution-handoff'),
+        )!;
+        const assignment = scheduled.assignments.find(({ taskId }) => taskId === handoff.id)!;
+        const implementation = (await f.runtime.execute(id, leader, {
+          type: 'task.create',
+          passId: approved.passId,
+          title: 'Change fixture',
+          description: 'Edit fixture source',
+          acceptance: 'Edit recorded',
+        })) as { id: string };
+        await f.runtime.execute(id, leader, {
+          type: 'report.create',
+          assignmentId: assignment.id,
+          summary: 'Scheduled',
+          evidence: 'Ready',
+        });
+        await f.runtime.execute(id, leader, {
+          type: 'task.update',
+          taskId: handoff.id,
+          status: 'completed',
+        });
+        const dispatched = f.runtime
+          .snapshot(id)
+          .assignments.find(({ taskId }) => taskId === implementation.id)!;
+        expect(dispatched.nativeAgentId).not.toBe(main);
+        expect(f.agents.agents.get(dispatched.nativeAgentId)?.workspaceRoot).toBe(checkout);
+        expect(await f.runtime.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
           kind: 'assigned',
           path: checkout,
           passId: approved.passId,
         });
-        expect(git('worktree', 'list', '--porcelain')).toBe(worktrees);
-        git('worktree', 'remove', checkout);
-        expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
-          kind: 'invalid',
-          passId: approved.passId,
+        const worktrees = git('worktree', 'list', '--porcelain');
+        await f.runtime.close();
+        const reopened = createRuntime({
+          databasePath: f.databasePath,
+          stateDirectory: f.stateDirectory,
+          team,
+          agents: f.agents,
         });
+        try {
+          await reopened.openSession({ id, workspaceRoot: f.original });
+          expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
+            kind: 'assigned',
+            path: checkout,
+            passId: approved.passId,
+          });
+          expect(git('worktree', 'list', '--porcelain')).toBe(worktrees);
+          if (!integrated) {
+            const next = (await reopened.execute(id, user, {
+              type: 'planning.start',
+              designPath: f.plan.design.path,
+              title: 'Concurrent framework',
+            })) as typeof f.plan;
+            await finishStages({ ...f, runtime: reopened, plan: next });
+            await reopened.execute(id, user, {
+              type: 'planning.approve',
+              planId: next.id,
+              checkout: {
+                kind: 'create',
+                path: join(f.directory, 'other-pass'),
+                branch: 'other-pass',
+                startRevision,
+                targetBranch: 'main',
+              },
+            });
+            expect(await reopened.resolvePassWorktree(id, main)).toMatchObject({
+              kind: 'ambiguous',
+            });
+            expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
+              kind: 'assigned',
+              path: checkout,
+            });
+          } else {
+            git(
+              '-C',
+              checkout,
+              '-c',
+              'user.name=Fixture',
+              '-c',
+              'user.email=fixture@example.test',
+              'commit',
+              '--allow-empty',
+              '--no-gpg-sign',
+              '-m',
+              'Approved work',
+            );
+            await reopened.execute(
+              id,
+              { kind: 'agent', nativeAgentId: dispatched.nativeAgentId },
+              {
+                type: 'report.create',
+                assignmentId: dispatched.id,
+                summary: 'Implemented',
+                evidence: 'Committed in the approved checkout',
+                outcome: 'success',
+              },
+            );
+            expect(
+              reopened
+                .snapshot(id)
+                .passes.find(({ id: candidate }) => candidate === approved.passId)?.status,
+            ).toBe('completed');
+            git(
+              '-c',
+              'user.name=Fixture',
+              '-c',
+              'user.email=fixture@example.test',
+              'merge',
+              '--no-gpg-sign',
+              '--no-ff',
+              '--no-edit',
+              'pass',
+            );
+          }
+          git('worktree', 'remove', checkout);
+          expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject(
+            integrated
+              ? { kind: 'original', path: f.original }
+              : { kind: 'invalid', passId: approved.passId },
+          );
+        } finally {
+          await reopened.close();
+        }
       } finally {
-        await reopened.close();
+        await f.runtime.close();
       }
-    } finally {
-      await f.runtime.close();
-    }
-  });
+    },
+  );
 
   test('pristine Session and generic approvals cannot bypass execution approval', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-no-plan-'));
