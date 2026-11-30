@@ -7,6 +7,7 @@ import type { BugFixAuthorization } from '../core/bugfix-authorization.js';
 import type { createBugHunterIssueReporter } from '../services/bughunter-issues.js';
 import type { BugScanActivity } from './runtime-activity.js';
 import process from 'node:process';
+import { once } from 'node:events';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { RuntimeActor, RuntimeController } from '../workflow-api/index.js';
@@ -35,7 +36,7 @@ import {
 } from './runtime-session-routes.js';
 import type { SessionActivation } from './session-activation.js';
 import type { ToolCatalog } from '../tools/catalog.js';
-import type { SessionWorktrees, WorktreeScopeResolver } from './session-worktrees.js';
+import type { SessionWorktrees, WorktreeRequest } from './session-worktrees.js';
 import { z } from 'zod';
 import type { ResolvedModel } from '../models/aliases.js';
 import {
@@ -75,6 +76,7 @@ const worktreeRequest = z.object({
   nativeAgentId: z.string().min(1),
   workspaceRoot: z.string().min(1),
   sessionId: z.string().min(1).optional(),
+  observe: z.boolean().optional(),
 });
 
 export interface EvaluationExecutionScope {
@@ -93,10 +95,75 @@ export function agentBearer(secret: string, nativeAgentId: string): string {
 
 interface RuntimeApiServices {
   activity?: ActivityServices;
-  worktrees?: {
-    store: SessionWorktrees;
-    resolveScope: WorktreeScopeResolver;
-  };
+  worktrees?: SessionWorktrees;
+}
+
+async function streamWorktrees(
+  worktrees: SessionWorktrees,
+  scope: WorktreeRequest,
+  watchKey: string,
+  response: ServerResponse,
+  shutdown: AbortSignal,
+): Promise<void> {
+  const connection = new AbortController();
+  const closed = () => connection.abort();
+  response.once('close', closed);
+  if (response.destroyed) closed();
+  const signal = AbortSignal.any([connection.signal, shutdown]);
+  let changed = true;
+  let resume: (() => void) | undefined;
+  const stop = worktrees.observe(watchKey, () => {
+    changed = true;
+    resume?.();
+  });
+  try {
+    if (signal.aborted) return;
+    response.writeHead(200, {
+      'content-type': 'application/x-ndjson',
+      'cache-control': 'no-store',
+    });
+    let lastFrame: string | undefined;
+    while (!signal.aborted) {
+      changed = false;
+      const snapshot = await worktrees
+        .read(scope, AbortSignal.any([signal, AbortSignal.timeout(3500)]))
+        .catch(() => undefined);
+      if (signal.aborted) break;
+      const frame = JSON.stringify(
+        snapshot ?? {
+          agentId: scope.agentId,
+          sessionId: watchKey,
+          original: scope.workspaceRoot,
+          resolution: { kind: 'unavailable', reason: 'Worktree resolution did not respond.' },
+          available: [],
+        },
+      );
+      if (frame !== lastFrame) {
+        lastFrame = frame;
+        if (!response.write(`${frame}\n`)) await once(response, 'drain', { signal });
+      }
+      if (changed) continue;
+      // > Git inventory can change outside Core. Reconcile it while someone is observing.
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          resume = undefined;
+          resolve();
+        };
+        const timer = setTimeout(finish, 1200);
+        signal.addEventListener('abort', finish, { once: true });
+        resume = finish;
+        if (signal.aborted || changed) finish();
+      });
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  } finally {
+    stop();
+    response.off('close', closed);
+    if (!response.destroyed) response.end();
+  }
 }
 
 export class RuntimeApi {
@@ -600,22 +667,23 @@ export class RuntimeApi {
           response.writeHead(403).end('{}');
           return;
         }
-        const { nativeAgentId, ...requestScope } = worktreeRequest.parse(parsed);
+        const { nativeAgentId, observe, ...requestScope } = worktreeRequest.parse(parsed);
         const service = this.services.worktrees;
         if (!service) {
           response.writeHead(503).end('{"error":"Session worktrees are unavailable."}');
           return;
         }
-        const scope = service.resolveScope({ ...requestScope, agentId: nativeAgentId });
-        const worktrees = await service.store.read(scope, AbortSignal.timeout(3500));
-        response.writeHead(200).end(
-          JSON.stringify({
-            agentId: scope.agentId,
-            sessionId: scope.sessionId,
-            original: scope.workspaceRoot,
-            ...worktrees,
-          }),
-        );
+        const scope = { ...requestScope, agentId: nativeAgentId };
+        if (observe) {
+          const key =
+            this.runtime?.managedSessionForAgent?.(nativeAgentId) ??
+            scope.sessionId ??
+            nativeAgentId;
+          await streamWorktrees(service, scope, key, response, this.shutdownController.signal);
+          return;
+        }
+        const snapshot = await service.read(scope, AbortSignal.timeout(3500));
+        response.writeHead(200).end(JSON.stringify(snapshot));
         return;
       }
       if (activityRoute) {
@@ -634,6 +702,9 @@ export class RuntimeApi {
           readSession: (id) => this.runtime?.snapshot(id),
           registeredWorkspace: (id) => this.activation.registeredWorkspace(id),
           readGrantedWorkspace: (id) => this.workspaceMcp?.repositorySearchWorkspace(id),
+          worktrees: this.services.worktrees,
+          managedSessionForAgent: (id) => this.runtime?.managedSessionForAgent?.(id),
+          isAgentBound: (sessionId, id) => this.runtime?.isAgentBound(sessionId, id) ?? false,
           listProviderSubagents: (id) => this.providerSubagents?.(id),
         });
         return;
@@ -667,13 +738,7 @@ export class RuntimeApi {
         if (
           typeof id !== 'string' ||
           !id ||
-          (actor.kind !== 'user' &&
-            (!session ||
-              !this.runtime
-                ?.snapshot(session)
-                .members.some(
-                  ({ binding }) => binding?.nativeAgentId === id && binding.state === 'bound',
-                )))
+          (actor.kind !== 'user' && (!session || !this.runtime?.isAgentBound(session, id)))
         ) {
           response.writeHead(403).end('{}');
           return;

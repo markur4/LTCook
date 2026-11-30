@@ -528,16 +528,18 @@ export default function contribute(server: PluginServerContext) {
     },
   );
   server.handle(repositoryQuerySubscription, async (input, { paseo, signal, push }) => {
-    let binding: { workspaceRoot: string } | { sessionId: string | undefined };
+    let binding:
+      { workspaceRoot: string } | { sessionId: string | undefined; workspaceRoot?: string };
     if ('workspaceId' in input) {
       const workspaceRoot = await repositoryWorkspaceRoot(paseo, input.workspaceId);
       if (!workspaceRoot) throw new Error('The repository workspace is unavailable.');
       binding = { workspaceRoot };
     } else {
       const agent = (await paseo.agents.ref(input.agentId).refresh())?.agent;
-      if (!agent || agent.archivedAt) throw new Error('The conversation is unavailable.');
+      if (!agent?.cwd || agent.archivedAt) throw new Error('The conversation is unavailable.');
       binding = {
         sessionId: agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'],
+        workspaceRoot: agent.cwd,
       };
     }
     if (signal.aborted) return;
@@ -556,31 +558,68 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(sessionWorktreesSubscription, async ({ agentId }, { paseo, signal, push }) => {
     const reference = paseo.agents.ref(agentId);
-    let previous: string | undefined;
+    let retry = 250;
     while (!signal.aborted) {
-      const agent = (await reference.refresh())?.agent;
-      if (!agent?.cwd || agent.archivedAt)
-        throw new Error('The Changes conversation is unavailable.');
-      if (signal.aborted) return;
-      const sessionId = agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'];
-      const state = SessionWorktreesSchema.parse(
-        await runtimeJson(
-          '/v1/session/worktrees',
-          {
+      const attempt = new AbortController();
+      const deadline = setTimeout(() => attempt.abort(), 5000);
+      let cancelReader: (() => Promise<void>) | undefined;
+      try {
+        const agent = (await reference.refresh())?.agent;
+        if (!agent?.cwd || agent.archivedAt)
+          throw new Error('The Changes conversation is unavailable.');
+        if (signal.aborted) return;
+        const { endpoint, headers } = runtimeConfig();
+        const response = await fetch(`${endpoint}/v1/session/worktrees`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
             nativeAgentId: agentId,
             workspaceRoot: agent.cwd,
-            sessionId,
-          },
-          signal,
-        ),
-      );
-      const current = JSON.stringify(state);
-      if (signal.aborted) return;
-      if (current !== previous) {
-        previous = current;
-        await push(state);
+            sessionId: agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'],
+            observe: true,
+          }),
+          signal: AbortSignal.any([signal, attempt.signal]) as NonNullable<
+            Parameters<typeof fetch>[1]
+          >['signal'],
+        });
+        if (!response.ok || !response.body) throw new Error('Worktree observation failed.');
+        const reader = response.body.getReader();
+        cancelReader = () => reader.cancel();
+        const decoder = new TextDecoder();
+        let pending = '';
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          pending += decoder.decode(value, { stream: true });
+          const frames = pending.split('\n');
+          pending = frames.pop() ?? '';
+          if (pending.length > 1_048_576 || frames.some((frame) => frame.length > 1_048_576))
+            throw new Error('Worktree observation exceeded its frame limit.');
+          for (const frame of frames) {
+            const snapshot = SessionWorktreesSchema.parse(JSON.parse(frame));
+            if (snapshot.agentId !== agentId)
+              throw new Error('Worktree observation returned a different conversation.');
+            clearTimeout(deadline);
+            if (signal.aborted) return;
+            retry = 250;
+            await push(
+              snapshot.resolution.kind === 'unavailable'
+                ? { kind: 'unavailable' }
+                : { kind: 'snapshot', snapshot },
+            );
+          }
+        }
+      } catch {
+        if (signal.aborted) return;
+      } finally {
+        clearTimeout(deadline);
+        attempt.abort();
+        await cancelReader?.().catch(() => undefined);
       }
-      await delay(1000, undefined, { signal }).catch(() => undefined);
+      if (signal.aborted) return;
+      await push({ kind: 'unavailable' });
+      await delay(retry, undefined, { signal }).catch(() => undefined);
+      retry = Math.min(retry * 2, 4000);
     }
   });
   server.handle(activitySkillDocumentRpc, ({ agentId, ...input }, { paseo }) =>
@@ -588,7 +627,7 @@ export default function contribute(server: PluginServerContext) {
       registeredSkills(agent, AbortSignal.timeout(5000)),
     ),
   );
-  server.handle(activitySubscription, ({ agentId }, { paseo, signal, push }) =>
+  server.handle(activitySubscription, ({ agentId, reviewWorktree }, { paseo, signal, push }) =>
     observeActivity(
       paseo,
       agentId,
@@ -601,7 +640,13 @@ export default function contribute(server: PluginServerContext) {
           fetch(`${endpoint}/v1/activity/services`, {
             method: 'POST',
             headers,
-            body: JSON.stringify({ nativeAgentId: agent.id, sessionId, timelineEpoch }),
+            body: JSON.stringify({
+              nativeAgentId: agent.id,
+              workspaceRoot: agent.cwd,
+              sessionId,
+              timelineEpoch,
+              reviewWorktree,
+            }),
             signal: AbortSignal.any([observerSignal, AbortSignal.timeout(5000)]) as NonNullable<
               Parameters<typeof fetch>[1]
             >['signal'],

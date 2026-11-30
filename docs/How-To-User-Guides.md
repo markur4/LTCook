@@ -242,13 +242,22 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
 The Command Center also offers **Open Activity panel**, **Open Workspace
 Services**, **Open Team panel**, and **Open Tasks panel**.
 
-In the bundled Paseo web app, **Changes** follows the focused session's active
-Git worktree. Managed Pi and supported Paseo Pi and Codex agents report the
-checkout they use through `ltcook_worktree`. When the worktree disappears,
-Changes returns to the session's original checkout. Use **Worktree** to pin
-another checkout for the current session or select **Follow session** to resume
-automatic switching. Diffs for linked checkouts open inline with each file
-collapsed. Select a file header to expand its diff.
+In the bundled Paseo web app, **Changes** follows the focused agent's verified
+checkout. LTCook prepares and records the shared checkout for a managed Git Pass
+before implementation and review. For an ordinary Pi or Codex conversation in
+Paseo, Changes can follow the native working directory or a checkout reported
+with `ltcook_worktree`.
+
+Use **Worktree** to pin a checkout for review, and **Follow session** to resume
+automatic selection. The chat diff count opens Changes for the same checkout
+and comparison that it counted. A review pin changes what you inspect. Agent
+Tasks and tools continue to use the assigned checkout. Diffs for linked
+checkouts open inline with each file collapsed.
+
+During a connection interruption, Changes marks the last verified selection
+as stale and refreshes when the connection returns. If the checkout is missing
+or the association is ambiguous, Changes shows that status. A removed pin can
+be replaced or cleared with **Follow session**.
 
 The branch picker runs `git checkout` in the workspace directory. When Git
 says a branch is already in use by a worktree, select that checkout in the

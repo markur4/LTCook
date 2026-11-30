@@ -40,9 +40,8 @@ entry to its issue.
 5. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
 6. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
-   1. [P2 / E2 \[Question\] - *Align the chat diff count with the reviewed worktree*](#issue-101)
-   2. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#issue-103)
-   3. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
+   1. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#issue-103)
+   2. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
 7. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
    1. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
 8. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
@@ -163,19 +162,9 @@ Start Session Memory extraction (CSC-03 and CSC-07) after production-profile rec
 
 # Planned Pass 5 — Paseo review and Activity
 
-Resolve checkout scope first. The Activity visibility and Codex diagnostics
-items can proceed independently. The [Paseo pin assessment](docs/paseo-consolidation/PLAN.md)
-records related proposals that are waiting for scheduling decisions.
-
-<a id="issue-101"></a>
-
-## P2 / E2 [Question] - *Align the chat diff count with the reviewed worktree*
-- **Issue:** https://github.com/markur4/LTCook/issues/101
-- **Area:** `paseo-patches/session-worktrees.patch` and Paseo's chat diff count.
-- **Observed while:** Comparing chat UI diff counts with a reviewed worktree.
-- **Why not fixed now:** The mismatch requires tracing the two consumers’ inputs.
-- **Evidence:** The chat count and reviewed worktree showed different scope.
-- **Suggested next step:** Align their worktree and base selection.
+The Activity visibility and Codex diagnostics items can proceed independently.
+The [Paseo pin assessment](docs/paseo-consolidation/PLAN.md) records related
+proposals that are waiting for scheduling decisions.
 
 <a id="issue-103"></a>
 

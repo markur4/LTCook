@@ -150,9 +150,23 @@ The Python application resolves settings through AppRC. Keep native component
 translation in LTCook-owned paths and avoid a second hidden settings layer. The
 TypeScript runtime owns coordination; team packages use its public Team API v3.
 Runtime startup constructs the ColGREP provider and its indexing service,
-Activity preferences, and the Session worktree store. The HTTP routes and workspace catalog use the same
-instances. The HTTP listener starts before its native host and Core controller
-are ready. Worktree reads and reports share Session and Pass scope resolution.
+Activity preferences, and the worktree resolver. Core persists managed checkout
+associations in the coordination database and validates them against Git.
+The worktree observation route streams changes to the Paseo plugin and
+rechecks Git inventory while observed. Repository indexing uses verified
+checkout leases. The HTTP listener starts before the native host and Core
+controller are ready.
+
+For a managed Git Pass, the finalized Plan proposes a checkout with its
+`kind` (`create` or `adopt`), canonical `path`, `branch`, full
+`startRevision`, and `targetBranch`. The trusted approval confirms those
+inputs. To resume an approved Pass that predates checkout tracking, record the
+exact checkout through the trusted `planning.approve` command for that Plan.
+Commit the reviewed result before recording Pass completion. Core uses that
+checkout revision to verify target integration and removal before releasing
+the association. The trusted `pass.worktree.release` command can record the
+integrated revision explicitly.
+
 The Activity HTTP routes live in `runtime/src/integrations/runtime-activity.ts`.
 The native tool routes, including the dedicated Session RIED operation, live in
 `runtime/src/integrations/runtime-tool-routes.ts`. RuntimeApi authenticates the

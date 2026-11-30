@@ -24,10 +24,7 @@ import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runti
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { ActivityPreferences } from '../../../runtime/src/integrations/activity-preferences.js';
 import { BugScanService } from '../../../runtime/src/services/bugscan.js';
-import {
-  createWorktreeScopeResolver,
-  SessionWorktrees,
-} from '../../../runtime/src/integrations/session-worktrees.js';
+import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { createColgrepProvider } from '../../../runtime/src/repository/providers/colgrep.js';
 import {
   createPaseoAgentBackend,
@@ -381,12 +378,11 @@ const telemetry = new Telemetry(path.join(directory, 'gui.events.jsonl'), traceP
 let runtime: ReturnType<typeof createRuntime> | undefined;
 const colgrep = createColgrepProvider();
 const preferences = new ActivityPreferences(path.join(directory, 'activity-settings.json'));
-const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-const resolveScope = createWorktreeScopeResolver((id) => runtime?.snapshot(id));
+const worktrees = new SessionWorktrees(process.env.PATH ?? '', () => runtime);
 const activation = new SessionActivation(environment);
 const api = new RuntimeApi(undefined, secret, listen, activation, environment, telemetry, {
   activity: { colgrep, preferences },
-  worktrees: { store: worktrees, resolveScope },
+  worktrees,
 });
 const evals = new EvalRunService(path.join(directory, 'eval-state'), async (request) => {
   if (request.preset === 'paseo-comparison') {

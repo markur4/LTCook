@@ -1,5 +1,6 @@
 import { defineSubscription } from '@getpaseo/plugin';
 import { z } from 'zod';
+import { ReviewWorktreeSchema } from './session-worktrees';
 
 const entityId = z.string().min(1).max(1024);
 const query = z.strictObject({
@@ -10,7 +11,10 @@ const query = z.strictObject({
   }),
 });
 
-export const repositoryAgentQueryInput = query.extend({ agentId: entityId });
+export const repositoryAgentQueryInput = query.extend({
+  agentId: entityId,
+  reviewWorktree: ReviewWorktreeSchema.optional(),
+});
 export const repositoryWorkspaceQueryInput = query.extend({ workspaceId: entityId });
 
 export const repositoryQueryWorkspaceSubscription = defineSubscription({

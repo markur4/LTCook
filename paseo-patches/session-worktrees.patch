@@ -1,15 +1,16 @@
 diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane.tsx
 --- a/packages/app/src/git/diff-pane.tsx
 +++ b/packages/app/src/git/diff-pane.tsx
-@@ -186,6 +186,7 @@
+@@ -186,6 +186,8 @@
    cwd: string;
    enabled?: boolean;
    presentation?: ChangesPresentation;
 +  readOnly?: boolean;
++  checkoutIdentity?: string;
    focusPath?: string;
    focusRequestId?: number;
    onOpenFile?: (path: string) => void;
-@@ -496,7 +497,7 @@
+@@ -496,7 +498,7 @@
  
  interface ChangesHeaderProps {
    compact: boolean;
@@ -18,7 +19,7 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
    comparison: ChangesComparisonToolbarModel;
    sidebarSurface: boolean;
  }
-@@ -564,11 +565,13 @@
+@@ -564,11 +566,13 @@
    }
    return (
      <View>
@@ -37,15 +38,16 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
        <ChangesComparisonToolbar
          compact={compact}
          model={comparison}
-@@ -1493,6 +1496,7 @@
+@@ -1493,6 +1497,8 @@
    cwd,
    enabled,
    presentation = "combined",
 +  readOnly = false,
++  checkoutIdentity,
    focusPath,
    focusRequestId,
    onOpenFile,
-@@ -1512,18 +1516,9 @@
+@@ -1512,18 +1518,9 @@
    const wrapLines = preferences.wrapLines;
    const desktopTreeVisible = instanceState.treeVisible;
    const effectiveLayout = resolveDiffLayout(preferences.layout, canUseSplitLayout);
@@ -64,9 +66,11 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
    );
  
    const handleToggleWrapLines = useCallback(() => {
-@@ -1611,12 +1606,44 @@
+@@ -1610,13 +1607,46 @@
+     cwd,
      ignoreWhitespace: preferences.hideWhitespace,
      enabled: enabled !== false,
++    queryScope: checkoutIdentity,
    });
 +  const filePaths = useMemo(() => files.map((file) => file.path), [files]);
 +  const [expandedReviewPaths, setExpandedReviewPaths] = useState(() => new Set<string>());
@@ -110,7 +114,7 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
    });
    const {
      status: pullRequestStatus,
-@@ -1750,10 +1777,10 @@
+@@ -1750,10 +1780,10 @@
    const workingMode = useMemo(
      () => ({
        kind: "working" as const,
@@ -123,7 +127,7 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
        onOpenFile,
        onOpenToSide,
        onAddToChat,
-@@ -1762,10 +1789,11 @@
+@@ -1762,10 +1792,11 @@
        onReveal: fileManagerTarget ? handleRevealPath : undefined,
        revealTargetName: fileManagerTarget?.label,
        onDownload: handleDownloadPath,
@@ -137,7 +141,7 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
        reviewActions,
        documentFocusRequest?.path,
        documentFocusRequest?.revision,
-@@ -1801,8 +1829,8 @@
+@@ -1801,8 +1832,8 @@
    const allFilesCollapsed =
      hasChanges && files.every((file) => collapsedFilePaths.includes(file.path));
    const handleCollapseAllFiles = useCallback(
@@ -148,7 +152,7 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
    );
    const handleExpandAllFiles = useCallback(
      () => updateCollapsedFilePaths([]),
-@@ -1861,15 +1889,17 @@
+@@ -1861,15 +1892,17 @@
            mode={workingMode}
          />
        </DiffBodyContent>
@@ -175,7 +179,7 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
      </View>
    );
    const bodyContent = (
-@@ -1991,7 +2021,7 @@
+@@ -1991,7 +2024,7 @@
        {isGit ? (
          <ChangesHeader
            compact={isMobile}
@@ -184,7 +188,7 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
            comparison={changesHeaderModel.comparison}
            sidebarSurface={presentation === "tree"}
          />
-@@ -2012,21 +2042,25 @@
+@@ -2012,21 +2045,25 @@
          ) : null}
        </View>
  
@@ -225,6 +229,509 @@ diff --git a/packages/app/src/git/diff-pane.tsx b/packages/app/src/git/diff-pane
      </View>
    );
  }
+diff --git a/packages/app/src/git/use-working-diff.ts b/packages/app/src/git/use-working-diff.ts
+--- a/packages/app/src/git/use-working-diff.ts
++++ b/packages/app/src/git/use-working-diff.ts
+@@ -25,21 +25,20 @@
+   presentation?: string;
+ }
+ 
+-export function useWorkingDiff({
++export function useWorkingCheckoutDiff({
+   serverId,
+   workspaceId,
+   cwd,
+   ignoreWhitespace,
+   enabled,
+   queryScope,
+-  presentation,
+ }: UseWorkingDiffOptions) {
+   const {
+     status,
+     isLoading: isStatusLoading,
+     isError: isStatusError,
+     error: statusError,
+-  } = useCheckoutStatusQuery({ serverId, cwd });
++  } = useCheckoutStatusQuery({ serverId, cwd: enabled ? cwd : "" });
+   const gitStatus = status && status.isGit ? status : null;
+   const isGit = Boolean(gitStatus);
+   const notGit = status !== null && !status.isGit && !status.error;
+@@ -78,6 +77,30 @@
+     enabled: enabled && isGit,
+     queryScope,
+   });
++  return {
++    status,
++    isStatusLoading,
++    isGit,
++    notGit,
++    statusErrorMessage,
++    baseRef,
++    currentBranchName,
++    diffMode,
++    selectUncommitted,
++    selectBase,
++    selectAll,
++    files,
++    entries,
++    diffPayloadError,
++    diffTooLarge,
++    isDiffLoading,
++  };
++}
++
++export function useWorkingDiff(options: UseWorkingDiffOptions) {
++  const { serverId, workspaceId, cwd, ignoreWhitespace, presentation } = options;
++  const { entries, ...checkout } = useWorkingCheckoutDiff(options);
++  const { files, baseRef, diffMode } = checkout;
+   const treeFiles = useMemo(() => (entries ? diffEntryHeaders(entries) : files), [entries, files]);
+   const reviewDraftKey = useMemo(
+     () =>
+@@ -107,27 +130,7 @@
+     attachment: reviewAttachment,
+   });
+ 
+-  return {
+-    status,
+-    isStatusLoading,
+-    isGit,
+-    notGit,
+-    statusErrorMessage,
+-    baseRef,
+-    currentBranchName,
+-    diffMode,
+-    selectUncommitted,
+-    selectBase,
+-    selectAll,
+-    files,
+-    treeFiles,
+-    diffPayloadError,
+-    diffTooLarge,
+-    isDiffLoading,
+-    reviewActions,
+-    reviewAttachment,
+-    reviewFeedback,
+-  };
++  return { ...checkout, treeFiles, reviewActions, reviewAttachment, reviewFeedback };
+ }
+ 
+ export function usePublishWorkingDiffAttachment({
+diff --git a/packages/app/src/panels/agent-tracks.tsx b/packages/app/src/panels/agent-tracks.tsx
+--- a/packages/app/src/panels/agent-tracks.tsx
++++ b/packages/app/src/panels/agent-tracks.tsx
+@@ -1,11 +1,16 @@
+ import type { AgentAddress } from "@getpaseo/protocol/addresses";
+ import { memo, useCallback, useMemo, type ReactElement } from "react";
+ import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
+-import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
++import { ComposerDiffStatPill, WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
+ import { AgentTaskList } from "@/composer/task-list";
+ import { ComposerTrackBar } from "@/composer/tracks";
+ import { useIsCompactFormFactor } from "@/constants/layout";
+-import { usePaneContext } from "@/panels/pane-context";
++import { useRetainedPanelActive } from "@/components/retained-panel";
++import { useWorkingCheckoutDiff } from "@/git/use-working-diff";
++import { useChangesPreferences } from "@/hooks/use-changes-preferences";
++import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
++import { useSessionWorktree } from "./changes/session-worktree";
++import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+ import { useSettings } from "@/hooks/use-settings";
+ import { PluginComposerPills } from "@/plugins";
+ import { useSessionStore } from "@/stores/session-store";
+@@ -52,6 +57,7 @@
+     rows: subagentRows,
+   });
+   const { tabId } = usePaneContext();
++  const { focusPane } = usePaneFocus();
+   const backgroundWorkCount = useSessionStore((state) => {
+     const session = state.sessions[serverId];
+     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+@@ -112,12 +118,14 @@
+     if (!workspaceKey) {
+       return;
+     }
++    focusPane();
+     openComposerChanges({
+       isCompact,
+       workspaceKey,
+       preferences: openInSidePane,
++      parentTabId: tabId,
+     });
+-  }, [isCompact, openInSidePane, workspaceKey]);
++  }, [focusPane, isCompact, openInSidePane, tabId, workspaceKey]);
+ 
+   return (
+     <ComposerTrackBar>
+@@ -141,11 +149,50 @@
+         agentId={agentId}
+         compact={isCompact}
+       />
+-      <WorkspaceDiffStatPill
++      <ConversationDiffStatPill
+         serverId={serverId}
+         workspaceId={workspaceId}
++        agentId={agentId}
+         onPress={handleOpenChanges}
+       />
+     </ComposerTrackBar>
+   );
+ });
++
++function ConversationDiffStatPill({
++  serverId,
++  workspaceId,
++  agentId,
++  onPress,
++}: {
++  serverId: string;
++  workspaceId: string;
++  agentId: string;
++  onPress: () => void;
++}) {
++  const active = useRetainedPanelActive();
++  const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
++  const review = useSessionWorktree(serverId, workspaceId, workspaceDirectory, agentId, active);
++  const { preferences } = useChangesPreferences();
++  const diff = useWorkingCheckoutDiff({
++    serverId,
++    workspaceId,
++    cwd: review.cwd ?? "",
++    ignoreWhitespace: preferences.hideWhitespace,
++    enabled: active && review.managed && Boolean(review.cwd) && !review.status,
++    queryScope: review.identity,
++  });
++  if (!review.managed) {
++    return <WorkspaceDiffStatPill serverId={serverId} workspaceId={workspaceId} onPress={onPress} />;
++  }
++  if (review.status || !review.cwd || diff.diffTooLarge || diff.diffPayloadError) return null;
++  let additions = 0;
++  let deletions = 0;
++  for (const file of diff.entries ?? diff.files) {
++    additions += file.additions;
++    deletions += file.deletions;
++  }
++  return additions || deletions ? (
++    <ComposerDiffStatPill additions={additions} deletions={deletions} onPress={onPress} />
++  ) : null;
++}
+diff --git a/packages/app/src/panels/changes/session-worktree-target.test.ts b/packages/app/src/panels/changes/session-worktree-target.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/panels/changes/session-worktree-target.test.ts
+@@ -0,0 +1,47 @@
++import { expect, test } from "vitest";
++import {
++  resolveSessionWorktree,
++  sessionWorktreeEvent,
++  type SessionWorktreeSnapshot,
++} from "./session-worktree-target";
++
++const original = { path: "/repo", identity: "original" };
++const first = { path: "/first", identity: "first" };
++const second = { path: "/second", identity: "second" };
++const snapshot: SessionWorktreeSnapshot = {
++  agentId: "agent",
++  sessionId: "session",
++  original: original.path,
++  resolution: { kind: "assigned", ...first },
++  available: [original, first, second],
++};
++
++test("follows the verified checkout and allows a pinned override", () => {
++  expect(resolveSessionWorktree(snapshot)?.path).toBe(first.path);
++  expect(resolveSessionWorktree(snapshot, second)?.path).toBe(second.path);
++  expect(resolveSessionWorktree(snapshot, original)?.path).toBe(original.path);
++  expect(resolveSessionWorktree(snapshot)?.path).toBe(first.path);
++});
++
++test("keeps removed and replaced pins unavailable until the user resumes following", () => {
++  expect(resolveSessionWorktree({ ...snapshot, available: [original, first] }, second)).toBeNull();
++  const replaced = { ...second, identity: "new checkout" };
++  expect(resolveSessionWorktree({ ...snapshot, available: [original, first, replaced] }, second))
++    .toBeNull();
++});
++
++test("returns the original only after an authoritative resolution", () => {
++  for (const kind of ["pending", "unavailable", "invalid", "ambiguous"] as const) {
++    expect(resolveSessionWorktree({ ...snapshot, resolution: { kind } })).toBeNull();
++  }
++  expect(resolveSessionWorktree({ ...snapshot, resolution: { kind: "original", ...original } }))
++    .toEqual({ kind: "original", ...original });
++});
++
++test("keeps transport interruption separate from an unresolved or original checkout", () => {
++  expect(sessionWorktreeEvent.parse({ kind: "unavailable" })).toEqual({ kind: "unavailable" });
++  expect(sessionWorktreeEvent.safeParse({
++    kind: "snapshot",
++    snapshot: { ...snapshot, resolution: { kind: "original" } },
++  }).success).toBe(false);
++});
+diff --git a/packages/app/src/panels/changes/session-worktree-target.ts b/packages/app/src/panels/changes/session-worktree-target.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/panels/changes/session-worktree-target.ts
+@@ -0,0 +1,39 @@
++import { z } from "zod";
++
++const nonempty = z.string().min(1);
++const worktree = z.object({
++  path: nonempty,
++  identity: nonempty.optional(),
++  branch: z.string().optional(),
++});
++
++export const sessionWorktreeSnapshot = z.object({
++  agentId: nonempty,
++  sessionId: nonempty,
++  original: nonempty,
++  resolution: z.union([
++    worktree.extend({ kind: z.enum(["original", "assigned"]) }),
++    z.object({
++      kind: z.enum(["pending", "invalid", "ambiguous", "unavailable"]),
++      reason: z.string().optional(),
++    }),
++  ]),
++  available: z.array(worktree),
++});
++
++export const sessionWorktreeEvent = z.discriminatedUnion("kind", [
++  z.object({ kind: z.literal("snapshot"), snapshot: sessionWorktreeSnapshot }),
++  z.object({ kind: z.literal("unavailable") }),
++]);
++
++export type SessionWorktreeSnapshot = z.infer<typeof sessionWorktreeSnapshot>;
++export type Worktree = z.infer<typeof worktree>;
++
++export function resolveSessionWorktree(snapshot: SessionWorktreeSnapshot, pin?: Worktree) {
++  if (pin) {
++    return snapshot.available.find(
++      (item) => item.path === pin.path && item.identity === pin.identity,
++    ) ?? null;
++  }
++  return "path" in snapshot.resolution ? snapshot.resolution : null;
++}
+diff --git a/packages/app/src/panels/changes/session-worktree.tsx b/packages/app/src/panels/changes/session-worktree.tsx
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/panels/changes/session-worktree.tsx
+@@ -0,0 +1,217 @@
++import { useEffect } from "react";
++import { create } from "zustand";
++import { SelectField } from "@/components/ui/select-field";
++import { resolveFocusedChatTarget } from "@/composer/focused-chat-target";
++import { useInstalledPlugin, usePluginCatalogStatus } from "@/plugins/registry";
++import type { InstalledPlugin } from "@/plugins/types";
++import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
++import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
++import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
++import {
++  resolveSessionWorktree,
++  sessionWorktreeEvent,
++  type SessionWorktreeSnapshot,
++  type Worktree,
++} from "./session-worktree-target";
++
++type Observation = {
++  plugin: InstalledPlugin;
++  snapshot?: SessionWorktreeSnapshot;
++  fresh: boolean;
++};
++
++const observations = create<ReadonlyMap<string, Observation>>(() => new Map());
++const pins = create<ReadonlyMap<string, Worktree>>(() => new Map());
++const subscriptions = new Map<
++  string,
++  { plugin: InstalledPlugin; stop(): void; observers: number }
++>();
++
++function updateObservation(key: string, plugin: InstalledPlugin, snapshot?: SessionWorktreeSnapshot) {
++  observations.setState((state) => {
++    const previous = state.get(key);
++    if (!snapshot && previous?.plugin === plugin && !previous.fresh) return state;
++    const next = new Map(state);
++    next.delete(key);
++    next.set(key, { plugin, fresh: Boolean(snapshot), snapshot: snapshot ?? previous?.snapshot });
++    if (next.size > 100) {
++      const inactive = [...next.keys()].find((item) => item !== key && !subscriptions.has(item));
++      if (inactive) next.delete(inactive);
++    }
++    return next;
++  }, true);
++}
++
++function subscribe(key: string, plugin: InstalledPlugin, agentId: string) {
++  let pending: ReturnType<typeof setTimeout> | undefined;
++  let unsubscribe: (() => void) | undefined;
++  let generation = 0;
++  let retry = 250;
++  let stopped = false;
++
++  function connect() {
++    if (stopped) return;
++    const current = ++generation;
++    const closed = () => {
++      if (stopped || generation !== current) return;
++      generation++;
++      unsubscribe?.();
++      updateObservation(key, plugin);
++      pending = setTimeout(connect, retry);
++      retry = Math.min(retry * 2, 4000);
++    };
++    try {
++      const subscription = plugin.subscribe("ltcook.session.worktrees", { agentId }, {
++        event(input: unknown) {
++          if (stopped || generation !== current) return;
++          const event = sessionWorktreeEvent.safeParse(input);
++          if (!event.success) return closed();
++          if (event.data.kind === "unavailable") return updateObservation(key, plugin);
++          if (event.data.snapshot.agentId !== agentId) return closed();
++          retry = 250;
++          updateObservation(key, plugin, event.data.snapshot);
++        },
++        closed,
++      });
++      if (generation === current) unsubscribe = subscription;
++      else subscription();
++      void subscription.ready.catch(closed);
++    } catch {
++      closed();
++    }
++  }
++
++  updateObservation(key, plugin);
++  connect();
++  return () => {
++    stopped = true;
++    clearTimeout(pending);
++    unsubscribe?.();
++    updateObservation(key, plugin);
++  };
++}
++
++function observe(key: string, plugin: InstalledPlugin, agentId: string) {
++  let current = subscriptions.get(key);
++  if (current?.plugin !== plugin) {
++    current?.stop();
++    current = { plugin, observers: 0, stop: subscribe(key, plugin, agentId) };
++    subscriptions.set(key, current);
++  }
++  const observation = current;
++  observation.observers++;
++  return () => {
++    if (--observation.observers === 0 && subscriptions.get(key) === observation) {
++      subscriptions.delete(key);
++      observation.stop();
++    }
++  };
++}
++
++export function useFocusedWorktreeAgent(serverId: string, workspaceId: string) {
++  const key = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
++  return useWorkspaceLayoutStore((state) => {
++    const layout = key ? state.layoutByWorkspace[key] : undefined;
++    const chat = resolveFocusedChatTarget({ serverId, layout });
++    if (!chat || !layout) return null;
++    const tab = collectAllTabs(layout.root).find(({ tabId }) => tabId === chat.tabId);
++    return tab?.target.kind === "agent" ? tab.target.agentId : null;
++  });
++}
++
++export function useSessionWorktree(
++  serverId: string,
++  workspaceId: string,
++  workspaceDirectory: string | null,
++  agentId: string | null,
++  enabled: boolean,
++) {
++  const key = JSON.stringify([serverId, workspaceId, agentId]);
++  const plugin = useInstalledPlugin(serverId, "ltcook");
++  const catalog = usePluginCatalogStatus(serverId);
++  const connected = useHostRuntimeIsConnected(serverId);
++  const observation = observations((state) => state.get(key));
++  useEffect(() => {
++    if (enabled && connected && plugin && agentId) return observe(key, plugin, agentId);
++  }, [agentId, connected, enabled, key, plugin]);
++
++  const snapshot = observation?.snapshot;
++  const sessionKey = snapshot && JSON.stringify([serverId, workspaceId, snapshot.sessionId]);
++  const pinned = pins((state) => sessionKey ? state.get(sessionKey) : undefined);
++  const target = snapshot && resolveSessionWorktree(snapshot, pinned);
++  const managed = Boolean(agentId && (plugin || observation || catalog !== "ready"));
++  const fresh = connected && observation?.plugin === plugin && observation?.fresh;
++  const resolution = snapshot?.resolution;
++  const status = !managed ? undefined
++    : !fresh && snapshot ? `Checkout selection is stale${target ? ` · ${target.path}` : ""}`
++    : !fresh ? "Waiting for a verified checkout…"
++    : pinned && !target ? "Pinned checkout is unavailable"
++    : !target && resolution && "reason" in resolution ? resolution.reason ?? "Checkout is unavailable"
++    : !target ? "Checkout is unavailable"
++    : undefined;
++  const picker = snapshot && sessionKey && (pinned || snapshot.available.length > 1) ? (
++    <SessionWorktreePicker
++      snapshot={snapshot}
++      pinned={pinned}
++      onPin={(next) => {
++        pins.setState((state) => {
++          const values = new Map(state);
++          if (next) values.set(sessionKey, next);
++          else values.delete(sessionKey);
++          return values;
++        }, true);
++      }}
++    />
++  ) : null;
++  return {
++    cwd: managed ? target?.path ?? null : workspaceDirectory,
++    identity: target?.identity,
++    reviewingWorktree: Boolean(target &&
++      (status || target.path !== snapshot?.original || target.path !== workspaceDirectory)),
++    managed,
++    status,
++    picker,
++  };
++}
++
++function SessionWorktreePicker({
++  snapshot,
++  pinned,
++  onPin,
++}: {
++  snapshot: SessionWorktreeSnapshot;
++  pinned?: Worktree;
++  onPin(worktree: Worktree | undefined): void;
++}) {
++  const options = [
++    { id: "follow", value: "", label: "Follow session" },
++    ...snapshot.available.map(({ path, branch }) => ({
++      id: path,
++      value: path,
++      label: path === snapshot.original
++        ? "Original checkout"
++        : branch || path.split(/[\\/]/).at(-1) || path,
++      description: path,
++    })),
++  ];
++  const validPin = pinned && resolveSessionWorktree(snapshot, pinned);
++  const value = validPin?.path ?? (pinned ? "unavailable" : "");
++  const display = pinned
++    ? options.find((option) => option.value === value) ??
++      { label: "Pinned checkout is unavailable", description: pinned.path }
++    : { label: "Follow session", description: resolveSessionWorktree(snapshot)?.path };
++  return (
++    <SelectField
++      label="Worktree"
++      value={value}
++      selectedDisplay={display}
++      options={options}
++      onChange={(path) => onPin(snapshot.available.find((item) => item.path === path))}
++      placeholder="Worktree"
++      emptyText="No linked worktrees"
++      field={false}
++      size="sm"
++      triggerTestID="changes-worktree-picker"
++    />
++  );
++}
 diff --git a/packages/app/src/panels/diff-panel.tsx b/packages/app/src/panels/diff-panel.tsx
 --- a/packages/app/src/panels/diff-panel.tsx
 +++ b/packages/app/src/panels/diff-panel.tsx
@@ -232,27 +739,40 @@ diff --git a/packages/app/src/panels/diff-panel.tsx b/packages/app/src/panels/di
  import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
  import { defaultChangesState, changesStateSchema } from "@/panels/changes/state";
  import { usePanelState } from "@/panels/use-panel-state";
-+import { useSessionWorktree } from "./changes/session-worktree";
++import { useFocusedWorktreeAgent, useSessionWorktree } from "./changes/session-worktree";
  import { RenderProfile } from "@/utils/render-profiler";
  
  const ThemedFileDiff = withUnistyles(FileDiff);
-@@ -83,8 +84,14 @@
+@@ -83,8 +84,16 @@
      usePaneContext();
    const [changesState, setChangesState] = usePanelState(changesStateSchema, defaultChangesState);
    const { preferences } = useChangesPreferences();
 -  const cwd = useWorkspaceDirectory(serverId, workspaceId);
 +  const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
    const isActive = useRetainedPanelActive();
-+  const { cwd, reviewingWorktree, picker } = useSessionWorktree(
++  const agentId = useFocusedWorktreeAgent(serverId, workspaceId);
++  const { cwd, identity, managed, reviewingWorktree, picker, status } = useSessionWorktree(
 +    serverId,
 +    workspaceId,
 +    workspaceDirectory,
++    agentId,
 +    isActive,
 +  );
    const { addFile, canAddToChat } = useAddFileToChat({ serverId, workspaceId });
    invariant(
      target.kind === "working_diff" || target.kind === "changes_tree",
-@@ -118,7 +125,7 @@
+@@ -113,12 +122,17 @@
+   );
+ 
+   if (!cwd) {
+-    return <PanelState message={t("panels.diff.directoryMissing")} />;
++    return (
++      <View style={styles.container}>
++        {picker}
++        <PanelState message={managed && status ? status : t("panels.diff.directoryMissing")} />
++      </View>
++    );
+   }
  
    const presentation = resolveChangesPresentation({
      isTree,
@@ -261,19 +781,27 @@ diff --git a/packages/app/src/panels/diff-panel.tsx b/packages/app/src/panels/di
      isCompact,
      isNative,
    });
-@@ -127,8 +134,11 @@
+@@ -127,19 +141,32 @@
  
    return (
      <View style={styles.container} testID={testID}>
 +      {picker}
++      {status && (
++        <Text testID="changes-worktree-status" style={styles.mutedText}>
++          {status}
++        </Text>
++      )}
        <RenderProfile id={profileId}>
          <ChangesSurface
-+          key={cwd}
++          key={JSON.stringify([cwd, identity])}
++          checkoutIdentity={identity}
 +          readOnly={reviewingWorktree}
            serverId={serverId}
            workspaceId={workspaceId}
            cwd={cwd}
-@@ -137,9 +147,13 @@
+-          enabled={isActive}
++          enabled={isActive && !status}
+           presentation={presentation}
 -          focusPath={target.kind === "working_diff" ? target.focusPath : undefined}
 -          focusRequestId={target.kind === "working_diff" ? target.focusRequestId : undefined}
 +          focusPath={
@@ -292,259 +820,100 @@ diff --git a/packages/app/src/panels/diff-panel.tsx b/packages/app/src/panels/di
            state={changesState}
            onStateChange={setChangesState}
          />
-diff --git a/packages/app/src/panels/changes/session-worktree-target.test.ts b/packages/app/src/panels/changes/session-worktree-target.test.ts
-new file mode 100644
---- /dev/null
-+++ b/packages/app/src/panels/changes/session-worktree-target.test.ts
-@@ -0,0 +1,36 @@
-+import { expect, it } from "vitest";
-+import {
-+  resolveSessionWorktree,
-+  type SessionWorktreeSnapshot,
-+} from "./session-worktree-target";
-+
-+const first = { path: "/projects/first", branch: "feature/first" };
-+const second = { path: "/projects/second", branch: "feature/second" };
-+const snapshot: SessionWorktreeSnapshot = {
-+  agentId: "agent-one",
-+  sessionId: "session-one",
-+  original: "/projects/main",
-+  following: first,
-+  available: [first, second],
-+};
-+
-+it("follows the session by default and uses the original checkout after removal", () => {
-+  expect(resolveSessionWorktree(snapshot, undefined)).toBe(first.path);
-+  expect(
-+    resolveSessionWorktree(
-+      { ...snapshot, following: null, available: [second] },
-+      undefined
-+    )
-+  ).toBe(snapshot.original);
-+});
-+
-+it("pins an existing checkout across follow updates and resumes following when unpinned or removed", () => {
-+  expect(resolveSessionWorktree(snapshot, snapshot.original)).toBe(
-+    snapshot.original
-+  );
-+  expect(resolveSessionWorktree(snapshot, second.path)).toBe(second.path);
-+  expect(resolveSessionWorktree(snapshot, undefined)).toBe(first.path);
-+  expect(
-+    resolveSessionWorktree({ ...snapshot, available: [first] }, second.path)
-+  ).toBe(first.path);
-+});
-diff --git a/packages/app/src/panels/changes/session-worktree-target.ts b/packages/app/src/panels/changes/session-worktree-target.ts
-new file mode 100644
---- /dev/null
-+++ b/packages/app/src/panels/changes/session-worktree-target.ts
-@@ -0,0 +1,30 @@
-+import { z } from "zod";
-+
-+const worktree = z.object({
-+  path: z.string().min(1),
-+  branch: z.string().optional(),
-+});
-+
-+export const sessionWorktreeSnapshot = z.object({
-+  agentId: z.string().min(1),
-+  sessionId: z.string().min(1),
-+  original: z.string().min(1),
-+  following: worktree.nullable(),
-+  available: z.array(worktree),
-+});
-+
-+export type SessionWorktreeSnapshot = z.infer<typeof sessionWorktreeSnapshot>;
-+
-+export function resolveSessionWorktree(
-+  snapshot: SessionWorktreeSnapshot,
-+  pinned: string | undefined
-+): string {
-+  if (
-+    pinned &&
-+    (pinned === snapshot.original ||
-+      snapshot.available.some(({ path }) => path === pinned))
-+  ) {
-+    return pinned;
-+  }
-+  return snapshot.following?.path ?? snapshot.original;
-+}
-diff --git a/packages/app/src/panels/changes/session-worktree.tsx b/packages/app/src/panels/changes/session-worktree.tsx
-new file mode 100644
---- /dev/null
-+++ b/packages/app/src/panels/changes/session-worktree.tsx
-@@ -0,0 +1,175 @@
-+import { useEffect, useMemo, useState } from "react";
-+import { create } from "zustand";
-+import { SelectField } from "@/components/ui/select-field";
-+import { resolveFocusedChatTarget } from "@/composer/focused-chat-target";
-+import { useInstalledPlugin } from "@/plugins/registry";
-+import {
-+  collectAllTabs,
-+  useWorkspaceLayoutStore,
-+} from "@/stores/workspace-layout-store";
-+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-+import {
-+  resolveSessionWorktree,
-+  sessionWorktreeSnapshot,
-+  type SessionWorktreeSnapshot,
-+} from "./session-worktree-target";
-+
-+type WorktreePins = {
-+  bySession: ReadonlyMap<string, string>;
-+  setPin(session: string, path: string | undefined): void;
-+};
-+
-+const useWorktreePins = create<WorktreePins>((set) => ({
-+  bySession: new Map(),
-+  setPin(session, path) {
-+    set(({ bySession }) => {
-+      const pins = new Map(bySession);
-+      if (path === undefined) pins.delete(session);
-+      else pins.set(session, path);
-+      return { bySession: pins };
-+    });
-+  },
-+}));
-+
-+export function useSessionWorktree(
-+  serverId: string,
-+  workspaceId: string,
-+  workspaceDirectory: string | null,
-+  enabled: boolean
-+) {
-+  const workspaceKey = buildWorkspaceTabPersistenceKey({
-+    serverId,
-+    workspaceId,
-+  });
-+  const layout = useWorkspaceLayoutStore((state) =>
-+    workspaceKey ? state.layoutByWorkspace[workspaceKey] : undefined
-+  );
-+  const agentId = useMemo(() => {
-+    if (!layout) return null;
-+    const chat = resolveFocusedChatTarget({ serverId, layout });
-+    const tab = collectAllTabs(layout.root).find(
-+      ({ tabId }) => tabId === chat?.tabId
-+    );
-+    return tab?.target.kind === "agent" ? tab.target.agentId : null;
-+  }, [layout, serverId]);
-+  const plugin = useInstalledPlugin(serverId, "ltcook");
-+  const [received, setReceived] = useState<{
-+    plugin: typeof plugin;
-+    snapshot: SessionWorktreeSnapshot;
-+  }>();
-+  useEffect(() => {
-+    if (!enabled || !plugin || !agentId) return;
-+    let active = true;
-+    const closed = () => {
-+      if (active) setReceived(undefined);
-+    };
-+    const subscription = plugin.subscribe(
-+      "ltcook.session.worktrees",
-+      { agentId },
-+      {
-+        event(input: unknown) {
-+          const parsed = sessionWorktreeSnapshot.safeParse(input);
-+          if (active && parsed.success && parsed.data.agentId === agentId) {
-+            setReceived({ plugin, snapshot: parsed.data });
-+          }
-+        },
-+        closed,
-+      }
-+    );
-+    void subscription.ready.catch(closed);
-+    return () => {
-+      active = false;
-+      subscription();
-+    };
-+  }, [enabled, plugin, agentId]);
-+  const snapshot =
-+    received &&
-+    received.plugin === plugin &&
-+    received.snapshot.agentId === agentId
-+      ? received.snapshot
-+      : undefined;
-+  const sessionKey = snapshot
-+    ? JSON.stringify([serverId, snapshot.sessionId])
-+    : undefined;
-+  const pinned = useWorktreePins(
-+    (state) => sessionKey && state.bySession.get(sessionKey)
-+  );
-+  const setPin = useWorktreePins((state) => state.setPin);
-+  const validPin =
-+    pinned &&
-+    snapshot &&
-+    (pinned === snapshot.original ||
-+      snapshot.available.some(({ path }) => path === pinned))
-+      ? pinned
-+      : undefined;
-+  useEffect(() => {
-+    if (sessionKey && pinned && !validPin) setPin(sessionKey, undefined);
-+  }, [pinned, sessionKey, setPin, validPin]);
-+
-+  const target = snapshot && resolveSessionWorktree(snapshot, validPin);
-+  const reviewingWorktree = Boolean(target && target !== snapshot?.original);
-+  const picker =
-+    snapshot &&
-+    sessionKey &&
-+    snapshot.available.some(({ path }) => path !== snapshot.original) ? (
-+      <SessionWorktreePicker
-+        snapshot={snapshot}
-+        pinned={validPin}
-+        onPin={(path) => setPin(sessionKey, path)}
-+      />
-+    ) : null;
-+  return {
-+    cwd: reviewingWorktree ? target ?? workspaceDirectory : workspaceDirectory,
-+    reviewingWorktree,
-+    picker,
-+  };
-+}
-+
-+function SessionWorktreePicker({
-+  snapshot,
-+  pinned,
-+  onPin,
-+}: {
-+  snapshot: SessionWorktreeSnapshot;
-+  pinned?: string;
-+  onPin(path: string | undefined): void;
-+}) {
-+  const options = [
-+    { id: "follow", value: "", label: "Follow session" },
-+    {
-+      id: "original",
-+      value: snapshot.original,
-+      label: "Original checkout",
-+      description: snapshot.original,
-+    },
-+    ...snapshot.available
-+      .filter(({ path }) => path !== snapshot.original)
-+      .map(({ path, branch }) => ({
-+        id: path,
-+        value: path,
-+        label: branch || path.split(/[\\/]/).at(-1) || path,
-+        description: path,
-+      })),
-+  ];
-+  const value = pinned ?? "";
-+  const display = pinned
-+    ? options.find((option) => option.value === pinned) ?? null
-+    : {
-+        label: snapshot.following?.branch ?? "Follow session",
-+        description: snapshot.following ? "Following session" : "Original checkout",
-+      };
-+  return (
-+    <SelectField
-+      label="Worktree"
-+      value={value}
-+      selectedDisplay={display}
-+      options={options}
-+      onChange={(next) => onPin(next || undefined)}
-+      placeholder="Worktree"
-+      emptyText="No linked worktrees"
-+      field={false}
-+      size="sm"
-+      triggerTestID="changes-worktree-picker"
-+    />
-+  );
-+}
+diff --git a/packages/app/src/plugins/workspace-panels/panel.tsx b/packages/app/src/plugins/workspace-panels/panel.tsx
+--- a/packages/app/src/plugins/workspace-panels/panel.tsx
++++ b/packages/app/src/plugins/workspace-panels/panel.tsx
+@@ -16,7 +16,7 @@
+ import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
+ import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+ import { useSessionStore } from "@/stores/session-store";
+-import { useWorkspaceExists } from "@/stores/session-store-hooks";
++import { useWorkspaceDirectory, useWorkspaceExists } from "@/stores/session-store-hooks";
+ import type { Theme } from "@/styles/theme";
+ import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
+ import { usePluginHostNavigation } from "../host-navigation";
+@@ -27,6 +27,8 @@
+ import { PluginInstallationProvider } from "../installation-provider";
+ import { SurfaceErrorBoundary } from "../surface-error-boundary";
+ import { resolvePluginWorkspacePanel } from "./resolution";
++import { useRetainedPanelActive } from "@/components/retained-panel";
++import { useFocusedWorktreeAgent, useSessionWorktree } from "@/panels/changes/session-worktree";
+ import { resolvePluginPlatform } from "../platform";
+ 
+ const pluginThemeMapping = (theme: Theme) => ({
+@@ -50,6 +52,18 @@
+   );
+   invariant(target.kind === "plugin", "PluginPanel requires plugin target");
+   const plugin = useInstalledPlugin(serverId, target.pluginId);
++  const retained = useRetainedPanelActive();
++  const observeWorktree = target.pluginId === "ltcook" && target.panelId === "activity-status";
++  const agentId = useFocusedWorktreeAgent(serverId, workspaceId);
++  const cwd = useWorkspaceDirectory(serverId, workspaceId);
++  const review = useSessionWorktree(serverId, workspaceId, cwd, agentId, retained && observeWorktree);
++  const reviewWorktreeContext = observeWorktree && agentId ? {
++    agentId,
++    worktree: review.cwd && review.identity && !review.status
++      ? { path: review.cwd, identity: review.identity }
++      : undefined,
++    status: review.status,
++  } : undefined;
+   const contribution = resolvePluginWorkspacePanel(plugin, target);
+   const workspaceExists = useWorkspaceExists(serverId, workspaceId);
+   const agentExists = useSessionStore((state) => {
+@@ -94,7 +108,7 @@
+     };
+     const Component = contribution.Component;
+     Surface = Component;
+-    panel = <Component {...props} />;
++    panel = <Component {...{ ...props, reviewWorktreeContext }} />;
+   } else if (agentExists && target.context === "agent") {
+     const props: PluginAgentPanelProps = {
+       // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
+diff --git a/packages/app/src/workspace-tabs/explorer-sidebar.ts b/packages/app/src/workspace-tabs/explorer-sidebar.ts
+--- a/packages/app/src/workspace-tabs/explorer-sidebar.ts
++++ b/packages/app/src/workspace-tabs/explorer-sidebar.ts
+@@ -30,7 +30,7 @@
+ 
+ /** Reveals the Explorer sidebar and selects one of its navigation trees. */
+ export function openExplorerSidebarView(
+-  input: ExplorerSidebarQuery & { view: ExplorerSidebarView },
++  input: ExplorerSidebarQuery & { view: ExplorerSidebarView; parentTabId?: string },
+ ): void {
+   if (!input.workspaceKey) return;
+   const store = useWorkspaceLayoutStore.getState();
+@@ -39,6 +39,7 @@
+     workspaceKey: input.workspaceKey,
+     target: VIEW_TARGETS[input.view],
+     intent: "reveal",
++    parentTabId: input.parentTabId,
+     placement: paneId ? { mode: "pane", paneId } : undefined,
+   });
+ }
+diff --git a/packages/app/src/workspace-tabs/open-supporting-view.ts b/packages/app/src/workspace-tabs/open-supporting-view.ts
+--- a/packages/app/src/workspace-tabs/open-supporting-view.ts
++++ b/packages/app/src/workspace-tabs/open-supporting-view.ts
+@@ -28,6 +28,7 @@
+ 
+ interface OpenWorkspaceChangesInput extends WorkspaceViewInput {
+   preferences: OpenInSidePanePreferences;
++  parentTabId?: string;
+ }
+ 
+ interface OpenWorkspacePullRequestInput extends WorkspaceViewInput {
+@@ -38,7 +39,7 @@
+   return input.isCompact || !(input.supportsPaneSplits ?? supportsDesktopPaneSplits());
+ }
+ 
+-function openExplorerView(input: WorkspaceViewInput, view: ExplorerSidebarView): void {
++function openExplorerView(input: WorkspaceViewInput & { parentTabId?: string }, view: ExplorerSidebarView): void {
+   openExplorerSidebarView({ ...input, view });
+ }
+ 
+@@ -53,6 +54,7 @@
+     target: { kind: "working_diff" },
+     source: "diffs",
+     preferences: input.preferences,
++    parentTabId: input.parentTabId,
+   });
+ }
+ 

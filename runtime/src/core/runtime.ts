@@ -3,6 +3,15 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import {
+  beginPassWorktree,
+  confirmPassWorktreeReleased,
+  hasGitCheckout,
+  inspectPassWorktree,
+  preparePassWorktree,
+  worktreeIncarnation,
+  type PassWorktreeRecord,
+} from '../integrations/pass-worktree-preparation.js';
 import { TeamRegistry } from '../integrations/team-loader.js';
 import { PlanningWorkflow } from './planning.js';
 import { PassScheduler } from './pass-scheduler.js';
@@ -31,6 +40,7 @@ import type {
   Task,
   TeamPackage,
   PlanningRecord,
+  PassWorktreeResolution,
   DecisionPresentation,
   ToolAuthorization,
   WorkspaceToolAuthorization,
@@ -72,6 +82,11 @@ type RuntimeOptions = {
   evaluation?: { sessionId: string; toolBudget?: number };
 };
 
+type PassAgentBinding = NativeBinding & { id: string; passId: string };
+
+const passWorktreeRecords = 'pass-worktree';
+const passAgentRecords = 'pass-agent';
+
 type BugFixExecution = {
   input: BugFixNativeRequest;
   passId: string;
@@ -88,6 +103,8 @@ export function createRuntime(options: RuntimeOptions): RuntimeController {
 
 export class RuntimeController implements RuntimeControllerContract {
   private readonly store: CoordinationStore;
+  private readonly preparingWorktrees = new Map<string, Promise<void>>();
+  private readonly preparingAgents = new Map<string, Promise<NativeBinding | undefined>>();
   private evaluationPass: { sessionId: string; passId: string } | undefined;
   private readonly evaluationSessionId: string | undefined;
   private readonly evaluationToolBudget: number;
@@ -128,6 +145,18 @@ export class RuntimeController implements RuntimeControllerContract {
       {
         member: (session, key) => this.member(session, key),
         owner: (session) => this.leaderBinding(session)?.nativeAgentId ?? undefined,
+        binding: (session, agentId) =>
+          [...this.store.listBindings(session.id), ...this.passAgents(session.id)].find(
+            (binding) => binding.nativeAgentId === agentId,
+          ),
+        putBinding: (binding) => {
+          const scoped = this.passAgents(binding.sessionId).find(
+            (entry) => entry.nativeAgentId === binding.nativeAgentId,
+          );
+          return scoped
+            ? this.store.putRecord(binding.sessionId, passAgentRecords, { ...scoped, ...binding })
+            : this.store.putBinding(binding);
+        },
         checkpoint: (agentId) => {
           if (!this.options.memory) throw new Error('Session Memory is unavailable');
           return this.options.memory.checkpoint(agentId);
@@ -154,13 +183,302 @@ export class RuntimeController implements RuntimeControllerContract {
       canDispatch: (session, task) => this.canDispatchBugFix(session, task),
       canAssign: (session, binding, assignment) =>
         this.subagents.canAssign(session, binding, assignment),
-      prepareMember: (session, _task, memberKey) => this.prepareBugFixMember(session, memberKey),
+      prepareMember: (session, task, memberKey) => this.executionBinding(session, task, memberKey),
       reviewEvidence: (session, pass) =>
         session.teamId === bugHunterTeamId
           ? this.bugFixReviewEvidence(session.id, pass.id)
           : undefined,
       completesAfterReview: (session) => session.teamId !== bugHunterTeamId,
     });
+  }
+
+  private passAgents(sessionId: string) {
+    return this.store.records<PassAgentBinding>(sessionId, passAgentRecords);
+  }
+
+  private boundAgent(sessionId: string, nativeAgentId: string) {
+    return [...this.store.listBindings(sessionId), ...this.passAgents(sessionId)].find(
+      (binding) => binding.nativeAgentId === nativeAgentId && binding.state === 'bound',
+    );
+  }
+
+  isAgentBound(sessionId: string, nativeAgentId: string): boolean {
+    return this.boundAgent(sessionId, nativeAgentId) !== undefined;
+  }
+
+  managedSessionForAgent(nativeAgentId: string): string | undefined {
+    return this.store
+      .listSessions()
+      .find(
+        ({ id }) =>
+          id === nativeAgentId ||
+          this.boundAgent(id, nativeAgentId) ||
+          this.passAgents(id).some((binding) => binding.nativeAgentId === nativeAgentId) ||
+          this.store.listBindings(id).some((binding) => binding.nativeAgentId === nativeAgentId),
+      )?.id;
+  }
+
+  private checkoutRecord(sessionId: string, passId: string) {
+    return this.store.record<PassWorktreeRecord>(sessionId, passWorktreeRecords, passId);
+  }
+
+  private checkoutRequired(session: Session, passId: string) {
+    return (
+      this.evaluationPass?.passId !== passId &&
+      session.teamId !== bugHunterTeamId &&
+      (this.checkoutRecord(session.id, passId) !== undefined ||
+        hasGitCheckout(session.workspaceRoot))
+    );
+  }
+
+  private async prepareCheckout(session: Session, plan: PlanningRecord & { passId: string }) {
+    const existing = this.preparingWorktrees.get(plan.passId);
+    if (existing) return existing;
+    const { checkout, passId } = plan;
+    if (!checkout)
+      throw new Error('Approve the exact Pass checkout before implementation dispatch');
+    const operation = (async () => {
+      let record = this.checkoutRecord(session.id, passId);
+      if (record?.state === 'ready') return;
+      if (record?.state === 'released') throw new Error('The approved checkout has been released');
+      if (!record) {
+        record = await beginPassWorktree(session.workspaceRoot, passId, checkout);
+        const conflict = this.store
+          .listSessions()
+          .some(({ id }) =>
+            this.store
+              .records<PassWorktreeRecord>(id, passWorktreeRecords)
+              .some(
+                (other) =>
+                  other.id !== passId &&
+                  other.state !== 'released' &&
+                  (other.intent.path === checkout.path ||
+                    (other.repository === record?.repository &&
+                      other.intent.branch === checkout.branch)),
+              ),
+          );
+        if (conflict) throw new Error('The checkout or branch belongs to another Pass');
+        this.store.putRecord(session.id, passWorktreeRecords, record);
+        this.emit({ type: 'worktree.changed', sessionId: session.id });
+      }
+      const ready = await preparePassWorktree(session.workspaceRoot, record);
+      this.store.putRecord(session.id, passWorktreeRecords, ready);
+      this.emit({ type: 'worktree.changed', sessionId: session.id });
+    })();
+    this.preparingWorktrees.set(passId, operation);
+    try {
+      await operation;
+    } finally {
+      this.preparingWorktrees.delete(passId);
+    }
+  }
+
+  private async resolvePassCheckout(
+    session: Session,
+    passId: string,
+    signal?: AbortSignal,
+  ): Promise<PassWorktreeResolution> {
+    const record = this.checkoutRecord(session.id, passId);
+    if (record?.state === 'released' || !this.checkoutRequired(session, passId))
+      return { kind: 'original', path: session.workspaceRoot };
+    if (!record || record.state === 'preparing')
+      return {
+        kind: 'pending',
+        passId,
+        reason:
+          this.store
+            .listTasks(session.id)
+            .find(
+              (task) => task.passId === passId && task.requestId?.endsWith(':execution-handoff'),
+            )?.blocker ?? 'The approved Pass checkout is awaiting preparation',
+      };
+    try {
+      const { identity, incarnation, entry } = await inspectPassWorktree(
+        session.workspaceRoot,
+        record,
+        signal,
+      );
+      const pass = this.store.getPass(session.id, passId);
+      if (
+        !entry &&
+        record.reviewedHead &&
+        pass.status === 'completed' &&
+        (await this.passCanRelease(session.id, passId))
+      ) {
+        const released = await confirmPassWorktreeReleased(
+          session.workspaceRoot,
+          record,
+          undefined,
+          signal,
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (released) {
+          this.store.putRecord(session.id, passWorktreeRecords, { ...record, state: 'released' });
+          this.emit({ type: 'worktree.changed', sessionId: session.id });
+          return { kind: 'original', path: session.workspaceRoot };
+        }
+      }
+      if (!identity || identity !== record.identity || incarnation !== record.incarnation)
+        return {
+          kind: 'invalid',
+          passId,
+          reason: 'The Pass checkout is missing or has changed identity',
+        };
+      return {
+        kind: 'assigned',
+        passId,
+        path: record.intent.path,
+        branch: record.intent.branch,
+        identity,
+      };
+    } catch {
+      return { kind: 'unavailable', passId, reason: 'The Pass checkout could not be verified' };
+    }
+  }
+
+  async resolvePassWorktree(
+    sessionId: string,
+    nativeAgentId: string,
+    signal?: AbortSignal,
+  ): Promise<PassWorktreeResolution> {
+    const session = this.session(sessionId);
+    if (!this.boundAgent(sessionId, nativeAgentId))
+      return { kind: 'unavailable', reason: 'The agent binding is unavailable' };
+    const tasks = new Map(this.store.listTasks(sessionId).map((task) => [task.id, task]));
+    const active = new Set<string>();
+    const history = new Set<string>();
+    for (const assignment of this.store.listAssignments(sessionId)) {
+      if (assignment.nativeAgentId !== nativeAgentId) continue;
+      const task = tasks.get(assignment.taskId);
+      if (
+        !task?.passId ||
+        task.workType !== 'task.execute' ||
+        this.checkoutRecord(sessionId, task.passId)?.state === 'released'
+      )
+        continue;
+      history.add(task.passId);
+      if (
+        assignment.status !== 'reported' &&
+        !['completed', 'cancelled', 'failed'].includes(task.status)
+      )
+        active.add(task.passId);
+    }
+    const scope = this.passAgents(sessionId).find(
+      (binding) => binding.nativeAgentId === nativeAgentId,
+    );
+    if (scope && this.checkoutRecord(sessionId, scope.passId)?.state !== 'released')
+      history.add(scope.passId);
+    if (this.leaderBinding(session)?.nativeAgentId === nativeAgentId) {
+      for (const task of tasks.values()) {
+        if (
+          task.passId &&
+          task.requestId?.endsWith(':execution-handoff') &&
+          this.store.getPass(sessionId, task.passId).status === 'running' &&
+          this.checkoutRecord(sessionId, task.passId)?.state !== 'released'
+        )
+          active.add(task.passId);
+      }
+    }
+    const passes = active.size ? active : history;
+    if (passes.size > 1)
+      return { kind: 'ambiguous', reason: 'The agent has multiple Pass associations' };
+    const passId = passes.values().next().value;
+    return passId
+      ? this.resolvePassCheckout(session, passId, signal)
+      : { kind: 'original', path: session.workspaceRoot };
+  }
+
+  private async executionBinding(session: Session, task: Task, memberKey: string) {
+    const original = this.store
+      .listBindings(session.id)
+      .find((binding) => binding.memberKey === memberKey);
+    if (
+      task.workType !== 'task.execute' ||
+      !task.passId ||
+      !this.checkoutRequired(session, task.passId)
+    ) {
+      return original?.state === 'bound' ? original : this.prepareBugFixMember(session, memberKey);
+    }
+    if (this.member(session, memberKey).lifetime === 'temporary' && original?.state !== 'bound')
+      return;
+    const checkout = await this.resolvePassCheckout(session, task.passId);
+    if (checkout.kind !== 'assigned') {
+      this.store.updateTask(session.id, {
+        taskId: task.id,
+        status: 'blocked',
+        blocker: 'reason' in checkout ? checkout.reason : 'The Pass checkout was released',
+      });
+      return;
+    }
+    const id = `${checkout.passId}:${memberKey}`;
+    const pending = this.preparingAgents.get(id);
+    if (pending) return pending;
+    const creating = this.openPassAgent(session, memberKey, checkout, id);
+    this.preparingAgents.set(id, creating);
+    try {
+      const binding = await creating;
+      if (!binding)
+        this.store.updateTask(session.id, {
+          taskId: task.id,
+          status: 'blocked',
+          blocker: 'A checkout-bound native agent could not be verified',
+        });
+      return binding;
+    } finally {
+      this.preparingAgents.delete(id);
+    }
+  }
+
+  private async openPassAgent(
+    session: Session,
+    memberKey: string,
+    checkout: Extract<PassWorktreeResolution, { kind: 'assigned' }>,
+    id: string,
+  ) {
+    const existing = this.store.record<PassAgentBinding>(session.id, passAgentRecords, id);
+    if (existing) {
+      if (existing.state !== 'bound' || !existing.nativeAgentId) return;
+      const observed = await this.agents.inspect(existing.nativeAgentId).catch(() => null);
+      if (observed?.id === existing.nativeAgentId && observed.workspaceRoot === checkout.path)
+        return existing;
+      return;
+    }
+    const leaderAgentId = this.leaderBinding(session)?.nativeAgentId ?? undefined;
+    const binding: PassAgentBinding = {
+      id,
+      passId: checkout.passId,
+      sessionId: session.id,
+      teamId: session.teamId,
+      memberKey,
+      workspaceRoot: checkout.path,
+      nativeAgentId: null,
+      state: 'creating',
+    };
+    this.store.putRecord(session.id, passAgentRecords, binding);
+    try {
+      const native = await this.agents.create({
+        member: this.member(session, memberKey),
+        sessionId: session.id,
+        teamId: session.teamId,
+        teamInstanceId: session.teamInstanceId,
+        workspaceRoot: checkout.path,
+        leaderAgentId,
+        parentAgentId: leaderAgentId,
+        passId: checkout.passId,
+      });
+      this.nativeById.set(native.id, native);
+      const updated = this.store.putRecord(session.id, passAgentRecords, {
+        ...binding,
+        nativeAgentId: native.id,
+        state: native.workspaceRoot === checkout.path ? ('bound' as const) : ('uncertain' as const),
+      });
+      this.emit({ type: 'worktree.changed', sessionId: session.id });
+      if (updated.state === 'bound') return updated;
+    } catch {
+      this.store.putRecord(session.id, passAgentRecords, { ...binding, state: 'uncertain' });
+    }
   }
 
   private bugScanSessionId(workspaceRoot: string): string {
@@ -1091,13 +1409,28 @@ Task to register: ${input.description}`,
     return this.snapshot(session.id);
   }
 
-  async ried(sessionId: string, request: RiedRequest): Promise<unknown> {
+  async ried(sessionId: string, request: RiedRequest, nativeAgentId?: string): Promise<unknown> {
     this.assertOpen();
     const session = this.session(sessionId);
     if (session.teamId === bugHunterTeamId)
       throw new Error('BugScan only reads files verified against the approved revision');
     if (!this.riedService) throw new Error('RIED is unavailable');
-    return this.riedService.get({ ...session, boundWorkspace: true }, request);
+    const binding = nativeAgentId ? this.boundAgent(sessionId, nativeAgentId) : undefined;
+    if (nativeAgentId && !binding) throw new Error('Native identity is not bound to this Session');
+    const scoped =
+      binding &&
+      this.passAgents(sessionId).find((agent) => agent.nativeAgentId === binding.nativeAgentId);
+    const checkout = scoped ? await this.resolvePassCheckout(session, scoped.passId) : undefined;
+    if (scoped && (checkout?.kind !== 'assigned' || checkout.path !== binding?.workspaceRoot))
+      throw new Error('The authenticated Pass checkout is unavailable');
+    return this.riedService.get(
+      {
+        ...session,
+        workspaceRoot: checkout?.kind === 'assigned' ? checkout.path : session.workspaceRoot,
+        boundWorkspace: true,
+      },
+      request,
+    );
   }
 
   private assertSessionSelection(session: Session, workspaceRoot: string): void {
@@ -1156,6 +1489,14 @@ Task to register: ${input.description}`,
       this.initializedSessions.has(sessionId)
     )
       await this.scheduler.schedule(this.session(sessionId));
+    if (['report.create', 'review.create', 'task.update', 'pass.update'].includes(command.type))
+      await this.recordCompletedCheckoutHeads(this.session(sessionId));
+    if (
+      ['planning.approve', 'report.create', 'review.create', 'task.update', 'pass.update'].includes(
+        command.type,
+      )
+    )
+      this.emit({ type: 'worktree.changed', sessionId });
     if (
       command.type === 'report.create' ||
       command.type === 'review.create' ||
@@ -1167,6 +1508,60 @@ Task to register: ${input.description}`,
         command.type !== 'task.update' && actor.kind === 'agent' ? actor.nativeAgentId : undefined,
       );
     return result;
+  }
+
+  private passAssignmentsSettled(sessionId: string, passId: string) {
+    return this.store
+      .listAssignments(sessionId)
+      .every(
+        (assignment) =>
+          assignment.status === 'reported' ||
+          this.store.getTask(sessionId, assignment.taskId).passId !== passId,
+      );
+  }
+
+  private async passCanRelease(sessionId: string, passId: string): Promise<boolean> {
+    if (!this.passAssignmentsSettled(sessionId, passId)) return false;
+    const bindings = this.passAgents(sessionId).filter(
+      (binding) => binding.passId === passId && binding.state !== 'closed',
+    );
+    for (const binding of bindings) {
+      const id = binding.nativeAgentId;
+      if (!id || !this.agents.inspectLifecycle) return false;
+      const observed = await this.agents.inspectLifecycle(id).catch(() => undefined);
+      if (!observed || observed.id !== id) return false;
+      if (observed.state === 'archived') continue;
+      if (
+        (observed.state !== 'present' && observed.state !== 'closed') ||
+        observed.workspaceRoot !== binding.workspaceRoot ||
+        observed.pendingWork ||
+        observed.descendants !== 'clear'
+      )
+        return false;
+    }
+    return true;
+  }
+
+  private async recordCompletedCheckoutHeads(session: Session) {
+    for (const pass of this.store.listPasses(session.id)) {
+      if (pass.status !== 'completed' || !this.passAssignmentsSettled(session.id, pass.id))
+        continue;
+      const record = this.checkoutRecord(session.id, pass.id);
+      if (record?.state !== 'ready' || record.reviewedHead) continue;
+      const verified = await inspectPassWorktree(session.workspaceRoot, record).catch(
+        () => undefined,
+      );
+      if (
+        verified?.identity === record.identity &&
+        verified?.incarnation === record.incarnation &&
+        verified?.entry?.head &&
+        this.checkoutRecord(session.id, pass.id)?.state === 'ready'
+      )
+        this.store.putRecord(session.id, passWorktreeRecords, {
+          ...record,
+          reviewedHead: verified.entry.head,
+        });
+    }
   }
 
   private async executeCommand(
@@ -1189,11 +1584,7 @@ Task to register: ${input.description}`,
     if (
       command.type === 'guidance.loaded' &&
       actor.kind === 'agent' &&
-      this.store
-        .listBindings(sessionId)
-        .some(
-          (binding) => binding.nativeAgentId === actor.nativeAgentId && binding.state === 'bound',
-        )
+      this.boundAgent(sessionId, actor.nativeAgentId)
     ) {
       const result = await this.planning.execute(session, actor, command);
       if (command.waitUntilReady) {
@@ -1236,17 +1627,14 @@ Task to register: ${input.description}`,
         'Session must be explicitly opened and reconciled before native work or execution approval',
       );
     const identity =
-      actor.kind === 'agent'
-        ? this.store
-            .listBindings(sessionId)
-            .find(
-              (binding) =>
-                binding.nativeAgentId === actor.nativeAgentId && binding.state === 'bound',
-            )
-        : undefined;
+      actor.kind === 'agent' ? this.boundAgent(sessionId, actor.nativeAgentId) : undefined;
     if (actor.kind === 'agent' && identity === undefined)
       throw new Error('Agent identity is not bound to this session');
-    const leader = identity?.memberKey === this.teamFor(sessionId).definition.leaderKey;
+    const scopedAgent =
+      actor.kind === 'agent' &&
+      this.passAgents(sessionId).some((binding) => binding.nativeAgentId === actor.nativeAgentId);
+    const leader =
+      !scopedAgent && identity?.memberKey === this.teamFor(sessionId).definition.leaderKey;
     if (
       this.evaluationSessionId === sessionId &&
       (command.type.startsWith('planning.') || command.type.startsWith('decision.'))
@@ -1298,6 +1686,28 @@ Task to register: ${input.description}`,
       }
     }
     switch (command.type) {
+      case 'pass.worktree.release': {
+        if (actor.kind !== 'user')
+          throw new Error('Only the trusted user can confirm Pass release');
+        const pass = this.store.getPass(sessionId, command.passId);
+        const record = this.checkoutRecord(sessionId, pass.id);
+        if (pass.status !== 'completed' || !record || record.state === 'preparing')
+          throw new Error('Pass release requires a completed Pass and its verified checkout');
+        if (record.state === 'released') return record;
+        if (!(await this.passCanRelease(sessionId, pass.id)))
+          throw new Error('Pass release requires reported assignments and idle native work');
+        await confirmPassWorktreeReleased(
+          session.workspaceRoot,
+          record,
+          command.integratedRevision,
+        );
+        const released = this.store.putRecord(sessionId, passWorktreeRecords, {
+          ...record,
+          state: 'released',
+        });
+        this.emit({ type: 'worktree.changed', sessionId });
+        return released;
+      }
       case 'pass.create':
         this.requireLeader(actor, leader);
         return this.store.createPass(sessionId, command);
@@ -1504,6 +1914,20 @@ Task to register: ${input.description}`,
         return updated;
       }
       case 'review.create': {
+        if (actor.kind === 'agent' && this.checkoutRequired(session, command.passId)) {
+          const verified = await this.resolvePassCheckout(session, command.passId);
+          if (
+            verified.kind !== 'assigned' ||
+            !this.passAgents(sessionId).some(
+              (binding) =>
+                binding.passId === command.passId &&
+                binding.nativeAgentId === actor.nativeAgentId &&
+                binding.state === 'bound',
+            ) ||
+            (await this.agents.inspect(actor.nativeAgentId))?.workspaceRoot !== verified.path
+          )
+            throw new Error('Review requires the verified Pass execution checkout');
+        }
         if (session.teamId === bugHunterTeamId) {
           const task =
             actor.kind === 'agent'
@@ -1633,9 +2057,11 @@ Task to register: ${input.description}`,
       throw new Error(`Selected member is not eligible for ${workType}`);
     const member = this.member(session, selected);
     const binding =
-      member.lifetime === 'temporary'
-        ? this.store.listBindings(sessionId).find((item) => item.memberKey === member.key)
-        : await this.ensureMember(session, member.key);
+      task.passId && workType === 'task.execute' && this.checkoutRequired(session, task.passId)
+        ? await this.executionBinding(session, task, member.key)
+        : member.lifetime === 'temporary'
+          ? this.store.listBindings(sessionId).find((item) => item.memberKey === member.key)
+          : await this.ensureMember(session, member.key);
     if (binding === undefined || binding.state !== 'bound' || binding.nativeAgentId === null)
       throw new Error(
         `Member ${member.key} is unavailable: ${binding?.blocker ?? binding?.state ?? 'temporary member has not been explicitly spawned'}`,
@@ -1754,23 +2180,26 @@ Task to register: ${input.description}`,
   }
 
   private subagentBinding(session: Session, memberKey: string, expectedAgentId?: string) {
-    const binding = this.store
-      .listBindings(session.id)
-      .find((item) => item.memberKey === memberKey);
+    const binding = expectedAgentId
+      ? [...this.store.listBindings(session.id), ...this.passAgents(session.id)].find(
+          (item) => item.nativeAgentId === expectedAgentId,
+        )
+      : this.store.listBindings(session.id).find((item) => item.memberKey === memberKey);
     const nativeAgentId = binding?.nativeAgentId;
+    if (binding?.memberKey !== memberKey)
+      throw new Error('The temporary member binding changed or is unavailable');
     if (!binding || !nativeAgentId || (expectedAgentId && nativeAgentId !== expectedAgentId))
       throw new Error('The temporary member binding changed or is unavailable');
     return { ...binding, nativeAgentId };
   }
 
   private subagentBindings(session: Session, parentId: string) {
-    return this.store
-      .listBindings(session.id)
-      .flatMap((binding) =>
+    return [...this.store.listBindings(session.id), ...this.passAgents(session.id)].flatMap(
+      (binding) =>
         binding.nativeAgentId && binding.nativeAgentId !== parentId
           ? [{ ...binding, nativeAgentId: binding.nativeAgentId }]
           : [],
-      );
+    );
   }
 
   private observeSessionSubagents(session: Session, agentId?: string): void {
@@ -2022,16 +2451,14 @@ Task to register: ${input.description}`,
   memoryPeers(agentId: string, workspaceRoot: string): string[] {
     if (this.closed) return [];
     const workspace = canonicalWorkspace(workspaceRoot);
-    const sessions = this.store
-      .listSessions()
-      .filter((session) => session.workspaceRoot === workspace);
-    const memberships = sessions.map((session) => ({
+    const memberships = this.store.listSessions().map((session) => ({
       team: session.teamInstanceId,
-      agents: this.store
-        .listBindings(session.id)
-        .flatMap((binding) =>
-          binding.state === 'bound' && binding.nativeAgentId ? [binding.nativeAgentId] : [],
-        ),
+      agents: [...this.store.listBindings(session.id), ...this.passAgents(session.id)].flatMap(
+        (binding) =>
+          binding.state === 'bound' && binding.workspaceRoot === workspace && binding.nativeAgentId
+            ? [binding.nativeAgentId]
+            : [],
+      ),
     }));
     const teams = new Set(
       memberships.filter(({ agents }) => agents.includes(agentId)).map(({ team }) => team),
@@ -2045,13 +2472,7 @@ Task to register: ${input.description}`,
     if (this.closed) return undefined;
     const sessions = this.store
       .listSessions()
-      .filter(
-        ({ id, teamId }) =>
-          teamId !== bugHunterTeamId &&
-          this.store
-            .listBindings(id)
-            .some(({ nativeAgentId, state }) => nativeAgentId === agentId && state === 'bound'),
-      );
+      .filter(({ id, teamId }) => teamId !== bugHunterTeamId && this.isAgentBound(id, agentId));
     if (sessions.length !== 1) return undefined;
     const sessionId = sessions[0]!.id;
     const assignments = this.store
@@ -2093,6 +2514,11 @@ Task to register: ${input.description}`,
         ? undefined
         : this.options.memory;
     const task = this.store.getTask(session.id, assignment.taskId);
+    const executionCheckout =
+      task.passId &&
+      task.workType === 'task.execute' &&
+      !task.requestId?.endsWith(':execution-handoff') &&
+      this.checkoutRequired(session, task.passId);
     const leader = this.store
       .listBindings(session.id)
       .find(
@@ -2135,9 +2561,7 @@ Task to register: ${input.description}`,
       if (this.closed || this.store.getAssignment(session.id, assignment.id).status !== 'pending')
         return;
       const current = this.store.getTask(session.id, assignment.taskId);
-      const recipient = this.store
-        .listBindings(session.id)
-        .find(({ memberKey }) => memberKey === assignment.memberKey);
+      const recipient = this.boundAgent(session.id, assignment.nativeAgentId);
       if (
         recipient?.state !== 'bound' ||
         recipient.nativeAgentId !== assignment.nativeAgentId ||
@@ -2150,10 +2574,33 @@ Task to register: ${input.description}`,
       )
         return;
     }
-    const bound = this.store
-      .listBindings(session.id)
-      .find(({ memberKey }) => memberKey === assignment.memberKey);
+    if (executionCheckout && task.passId) {
+      const verified = await this.resolvePassCheckout(session, task.passId);
+      const native = await this.agents.inspect(assignment.nativeAgentId).catch(() => null);
+      if (
+        verified.kind !== 'assigned' ||
+        native?.workspaceRoot !== verified.path ||
+        !this.passAgents(session.id).some(
+          (binding) =>
+            binding.passId === task.passId &&
+            binding.nativeAgentId === assignment.nativeAgentId &&
+            binding.state === 'bound',
+        )
+      ) {
+        this.store.updateTask(session.id, {
+          taskId: task.id,
+          status: 'blocked',
+          blocker: 'The assigned agent does not have the verified Pass checkout',
+        });
+        return;
+      }
+    }
+    const bound = this.boundAgent(session.id, assignment.nativeAgentId);
     if (!bound || !this.subagents.canAssign(session, bound, assignment)) return;
+    if (this.closed || this.store.getAssignment(session.id, assignment.id).status !== 'pending')
+      return;
+    if (executionCheckout && !this.scheduler.isActiveExecutionPass(session.id, task.passId)) return;
+    this.emit({ type: 'worktree.changed', sessionId: session.id });
     this.emit({
       type: 'assignment.dispatch',
       sessionId: assignment.sessionId,
@@ -2224,6 +2671,27 @@ Task to register: ${input.description}`,
         acceptance:
           'Leader receives the approved Plan/Pass, schedules execution Tasks, and reports the scheduling handoff.',
       });
+    if (this.checkoutRequired(session, record.passId) || record.checkout) {
+      this.emit({ type: 'worktree.changed', sessionId: session.id });
+      try {
+        await this.prepareCheckout(session, { ...record, passId: record.passId });
+        const verified = await this.resolvePassCheckout(session, record.passId);
+        if (verified.kind !== 'assigned')
+          throw new Error(
+            'reason' in verified ? verified.reason : 'The Pass checkout was released',
+          );
+        if (task.status === 'blocked')
+          this.store.updateTask(session.id, { taskId: task.id, status: 'pending' });
+      } catch (error) {
+        this.store.updateTask(session.id, {
+          taskId: task.id,
+          status: 'blocked',
+          blocker: error instanceof Error ? error.message : 'Pass checkout preparation failed',
+        });
+        this.emit({ type: 'worktree.changed', sessionId: session.id });
+        return;
+      }
+    }
     if (this.store.listAssignments(session.id).some((assignment) => assignment.taskId === task.id))
       return;
     const leader = this.store
@@ -2352,15 +2820,8 @@ Task to register: ${input.description}`,
     this.assertOpen();
     const session = this.session(sessionId);
     const { members, leaderKey, reviewPolicy } = this.teamFor(session).definition;
-    const boundKeys = new Set(
-      this.store
-        .listBindings(sessionId)
-        .filter(
-          ({ nativeAgentId: boundId, state }) => boundId === nativeAgentId && state === 'bound',
-        )
-        .map(({ memberKey }) => memberKey),
-    );
-    const member = members.find(({ key }) => boundKeys.has(key));
+    const binding = this.boundAgent(sessionId, nativeAgentId);
+    const member = members.find(({ key }) => key === binding?.memberKey);
     if (!this.initializedSessions.has(sessionId))
       return {
         allowed: false,
@@ -2385,6 +2846,62 @@ Task to register: ${input.description}`,
     }
     if (member.readOnly && !allowsRestrictedTool(toolName))
       return { allowed: false, reason: 'Member is read-only' };
+    const scoped = this.passAgents(sessionId).find(
+      (entry) => entry.nativeAgentId === nativeAgentId,
+    );
+    if (scoped) {
+      const checkout = this.checkoutRecord(sessionId, scoped.passId);
+      if (
+        checkout?.state !== 'ready' ||
+        scoped.workspaceRoot !== checkout.intent.path ||
+        !checkout.identity ||
+        !checkout.incarnation ||
+        worktreeIncarnation(scoped.workspaceRoot) !== checkout.incarnation
+      )
+        return { allowed: false, reason: 'The authenticated Pass checkout is unavailable' };
+      if (
+        ['write', 'edit'].includes(toolName) &&
+        (typeof input.path !== 'string' ||
+          !isWithin(scoped.workspaceRoot, path.resolve(scoped.workspaceRoot, input.path)))
+      ) {
+        const docs = this.planning.authorizeBoundTool(
+          session,
+          nativeAgentId,
+          toolName,
+          input,
+          false,
+        );
+        if (!docs.allowed)
+          return {
+            allowed: false,
+            reason: 'The destination is outside the authenticated Pass checkout',
+          };
+      }
+      const { allowed, reason } = this.planning.authorizeBoundTool(
+        { ...session, workspaceRoot: scoped.workspaceRoot },
+        nativeAgentId,
+        toolName,
+        input,
+      );
+      return allowed
+        ? {
+            allowed: true,
+            reason,
+            workspaceRoot: scoped.workspaceRoot,
+            workspaceIdentity: checkout.identity,
+          }
+        : { allowed: false, reason };
+    }
+    if (
+      this.store
+        .listPasses(sessionId)
+        .some((pass) => pass.status === 'running' && this.checkoutRequired(session, pass.id))
+    ) {
+      const auth = this.planning.authorizeBoundTool(session, nativeAgentId, toolName, input, false);
+      return auth.allowed
+        ? { ...auth, allowed: true, workspaceRoot: session.workspaceRoot }
+        : { ...auth, allowed: false };
+    }
     if (
       (member.key === leaderKey || reviewPolicy.reviewerKeys.includes(member.key)) &&
       this.store

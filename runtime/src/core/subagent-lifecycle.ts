@@ -22,6 +22,8 @@ type MemberBinding = NativeBinding & { nativeAgentId: string };
 type Dependencies = {
   member(session: Session, memberKey: string): TeamMember;
   owner(session: Session): string | undefined;
+  binding(session: Session, agentId: string): NativeBinding | undefined;
+  putBinding(binding: NativeBinding): NativeBinding;
   checkpoint(agentId: string): Promise<{ epoch: string; position: number }>;
 };
 
@@ -228,17 +230,14 @@ export class SubagentLifecycle {
       blocker: undefined,
       archivedAt,
     });
-    this.store.putBinding({ ...binding, state: 'closed', blocker: undefined });
+    this.dependencies.putBinding({ ...binding, state: 'closed', blocker: undefined });
   }
 
   private currentBinding(session: Session, binding: MemberBinding): MemberBinding | undefined {
-    const current = this.store
-      .listBindings(session.id)
-      .find(
-        (value) =>
-          value.memberKey === binding.memberKey && value.nativeAgentId === binding.nativeAgentId,
-      );
-    return current ? { ...current, nativeAgentId: binding.nativeAgentId } : undefined;
+    const current = this.dependencies.binding(session, binding.nativeAgentId);
+    return current?.memberKey === binding.memberKey
+      ? { ...current, nativeAgentId: binding.nativeAgentId }
+      : undefined;
   }
 
   private async inspect(id: string): Promise<NativeLifecycleObservation> {
@@ -254,10 +253,11 @@ export class SubagentLifecycle {
   private nativeBlocker(
     session: Session,
     observation: NativeLifecycleObservation,
+    workspaceRoot: string,
   ): string | undefined {
     if (observation.state !== 'present' && observation.state !== 'closed')
       return 'Wait for a verified native agent observation';
-    if (!this.matchesOwner(session, observation))
+    if (!this.matchesOwner(session, observation, workspaceRoot))
       return 'The native agent no longer matches the bound coordinator and workspace';
     if (observation.pendingWork) return 'Wait for native work or pending permission to finish';
     if (observation.descendants !== 'clear')
@@ -269,10 +269,11 @@ export class SubagentLifecycle {
   private matchesOwner(
     session: Session,
     observed: { parentAgentId: string | null; workspaceRoot: string },
+    workspaceRoot: string,
   ): boolean {
     return (
       observed.parentAgentId === this.dependencies.owner(session) &&
-      observed.workspaceRoot === session.workspaceRoot
+      observed.workspaceRoot === workspaceRoot
     );
   }
 
@@ -352,7 +353,7 @@ export class SubagentLifecycle {
         const blocker =
           'Paseo archived this agent outside Team cleanup. Review its outstanding work';
         this.save(session, id, { state: 'external', blocker, archivedAt: observed.archivedAt });
-        this.store.putBinding({ ...current, state: 'missing', blocker });
+        this.dependencies.putBinding({ ...current, state: 'missing', blocker });
       }
       return;
     }
@@ -360,7 +361,7 @@ export class SubagentLifecycle {
       const blocker =
         'The native agent is missing or hidden. Reopen it or resolve its outstanding work';
       this.save(session, id, { state: uncertain ? 'uncertain' : 'external', blocker });
-      if (!uncertain) this.store.putBinding({ ...current, state: 'missing', blocker });
+      if (!uncertain) this.dependencies.putBinding({ ...current, state: 'missing', blocker });
       return;
     }
     if (observed.state === 'unreachable' || (uncertain && !explicit)) {
@@ -374,10 +375,10 @@ export class SubagentLifecycle {
       return;
     }
     if (observed.state !== 'present' && observed.state !== 'closed') return;
-    if (!this.matchesOwner(session, observed)) {
+    if (!this.matchesOwner(session, observed, current.workspaceRoot)) {
       const blocker = 'Paseo detached or moved this agent outside its bound Team';
       this.save(session, id, { state: 'external', blocker });
-      this.store.putBinding({ ...current, state: 'missing', blocker });
+      this.dependencies.putBinding({ ...current, state: 'missing', blocker });
       return;
     }
     const kind = lifetime(this.dependencies.member(session, current.memberKey));
@@ -395,7 +396,7 @@ export class SubagentLifecycle {
     }
     const wasMissing = current.state === 'missing';
     if (wasMissing) {
-      this.store.putBinding({ ...current, state: 'bound', blocker: undefined });
+      this.dependencies.putBinding({ ...current, state: 'bound', blocker: undefined });
       current.state = 'bound';
     }
     if (wasMissing || previous?.dispatchUnavailable)
@@ -410,7 +411,9 @@ export class SubagentLifecycle {
       (kind === 'one-shot' && this.assignments(session, id).length > 0) ||
       previous?.released;
     if (!eligible) return;
-    const blocker = this.localBlocker(session, current) ?? this.nativeBlocker(session, observed);
+    const blocker =
+      this.localBlocker(session, current) ??
+      this.nativeBlocker(session, observed, current.workspaceRoot);
     if (blocker) {
       this.reportBlocked(session, current, blocker);
       return;
@@ -438,12 +441,13 @@ export class SubagentLifecycle {
       else {
         const blocker = 'Paseo archived this agent before Team cleanup could archive it';
         this.save(session, id, { state: 'external', blocker, archivedAt: latest.archivedAt });
-        this.store.putBinding({ ...afterCheckpoint, state: 'missing', blocker });
+        this.dependencies.putBinding({ ...afterCheckpoint, state: 'missing', blocker });
       }
       return;
     }
     const finalBlocker =
-      this.localBlocker(session, afterCheckpoint) ?? this.nativeBlocker(session, latest);
+      this.localBlocker(session, afterCheckpoint) ??
+      this.nativeBlocker(session, latest, afterCheckpoint.workspaceRoot);
     if (finalBlocker) {
       this.reportBlocked(session, afterCheckpoint, finalBlocker);
       return;

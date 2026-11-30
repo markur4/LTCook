@@ -13,7 +13,7 @@ import { WorkspaceMcp } from './integrations/mcp.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
 import { verifyDeployedBuild } from './integrations/deployed-build.js';
 import { PaseoWorkspaceServices } from './integrations/paseo-workspace-services.js';
-import { createWorktreeScopeResolver, SessionWorktrees } from './integrations/session-worktrees.js';
+import { SessionWorktrees } from './integrations/session-worktrees.js';
 import { createColgrepProvider } from './repository/providers/colgrep.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from './repository/workspace.js';
 import { InstructionAuditService } from './services/instruction-audit/service.js';
@@ -350,13 +350,12 @@ async function run(): Promise<void> {
     const preferences = new ActivityPreferences(
       path.join(stateDirectory, 'activity-settings.json'),
     );
-    const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-    const resolveScope = createWorktreeScopeResolver((id) => runtime?.snapshot(id));
-    const worktreeTool = createSessionWorktreeTool(worktrees, resolveScope);
+    const worktrees = new SessionWorktrees(process.env.PATH ?? '', () => runtime);
+    const worktreeTool = createSessionWorktreeTool(worktrees);
     const activation = new SessionActivation(process.env, repositoryIndex, telemetry);
     api = new RuntimeApi(undefined, apiToken, apiListen, activation, process.env, telemetry, {
       activity: { colgrep, preferences },
-      worktrees: { store: worktrees, resolveScope },
+      worktrees,
     });
     const web = new WebToolService(
       python,
@@ -529,6 +528,16 @@ async function run(): Promise<void> {
       memory,
       memoryDelegation: process.env.LTCOOK_SESSION_MEMORY_DELEGATION === 'true',
       onEvent(event) {
+        if (event.type === 'worktree.changed') {
+          worktrees.changed(event.sessionId);
+          void activation
+            .refreshPassIndexes(
+              event.sessionId,
+              (signal) => worktrees.assignedRepositories(event.sessionId, signal),
+              nativePreparation.signal,
+            )
+            .catch(() => undefined);
+        }
         void telemetry.log('info', 'runtime.event', event);
       },
     });
