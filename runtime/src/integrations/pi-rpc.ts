@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EVAL_MODEL } from '../evals/setup.js';
 import { configurePaseoHostedPiRuntime, readPaseoHostedModel } from '../evals/paseo-hosted.js';
 import { PASEO_EVAL_WRAPPER_STATUS_TOOL } from '../guidance-api/index.js';
-import { Type } from '@sinclair/typebox';
+import { Type } from 'typebox';
 import { ReasoningEffortSchema } from '@ltcook/model-contracts';
 import { ResolvedModelSchema } from '../models/aliases.js';
 import { piThinking } from '../models/adapters.js';
