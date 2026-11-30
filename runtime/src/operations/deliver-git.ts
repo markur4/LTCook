@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isRepositoryPathVisible, readBoundedFile } from '../repository/filesystem.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
@@ -9,11 +10,12 @@ export type DeliverGitCommitIntent = {
   head: string;
   paths: string[];
   messageDigest: string;
+  indexDigest?: string;
+  expectedTree?: string;
 };
 
 export type DeliverGitIntent =
-  | { action: 'commit'; head: string; paths: string[]; messageDigest: string }
-  | { action: 'sync'; from: string; to: string };
+  ({ action: 'commit' } & DeliverGitCommitIntent) | { action: 'sync'; from: string; to: string };
 
 export type DeliverGitContext = {
   worktree: string;
@@ -47,6 +49,7 @@ type CommitResult =
       status: 'blocked' | 'unknown' | 'partial';
       reason: string;
       revision?: string;
+      retryable?: true;
     };
 
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -54,6 +57,7 @@ const readOutputBytes = 512 * 1024;
 const patchBytes = 24 * 1024;
 const maxPaths = 100;
 const messageBytes = 4096;
+const maxIndexBytes = 16 * 1024 * 1024;
 const unmerged = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 
 function exactRevision(value: string) {
@@ -131,9 +135,13 @@ export function createDeliverGit(run: OperationalCommandRunner) {
   function git(context: DeliverGitContext, args: string[], mutation = false) {
     return run({
       command: 'git',
-      args: mutation
-        ? ['--literal-pathspecs', ...args]
-        : ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args],
+      args: [
+        ...(mutation ? [] : ['--no-optional-locks']),
+        '--literal-pathspecs',
+        '-c',
+        'core.fsmonitor=false',
+        ...args,
+      ],
       cwd: context.worktree,
       signal: context.signal,
       env: context.env,
@@ -249,6 +257,24 @@ export function createDeliverGit(run: OperationalCommandRunner) {
     );
   }
 
+  async function exists(filename: string) {
+    return lstat(filename).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        return false;
+      },
+    );
+  }
+
+  async function gitPath(context: DeliverGitContext, name: string) {
+    const filename = (
+      await read(context, ['rev-parse', '--path-format=absolute', '--git-path', name])
+    ).replace(/\r?\n$/, '');
+    if (!path.isAbsolute(filename)) throw new Error('Git did not identify an absolute local path.');
+    return filename;
+  }
+
   async function requireIdleHistory(context: DeliverGitContext) {
     for (const marker of [
       'MERGE_HEAD',
@@ -258,21 +284,38 @@ export function createDeliverGit(run: OperationalCommandRunner) {
       'rebase-apply',
       'sequencer',
     ]) {
-      const result = await git(context, [
-        'rev-parse',
-        '--path-format=absolute',
-        '--git-path',
-        marker,
-      ]);
-      if (result.code !== 0) throw new Error('Git could not identify the active history state.');
-      const active = await lstat(result.stdout.trim()).then(
-        () => true,
-        (error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') throw error;
-          return false;
-        },
-      );
-      if (active) throw new Error('Finish the existing Git history operation before delivery.');
+      if (await exists(await gitPath(context, marker)))
+        throw new Error('Finish the existing Git history operation before delivery.');
+    }
+  }
+
+  async function indexSnapshot(context: DeliverGitContext) {
+    const filename = await gitPath(context, 'index');
+    if (await exists(`${filename}.lock`))
+      throw new Error('The Git index is locked. Finish the active Git operation before retrying.');
+    if ((await read(context, ['rev-parse', '--shared-index-path'])).trim())
+      throw new Error('Deliver cannot prove a stable snapshot of this split Git index.');
+    const contents = await readBoundedFile(filename, maxIndexBytes);
+    if (!contents || (await exists(`${filename}.lock`)))
+      throw new Error('Deliver could not establish a bounded, unlocked Git index snapshot.');
+    return { contents, hash: createHash('sha256').update(contents).digest('hex') };
+  }
+
+  async function requireStableCandidateHooks(context: DeliverGitContext) {
+    const configured = await git(context, ['config', '--path', '--get', 'core.hooksPath']);
+    if (configured.code !== 0 && configured.code !== 1)
+      throw new Error('Deliver could not establish the configured Git hooks.');
+    const hooksPath =
+      configured.code === 1
+        ? await gitPath(context, 'hooks')
+        : path.resolve(context.worktree, configured.stdout.replace(/\r?\n$/, ''));
+    // > Git commit hooks can edit the candidate index before the tree is recorded.
+    // > Preserve those hooks by declining this staged operation instead of bypassing them.
+    for (const name of ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-index-change']) {
+      if (await exists(path.join(hooksPath, name)))
+        throw new Error(
+          'A configured Git hook may change the staged snapshot. Use explicit paths or the native Git workflow.',
+        );
     }
   }
 
@@ -413,11 +456,27 @@ export function createDeliverGit(run: OperationalCommandRunner) {
     intent: DeliverGitCommitIntent,
   ): Promise<CommitResult> {
     const current = await checkout(context);
-    if (current === exactRevision(intent.head))
+    if (current === exactRevision(intent.head)) {
+      if (intent.indexDigest) {
+        const unchanged = await (async () => {
+          await requireIdleHistory(context);
+          return (
+            (await indexSnapshot(context)).hash === intent.indexDigest &&
+            (await checkout(context)) === current
+          );
+        })().catch(() => false);
+        if (unchanged)
+          return {
+            status: 'blocked',
+            retryable: true,
+            reason: 'Git confirmed the expected HEAD and index. Retry the commit explicitly.',
+          };
+      }
       return {
         status: 'unknown',
-        reason: 'Git has no new commit for this operation. Inspect the index before retrying.',
+        reason: 'Git has no confirmed new commit and the expected index is unproven.',
       };
+    }
     const parents = (
       await read(context, ['show', '--no-show-signature', '-s', '--format=%P', current])
     ).trim();
@@ -444,6 +503,9 @@ export function createDeliverGit(run: OperationalCommandRunner) {
     if (
       parents !== intent.head ||
       digest(message) !== intent.messageDigest ||
+      (intent.expectedTree !== undefined &&
+        exactRevision(await read(context, ['rev-parse', `${current}^{tree}`])) !==
+          intent.expectedTree) ||
       !files.length ||
       files.some((file) => !intent.paths.includes(file))
     )
@@ -453,6 +515,126 @@ export function createDeliverGit(run: OperationalCommandRunner) {
         revision: current,
       };
     return { status: 'committed', revision: current };
+  }
+
+  async function attemptCommit(
+    context: DeliverGitContext,
+    execution: DeliverGitContext,
+    intent: Extract<DeliverGitIntent, { action: 'commit' }>,
+    args: string[],
+    selection: string[],
+    preparedNewFiles = false,
+  ): Promise<CommitResult> {
+    async function prepareAttempt() {
+      await beforeMutation(context, intent, intent.head);
+      await requireIdleHistory(context);
+      if ((await indexSnapshot(context)).hash !== intent.indexDigest) return false;
+      if (intent.expectedTree) {
+        await requireStableCandidateHooks(context);
+        const tree = await read(execution, ['-c', 'core.splitIndex=false', 'write-tree']);
+        if (exactRevision(tree) !== intent.expectedTree) return false;
+      }
+      return true;
+    }
+
+    async function confirm(): Promise<CommitResult> {
+      return reconcileCommit(context, intent).catch(() => ({
+        status: 'unknown',
+        reason: 'Git could not verify the outcome of the commit attempt.',
+      }));
+    }
+
+    if (!(await prepareAttempt()))
+      return {
+        status: 'unknown',
+        reason: 'Git staging changed before the commit. Reconcile the index before retrying.',
+      };
+    const result = await git(execution, [...args, ...selection], true).catch(() => undefined);
+    const proof = await confirm();
+    if (proof.status === 'committed' || proof.revision || !result) return proof;
+    if (result.code === 0)
+      return { status: 'unknown', reason: 'Git reported success without the expected commit.' };
+    if (!proof.retryable) return proof;
+    const signerFailed = signerUnavailable(result.stderr);
+    if (!context.allowUnsigned || !signerFailed)
+      return {
+        status: preparedNewFiles ? 'partial' : 'blocked',
+        reason: signerFailed
+          ? 'The configured signer is unavailable. An unsigned retry requires authorization.'
+          : 'Git declined the commit. The configured hooks or commit preparation may need attention.',
+      };
+
+    if (!(await prepareAttempt()))
+      return {
+        status: 'partial',
+        reason: 'Git staging changed after signing failed. Inspect the index before retrying.',
+      };
+    await git(execution, [...args, '--no-gpg-sign', ...selection], true).catch(() => undefined);
+    const fallback = await confirm();
+    return fallback.status === 'committed' ? { ...fallback, unsigned: true } : fallback;
+  }
+
+  async function commitStaged(
+    context: DeliverGitContext,
+    intent: Extract<DeliverGitIntent, { action: 'commit' }>,
+    snapshot: Awaited<ReturnType<typeof indexSnapshot>>,
+    message: string,
+  ): Promise<CommitResult> {
+    try {
+      await requireStableCandidateHooks(context);
+    } catch (error) {
+      return {
+        status: 'blocked',
+        reason:
+          error instanceof Error && error.message.startsWith('A configured Git hook')
+            ? error.message
+            : 'Deliver could not establish whether configured hooks preserve the staged snapshot.',
+      };
+    }
+
+    const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-deliver-index-'));
+    const index = path.join(directory, 'index');
+    try {
+      await writeFile(index, snapshot.contents, { mode: 0o600, flag: 'wx' });
+      const execution = { ...context, env: { ...context.env, GIT_INDEX_FILE: index } };
+      const recordedPaths = parsablePaths(
+        await read(execution, [
+          'diff',
+          '--cached',
+          '--name-only',
+          '--no-renames',
+          '--no-ext-diff',
+          '--ita-invisible-in-index',
+          '-z',
+          intent.head,
+          '--',
+        ]),
+      );
+      if (
+        recordedPaths.length !== intent.paths.length ||
+        recordedPaths.some((file) => !intent.paths.includes(file)) ||
+        (await indexSnapshot(context)).hash !== snapshot.hash
+      )
+        return {
+          status: 'blocked',
+          reason: 'Git staging changed while preparing the commit. Retry explicitly.',
+        };
+
+      await beforeMutation(context, intent, intent.head);
+      await requireStableCandidateHooks(context);
+      const tree = exactRevision(
+        await read(execution, ['-c', 'core.splitIndex=false', 'write-tree']),
+      );
+      return await attemptCommit(
+        context,
+        execution,
+        { ...intent, expectedTree: tree },
+        ['-c', 'core.splitIndex=false', 'commit', '--cleanup=verbatim', '-m', message],
+        [],
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 
   async function commit(
@@ -479,6 +661,13 @@ export function createDeliverGit(run: OperationalCommandRunner) {
     const requestedPaths = relativePaths(input.paths ?? [], true);
     await checkFilters(context, { additionalPaths: requestedPaths });
     await requireIdleHistory(context);
+    const snapshot = await indexSnapshot(context).catch(() => undefined);
+    if (!snapshot)
+      return {
+        status: 'blocked',
+        reason:
+          'Deliver could not establish a bounded, unlocked Git index. Finish any active Git operation before retrying.',
+      };
     const files = await worktreeChanges(context);
     if (files.some(({ flags }) => unmerged.has(flags) || flags.includes('U')))
       return { status: 'blocked', reason: 'Resolve all unmerged index entries before committing.' };
@@ -506,10 +695,21 @@ export function createDeliverGit(run: OperationalCommandRunner) {
           'A selected file has both staged and unstaged changes. Select staged changes explicitly to preserve the split.',
       };
 
-    const intent = { action: 'commit', head, paths, messageDigest: digest(message) } as const;
+    const intent = {
+      action: 'commit',
+      head,
+      paths,
+      messageDigest: digest(message),
+      indexDigest: snapshot.hash,
+    } as const;
+    if (input.staged) return commitStaged(context, intent, snapshot, message);
+
     const untracked = selected.flatMap((entry) => (entry?.flags === '??' ? [entry.file] : []));
+    let commitIntent = intent;
     if (untracked.length) {
       await beforeMutation(context, intent, head);
+      if ((await indexSnapshot(context)).hash !== snapshot.hash)
+        return { status: 'unknown', reason: 'Git staging changed before preparing new paths.' };
       const added = await git(context, ['add', '--intent-to-add', '--', ...untracked], true).catch(
         () => undefined,
       );
@@ -519,51 +719,17 @@ export function createDeliverGit(run: OperationalCommandRunner) {
           reason:
             'Git could not confirm preparation of the new paths. Inspect the index before retrying.',
         };
+      commitIntent = { ...intent, indexDigest: (await indexSnapshot(context)).hash };
     }
 
-    const args = ['commit', '--cleanup=verbatim', '-m', message];
-    const selection = input.staged ? [] : ['--only', '--', ...paths];
-    const indexArgs = [
-      'diff',
-      '--cached',
-      '--raw',
-      '--no-abbrev',
-      '--no-renames',
-      '--no-ext-diff',
-      '-z',
-      head,
-      '--',
-    ];
-    await beforeMutation(context, intent, head);
-    const indexBefore = await read(context, indexArgs);
-    const result = await git(context, [...args, ...selection], true).catch(() => undefined);
-    const proof = await reconcileCommit(context, intent).catch((): CommitResult => ({
-      status: 'unknown',
-      reason: 'Git could not verify the outcome of the commit attempt.',
-    }));
-    if (proof.status === 'committed' || proof.revision) return proof;
-    if (result?.code === 0 || !result) return proof;
-    if (!context.allowUnsigned || !signerUnavailable(result.stderr))
-      return {
-        status: untracked.length ? 'partial' : 'blocked',
-        reason: signerUnavailable(result.stderr)
-          ? 'The configured signer is unavailable. An unsigned retry requires authorization.'
-          : 'Git declined the commit. The configured hooks or commit preparation may need attention.',
-      };
-
-    await requireIdleHistory(context);
-    await beforeMutation(context, intent, head);
-    if ((await read(context, indexArgs)) !== indexBefore)
-      return {
-        status: 'partial',
-        reason: 'Git staging changed after signing failed. Inspect the index before retrying.',
-      };
-    await git(context, [...args, '--no-gpg-sign', ...selection], true).catch(() => undefined);
-    const fallback = await reconcileCommit(context, intent).catch((): CommitResult => ({
-      status: 'unknown',
-      reason: 'Git could not verify the outcome of the authorized unsigned attempt.',
-    }));
-    return fallback.status === 'committed' ? { ...fallback, unsigned: true } : fallback;
+    return attemptCommit(
+      context,
+      context,
+      commitIntent,
+      ['commit', '--cleanup=verbatim', '-m', message],
+      ['--only', '--', ...paths],
+      untracked.length > 0,
+    );
   }
 
   async function fastForward(context: DeliverGitContext, input: { from: string; to: string }) {

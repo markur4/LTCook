@@ -26,6 +26,7 @@ const scope: DeliverRemoteScope = {
 const intent: DeliverIntegrationIntent = { head, target, tree, pullRequest: 12, mode: 'direct' };
 const draft = {
   number: 12,
+  title: 'Deliver scoped change',
   url: 'https://github.com/example/project/pull/12',
   state: 'OPEN',
   headRefOid: head,
@@ -72,12 +73,33 @@ test('existing remote tip advances only after fast-forward proof and with the ex
     ['push', ok()],
     ['ls-remote', at(head)],
   ];
-  const { service, calls, mutations } = backend(steps);
+  const leases: (string | null | undefined)[] = [];
+  const { service, calls } = backend(steps, {
+    beforeMutation: (_, action, precondition) => {
+      expect(action).toBe('push');
+      leases.push(precondition?.remoteHead);
+    },
+  });
   expect(await service.push(scope, head)).toEqual({ status: 'success', remoteHead: head });
   expect(calls[2]?.args).toContain(`--force-with-lease=${branchRef}:${previous}`);
   expect(calls[2]?.args).toContain(`${head}:${branchRef}`);
-  expect(mutations).toEqual(['push']);
+  expect(leases).toEqual([previous]);
   expect(steps).toHaveLength(0);
+});
+
+test('reports the Git ref and pull request head independently', async () => {
+  const { service } = backend([
+    ['ls-remote', at(head)],
+    ['ls-remote', at(target, 'refs/heads/main')],
+    ['pr list', ok(JSON.stringify([{ ...draft, headRefOid: previous }]))],
+  ]);
+  expect(await service.status(scope)).toMatchObject({
+    status: 'success',
+    remoteHead: head,
+    remoteTarget: target,
+    pullRequest: draft.number,
+    prHead: previous,
+  });
 });
 
 test('refuses a divergent ref and observes a lost reply after exact branch creation', async () => {
@@ -200,13 +222,35 @@ test('reuses managed comment evidence without rewriting an existing PR body', as
   ]);
   expect(
     await service.pr(scope, head, {
-      title: 'Different title',
       body: 'Different body',
       comment: 'Ready for review.',
       operationId: 'op-1',
     }),
   ).toMatchObject({ status: 'success', pullRequest: 12 });
   expect(mutations).toEqual([]);
+});
+
+test('records an explicit title request without changing an existing pull request', async () => {
+  const marker = '<!-- ltcook-deliver:op-title -->';
+  const title = 'Suggested new title';
+  const body = `${marker}\n\nRequested pull request title: ${title}\n\nChecks passed.`;
+  const { service, calls, mutations } = backend([
+    ['ls-remote', at(head)],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['issues/12/comments?', ok('[]')],
+    ['issues/12/comments --method POST', ok()],
+    ['issues/12/comments?', ok(JSON.stringify([{ body }]))],
+  ]);
+  expect(
+    await service.pr(scope, head, { title, comment: 'Checks passed.', operationId: 'op-title' }),
+  ).toMatchObject({
+    status: 'partial',
+    pullRequest: draft.number,
+    code: 'REMOTE_PR_TITLE_CHANGE_REQUIRES_USER',
+    next: 'update-pr-title',
+  });
+  expect(calls[3]?.args).toContain(`body=${body}`);
+  expect(mutations).toEqual(['pr']);
 });
 
 test('a PR operation with no verified comment marker remains partial during recovery', async () => {

@@ -504,7 +504,9 @@ async function run(): Promise<void> {
             })
         : undefined;
     const inspect = isInspectEnabled() ? createInspectTool({ nodeExecutable: node }) : undefined;
-    const deliver = isDeliverEnabled() ? managedDeliverTool(() => runtime) : undefined;
+    const deliver = isDeliverEnabled()
+      ? managedDeliverTool(() => runtime, stateDirectory)
+      : undefined;
     const tools = createTools(
       ried,
       summarization,

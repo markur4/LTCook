@@ -11,6 +11,7 @@ import type { ToolContext } from '../tools/types.js';
 import { createDeliverGit, type DeliverGitContext, type DeliverGitIntent } from './deliver-git.js';
 import {
   createDeliverRemote,
+  DeliverTransportBlocked,
   type DeliverIntegrationIntent,
   type DeliverRemoteResult,
   type DeliverRemoteScope,
@@ -24,6 +25,7 @@ export interface DeliverBinding {
   taskId: string;
   repositoryRoot: string;
   repositoryIdentity: string;
+  gitDirectory?: string;
   worktree: string;
   branch: string;
   baseRevision: string;
@@ -41,16 +43,23 @@ export type DeliverMutation = {
 
 export type DeliverIntegrationProof = NonNullable<DeliverRemoteResult['integration']>;
 type RemoteBinding = Omit<DeliverRemoteScope, 'signal' | 'cwd' | 'branch' | 'targetBranch'>;
-type RemotePorts = Pick<Parameters<typeof createDeliverRemote>[0], 'integrate' | 'queued'>;
+type RemotePorts = Pick<
+  Parameters<typeof createDeliverRemote>[0],
+  'integrate' | 'queued' | 'transport'
+>;
 type OperationAction = 'prepare' | 'commit' | 'push' | 'pr' | 'sync' | 'integrate' | 'cleanup';
 type Checkpoint = {
   step: string;
   head?: string;
   git?: DeliverGitIntent;
   remote?: Pick<RemoteBinding, 'remote' | 'repository'>;
+  // > null records a checked, absent branch. Omission means there is no recorded lease.
+  remoteHead?: string | null;
+  unsigned?: true;
   integration?: DeliverIntegrationIntent;
   proof?: DeliverIntegrationProof;
   comment?: boolean;
+  titleDigest?: string;
 };
 type RecoveryResult = DeliverResult & { integration?: DeliverIntegrationProof };
 
@@ -58,6 +67,7 @@ type JournalOutcome = {
   status: DeliverResult['status'];
   code?: string;
   revision?: string;
+  unsigned?: true;
   pullRequest?: number;
 };
 
@@ -67,6 +77,7 @@ export interface DeliverRecord {
   passId: string;
   taskId: string;
   agentId: string;
+  passRevision?: number;
   repositoryIdentity: string;
   worktree: string;
   branch: string;
@@ -109,7 +120,7 @@ export interface DeliverServiceOptions extends RemotePorts {
     proof: DeliverIntegrationProof,
     signal: AbortSignal,
   ): Promise<DeliverResult>;
-  observeCleanup?(
+  recoverCleanup?(
     binding: DeliverBinding,
     proof: DeliverIntegrationProof,
     signal: AbortSignal,
@@ -143,6 +154,7 @@ function sameBinding(left: DeliverBinding, right: DeliverBinding) {
     left.agentId === right.agentId &&
     left.taskId === right.taskId &&
     left.repositoryRoot === right.repositoryRoot &&
+    left.gitDirectory === right.gitDirectory &&
     left.passRevision === right.passRevision &&
     left.worktreeIncarnation === right.worktreeIncarnation &&
     left.allowUnsigned === right.allowUnsigned
@@ -161,6 +173,7 @@ function outcome(result: DeliverResult): JournalOutcome {
     ...(typeof result.revision === 'string' && oid.test(result.revision)
       ? { revision: result.revision }
       : {}),
+    ...(result.unsigned === true && { unsigned: true }),
     ...(typeof result.pullRequest === 'number' && Number.isSafeInteger(result.pullRequest)
       ? { pullRequest: result.pullRequest }
       : {}),
@@ -183,6 +196,13 @@ function localCommit(
       status: 'success',
       revision: result.revision,
       ...(result.unsigned && { unsigned: true }),
+    };
+  if (result.status === 'blocked' && result.retryable)
+    return {
+      status: 'failure',
+      code: 'COMMIT_RETRY_ALLOWED',
+      message: result.reason,
+      next: 'commit',
     };
   return {
     status: result.status,
@@ -256,6 +276,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
         passId: binding.passId,
         taskId: binding.taskId,
         agentId: binding.agentId,
+        passRevision: binding.passRevision,
         repositoryIdentity: binding.repositoryIdentity,
         worktree: binding.worktree,
         branch: binding.branch,
@@ -300,19 +321,21 @@ export function createDeliverService(options: DeliverServiceOptions) {
     function remoteClient(actionName: OperationAction, intent: Checkpoint) {
       return createDeliverRemote({
         run: options.run,
+        transport: options.transport,
         ...(options.integrate && { integrate: options.integrate }),
         ...(options.queued && { queued: options.queued }),
-        async beforeMutation(remote, step) {
+        async beforeMutation(remote, step, precondition) {
           const current = await options.remote(binding, signal);
           if (
             !current ||
             current.remote !== remote.remote ||
-            current.repository !== remote.repository
+            current.repository !== remote.repository ||
+            current.gitDirectory !== remote.gitDirectory
           )
             throw new Error('The authorized remote changed before delivery.');
           await checkpoint(
             actionName,
-            { ...intent, step, remote: remoteIdentity(remote) },
+            { ...intent, ...precondition, step, remote: remoteIdentity(remote) },
             undefined,
             actionName === 'commit' && step === 'push' ? 'push' : actionName,
           );
@@ -322,6 +345,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
 
     const observeRemote = createDeliverRemote({
       run: options.run,
+      transport: options.transport,
       ...(options.queued && { queued: options.queued }),
       beforeMutation() {
         throw new Error('An observation cannot change delivery state.');
@@ -350,11 +374,16 @@ export function createDeliverService(options: DeliverServiceOptions) {
         );
       if (intent.step === 'commit' && intent.git?.action === 'commit')
         return localCommit(await git.reconcileCommit(local, intent.git));
-      if (record.action === 'cleanup' && intent.step === 'local-cleanup' && intent.proof)
-        return (
-          (await options.observeCleanup?.(binding, intent.proof, signal)) ??
-          uncertain('CLEANUP_UNCONFIRMED')
-        );
+      if (record.action === 'cleanup' && intent.step === 'local-cleanup' && intent.proof) {
+        await authorizeMutation('cleanup', {
+          step: 'resume-local-cleanup',
+          head: intent.proof.head,
+        });
+        const result =
+          (await options.recoverCleanup?.(binding, intent.proof, signal)) ??
+          uncertain('CLEANUP_UNCONFIRMED');
+        return result.status === 'success' ? result : { ...result, recoveryRequired: true };
+      }
 
       const remote = intent.remote && (await scope());
       if (
@@ -370,20 +399,41 @@ export function createDeliverService(options: DeliverServiceOptions) {
           ? { status: 'success', revision: intent.git.to }
           : uncertain('SYNC_UNCONFIRMED');
       }
+      if (record.action === 'sync' && intent.step === 'fetch') {
+        // > Fetch may have updated remote-tracking refs. The Pass branch could
+        // > only have moved after a separate sync checkpoint.
+        return { status: 'failure', code: 'SYNC_RETRY_ALLOWED', next: 'sync' };
+      }
       if (remote && intent.step === 'push' && intent.head) {
         const observed = await observeRemote.remoteRef(remote, binding.branch);
+        const committed = {
+          revision: intent.head,
+          ...(intent.unsigned && { unsigned: true }),
+        };
         if (observed === intent.head)
-          return { status: 'success', revision: intent.head, remoteHead: observed };
+          return { status: 'success', ...committed, remoteHead: observed };
+        if ((observed ?? null) === intent.remoteHead)
+          return {
+            status: record.action === 'commit' ? 'partial' : 'failure',
+            code: 'PUSH_RETRY_ALLOWED',
+            ...(record.action === 'commit' && committed),
+            next: 'push',
+          };
       }
       if (record.action === 'pr' && remote && intent.head) {
         const result = await observeRemote.observePr(
           remote,
           intent.head,
           intent.comment ? record.id : undefined,
+          intent.titleDigest,
         );
-        return result.status === 'success' ? { ...result } : uncertain('PR_UNCONFIRMED');
+        return result.status === 'success' || result.code === 'REMOTE_PR_TITLE_CHANGE_REQUIRES_USER'
+          ? { ...result }
+          : uncertain('PR_UNCONFIRMED');
       }
       if (record.action === 'integrate' && remote && intent.integration) {
+        if (record.passRevision !== binding.passRevision)
+          return blocked('INTEGRATION_PASS_REVISION_CHANGED');
         const result = await observeRemote.integration(remote, intent.integration);
         if (result.integration) {
           await authorizeMutation('integrate', {
@@ -399,6 +449,8 @@ export function createDeliverService(options: DeliverServiceOptions) {
         const observed = await observeRemote.remoteRef(remote, binding.branch);
         if (observed === undefined)
           return { status: 'partial', code: 'LOCAL_CLEANUP_PENDING', next: 'cleanup' };
+        if (observed === intent.remoteHead)
+          return { status: 'failure', code: 'CLEANUP_RETRY_ALLOWED', next: 'cleanup' };
       }
 
       return uncertain('OPERATION_UNCONFIRMED');
@@ -481,6 +533,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
         const pushed = await remoteClient(action, {
           step: 'push',
           head: knownCommit.revision,
+          ...(knownCommit.unsigned && { unsigned: true }),
         }).push(remote, knownCommit.revision, { setUpstream: true });
         if (pushed.status === 'unknown')
           return { ...pushed, ...knownCommit, status: 'partial', recoveryRequired: true };
@@ -562,7 +615,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
           ...cleaned,
           status: 'partial',
           remoteBranchRemoved: true,
-          recoveryRequired: cleaned.status === 'unknown' || cleaned.status === 'pending',
+          recoveryRequired: true,
         };
       }
 
@@ -584,7 +637,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
           comment: Boolean(body),
         }).pr(remote, current.head, {
           operationId: id,
-          title: input.title ?? binding.branch,
+          ...(input.title !== undefined && { title: input.title }),
           ...(body !== undefined && { comment: body }),
         });
         return {
@@ -630,7 +683,14 @@ export function createDeliverService(options: DeliverServiceOptions) {
         result = await perform();
       } catch (error) {
         const approval = error instanceof DeliverApprovalRequired ? error.approval : undefined;
-        if (remoteCleanupConfirmed)
+        if (error instanceof DeliverTransportBlocked)
+          result = {
+            ...knownCommit,
+            status: knownCommit ? 'partial' : 'blocked',
+            code: error.code,
+            message: error.message,
+          };
+        else if (remoteCleanupConfirmed)
           result = {
             status: 'partial',
             code: 'LOCAL_CLEANUP_UNCONFIRMED',

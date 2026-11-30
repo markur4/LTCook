@@ -713,7 +713,10 @@ remaining push after checking the returned status. Use `recover` with the return
 Remote operations require Core's trusted approval of the repository and the
 action. The remote scope is `deliver.remote`, the Pass ID, and the canonical
 GitHub `owner/repository`. Mutation scopes use `deliver.<action>` with the
-same Pass ID and the exact operation head when one is known. `verify` reports
+same Pass ID and the exact operation head when one is known. Git transfers
+use a fixed HTTPS destination and the host's GitHub CLI login. A configured
+pre-push or reference-transaction hook blocks the transfer when Deliver
+cannot execute the hook under that authority. `verify` reports
 the exact candidate attestation required before integration. The stock GitHub
 route can observe a merge and refuses unattended integration that requires an
 exact target guard the server cannot provide. Use Core's authenticated

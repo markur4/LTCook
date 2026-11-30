@@ -82,7 +82,9 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
   });
   const authority = await localAuthority();
   const api = new RuntimeApi(runtime, secret, authority, new SessionActivation());
-  const catalog = new ToolCatalog([managedDeliverTool(() => runtime)]);
+  const catalog = new ToolCatalog([
+    managedDeliverTool(() => runtime, path.join(fixture, 'runtime')),
+  ]);
   api.setWorkspaceTools(catalog);
   api.setWorkspaceMcp(
     new WorkspaceMcp(catalog, authority, undefined, undefined, undefined, (agentId) =>

@@ -1,5 +1,10 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import type { OperationalCommandResult, OperationalCommandRunner } from './process.js';
+import type {
+  OperationalCommandInput,
+  OperationalCommandResult,
+  OperationalCommandRunner,
+} from './process.js';
 
 export interface DeliverRemoteScope {
   cwd: string;
@@ -9,6 +14,7 @@ export interface DeliverRemoteScope {
   targetBranch: string;
   signal: AbortSignal;
   env?: NodeJS.ProcessEnv;
+  gitDirectory?: string;
 }
 
 export interface DeliverIntegrationIntent {
@@ -20,13 +26,29 @@ export interface DeliverIntegrationIntent {
 }
 
 interface PullRequestRequest {
-  title: string;
+  title?: string;
   body?: string;
   comment?: string;
   operationId: string;
 }
 
 export type DeliverRemoteMutation = 'push' | 'pr' | 'fetch' | 'integrate' | 'cleanup';
+export class DeliverTransportBlocked extends Error {
+  constructor(
+    readonly code:
+      | 'DELIVERY_TRANSPORT_UNAVAILABLE'
+      | 'DELIVERY_GITHUB_AUTH_REQUIRED'
+      | 'DELIVERY_GIT_HOOK_UNSUPPORTED',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+type RemoteMutationDetails = {
+  remoteHead?: string | null;
+  comment?: true;
+  titleDigest?: string;
+};
 
 export interface DeliverRemoteResult {
   status: 'success' | 'partial' | 'pending' | 'blocked' | 'unknown';
@@ -35,15 +57,25 @@ export interface DeliverRemoteResult {
   remoteTarget?: string;
   upstream?: string;
   pullRequest?: number;
+  prHead?: string;
   pullRequestState?: 'OPEN' | 'CLOSED' | 'MERGED';
   url?: string;
   draft?: boolean;
+  next?: 'update-pr-title';
   integration?: { revision: string; head: string; target: string; tree: string };
 }
 
 interface RemoteOptions {
   run: OperationalCommandRunner;
-  beforeMutation(scope: DeliverRemoteScope, action: DeliverRemoteMutation): void | Promise<void>;
+  transport?(
+    scope: DeliverRemoteScope,
+    input: OperationalCommandInput,
+  ): Promise<OperationalCommandResult>;
+  beforeMutation(
+    scope: DeliverRemoteScope,
+    action: DeliverRemoteMutation,
+    details?: RemoteMutationDetails,
+  ): void | Promise<void>;
   /** Initiates only on a provider route that atomically guards the reviewed revisions. */
   integrate?(
     scope: DeliverRemoteScope,
@@ -56,6 +88,7 @@ interface RemoteOptions {
 const oid = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 const pullRequest = z.object({
   number: z.number().int().positive(),
+  title: z.string(),
   url: z.string(),
   state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
   headRefOid: oid,
@@ -117,6 +150,18 @@ function blocked(code: string): DeliverRemoteResult {
   return { status: 'blocked', code };
 }
 
+function titleDigest(title: string) {
+  return createHash('sha256').update(title).digest('hex');
+}
+
+function titleChangePending() {
+  return {
+    status: 'partial' as const,
+    code: 'REMOTE_PR_TITLE_CHANGE_REQUIRES_USER',
+    next: 'update-pr-title' as const,
+  };
+}
+
 function pushRejected(result?: OperationalCommandResult) {
   return Boolean(result?.code && /^!\t.*\t\[(?:rejected|remote rejected)\]/m.test(result.stdout));
 }
@@ -127,8 +172,8 @@ export function createDeliverRemote(options: RemoteOptions) {
     command: 'git' | 'gh',
     args: string[],
     env = scope.env,
-  ) =>
-    options.run({
+  ) => {
+    const input = {
       command,
       args,
       cwd: scope.cwd,
@@ -136,18 +181,30 @@ export function createDeliverRemote(options: RemoteOptions) {
       env,
       timeout: 30_000,
       maxOutputBytes: 512 * 1024,
-    });
+    };
+    if (
+      options.transport &&
+      command === 'git' &&
+      ['ls-remote', 'push', 'fetch'].includes(args[0] ?? '')
+    )
+      return options.transport(scope, input);
+    return options.run(input);
+  };
 
   async function mutate(
     scope: DeliverRemoteScope,
     action: DeliverRemoteMutation,
     command: 'git' | 'gh',
     args: string[],
+    details?: RemoteMutationDetails,
   ) {
     scope.signal.throwIfAborted();
-    await options.beforeMutation(scope, action);
+    await options.beforeMutation(scope, action, details);
     scope.signal.throwIfAborted();
-    return invoke(scope, command, args).catch(() => undefined);
+    return invoke(scope, command, args).catch((error: unknown) => {
+      if (error instanceof DeliverTransportBlocked) throw error;
+      return undefined;
+    });
   }
 
   async function json(scope: DeliverRemoteScope, args: string[]): Promise<unknown> {
@@ -202,7 +259,7 @@ export function createDeliverRemote(options: RemoteOptions) {
           '--limit',
           '2',
           '--json',
-          'number,url,state,headRefOid,headRefName,baseRefName,isDraft,isCrossRepository,mergeCommit',
+          'number,title,url,state,headRefOid,headRefName,baseRefName,isDraft,isCrossRepository,mergeCommit',
         ]),
       );
     const row = rows[0];
@@ -244,7 +301,12 @@ export function createDeliverRemote(options: RemoteOptions) {
         remoteRef(scope, scope.targetBranch),
         readPullRequest(scope),
       ]);
-      return { status: 'success', remoteHead, remoteTarget, ...(pr && describe(pr)) };
+      return {
+        status: 'success',
+        remoteHead,
+        remoteTarget,
+        ...(pr && { ...describe(pr), prHead: pr.headRefOid }),
+      };
     } catch {
       return unknown('REMOTE_STATUS_UNAVAILABLE');
     }
@@ -261,6 +323,7 @@ export function createDeliverRemote(options: RemoteOptions) {
     scope: DeliverRemoteScope,
     head: string,
     operationId?: string,
+    expectedTitle?: string,
   ): Promise<DeliverRemoteResult> {
     try {
       oid.parse(head);
@@ -275,13 +338,20 @@ export function createDeliverRemote(options: RemoteOptions) {
         !(await hasComment(scope, pr.number, `<!-- ltcook-deliver:${operationId} -->`))
       )
         return { ...result, status: 'partial', code: 'REMOTE_PR_COMMENT_UNCONFIRMED' };
+      if (expectedTitle && titleDigest(pr.title) !== expectedTitle)
+        return { ...result, ...titleChangePending() };
       return { status: 'success', ...result };
     } catch {
       return unknown('REMOTE_PR_LOOKUP_UNAVAILABLE');
     }
   }
 
-  async function pushed(scope: DeliverRemoteScope, head: string, setUpstream: boolean) {
+  async function pushed(
+    scope: DeliverRemoteScope,
+    head: string,
+    setUpstream: boolean,
+    previous: string | null,
+  ) {
     const confirmed: DeliverRemoteResult = { status: 'success', remoteHead: head };
     if (!setUpstream) return confirmed;
     const remote = remoteName(scope);
@@ -302,7 +372,7 @@ export function createDeliverRemote(options: RemoteOptions) {
       if (existing === upstream) return { ...confirmed, upstream };
       if (existing) return { ...confirmed, status: 'partial' as const, code: 'UPSTREAM_CHANGED' };
       try {
-        await options.beforeMutation(scope, 'push');
+        await options.beforeMutation(scope, 'push', { remoteHead: previous });
       } catch {
         return { ...confirmed, status: 'partial' as const, code: 'UPSTREAM_DENIED' };
       }
@@ -329,7 +399,7 @@ export function createDeliverRemote(options: RemoteOptions) {
   ): Promise<DeliverRemoteResult> {
     const observed = await verifyHead(scope, head).catch(() => null);
     if (observed === null) return unknown('REMOTE_HEAD_UNAVAILABLE');
-    if (observed === head) return pushed(scope, head, setUpstream);
+    if (observed === head) return pushed(scope, head, setUpstream, observed);
     if (observed) {
       const ancestry = await invoke(
         scope,
@@ -341,16 +411,22 @@ export function createDeliverRemote(options: RemoteOptions) {
     }
     const destination = ref(scope.branch);
     // > The exact lease is a compare-and-swap. The ancestry check independently rules out rewrites.
-    const reply = await mutate(scope, 'push', 'git', [
+    const reply = await mutate(
+      scope,
       'push',
-      '--porcelain',
-      `--force-with-lease=${destination}:${observed ?? ''}`,
-      '--',
-      remoteName(scope),
-      `${head}:${destination}`,
-    ]);
+      'git',
+      [
+        'push',
+        '--porcelain',
+        `--force-with-lease=${destination}:${observed ?? ''}`,
+        '--',
+        remoteName(scope),
+        `${head}:${destination}`,
+      ],
+      { remoteHead: observed ?? null },
+    );
     const current = await verifyHead(scope, head).catch(() => null);
-    if (current === head) return pushed(scope, head, setUpstream);
+    if (current === head) return pushed(scope, head, setUpstream, observed ?? null);
     if (pushRejected(reply)) return blocked('REMOTE_PUSH_REJECTED');
     return unknown('REMOTE_PUSH_UNCONFIRMED');
   }
@@ -363,8 +439,7 @@ export function createDeliverRemote(options: RemoteOptions) {
     const { title, body, comment, operationId } = request;
     if (
       !/^[\w-]{1,120}$/.test(operationId) ||
-      !title.trim() ||
-      title.length > 200 ||
+      (title !== undefined && (!title.trim() || title.length > 256 || /[\r\n\0]/.test(title))) ||
       (body?.length ?? 0) > 16_000 ||
       (comment?.length ?? 0) > 16_000 ||
       comment?.includes('<!-- ltcook-deliver:')
@@ -374,46 +449,64 @@ export function createDeliverRemote(options: RemoteOptions) {
       return blocked('REMOTE_PR_HEAD_UNCONFIRMED');
     let existing = await readPullRequest(scope).catch(() => null);
     if (existing === null) return unknown('REMOTE_PR_LOOKUP_UNAVAILABLE');
+    const titleDetails = title === undefined ? undefined : { titleDigest: titleDigest(title) };
     if (!existing) {
-      await mutate(scope, 'pr', 'gh', [
-        ...repoApi(scope, 'pulls'),
-        '--method',
-        'POST',
-        '-f',
-        `head=${scope.branch}`,
-        '-f',
-        `base=${scope.targetBranch}`,
-        '-f',
-        `title=${title}`,
-        '-f',
-        `body=${body ?? ''}`,
-        '-F',
-        'draft=true',
-      ]);
+      await mutate(
+        scope,
+        'pr',
+        'gh',
+        [
+          ...repoApi(scope, 'pulls'),
+          '--method',
+          'POST',
+          '-f',
+          `head=${scope.branch}`,
+          '-f',
+          `base=${scope.targetBranch}`,
+          '-f',
+          `title=${title ?? scope.branch}`,
+          '-f',
+          `body=${body ?? ''}`,
+          '-F',
+          'draft=true',
+        ],
+        titleDetails,
+      );
       existing = await readPullRequest(scope).catch(() => null);
       if (!existing) return unknown('REMOTE_PR_CREATION_UNCONFIRMED');
     }
     const result = describe(existing);
     if (existing.headRefOid !== head || existing.state !== 'OPEN')
       return { ...result, ...blocked('REMOTE_PR_CHANGED') };
-    if (comment) {
+    const needsTitleChange = title !== undefined && title !== existing.title;
+    const managedComment = needsTitleChange
+      ? `Requested pull request title: ${title}${comment ? `\n\n${comment}` : ''}`
+      : comment;
+    if (managedComment) {
       const marker = `<!-- ltcook-deliver:${operationId} -->`;
-      const expected = `${marker}\n\n${comment}`;
+      const expected = `${marker}\n\n${managedComment}`;
       const present = await hasComment(scope, existing.number, marker, expected).catch(() => null);
       if (present === null)
         return { ...result, status: 'partial', code: 'REMOTE_PR_COMMENT_LOOKUP_UNAVAILABLE' };
       if (!present) {
-        await mutate(scope, 'pr', 'gh', [
-          ...repoApi(scope, `issues/${existing.number}/comments`),
-          '--method',
-          'POST',
-          '-f',
-          `body=${expected}`,
-        ]);
+        await mutate(
+          scope,
+          'pr',
+          'gh',
+          [
+            ...repoApi(scope, `issues/${existing.number}/comments`),
+            '--method',
+            'POST',
+            '-f',
+            `body=${expected}`,
+          ],
+          { ...titleDetails, comment: true },
+        );
         if (!(await hasComment(scope, existing.number, marker, expected).catch(() => false)))
           return { ...result, status: 'partial', code: 'REMOTE_PR_COMMENT_UNCONFIRMED' };
       }
     }
+    if (needsTitleChange) return { ...result, ...titleChangePending() };
     return { status: 'success', ...result };
   }
 
@@ -517,14 +610,20 @@ export function createDeliverRemote(options: RemoteOptions) {
     if (observed === undefined) return { status: 'success' };
     if (observed !== head) return blocked('REMOTE_CLEANUP_BRANCH_CHANGED');
     const destination = ref(scope.branch);
-    const reply = await mutate(scope, 'cleanup', 'git', [
-      'push',
-      '--porcelain',
-      `--force-with-lease=${destination}:${head}`,
-      '--',
-      remoteName(scope),
-      `:${destination}`,
-    ]);
+    const reply = await mutate(
+      scope,
+      'cleanup',
+      'git',
+      [
+        'push',
+        '--porcelain',
+        `--force-with-lease=${destination}:${head}`,
+        '--',
+        remoteName(scope),
+        `:${destination}`,
+      ],
+      { remoteHead: observed },
+    );
     const current = await verifyHead(scope, head).catch(() => null);
     if (current === undefined) return { status: 'success' };
     if (pushRejected(reply)) return blocked('REMOTE_CLEANUP_REJECTED');

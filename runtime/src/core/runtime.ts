@@ -278,14 +278,18 @@ export class RuntimeController implements RuntimeControllerContract {
       !scoped &&
       member.key === team.leaderKey &&
       (action === 'status' || action === 'recover' || action === 'cleanup');
+    const removalRecovery = action === 'recover' || mutation?.step === 'resume-local-cleanup';
     const completed = cleanupContext
       ? this.store
           .listPasses(sessionId)
           .filter(
             (pass) =>
               pass.status === 'completed' &&
-              this.checkoutRecord(sessionId, pass.id)?.state === 'ready' &&
-              this.store.record(sessionId, deliverIntegrationRecords, pass.id) !== undefined,
+              (this.checkoutRecord(sessionId, pass.id)?.state === 'ready' ||
+                (removalRecovery &&
+                  this.hasDeliverRemovalCheckpoint(sessionId, pass.id) &&
+                  this.checkoutRecord(sessionId, pass.id)?.state === 'released')) &&
+              this.deliverIntegration({ sessionId, passId: pass.id }) !== undefined,
           )
       : [];
     if (completed.length === 1) {
@@ -315,22 +319,14 @@ export class RuntimeController implements RuntimeControllerContract {
     const checkout = this.checkoutRecord(sessionId, pass.id);
     const intent = plan?.checkout;
     const recoveringRemoval =
-      cleanupContext &&
-      action === 'recover' &&
-      this.store
-        .records<DeliverRecord>(sessionId, deliverRecords)
-        .some(
-          (record) =>
-            record.passId === pass.id &&
-            record.action === 'cleanup' &&
-            record.checkpoint.step === 'local-cleanup' &&
-            (record.outcome.status === 'pending' || record.outcome.status === 'unknown'),
-        );
+      cleanupContext && removalRecovery && this.hasDeliverRemovalCheckpoint(sessionId, pass.id);
     if (
       (pass.status !== 'running' && !cleanupContext) ||
       !this.planning.approvedPass(sessionId, pass.id) ||
       !intent ||
-      (action !== 'prepare' && checkout?.state !== 'ready') ||
+      (action !== 'prepare' &&
+        checkout?.state !== 'ready' &&
+        !(recoveringRemoval && checkout?.state === 'released')) ||
       (checkout?.state === 'ready' &&
         (!checkout.incarnation ||
           (!recoveringRemoval && worktreeIncarnation(intent.path) !== checkout.incarnation) ||
@@ -365,6 +361,7 @@ export class RuntimeController implements RuntimeControllerContract {
       taskId: task.id,
       repositoryRoot: session.workspaceRoot,
       repositoryIdentity: session.workspaceRoot,
+      gitDirectory: checkout?.repository,
       worktree: intent.path,
       branch: intent.branch,
       baseRevision: intent.startRevision,
@@ -391,10 +388,19 @@ export class RuntimeController implements RuntimeControllerContract {
     }
   }
 
-  deliverJournal(binding: DeliverBinding): readonly DeliverRecord[] {
+  deliverJournal(binding: Pick<DeliverBinding, 'sessionId' | 'passId'>): readonly DeliverRecord[] {
     return this.store
       .records<DeliverRecord>(binding.sessionId, deliverRecords)
       .filter(({ passId }) => passId === binding.passId);
+  }
+
+  private hasDeliverRemovalCheckpoint(sessionId: string, passId: string): boolean {
+    return this.deliverJournal({ sessionId, passId }).some(
+      (record) =>
+        record.action === 'cleanup' &&
+        record.checkpoint.step === 'local-cleanup' &&
+        (record.outcome.status === 'pending' || record.outcome.status === 'unknown'),
+    );
   }
 
   deliverRemoteApproved(binding: DeliverBinding, repository: string): boolean {
@@ -464,21 +470,34 @@ export class RuntimeController implements RuntimeControllerContract {
   }
 
   recordDeliverIntegration(binding: DeliverBinding, proof: DeliverIntegrationProof): void {
+    const pass = this.store.getPass(binding.sessionId, binding.passId);
+    if (
+      pass.revision !== binding.passRevision ||
+      !this.deliverVerification(binding, proof.head, proof.tree, proof.target).passed
+    )
+      throw new Error('Deliver integration evidence no longer matches Core verification.');
     this.store.putRecord(binding.sessionId, deliverIntegrationRecords, {
       id: binding.passId,
+      passRevision: pass.revision,
       ...proof,
     });
   }
 
-  deliverIntegration(binding: DeliverBinding): DeliverIntegrationProof | undefined {
-    return this.store.record<DeliverIntegrationProof & { id: string }>(
-      binding.sessionId,
-      deliverIntegrationRecords,
-      binding.passId,
-    );
+  deliverIntegration(
+    binding: Pick<DeliverBinding, 'sessionId' | 'passId'>,
+  ): DeliverIntegrationProof | undefined {
+    const record = this.store.record<
+      DeliverIntegrationProof & { id: string; passRevision: number }
+    >(binding.sessionId, deliverIntegrationRecords, binding.passId);
+    const pass = this.store.getPass(binding.sessionId, binding.passId);
+    return record?.passRevision === pass.revision ? record : undefined;
   }
 
-  async requireDeliverCleanup(binding: DeliverBinding, head: string | undefined): Promise<void> {
+  async requireDeliverCleanup(
+    binding: DeliverBinding,
+    head: string | undefined,
+    recovering = false,
+  ): Promise<void> {
     const pass = this.store.getPass(binding.sessionId, binding.passId);
     const proof = this.deliverIntegration(binding);
     const record = this.checkoutRecord(binding.sessionId, binding.passId);
@@ -486,20 +505,43 @@ export class RuntimeController implements RuntimeControllerContract {
       pass.status !== 'completed' ||
       !proof ||
       proof.head !== head ||
-      record?.state !== 'ready' ||
+      (record?.state !== 'ready' && !(recovering && record?.state === 'released')) ||
       record.reviewedHead !== head ||
       !(await this.passCanRelease(binding.sessionId, binding.passId))
     )
       throw new Error('Deliver cleanup requires a completed, integrated and idle Pass checkout.');
   }
 
+  async confirmDeliverCheckoutRemoval(
+    binding: DeliverBinding,
+    proof: DeliverIntegrationProof,
+    signal?: AbortSignal,
+  ): Promise<PassWorktreeRecord> {
+    const record = this.checkoutRecord(binding.sessionId, binding.passId);
+    if (
+      (record?.state !== 'ready' && record?.state !== 'released') ||
+      record.reviewedHead !== proof.head ||
+      this.deliverIntegration(binding)?.revision !== proof.revision
+    )
+      throw new Error('The approved Pass checkout has changed.');
+    const entries = await confirmPassWorktreeReleased(
+      binding.repositoryRoot,
+      record,
+      proof.revision,
+      signal,
+    );
+    if (entries.some(({ branch }) => branch === binding.branch))
+      throw new Error('A Git worktree still uses the Pass branch.');
+    return record;
+  }
+
   async finishDeliverCleanup(
     binding: DeliverBinding,
     proof: DeliverIntegrationProof,
+    signal?: AbortSignal,
   ): Promise<void> {
-    const record = this.checkoutRecord(binding.sessionId, binding.passId);
-    if (record?.state !== 'ready') throw new Error('The approved Pass checkout has changed.');
-    await confirmPassWorktreeReleased(binding.repositoryRoot, record, proof.revision);
+    const record = await this.confirmDeliverCheckoutRemoval(binding, proof, signal);
+    if (record.state === 'released') return;
     this.store.putRecord(binding.sessionId, passWorktreeRecords, { ...record, state: 'released' });
     this.emit({ type: 'worktree.changed', sessionId: binding.sessionId });
   }
@@ -626,6 +668,7 @@ export class RuntimeController implements RuntimeControllerContract {
         !entry &&
         record.reviewedHead &&
         pass.status === 'completed' &&
+        !this.hasDeliverRemovalCheckpoint(session.id, passId) &&
         (await this.passCanRelease(session.id, passId))
       ) {
         const released = await confirmPassWorktreeReleased(
@@ -2205,7 +2248,7 @@ Task to register: ${input.description}`,
         if (
           deliveryIntegration &&
           command.outcome === 'success' &&
-          !this.store.record(sessionId, deliverIntegrationRecords, reportedTask.passId!)
+          !this.deliverIntegration({ sessionId, passId: reportedTask.passId! })
         )
           throw new Error('Deliver must confirm integration before this Task can report success.');
         const report = this.store.createReport(

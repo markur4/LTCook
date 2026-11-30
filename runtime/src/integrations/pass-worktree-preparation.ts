@@ -194,7 +194,7 @@ export async function confirmPassWorktreeReleased(
   integratedRevision: string | undefined,
   signal?: AbortSignal,
 ) {
-  const { source, entry } = await inspectPassWorktree(workspaceRoot, record, signal);
+  const { source, entries, entry } = await inspectPassWorktree(workspaceRoot, record, signal);
   if (entry) throw new Error('The Pass checkout is still registered with Git or present on disk');
   try {
     lstatSync(record.intent.path);
@@ -214,4 +214,5 @@ export async function confirmPassWorktreeReleased(
   );
   if (committed.code || reviewed.code || record.reviewedHead === record.intent.startRevision)
     throw new Error('The verified Pass revision has not been integrated into the approved target');
+  return entries;
 }

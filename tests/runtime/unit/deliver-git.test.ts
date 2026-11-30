@@ -56,7 +56,7 @@ function fixture() {
   const commands: OperationalCommandInput[] = [];
   const deliver = createDeliverGit((input) => {
     commands.push(input);
-    return runOperationalCommand({ ...input, env });
+    return runOperationalCommand({ ...input, env: { ...env, ...input.env } });
   });
   const put = (name: string, value: string) => writeFileSync(join(worktree, name), value);
   return { deliver, context, git, put, intents, commands, env };
@@ -142,7 +142,7 @@ test('a sign failure permits an unsigned retry only after reconciliation and exp
             : 'error: pre-commit hook failed',
         };
     }
-    return runOperationalCommand({ ...input, env });
+    return runOperationalCommand({ ...input, env: { ...env, ...input.env } });
   });
 
   expect(await deliver.commit(context, { paths: ['selected.txt'], message: 'Sign' })).toMatchObject(
@@ -218,15 +218,20 @@ test('a lost commit reply is reconciled from Git and a timed-out attempt is neve
   let execution: 'unconfirmed' | 'complete' = 'unconfirmed';
   let attempts = 0;
   const deliver = createDeliverGit(async (input) => {
-    if (!input.args.includes('commit')) return runOperationalCommand({ ...input, env });
+    if (!input.args.includes('commit'))
+      return runOperationalCommand({ ...input, env: { ...env, ...input.env } });
     attempts += 1;
-    if (execution === 'complete') await runOperationalCommand({ ...input, env });
+    if (execution === 'complete')
+      await runOperationalCommand({ ...input, env: { ...env, ...input.env } });
     throw new Error('Configured process deadline expired');
   });
 
   const intent = { paths: ['selected.txt'], message: 'Recover scoped commit' };
   const authorized = { ...context, allowUnsigned: true };
-  expect(await deliver.commit(authorized, intent)).toMatchObject({ status: 'unknown' });
+  expect(await deliver.commit(authorized, intent)).toMatchObject({
+    status: 'blocked',
+    retryable: true,
+  });
   expect(attempts).toBe(1);
   expect(git('rev-parse', 'HEAD')).toBe(context.baseRevision);
 
@@ -297,4 +302,96 @@ test('checks incoming tree attributes before a fast-forward can invoke smudge', 
   );
   expect(intents).toEqual([]);
   expect(git('rev-parse', 'HEAD')).toBe(context.baseRevision);
+});
+
+test('staged commits use the verified snapshot even if a concurrent writer changes the live index', async () => {
+  const { context, git, put, env } = fixture();
+  put('selected.txt', 'Staged snapshot\n');
+  git('add', 'selected.txt');
+  put('selected.txt', 'Unstaged selection\n');
+  put('other.txt', 'Concurrent staging\n');
+  const deliver = createDeliverGit(async (input) => {
+    if (input.args.includes('commit')) git('add', 'other.txt');
+    return runOperationalCommand({ ...input, env: { ...env, ...input.env } });
+  });
+
+  expect(
+    await deliver.commit(context, { staged: true, message: 'Bound to the snapshot' }),
+  ).toMatchObject({ status: 'committed' });
+  expect(git('show', 'HEAD:selected.txt')).toBe('Staged snapshot');
+  expect(git('show', 'HEAD:other.txt')).toBe('Initial');
+  expect(git('show', ':other.txt')).toBe('Concurrent staging');
+  expect(git('diff', '--name-only')).toBe('selected.txt');
+});
+
+test('refuses staged commits when a candidate-changing hook or index lock is present', async () => {
+  const { context, deliver, git, put, intents } = fixture();
+  put('selected.txt', 'Staged snapshot\n');
+  git('add', 'selected.txt');
+  put('.git/hooks/pre-commit', '#!/bin/sh\nexit 0\n');
+  expect(await deliver.commit(context, { staged: true, message: 'Hook conflict' })).toMatchObject({
+    status: 'blocked',
+    reason: expect.stringContaining('configured Git hook'),
+  });
+
+  put('.git/index.lock', '');
+  expect(await deliver.commit(context, { staged: true, message: 'Locked index' })).toMatchObject({
+    status: 'blocked',
+    reason: expect.stringContaining('unlocked Git index'),
+  });
+  expect(git('rev-parse', 'HEAD')).toBe(context.baseRevision);
+  expect(intents).toEqual([]);
+});
+
+test('commit recovery releases only a checkpoint whose HEAD and exact live index still match', async () => {
+  const { context, git, put, env, intents } = fixture();
+  put('selected.txt', 'Changed\n');
+  const deliver = createDeliverGit(async (input) => {
+    if (input.args.includes('commit')) throw new Error('Unconfirmed commit reply');
+    return runOperationalCommand({ ...input, env: { ...env, ...input.env } });
+  });
+
+  expect(
+    await deliver.commit(context, { paths: ['selected.txt'], message: 'Interrupted' }),
+  ).toMatchObject({ status: 'blocked', retryable: true });
+  const checkpoint = intents.at(-1);
+  if (!checkpoint || checkpoint.action !== 'commit') throw new Error('Commit intent missing');
+  expect(await deliver.reconcileCommit(context, checkpoint)).toMatchObject({
+    status: 'blocked',
+    retryable: true,
+  });
+
+  put('other.txt', 'New staging\n');
+  git('add', 'other.txt');
+  expect(await deliver.reconcileCommit(context, checkpoint)).toMatchObject({ status: 'unknown' });
+});
+
+test('new-file checkpoints distinguish interrupted preparation from an established index', async () => {
+  const { context, git, put, env, intents } = fixture();
+  put('new.txt', 'New file\n');
+  let losePreparation = true;
+  const deliver = createDeliverGit(async (input) => {
+    if (input.args.includes('commit')) throw new Error('Unconfirmed commit reply');
+    const result = await runOperationalCommand({ ...input, env: { ...env, ...input.env } });
+    if (losePreparation && input.args.includes('--intent-to-add'))
+      throw new Error('Unconfirmed staging reply');
+    return result;
+  });
+
+  const args = { paths: ['new.txt'], message: 'Interrupted new file' };
+  expect(await deliver.commit(context, args)).toMatchObject({ status: 'partial' });
+  const before = intents.at(-1);
+  if (!before || before.action !== 'commit') throw new Error('Commit intent missing');
+  expect(await deliver.reconcileCommit(context, before)).toMatchObject({ status: 'unknown' });
+  expect(git('diff', '--name-only')).toBe('new.txt');
+
+  losePreparation = false;
+  expect(await deliver.commit(context, args)).toMatchObject({ status: 'blocked', retryable: true });
+  const after = intents.at(-1);
+  if (!after || after.action !== 'commit') throw new Error('Commit intent missing');
+  expect(after.indexDigest).not.toBe(before.indexDigest);
+  expect(await deliver.reconcileCommit(context, after)).toMatchObject({
+    status: 'blocked',
+    retryable: true,
+  });
 });

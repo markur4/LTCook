@@ -1,5 +1,12 @@
 import type { RuntimeController } from '../core/runtime.js';
-import { createDeliverService, type DeliverBinding } from '../operations/deliver-service.js';
+import { createDeliverTransport } from './deliver-transport.js';
+import { worktreeIncarnation } from './pass-worktree-preparation.js';
+import {
+  createDeliverService,
+  type DeliverBinding,
+  type DeliverIntegrationProof,
+} from '../operations/deliver-service.js';
+import type { DeliverResult } from '../tools/deliver.js';
 import { runOperationalCommand, type OperationalCommandRunner } from '../operations/process.js';
 import { findRepositoryExecutable } from '../repository/process.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
@@ -28,6 +35,7 @@ function deliveryEnvironment(): NodeJS.ProcessEnv {
     SystemRoot,
     SSH_AUTH_SOCK,
     GIT_TERMINAL_PROMPT: '0',
+    GIT_ALLOW_PROTOCOL: '',
     GIT_OPTIONAL_LOCKS: '0',
     GH_PROMPT_DISABLED: '1',
     GH_HOST: 'github.com',
@@ -62,8 +70,9 @@ async function git(cwd: string, args: string[], signal: AbortSignal) {
 }
 
 async function configuredRemote(binding: DeliverBinding, signal: AbortSignal) {
-  // > The launch checkout supplies the trusted named remote. A mutable worktree
-  // > configuration cannot redirect reads, credentials, or publication.
+  // > Compare Git's effective remote with the approved canonical repository.
+  // > Transport later uses that identity and its own configuration.
+  if (!binding.gitDirectory) return undefined;
   const roots = [...new Set([binding.repositoryRoot, binding.worktree])];
   const results = await Promise.all(
     roots.flatMap((cwd) => [
@@ -74,7 +83,12 @@ async function configuredRemote(binding: DeliverBinding, signal: AbortSignal) {
   const urls = results.map(({ code, stdout }) => (code === 0 ? stdout.trim() : ''));
   const repository = githubRepository(urls[0] ?? '');
   if (!repository || urls.some((url) => githubRepository(url) !== repository)) return undefined;
-  return { remote: 'origin', repository, env: deliveryEnvironment() };
+  return {
+    remote: 'origin',
+    repository,
+    gitDirectory: binding.gitDirectory,
+    env: deliveryEnvironment(),
+  };
 }
 
 async function requireCleanIntegratedCheckout(
@@ -102,16 +116,60 @@ async function requireCleanIntegratedCheckout(
     );
 }
 
-export function managedDeliverTool(runtime: () => RuntimeController | undefined) {
+export function managedDeliverTool(
+  runtime: () => RuntimeController | undefined,
+  stateDirectory: string,
+) {
   function controller() {
     const owner = runtime();
     if (!owner) throw new Error('Deliver is not available until Core is ready.');
     return owner;
   }
 
+  async function completeLocalCleanup(
+    binding: DeliverBinding,
+    proof: DeliverIntegrationProof,
+    signal: AbortSignal,
+    recovering = false,
+  ): Promise<DeliverResult> {
+    const owner = controller();
+    await owner.requireDeliverCleanup(binding, proof.head, recovering);
+    const incarnation = worktreeIncarnation(binding.worktree);
+    if (!recovering || (incarnation && incarnation === binding.worktreeIncarnation)) {
+      if (!incarnation || incarnation !== binding.worktreeIncarnation)
+        return { status: 'blocked', code: 'WORKTREE_IDENTITY_CHANGED' };
+      await requireCleanIntegratedCheckout(binding, proof.head, proof.revision, signal);
+      const remove = await git(
+        binding.repositoryRoot,
+        ['worktree', 'remove', '--', binding.worktree],
+        signal,
+      );
+      if (remove.code !== 0) return { status: 'unknown', code: 'WORKTREE_REMOVAL_UNCONFIRMED' };
+    }
+
+    await owner.confirmDeliverCheckoutRemoval(binding, proof, signal);
+    const ref = `refs/heads/${binding.branch}`;
+    const branch = await git(binding.repositoryRoot, ['show-ref', '--exists', ref], signal);
+    if (branch.code === 0) {
+      const removal = await git(
+        binding.repositoryRoot,
+        ['update-ref', '--no-deref', '-d', ref, proof.head],
+        signal,
+      );
+      if (removal.code !== 0)
+        return { status: 'partial', code: 'LOCAL_BRANCH_REMOVAL_UNCONFIRMED' };
+    } else if (branch.code !== 2) {
+      return { status: 'partial', code: 'LOCAL_BRANCH_REMOVAL_UNCONFIRMED' };
+    }
+
+    await owner.finishDeliverCleanup(binding, proof, signal);
+    return { status: 'success', revision: proof.revision };
+  }
+
   return createDeliverTool(
     createDeliverService({
       run: runDeliverCommand,
+      transport: createDeliverTransport(stateDirectory, runDeliverCommand),
       localEnvironment: deliveryEnvironment,
       async authorize(context, action, _expected, mutation) {
         if (!context.sessionId) throw new Error('Deliver requires a managed LTCook Session.');
@@ -143,7 +201,7 @@ export function managedDeliverTool(runtime: () => RuntimeController | undefined)
       },
       async verify(binding, { head, remote }, signal) {
         const target = remote?.remoteTarget;
-        if (!target || !remote?.pullRequest || remote.remoteHead !== head)
+        if (!target || !remote?.pullRequest || remote.remoteHead !== head || remote.prHead !== head)
           return { result: { status: 'blocked', code: 'UNVERIFIED_REMOTE_HEAD_OR_TARGET' } };
         const tree = await git(
           binding.worktree,
@@ -174,40 +232,9 @@ export function managedDeliverTool(runtime: () => RuntimeController | undefined)
       async recordIntegration(binding, proof) {
         controller().recordDeliverIntegration(binding, proof);
       },
-      async cleanup(binding, proof, signal) {
-        await controller().requireDeliverCleanup(binding, proof.head);
-        await requireCleanIntegratedCheckout(binding, proof.head, proof.revision, signal);
-        const remove = await git(
-          binding.repositoryRoot,
-          ['worktree', 'remove', '--', binding.worktree],
-          signal,
-        );
-        if (remove.code !== 0) return { status: 'unknown', code: 'WORKTREE_REMOVAL_UNCONFIRMED' };
-        const branch = await git(
-          binding.repositoryRoot,
-          ['update-ref', '-d', `refs/heads/${binding.branch}`, proof.head],
-          signal,
-        );
-        if (branch.code !== 0)
-          return { status: 'partial', code: 'LOCAL_BRANCH_REMOVAL_UNCONFIRMED' };
-        await controller().finishDeliverCleanup(binding, proof);
-        return { status: 'success', revision: proof.revision };
-      },
-      async observeCleanup(binding, proof, signal) {
-        const branch = await git(
-          binding.repositoryRoot,
-          ['show-ref', '--exists', `refs/heads/${binding.branch}`],
-          signal,
-        );
-        if (branch.code !== 2)
-          return { status: 'unknown', code: 'LOCAL_BRANCH_REMOVAL_UNCONFIRMED' };
-        try {
-          await controller().finishDeliverCleanup(binding, proof);
-          return { status: 'success', revision: proof.revision };
-        } catch {
-          return { status: 'unknown', code: 'WORKTREE_REMOVAL_UNCONFIRMED' };
-        }
-      },
+      cleanup: completeLocalCleanup,
+      recoverCleanup: (binding, proof, signal) =>
+        completeLocalCleanup(binding, proof, signal, true),
     }),
   );
 }
