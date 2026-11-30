@@ -23,15 +23,19 @@ import {
   type AuditInferenceLimits,
   type PreparedAuditModel,
 } from './authorization.js';
+import { instructionResourceWarningWords, instructionWordCount } from './contracts.js';
 import {
   collectInstructionInventory,
   instructionHash,
+  scopeIdentity,
   verifyInstructionLocation,
   verifyInstructionFacts,
   type InstructionInventory,
+  type InstructionCoverage,
   type InstructionObservation,
   type InstructionRoot,
   type InstructionSeed,
+  type InstructionSource,
 } from './inventory.js';
 import {
   InstructionAuditState,
@@ -47,6 +51,7 @@ export interface AuditWorkspace {
   roots: InstructionRoot[];
   seeds?: InstructionSeed[];
   observations?: InstructionObservation[];
+  unavailable?: InstructionCoverage[];
 }
 
 interface AuditOptions {
@@ -63,6 +68,13 @@ interface AuditOptions {
 
 type AuditApproval = NonNullable<AuditStatus['approval']>;
 type RunStatus = AuditReport['status'];
+
+interface PendingAuditApproval {
+  identity: string;
+  boundaryRevision: string;
+  expiresAt: number;
+  approval: AuditApproval;
+}
 
 function rootRevision(workspace: AuditWorkspace): string {
   return instructionHash(
@@ -83,6 +95,7 @@ interface ActiveAudit {
 const manualLimits: AuditInferenceLimits = { inputTokens: 16_384, outputTokens: 4_096 };
 const manualMaxRequests = 32;
 const reportLimit = 20;
+const approvalLifetimeMs = 10 * 60_000;
 
 function errorDetail(error: unknown): string {
   return sanitizeEvaluationText(
@@ -90,17 +103,30 @@ function errorDetail(error: unknown): string {
   );
 }
 
+function sourceScopeHash(source: InstructionSource): string {
+  return instructionHash(JSON.stringify([source.applicability, scopeIdentity(source.scope)]));
+}
+
 function findingEvidence(
-  source: InstructionInventory['sources'][number],
+  source: InstructionSource,
   anchor: StoredAuditEvidence['anchor'],
   rootIdentity: string,
 ) {
-  const id = instructionHash(JSON.stringify([source.id, anchor.evidenceHash]));
+  const id = instructionHash(
+    JSON.stringify([
+      source.id,
+      anchor.fileHash,
+      anchor.evidenceHash,
+      anchor.startLine,
+      anchor.endLine,
+    ]),
+  );
   return {
     id,
     sourceId: source.id,
     rootId: source.rootId,
     rootIdentity,
+    scopeHash: sourceScopeHash(source),
     path: source.path,
     anchor,
   };
@@ -139,18 +165,21 @@ function storedFinding(
 }
 
 function staleEvidence(finding: StoredAuditFinding, inventory: InstructionInventory): boolean {
-  return finding.evidence.some(
-    (evidence) =>
-      inventory.sources.find(({ id }) => id === evidence.sourceId)?.hash !==
-      evidence.anchor.fileHash,
-  );
+  return finding.evidence.some((evidence) => {
+    const source = inventory.sources.find(({ id }) => id === evidence.sourceId);
+    return (
+      !source ||
+      source.hash !== evidence.anchor.fileHash ||
+      sourceScopeHash(source) !== evidence.scopeHash
+    );
+  });
 }
 
 /** Owns user-triggered runs, immutable snapshots and verified findings for the single LTCook runtime. */
 export class InstructionAuditService {
   private active?: ActiveAudit;
   private closed = false;
-  private readonly approvals = new Map<string, { identity: string; approval: AuditApproval }>();
+  private readonly approvals = new Map<string, PendingAuditApproval>();
   private readonly listeners = new Set<(workspaceId?: string) => void>();
   private readonly load: typeof collectInstructionInventory;
   private readonly analyze: typeof analyzeInstructions;
@@ -188,7 +217,8 @@ export class InstructionAuditService {
           state.settings[command.mode] = command.model;
           state.generation[command.mode]++;
         });
-        this.approvals.delete(workspace.id);
+        if (this.approvals.get(workspace.id)?.approval.mode === command.mode)
+          this.approvals.delete(workspace.id);
         this.abort(workspace, command.mode);
         this.emit(workspace.id);
         break;
@@ -202,7 +232,8 @@ export class InstructionAuditService {
           state.authorizationRevision[command.mode]++;
           if (command.mode === 'continuous') state.settings.enabled = false;
         });
-        this.approvals.delete(workspace.id);
+        if (this.approvals.get(workspace.id)?.approval.mode === command.mode)
+          this.approvals.delete(workspace.id);
         this.abort(workspace, command.mode);
         this.emit(workspace.id);
         break;
@@ -235,7 +266,16 @@ export class InstructionAuditService {
     const root = workspace.roots.find(({ id }) => id === item?.rootId);
     if (!root || !item || item.rootIdentity !== root.workspace.cacheIdentity) return null;
     const target = await verifyInstructionLocation(root.workspace, item.path, item.anchor);
-    if (!target || (await this.requireWorkspace(id)).identity !== workspace.identity) return null;
+    if (!target) return null;
+    const latest = await this.requireWorkspace(id);
+    const currentRoot = latest.roots.find(({ id }) => id === item.rootId);
+    if (
+      latest.identity !== workspace.identity ||
+      !currentRoot ||
+      currentRoot.workspace.root !== root.workspace.root ||
+      currentRoot.workspace.cacheIdentity !== item.rootIdentity
+    )
+      return null;
     return { workspaceId: id, ...target };
   }
 
@@ -262,7 +302,7 @@ export class InstructionAuditService {
     const state = this.state(workspace);
     const running =
       this.active?.workspaceId === workspace.id && this.active.identity === workspace.identity;
-    const approval = this.approvals.get(workspace.id);
+    const approval = this.pendingApproval(workspace);
     const latest = state.reports.find(({ mode }) => mode === 'manual');
     const full = state.reports.find(
       ({ mode, status }) => mode === 'manual' && status === 'complete',
@@ -290,11 +330,17 @@ export class InstructionAuditService {
       conflicts,
       detail: latest?.detail,
       grant: { manual: Boolean(state.grants.manual), continuous: Boolean(state.grants.continuous) },
-      approval: approval?.identity === workspace.identity ? approval.approval : null,
+      approval: approval?.approval ?? null,
       modelChoices: this.choices,
       lastAudit: info(full),
       latestReport: info(latest),
     };
+  }
+
+  private pendingApproval(workspace: AuditWorkspace): PendingAuditApproval | undefined {
+    const pending = this.approvals.get(workspace.id);
+    if (pending?.identity === workspace.identity && pending.expiresAt > this.now()) return pending;
+    if (pending) this.approvals.delete(workspace.id);
   }
 
   private emit(id: string): void {
@@ -352,15 +398,23 @@ export class InstructionAuditService {
         workspace.roots.map(({ kind, id }) => `${kind} (${id})`),
       );
       if (current.grants.manual !== boundary.revision) {
+        const pending = this.pendingApproval(workspace);
+        const matching =
+          pending?.approval.mode === 'manual' && pending.boundaryRevision === boundary.revision;
         if (
           (consent !== 'once' && consent !== 'remember') ||
-          approvedRevision !== boundary.revision
+          !matching ||
+          approvedRevision !== pending?.approval.boundary.revision
         ) {
-          this.approvals.set(workspace.id, {
-            identity: workspace.identity,
-            approval: { mode: 'manual', boundary },
-          });
-          this.emit(workspace.id);
+          if (!matching) {
+            this.approvals.set(workspace.id, {
+              identity: workspace.identity,
+              boundaryRevision: boundary.revision,
+              expiresAt: this.now() + approvalLifetimeMs,
+              approval: { mode: 'manual', boundary: { ...boundary, revision: randomUUID() } },
+            });
+            this.emit(workspace.id);
+          }
           return;
         }
         if (consent === 'remember') {
@@ -406,6 +460,7 @@ export class InstructionAuditService {
     let status: RunStatus = 'incomplete';
     let detail =
       modelError ?? (!model ? 'Static checks only. Semantic coverage is incomplete.' : undefined);
+    let actual: AuditWorkspace | undefined;
     let inventory: InstructionInventory | undefined;
     let analysis: InstructionAnalysis | undefined;
     let requests = 0;
@@ -458,16 +513,16 @@ export class InstructionAuditService {
       });
       signal.throwIfAborted();
       status = analysis.complete && inventory.complete && model ? 'complete' : 'incomplete';
-      const latest = await this.requireWorkspace(workspace.id);
-      const verified = await this.load({ ...latest, signal });
+      if (model && (await this.model(generation.settings.manual)).identity !== model.identity)
+        status = 'outdated';
+      actual = await this.requireWorkspace(workspace.id);
+      const verified = await this.load({ ...actual, signal });
       if (
         !current() ||
-        latest.identity !== workspace.identity ||
-        rootRevision(latest) !== rootRevision(workspace) ||
+        actual.identity !== workspace.identity ||
+        rootRevision(actual) !== rootRevision(workspace) ||
         verified.revision !== inventory.revision
       )
-        status = 'outdated';
-      if (model && (await this.model(generation.settings.manual)).identity !== model.identity)
         status = 'outdated';
     } catch (error) {
       detail = errorDetail(error);
@@ -486,11 +541,12 @@ export class InstructionAuditService {
             return result ? [result] : [];
           })
         : [];
-    let actual: AuditWorkspace | undefined;
-    try {
-      actual = await this.options.workspace(workspace.id);
-    } catch {
-      /* > An inaccessible workspace has no publishable current result. */
+    if (!actual) {
+      try {
+        actual = await this.options.workspace(workspace.id);
+      } catch {
+        /* > An inaccessible workspace has no publishable current result. */
+      }
     }
     if (actual?.identity === workspace.identity) {
       if (signal.aborted) status = 'cancelled';
@@ -514,6 +570,13 @@ export class InstructionAuditService {
             status: state,
             detail: reason ?? 'Verified within the declared audit scope.',
           })),
+          ...(inventory?.sources ?? [])
+            .filter(({ text }) => instructionWordCount(text) > instructionResourceWarningWords)
+            .map(({ rootId, path }) => ({
+              category: `${rootId}/${path}`,
+              status: 'assessed' as const,
+              detail: `Static size warning. This instruction file exceeds ${instructionResourceWarningWords} words.`,
+            })),
           ...(inventory?.coverage ?? []).map((source) => ({
             category: `${source.rootId}/${source.path}`,
             status:
@@ -530,7 +593,13 @@ export class InstructionAuditService {
       };
       try {
         this.options.state.update(workspace.id, workspace.identity, (state) => {
-          state.reports = [report, ...state.reports].slice(0, reportLimit);
+          const reports = [report, ...state.reports];
+          const kept = reports.slice(0, reportLimit);
+          const lastFull = reports.find(
+            ({ mode, status }) => mode === 'manual' && status === 'complete',
+          );
+          if (lastFull && !kept.includes(lastFull)) kept[kept.length - 1] = lastFull;
+          state.reports = kept;
           if (!authoritative || !inventory || !analysis) return;
           this.publish(state, inventory, analysis, evidence, model?.label ?? null);
           state.baseline =

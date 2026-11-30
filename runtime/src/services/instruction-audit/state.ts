@@ -21,6 +21,7 @@ const storedEvidenceSchema = z.strictObject({
   sourceId: z.string(),
   rootId: z.string(),
   rootIdentity: z.string(),
+  scopeHash: z.string(),
   path: z.string(),
   anchor: storedAnchorSchema,
 });

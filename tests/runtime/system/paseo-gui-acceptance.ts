@@ -687,17 +687,23 @@ try {
   const manualSettings = `${group} [aria-label="Manual model settings, @mid · high"]`;
   const continuousSettings = `${group} [aria-label="Continuous model settings, @smol · high"]`;
   const conflicts = `${group} [aria-label^="Instruction conflicts,"]`;
+  const manualModel = `${group} [aria-label^="Manual model:"]`;
+  const automaticModel = `${group} [aria-label^="Continuous model:"]`;
+  const staticControl = `${group} [aria-label="Run local static checks"]`;
   for (const selector of [manualSettings, continuousSettings, conflicts])
-    await browser('wait', `${selector}[aria-expanded="false"]`);
+    await browser('wait', selector);
+  assert.equal((await browser('get', 'count', manualModel)).trim(), '0');
+  assert.equal((await browser('get', 'count', automaticModel)).trim(), '0');
+  assert.equal((await browser('get', 'count', staticControl)).trim(), '0');
   await browser('click', manualSettings);
-  await browser('wait', `${manualSettings}[aria-expanded="true"]`);
-  await browser('wait', `${continuousSettings}[aria-expanded="false"]`);
+  await browser('wait', manualModel);
+  assert.equal((await browser('get', 'count', automaticModel)).trim(), '0');
   await browser('click', manualSettings);
   await clickButton('Run Manual Audit');
   await browser('wait', '--text', 'Allow hosted Manual Audit?');
   await clickButton('Run local static checks');
   await browser('wait', '--text', 'Latest audit report');
-  await browser('wait', `${conflicts}[aria-expanded="false"]`);
+  assert(!(await browser('snapshot')).includes('No complete conflict baseline yet.'));
   await clickButton('Services');
 
   stage = 'native-turn-speed-breakdown';

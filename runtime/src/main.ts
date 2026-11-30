@@ -21,6 +21,7 @@ import { InstructionAuditState } from './services/instruction-audit/state.js';
 import {
   instructionHash,
   type InstructionRoot,
+  type InstructionCoverage,
   type InstructionSeed,
 } from './services/instruction-audit/inventory.js';
 import {
@@ -578,14 +579,29 @@ async function run(): Promise<void> {
             { id: 'workspace', kind: 'workspace', workspace: checkout },
           ];
           const seeds: InstructionSeed[] = [];
+          const unavailable: InstructionCoverage[] = [];
+          function omit(rootId: string, path: string, reason: string) {
+            unavailable.push({
+              rootId,
+              path,
+              reason,
+              state: 'inaccessible',
+              applicability: 'unknown',
+              observedLoaded: false,
+            });
+          }
           async function sourceRoot(id: string, kind: InstructionRoot['kind'], directory?: string) {
-            if (!directory || !path.isAbsolute(directory)) return;
+            if (!directory) return;
+            if (!path.isAbsolute(directory)) {
+              omit(id, '.', 'The configured source root is not an absolute directory.');
+              return;
+            }
             try {
               const root = await openRepositoryWorkspace(directory);
               roots.push({ id, kind, workspace: root });
               return root;
             } catch {
-              // > An unconfigured or inaccessible root grants no source read.
+              omit(id, '.', 'The configured source root could not be opened.');
             }
           }
           const core = await sourceRoot(
@@ -604,17 +620,28 @@ async function run(): Promise<void> {
                   rootId: 'core-guidance',
                   path: resource.path,
                   kind: resource.kind,
-                  scope: { authority: 'LTCook Core', harnesses: ['pi'] },
+                  scope: {
+                    authority: 'LTCook Core',
+                    harnesses: ['pi'],
+                    precedence: { subjectTo: ['Platform policy', 'Authorized user instructions'] },
+                  },
                   applicability: resource.kind === 'rule' ? 'applies' : 'unknown',
                 });
             } catch {
-              // > The inventory still reports independently discoverable Core files.
+              omit(
+                'core-guidance',
+                'catalog.json',
+                'The authoritative Core catalog was not available.',
+              );
             }
           }
           await sourceRoot('global-guidance', 'global', process.env.LTCOOK_GUIDANCE_DIR);
           await sourceRoot('shared-skills', 'global', process.env.LTCOOK_SHARED_SKILLS_DIR);
           const piDirectory = process.env.LTCOOK_PI_AUTH_DIR;
-          if (piDirectory)
+          if (
+            piDirectory &&
+            (await fs.stat(path.join(piDirectory, 'skills')).catch(() => undefined))?.isDirectory()
+          )
             await sourceRoot('native-pi-skills', 'harness', path.join(piDirectory, 'skills'));
           const teamIds = new Set(
             runtimeController.listSessions(checkout.root).map(({ teamId }) => teamId),
@@ -663,6 +690,7 @@ async function run(): Promise<void> {
             identity: instructionHash(JSON.stringify([id, checkout.root, checkout.cacheIdentity])),
             roots,
             seeds,
+            unavailable,
           };
         },
       });

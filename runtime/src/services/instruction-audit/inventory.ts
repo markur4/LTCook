@@ -120,12 +120,31 @@ export type InstructionRootKind = 'workspace' | 'global' | 'core' | 'team' | 'ha
 
 export interface InstructionScope {
   authority?: string;
+  precedence?: { overrides?: readonly string[]; subjectTo?: readonly string[] };
   actors?: readonly string[];
   harnesses?: readonly string[];
   phases?: readonly string[];
   directory?: string;
   conditions?: Readonly<Record<string, string>>;
   exceptions?: readonly string[];
+}
+
+export function scopeIdentity(scope: InstructionScope | undefined) {
+  return (
+    scope && [
+      scope.authority,
+      scope.directory,
+      [...(scope.actors ?? [])].sort(),
+      [...(scope.harnesses ?? [])].sort(),
+      [...(scope.phases ?? [])].sort(),
+      [...(scope.exceptions ?? [])].sort(),
+      scope.precedence && [
+        [...(scope.precedence.overrides ?? [])].sort(),
+        [...(scope.precedence.subjectTo ?? [])].sort(),
+      ],
+      Object.entries(scope.conditions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    ]
+  );
 }
 
 export interface InstructionRoot {
@@ -303,19 +322,21 @@ export async function collectInstructionInventory({
   roots,
   seeds = [],
   observations = [],
+  unavailable = [],
   signal = new AbortController().signal,
 }: {
   roots: readonly InstructionRoot[];
   seeds?: readonly InstructionSeed[];
   observations?: readonly InstructionObservation[];
+  unavailable?: readonly InstructionCoverage[];
   signal?: AbortSignal;
 }): Promise<InstructionInventory> {
   const sources: InstructionSource[] = [];
-  const coverage: InstructionCoverage[] = [];
+  const coverage: InstructionCoverage[] = [...unavailable];
   const rootById = new Map(roots.map((root) => [root.id, root]));
   if (rootById.size !== roots.length)
     throw new Error('Instruction audit roots must have unique IDs.');
-  let complete = true;
+  let complete = unavailable.length === 0;
   const candidates = new Map<string, { seed: InstructionSeed; depth: number }>();
   const keyOf = ({ rootId, path: relative }: Pick<InstructionSeed, 'rootId' | 'path'>) =>
     JSON.stringify([rootId, relative]);

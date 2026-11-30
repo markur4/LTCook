@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { redactDiagnosticText } from '../../diagnostics/telemetry.js';
+import { duplicateInstructionResources } from './contracts.js';
 import {
   captureInstructionAnchor,
   instructionHash,
+  scopeIdentity,
   type InstructionAnchor,
   type InstructionInventory,
   type InstructionRange,
@@ -288,6 +290,34 @@ function addKnownFindings(
       }
     }
   }
+  const duplicateCandidates = sources
+    .filter(({ applicability }) => applicability === 'applies')
+    .map((source) => ({
+      path: source.id,
+      sha256: instructionHash(JSON.stringify([source.hash, scopeIdentity(source.scope)])),
+      source,
+    }));
+  for (const [first, second] of duplicateInstructionResources(duplicateCandidates)) {
+    if (changed && !changed.has(first.path) && !changed.has(second.path)) continue;
+    const evidence = [first.source, second.source].flatMap((source) => {
+      const index = source.text
+        .split(/\r?\n/)
+        .findIndex((line) => line.trim() && safeEvidenceLine(line));
+      const anchor = captureInstructionAnchor(source.text, {
+        startLine: index + 1,
+        endLine: index + 1,
+      });
+      return anchor ? [{ sourceId: source.id, anchor }] : [];
+    });
+    if (evidence.length !== 2) continue;
+    const item = finding(
+      'redundancy',
+      'These scope-compatible instruction files have identical content.',
+      evidence,
+      scopesById,
+    );
+    findings.set(item.id, item);
+  }
   const byId = new Map(sources.map((source) => [source.id, source]));
   const scopes = new Map(sources.map(({ id, scope }) => [id, scope]));
   for (const source of sources) {
@@ -392,25 +422,17 @@ function verifyFinding(
   );
 }
 
-function scopeIdentity(scope: InstructionScope | undefined) {
-  return (
-    scope && [
-      scope.authority,
-      scope.directory,
-      [...(scope.actors ?? [])].sort(),
-      [...(scope.harnesses ?? [])].sort(),
-      [...(scope.phases ?? [])].sort(),
-      [...(scope.exceptions ?? [])].sort(),
-      Object.entries(scope.conditions ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    ]
-  );
-}
-
 function promptScope(scope: InstructionScope): InstructionScope {
   const clean = (value: string | undefined) =>
     value === undefined ? undefined : redactDiagnosticText(value);
   return {
     authority: clean(scope.authority),
+    ...(scope.precedence && {
+      precedence: {
+        overrides: scope.precedence.overrides?.map((entry) => redactDiagnosticText(entry)),
+        subjectTo: scope.precedence.subjectTo?.map((entry) => redactDiagnosticText(entry)),
+      },
+    }),
     directory: clean(scope.directory),
     actors: scope.actors?.map((actor) => redactDiagnosticText(actor)),
     harnesses: scope.harnesses?.map((harness) => redactDiagnosticText(harness)),
