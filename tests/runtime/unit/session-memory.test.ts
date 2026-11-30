@@ -74,6 +74,89 @@ test('stops fetching older originals when the delegation deadline expires', asyn
   }
 });
 
+test('re-reads an existing recovery baseline before accepting an archive checkpoint', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-memory-checkpoint-'));
+  let available = true;
+  const source = timeline(() => ({
+    epoch: 'one',
+    messages: [{ seq: 1, author: 'user', text: 'Original evidence.' }],
+  }));
+  const options = {
+    databasePath: path.join(root, 'conversation.sqlite'),
+    source: {
+      async read(...args: Parameters<MemorySource['read']>) {
+        if (!available && args[2] !== 'tail') throw new Error('Private provider details');
+        return source.read(...args);
+      },
+    },
+  };
+  let memory = new ConversationRecords(options);
+  try {
+    await memory.recover(['temporary']);
+    await memory.close();
+    memory = new ConversationRecords(options);
+    available = false;
+    await expect(memory.checkpoint('temporary')).rejects.toThrow(
+      'Conversation history is unavailable.',
+    );
+    available = true;
+    const expected = { epoch: 'one', position: 1 };
+    await expect(
+      Promise.all([memory.checkpoint('temporary'), memory.checkpoint('temporary')]),
+    ).resolves.toEqual([expected, expected]);
+    await expect(memory.checkpoint('temporary')).resolves.toEqual(expected);
+  } finally {
+    await memory.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('verifies a known empty history but refuses an incomplete prefix or active turn', async () => {
+  let messages: MemorySourceMessage[] = [];
+  const memory = new ConversationRecords({
+    databasePath: ':memory:',
+    source: timeline(() => ({ epoch: 'one', messages })),
+  });
+  try {
+    await expect(memory.checkpoint('temporary')).resolves.toEqual({ epoch: 'one', position: -1 });
+    messages = [{ seq: 3, author: 'user', text: 'The only surviving message.' }];
+    await expect(memory.checkpoint('temporary')).rejects.toThrow();
+    messages = [{ seq: 1, author: 'user', text: 'Pending request.', turnId: 'turn' }];
+    memory.turn('temporary', { turnId: 'turn', outcome: 'running' });
+    await expect(memory.checkpoint('temporary')).rejects.toThrow();
+    memory.turn('temporary', { turnId: 'turn', outcome: 'completed' });
+    await expect(memory.checkpoint('temporary')).resolves.toEqual({ epoch: 'one', position: 1 });
+  } finally {
+    await memory.close();
+  }
+});
+
+test('rejects a history reset during a checkpoint and allows retry on a stable epoch', async () => {
+  let epoch = 'one';
+  let replaceAtFinalRead = true;
+  let readCount = 0;
+  const source = timeline(() => ({
+    epoch,
+    messages: [{ seq: 1, author: 'user', text: 'Conversation evidence.' }],
+  }));
+  const memory = new ConversationRecords({
+    databasePath: ':memory:',
+    source: {
+      async read(...args) {
+        if (args[2] === 'tail' && ++readCount === 2 && replaceAtFinalRead) epoch = 'two';
+        return source.read(...args);
+      },
+    },
+  });
+  try {
+    await expect(memory.checkpoint('temporary')).rejects.toThrow();
+    replaceAtFinalRead = false;
+    await expect(memory.checkpoint('temporary')).resolves.toEqual({ epoch: 'two', position: 1 });
+  } finally {
+    await memory.close();
+  }
+});
+
 test('Hosted accepts an isolated Standard request and rejects continuation and tools', () => {
   const payload = {
     model: 'gpt-6-luna',

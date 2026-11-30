@@ -67,9 +67,12 @@ export function createPaseoMemorySource(
           projection: 'canonical',
           limit: 1,
         });
-        if (tail.error || !tail.agent) throw new MemoryHistoryUnavailableError();
-        if (!tail.entries.length)
+        if (tail.error || !tail.agent || tail.reset || tail.staleCursor || tail.gap)
+          throw new MemoryHistoryUnavailableError();
+        if (!tail.entries.length) {
+          if (tail.window.minSeq !== 0) throw new MemoryHistoryUnavailableError();
           return { epoch: tail.epoch, latest: -1, through: -1, reset: false, messages: [] };
+        }
         cursor = { epoch: tail.epoch, seq: Math.max(0, tail.window.minSeq - 1) };
       }
       const page = await timeline.refetch({

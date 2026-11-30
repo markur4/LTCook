@@ -28,6 +28,12 @@ import {
 
 export type { ActionBatch, MemoryTurn } from './conversation-store.js';
 export type MemoryCursor = ConversationCursor;
+
+type ArchiveCheckpoint = { epoch: string; position: number };
+type PendingObservation = {
+  force: boolean;
+  checkpoint?: ReturnType<typeof Promise.withResolvers<ArchiveCheckpoint>>;
+};
 export type MemoryPage = {
   epoch: string;
   latest: number;
@@ -201,7 +207,7 @@ export class ConversationRecords {
   private readonly active = new Map<string, string>();
   private readonly watchers = new Map<string, (() => void | Promise<void>) | undefined>();
   private observationsSuspended = false;
-  private readonly pending = new Map<string, boolean>();
+  private readonly pending = new Map<string, PendingObservation>();
   private readonly revisions = new Map<
     string,
     { epoch?: string; latest?: number; generation: symbol }
@@ -274,6 +280,51 @@ export class ConversationRecords {
     return this.settled();
   }
 
+  /** Verify ingestion at a stable canonical position before allowing archive. */
+  async checkpoint(agentId: string): Promise<ArchiveCheckpoint> {
+    if (this.observationsSuspended || this.abort.signal.aborted)
+      throw new Error(
+        'Session Memory cannot verify the conversation while observation is stopped.',
+      );
+    this.revision(agentId);
+    const pending = this.pending.get(agentId);
+    if (pending?.checkpoint) return pending.checkpoint.promise;
+    const checkpoint = Promise.withResolvers<ArchiveCheckpoint>();
+    this.pending.set(agentId, { force: true, checkpoint });
+    this.startDrain();
+    return checkpoint.promise;
+  }
+
+  private async verifyCheckpoint(agentId: string): Promise<ArchiveCheckpoint> {
+    this.assertCheckpointAvailable(agentId);
+    const tail = await this.source.read(agentId, undefined, 'tail');
+    const cursor = this.store.cursor(agentId);
+    const previous = this.revision(agentId);
+    if (
+      tail.reset ||
+      (cursor && (cursor.epoch !== tail.epoch || cursor.latest > tail.latest)) ||
+      (previous.epoch !== undefined && previous.epoch !== tail.epoch) ||
+      (previous.latest !== undefined && previous.latest > tail.latest)
+    ) {
+      this.observe(agentId, true);
+      throw new MemoryHistoryUnavailableError();
+    }
+    this.assertCheckpointAvailable(agentId);
+    // > A recovery cursor can represent only an existing conversation's baseline.
+    // > Re-read actual history and reuse already recorded batches to prove coverage.
+    await this.update(agentId, true, tail);
+    this.assertCheckpointAvailable(agentId);
+    const saved = this.store.cursor(agentId);
+    if (saved?.epoch !== tail.epoch || saved.seq !== tail.latest)
+      throw new Error('Session Memory has not ingested the complete conversation.');
+    return { epoch: tail.epoch, position: saved.seq };
+  }
+
+  private assertCheckpointAvailable(agentId: string): void {
+    if (this.observationsSuspended || this.abort.signal.aborted || this.active.has(agentId))
+      throw new Error('Session Memory is still processing the conversation or is unavailable.');
+  }
+
   agentClosed(agentId: string): void {
     const stop = this.watchers.get(agentId);
     this.watchers.delete(agentId);
@@ -296,7 +347,8 @@ export class ConversationRecords {
   observe(id: string, force = false): void {
     if (this.abort.signal.aborted) return;
     this.revision(id);
-    this.pending.set(id, force || !!this.pending.get(id));
+    const pending = this.pending.get(id);
+    this.pending.set(id, { ...pending, force: force || pending?.force === true });
     if (this.observationsSuspended) return;
     this.options.onObserved?.(id);
     this.startDrain();
@@ -314,6 +366,7 @@ export class ConversationRecords {
 
   async suspendObservations(): Promise<() => void> {
     this.observationsSuspended = true;
+    this.rejectPendingCheckpoints();
     const resume = () => {
       if (!this.observationsSuspended || this.abort.signal.aborted) return;
       this.observationsSuspended = false;
@@ -329,17 +382,26 @@ export class ConversationRecords {
     return resume;
   }
 
+  private rejectPendingCheckpoints(): void {
+    for (const pending of this.pending.values()) {
+      pending.checkpoint?.reject(new MemoryHistoryUnavailableError());
+      delete pending.checkpoint;
+    }
+  }
+
   private startDrain(): void {
     if (this.observationsSuspended || this.drain || !this.pending.size || this.abort.signal.aborted)
       return;
     this.drain = Promise.resolve()
       .then(async () => {
         while (!this.observationsSuspended && !this.abort.signal.aborted && this.pending.size) {
-          const [agentId, flush] = this.pending.entries().next().value!;
+          const [agentId, { force, checkpoint }] = this.pending.entries().next().value!;
           this.pending.delete(agentId);
           try {
-            await this.update(agentId, flush);
+            if (checkpoint) checkpoint.resolve(await this.verifyCheckpoint(agentId));
+            else await this.update(agentId, force);
           } catch (error) {
+            checkpoint?.reject(new MemoryHistoryUnavailableError());
             if (!this.abort.signal.aborted)
               this.options.onFailure?.({
                 agentId,
@@ -412,22 +474,34 @@ export class ConversationRecords {
     return receipts;
   }
 
-  private async update(id: string, force: boolean): Promise<void> {
+  private async update(
+    id: string,
+    force: boolean,
+    expected?: Pick<MemoryPage, 'epoch' | 'latest'>,
+  ): Promise<void> {
     let state = this.store.cursor(id);
-    let page = await this.source.read(id, state && state.seq >= 0 ? state : undefined);
+    let page = await this.source.read(id, !expected && state && state.seq >= 0 ? state : undefined);
     this.abort.signal.throwIfAborted();
-    if (state && (state.epoch !== page.epoch || page.reset || state.latest > page.latest)) {
+    if (expected) {
+      const earliest = page.earliest ?? page.start;
+      if (earliest !== undefined && earliest > 1) throw new MemoryHistoryUnavailableError();
+    } else if (state && (state.epoch !== page.epoch || page.reset || state.latest > page.latest)) {
       await this.invalidate(id, { epoch: state.epoch, seq: state.latest }, page);
       state = undefined;
       page = await this.source.read(id);
     }
-    if (page.reset) return;
-    this.note(id, page);
+    if (page.reset) {
+      if (expected) throw new MemoryHistoryUnavailableError();
+      return;
+    }
+    if (!expected) this.note(id, page);
     const { epoch, latest } = page;
-    const previous = state?.seq ?? -1;
+    const previous = expected ? -1 : (state?.seq ?? -1);
     let through = previous;
     const messages: MemorySourceMessage[] = [];
     while (page.epoch === epoch && !page.reset && page.through > through) {
+      if (expected && (epoch !== expected.epoch || page.latest !== expected.latest))
+        throw new MemoryHistoryUnavailableError();
       messages.push(
         ...page.messages
           .filter(({ seq }) => seq > through && seq <= latest)
@@ -438,15 +512,27 @@ export class ConversationRecords {
       page = await this.source.read(id, { epoch, seq: through });
     }
     this.abort.signal.throwIfAborted();
+    if (
+      expected &&
+      (page.reset ||
+        page.epoch !== expected.epoch ||
+        page.latest !== expected.latest ||
+        through !== expected.latest)
+    )
+      throw new MemoryHistoryUnavailableError();
     if (page.reset || page.epoch !== epoch) {
       if (state) await this.invalidate(id, { epoch: state.epoch, seq: state.latest }, page);
       if (page.epoch !== epoch) this.observe(id, force);
       return;
     }
-    if (through === previous) return;
+    if (!expected && through === previous) return;
     const tail = await this.source.read(id, undefined, 'tail');
     this.abort.signal.throwIfAborted();
-    if (tail.reset || tail.epoch !== epoch || tail.latest < latest) {
+    if (expected) {
+      this.assertCheckpointAvailable(id);
+      if (tail.reset || tail.epoch !== epoch || tail.latest !== latest)
+        throw new MemoryHistoryUnavailableError();
+    } else if (tail.reset || tail.epoch !== epoch || tail.latest < latest) {
       await this.invalidate(id, { epoch, seq: latest }, tail);
       if (tail.epoch !== epoch || tail.latest < latest) this.observe(id, force);
       return;
@@ -491,13 +577,14 @@ export class ConversationRecords {
         openTurn &&
         message.turnId === openTurn &&
         !outcomes.has(openTurn) &&
-        (!force || receipts.get(openTurn)?.outcome === 'running')
+        (expected || !force || receipts.get(openTurn)?.outcome === 'running')
       )
         checkpoint = Math.min(checkpoint, message.seq - 1);
     for (const message of unrecorded) {
       const turnStart = message.turnId && messages.find(({ turnId }) => turnId === message.turnId);
       checkpoint = Math.min(checkpoint, (turnStart ? turnStart.seq : message.seq) - 1);
     }
+    if (expected && checkpoint !== latest) throw new MemoryHistoryUnavailableError();
     this.store.save(id, { epoch, seq: checkpoint, latest }, [...receipts.values()], batches);
   }
 
@@ -771,6 +858,7 @@ export class ConversationRecords {
 
   async close(): Promise<void> {
     this.abort.abort();
+    this.rejectPendingCheckpoints();
     this.pending.clear();
     await this.releaseWatches();
     this.watchers.clear();
