@@ -144,8 +144,12 @@ try {
     targets.some((target) => target?.path.endsWith('/AGENTS.md')) &&
     targets.some((target) => target?.path.endsWith('/CONTRIBUTING.md'));
   phase = 'correction';
-  await edit('AGENTS.md', 'Keep the final review report concise.');
-  await until((value) => value.phase === 'monitoring' && value.conflictCount === 0);
+  await edit('AGENTS.md', 'A final review report must include the phrase "review ready".');
+  const corrected = await until(
+    (value) => phaseCases.correction > 0 && value.phase === 'monitoring',
+  );
+  if (corrected.conflictCount !== 0)
+    throw new Error('The model did not affirm the resolution in its targeted correction case.');
   resolved =
     new InstructionAuditState(stateFile)
       .workspace(workspaceId, workspace.cacheIdentity)
