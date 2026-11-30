@@ -745,8 +745,11 @@ process termination. Log selection supports separate streams, line ranges,
 and bounded regex matches with context. Storage retains up to 128 bounded captures
 per runtime state directory. Existing captures stay readable at capacity, and
 new results report unavailable logs. An unconfirmed result after interruption
-retains its preparation and cleanup barriers until the execution can be verified.
-Run results provide diagnostic evidence.
+retains its preparation and cleanup barriers. After verifying the physical
+resources are idle, use the trusted Core approval channel for the exact
+`run.reconcile` scope returned by Run. Core requires an observed closed native
+supervisor and retains the historical command outcome as unknown. Run results
+provide diagnostic evidence.
 
 Configure profiles with `LTCOOK_RUN_PROFILES`. For example,
 `{"py312":{"python":"3.12","dependencyPolicy":"locked"}}` uses a version-specific

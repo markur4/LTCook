@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   beginPassWorktree,
@@ -106,11 +106,49 @@ const passAgentRecords = 'pass-agent';
 const deliverRecords = 'deliver-operation';
 const deliverIntegrationRecords = 'deliver-integration';
 const runRecords = 'native-run';
-type StoredRunRecord = RunRecord & { settlementDigest: string };
+type StoredRunRecord = RunRecord & {
+  settlementDigest: string;
+  mutationKey?: string;
+  resourceReleaseApproval?: string;
+};
 
 function publicRunRecord(record: StoredRunRecord): RunRecord {
-  const { settlementDigest: _settlement, ...visible } = record;
+  const {
+    settlementDigest: _settlement,
+    mutationKey: _mutation,
+    resourceReleaseApproval: _release,
+    ...visible
+  } = record;
   return visible;
+}
+
+function runResourcesUnsettled(record: StoredRunRecord): boolean {
+  return (
+    !record.resourceReleaseApproval &&
+    (record.state === 'pending' || record.state === 'running' || record.state === 'unknown')
+  );
+}
+
+function runEnvironmentKey(binding: RunBinding, directory: string): string {
+  const parent = path.dirname(directory);
+  const name = path.basename(directory);
+  if (
+    !path.isAbsolute(directory) ||
+    path.normalize(directory) !== directory ||
+    !/^\.venv(?:-ltcook-[a-z0-9._-]+)?$/.test(name) ||
+    !isWithin(binding.worktree, parent, true) ||
+    realpathSync(parent) !== parent
+  )
+    throw new Error('The Run preparation target is outside the authorized checkout.');
+  try {
+    if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory)
+      throw new Error('The Run preparation target is not a physical directory.');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const physical = statSync(parent, { bigint: true });
+  if (!physical.isDirectory()) throw new Error('The Run preparation parent is unavailable.');
+  return createHash('sha256').update(`${physical.dev}:${physical.ino}:${name}`).digest('hex');
 }
 const deliverReadActions = new Set<DeliverAction>([
   'status',
@@ -363,17 +401,18 @@ export class RuntimeController implements RuntimeControllerContract {
         next.result
       )
         throw new Error('Run start authorization changed.');
+      const mutationKey = next.mutationPath && runEnvironmentKey(binding, next.mutationPath);
       if (
-        next.mutationKey &&
+        mutationKey &&
         this.store
           .listSessions()
           .some(({ id }) =>
             this.store
-              .records<RunRecord>(id, runRecords)
+              .records<StoredRunRecord>(id, runRecords)
               .some(
                 (item) =>
-                  item.mutationKey === next.mutationKey &&
-                  (item.state === 'running' || item.state === 'unknown'),
+                  (item.mutationKey === mutationKey || item.mutationPath === next.mutationPath) &&
+                  runResourcesUnsettled(item),
               ),
           )
       )
@@ -385,10 +424,51 @@ export class RuntimeController implements RuntimeControllerContract {
       this.store.putRecord(sessionId, runRecords, {
         ...next,
         settlementDigest: createHash('sha256').update(settlement).digest('hex'),
+        ...(mutationKey && { mutationKey }),
       });
       return { saved: true, settlement };
     }
     return { saved: true };
+  }
+
+  private async reconcileRunResources(
+    sessionId: string,
+    input: Extract<RuntimeCommand, { type: 'approval.create' }>,
+  ) {
+    const current = () =>
+      this.store.record<StoredRunRecord>(sessionId, runRecords, input.scope.resourceId);
+    const record = current();
+    if (!record || record.fingerprint !== input.scope.revision || !runResourcesUnsettled(record))
+      throw new Error('Run reconciliation requires an exact unsettled execution.');
+    const native = await this.agents
+      .inspectLifecycle?.(record.binding.agentId)
+      .catch(() => undefined);
+    if (
+      !native ||
+      native.id !== record.binding.agentId ||
+      (native.state !== 'archived' &&
+        (native.state !== 'closed' ||
+          native.workspaceRoot !== record.binding.worktree ||
+          native.pendingWork ||
+          native.descendants !== 'clear'))
+    )
+      throw new Error('Run reconciliation requires an observed closed native supervisor.');
+    const latest = current();
+    if (
+      !latest ||
+      latest.settlementDigest !== record.settlementDigest ||
+      !runResourcesUnsettled(latest)
+    )
+      throw new Error('Run state changed while verifying resource reconciliation.');
+    const approval = this.store.createApproval(sessionId, input);
+    this.store.putRecord(sessionId, runRecords, {
+      ...latest,
+      state: 'unknown',
+      finishedAt: latest.finishedAt ?? new Date().toISOString(),
+      result: { ...latest.result, code: 'RUN_RESOURCES_RECONCILED' },
+      resourceReleaseApproval: approval.id,
+    });
+    return approval;
   }
 
   /** Resolve the active Pass from a native assignment, independent of the selected workspace. */
@@ -2053,12 +2133,8 @@ Task to register: ${input.description}`,
     if (!this.passAssignmentsSettled(sessionId, passId)) return false;
     if (
       this.store
-        .records<RunRecord>(sessionId, runRecords)
-        .some(
-          ({ binding, state }) =>
-            binding.passId === passId &&
-            (state === 'pending' || state === 'running' || state === 'unknown'),
-        )
+        .records<StoredRunRecord>(sessionId, runRecords)
+        .some((record) => record.binding.passId === passId && runResourcesUnsettled(record))
     )
       return false;
     const bindings = this.passAgents(sessionId).filter(
@@ -2528,6 +2604,8 @@ Task to register: ${input.description}`,
       case 'approval.create':
         if (actor.kind !== 'user')
           throw new Error('Only the trusted user route can create approvals');
+        if (command.scope.action === 'run.reconcile' && command.decision === 'approved')
+          return await this.reconcileRunResources(sessionId, command);
         return this.store.createApproval(sessionId, command);
       case 'team.spawn':
         this.requireLeader(actor, leader);

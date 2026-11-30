@@ -155,6 +155,7 @@ export interface RunExecutionPlan {
   maxOutputBytes: number;
   environmentKey?: string;
   mutationKey?: string;
+  mutationPath?: string;
 }
 
 export interface RunExecutionPlanInput {
@@ -333,6 +334,7 @@ export async function planRunExecution(input: RunExecutionPlanInput): Promise<Ru
       if (!uv) throw new Error('Run environment preparation requires uv on the native tool path.');
       plan.steps = [[uv, ...preparation]];
       plan.mutationKey = plan.environmentKey;
+      plan.mutationPath = directory;
     }
   }
   await workspace.assertUnchanged();

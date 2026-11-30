@@ -21,6 +21,7 @@ export interface PlannedRun {
   timeoutMs: number;
   maxOutputBytes: number;
   mutationKey?: string;
+  mutationPath?: string;
   retryable?: true;
   contextFingerprint?: string;
 }
@@ -45,7 +46,7 @@ export interface RunRecord {
   profile: string;
   fingerprint: string;
   contextFingerprint?: string;
-  mutationKey?: string;
+  mutationPath?: string;
   retry?: Retry;
   result?: Record<string, unknown>;
 }
@@ -98,6 +99,14 @@ function report(record: RunRecord): RunResult {
     status: record.state,
     ...(record.task && { task: record.task }),
     profile: record.profile,
+    ...(record.state === 'unknown' &&
+      record.result?.code !== 'RUN_RESOURCES_RECONCILED' && {
+        reconciliation: {
+          action: 'run.reconcile',
+          resourceId: record.id,
+          revision: record.fingerprint,
+        },
+      }),
     ...(record.finishedAt && {
       durationMs: Date.parse(record.finishedAt) - Date.parse(record.createdAt),
     }),
@@ -286,9 +295,7 @@ export function createRunService(options: RunServiceOptions) {
       fingerprint,
       ...(request.task && { task: request.task }),
       ...(plan.contextFingerprint && { contextFingerprint: plan.contextFingerprint }),
-      ...(plan.mutationKey && {
-        mutationKey: createHash('sha256').update(plan.mutationKey).digest('hex'),
-      }),
+      ...(plan.mutationPath && { mutationPath: plan.mutationPath }),
       ...(request.task &&
         plan.retryable &&
         !request.args &&

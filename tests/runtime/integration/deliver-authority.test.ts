@@ -123,10 +123,11 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
   const checkout = path.join(fixture, 'checkout');
   const sessionId = 'deliver-session';
   const secret = 'deliver-fixture-authentication';
+  const agents = new CheckoutAgents();
   const runtime = createRuntime({
     databasePath: ':memory:',
     stateDirectory: path.join(fixture, 'runtime'),
-    agents: new CheckoutAgents(),
+    agents,
     team,
     deliverEnabled: true,
     runEnabled: true,
@@ -318,12 +319,22 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
       createdAt: new Date().toISOString(),
       profile: 'default',
       fingerprint: 'a'.repeat(64),
-      mutationKey: 'b'.repeat(64),
+      mutationPath: path.join(checkout, '.venv'),
     };
     const start = await runJournal({ operation: 'save', record: run });
     expect(start.status).toBe(200);
     const { settlement } = (await start.json()) as { settlement: string };
     expect(settlement).toMatch(/^[a-f0-9]{64}$/);
+    const anotherRun = { ...run, id: 'run-00000000-0000-4000-8000-000000000002' };
+    expect((await runJournal({ operation: 'save', record: anotherRun })).status).toBe(403);
+    expect(
+      (
+        await runJournal({
+          operation: 'save',
+          record: { ...anotherRun, mutationPath: path.join(original, '.venv') },
+        })
+      ).status,
+    ).toBe(403);
     const terminal = { ...run, state: 'success', finishedAt: new Date().toISOString() };
     expect((await runJournal({ operation: 'save', record: terminal })).status).toBe(403);
     expect(
@@ -341,6 +352,44 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     expect((await runJournal({ operation: 'save', record: terminal, settlement })).status).toBe(
       200,
     );
+    expect((await runJournal({ operation: 'save', record: anotherRun })).status).toBe(200);
+    const reviewReconciliation = {
+      type: 'approval.create' as const,
+      scope: {
+        action: 'run.reconcile',
+        resourceId: anotherRun.id,
+        revision: anotherRun.fingerprint,
+      },
+      decision: 'approved' as const,
+    };
+    await expect(runtime.execute(sessionId, user, reviewReconciliation)).rejects.toThrow(
+      'closed native supervisor',
+    );
+    agents.observations.set(agent, {
+      id: agent,
+      state: 'closed',
+      parentAgentId: null,
+      workspaceRoot: checkout,
+      pendingWork: false,
+      descendants: 'clear',
+    });
+    await expect(
+      runtime.execute(sessionId, { kind: 'agent', nativeAgentId: agent }, reviewReconciliation),
+    ).rejects.toThrow();
+    await runtime.execute(sessionId, user, reviewReconciliation);
+    expect(
+      await (await runJournal({ operation: 'records', run: anotherRun.id })).json(),
+    ).toMatchObject({
+      records: [{ state: 'unknown', result: { code: 'RUN_RESOURCES_RECONCILED' } }],
+    });
+    expect(
+      (
+        await runJournal({
+          operation: 'save',
+          record: { ...run, id: 'run-00000000-0000-4000-8000-000000000003' },
+        })
+      ).status,
+    ).toBe(200);
     expect(
       (await bound.callTool({ name: DELIVER_TOOL_NAME, arguments: { action: 'status' } }))
         .structuredContent,

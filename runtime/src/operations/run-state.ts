@@ -23,7 +23,7 @@ const record = z.strictObject({
   profile: name,
   fingerprint: digest,
   contextFingerprint: digest.optional(),
-  mutationKey: digest.optional(),
+  mutationPath: z.string().min(1).max(4096).optional(),
   retry: z.strictObject({ task: name, profile: name }).optional(),
   result: z.record(z.string(), z.unknown()).optional(),
 });
