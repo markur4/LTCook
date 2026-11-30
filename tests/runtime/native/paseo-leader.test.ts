@@ -86,27 +86,38 @@ test('adopts the actual Leader before obtaining scoped environment without creat
   expect(result?.title).toBe('Work title');
 });
 
-test('a retired saved @medium choice leaves history accessible and blocks interactive activation', async () => {
-  const hook = hooks()('agent.open.before');
-  let runtimeCalls = 0;
-  globalThis.fetch = (() => {
-    runtimeCalls++;
-    throw new Error('Unexpected runtime call');
-  }) as unknown as typeof fetch;
-  const request = {
-    ...openRequest,
-    reason: 'resume' as const,
-    metadata: {
-      ...openRequest.metadata,
-      'ltcook.resolved-model': { ...savedModel, alias: 'medium' },
-    },
-  };
-  expect(await hook({ request: { ...request, purpose: 'history' } })).toBeUndefined();
-  await expect(hook({ request })).rejects.toThrow('Start a new Session.');
-  expect(runtimeCalls).toBe(0);
-});
+test.each(['ltcook', 'pi'])(
+  'a saved @medium choice for %s leaves history accessible and blocks interactive activation',
+  async (provider) => {
+    const hook = hooks()('agent.open.before');
+    process.env.LTCOOK_RUNTIME_API_URL = 'http://runtime.invalid';
+    process.env.LTCOOK_RUNTIME_USER_TOKEN = 'server-secret';
+    let runtimeCalls = 0;
+    globalThis.fetch = (() => {
+      runtimeCalls++;
+      throw new Error('Unexpected runtime call');
+    }) as unknown as typeof fetch;
+    const labels: Record<string, string> =
+      provider === 'pi' ? { 'ltcook.session': 'managed-session' } : {};
+    const request = {
+      ...openRequest,
+      provider,
+      labels,
+      reason: 'resume' as const,
+      metadata: {
+        ...openRequest.metadata,
+        'ltcook.resolved-model': { ...savedModel, alias: 'medium' },
+      },
+    };
+    expect(await hook({ request: { ...request, purpose: 'history' } })).toBeUndefined();
+    await expect(hook({ request })).rejects.toThrow(
+      'The saved @medium model alias is now @mid. Start a new Session.',
+    );
+    expect(runtimeCalls).toBe(0);
+  },
+);
 
-test('ordinary Pi, Codex, and history access never activate a Team', async () => {
+test('native Pi, Codex, and history access never activate a Team', async () => {
   const hook = hooks()('agent.open.before');
   process.env.LTCOOK_RUNTIME_API_URL = 'http://runtime.invalid';
   process.env.LTCOOK_RUNTIME_USER_TOKEN = 'server-secret';
@@ -127,6 +138,16 @@ test('ordinary Pi, Codex, and history access never activate a Team', async () =>
     });
     expect(JSON.stringify(prepared)).not.toContain('server-secret');
   }
+  expect(
+    await hook({
+      request: {
+        ...openRequest,
+        provider: 'pi',
+        labels: { 'ltcook.session': 'managed-session' },
+        metadata: {},
+      },
+    }),
+  ).toBeUndefined();
   expect(await hook({ request: { ...openRequest, purpose: 'history' } })).toBeUndefined();
   expect(calls).toEqual(Array(2).fill('http://runtime.invalid/v1/mcp/grant'));
 });
