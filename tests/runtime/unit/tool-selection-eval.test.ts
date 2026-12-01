@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { captureToolSelectionCatalog } from '../../../evals/tool-selection-catalog.js';
 
 import {
   capabilityQuestion,
@@ -17,25 +21,20 @@ import {
   toolSelectionReportSchema,
 } from '../../../evals/tool-selection-report.js';
 
-test('one tool-selection fixture covers every LTCook-owned tool exactly once', () => {
-  const toolNames = toolSelectionFixtures.map(({ tool }) => tool);
-  expect(new Set(toolNames).size).toBe(toolNames.length);
-  expect(toolNames).toEqual([
-    'ltcook_explore_file',
-    'ltcook_repo_search',
-    'ltcook_repo_locate',
-    'ltcook_ried',
-    'ltcook_web_search',
-    'ltcook_web_fetch',
-    'ltcook_web_content',
-    'ltcook_summarize',
-    'session-memory',
-    'ltcook_worktree',
-    'ltcook_deliver',
-    'ltcook_restart',
-    'ltcook_team',
-  ]);
-  expect(toolSelectionPilotIds).toEqual(['explore-json', 'locate-known-symbol', 'request-restart']);
+test('one tool-selection fixture covers every eligible production tool exactly once', async () => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'tool-selection-coverage-'));
+  try {
+    const { tools } = await captureToolSelectionCatalog(workspace);
+    const toolNames = toolSelectionFixtures.map(({ tool }) => tool);
+    expect(toolNames.toSorted()).toEqual(tools.map(({ name }) => name).toSorted());
+    expect(toolSelectionPilotIds).toEqual([
+      'explore-json',
+      'locate-known-symbol',
+      'request-restart',
+    ]);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 test('each natural task prompt leaves its expected tool unnamed', () => {
