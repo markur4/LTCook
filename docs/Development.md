@@ -509,10 +509,23 @@ with Instruction Audit, and already available native session metadata.
 Build the bundled web app and runtime with `bun run build:paseo-web` and
 `bun run build`. Run the Linux Chromium acceptance in
 `tests/python/system/test_paseo_gui_acceptance.py`. The Catalog case checks
-Global with zero agents, an Activity shortcut in a real native session, and
-opening the verified source range in a second authorized Git worktree. The
-Catalog actions require zero model requests. Run the existing local Traditional
-Tests before merge. See the [Catalog Goal plan](catalog/Goal-Plan-Catalog.md).
+Global with zero agents, native Pi and Codex session identities, Activity
+shortcuts, verified source ranges in another Git worktree, and snapshot
+comparison in Chromium. It uses a loopback model fixture for the native turns.
+Catalog discovery and comparison make zero model requests. An opaque provider
+prompt, disabled MCP and skill declarations, and a delayed response during scope changes
+exercise separate evidence boundaries.
+
+Instruction Audit binds findings to the applied Catalog snapshot and preserves
+the existing verified file anchors. Session findings can use exact session and
+checkout evidence locally. Hosted admission still requires a provider-specific
+scope, and a workspace grant cannot authorize a session. The retained inventory
+keeps metadata and fingerprints in memory. An expired capture or changed file
+opens an explanation without reconstructing the earlier content.
+
+Run the existing local Traditional Tests before merge and the relevant
+[Instruction Audit qualification](#instruction-audit-qualification). See the
+[Catalog Goal plan](catalog/Goal-Plan-Catalog.md).
 
 ## Local Ollama and Agent Evals
 

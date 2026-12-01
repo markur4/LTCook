@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { useRpc, useSubscription, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { Icon, Modal, SettingsSelect, SettingsSwitch } from '@getpaseo/plugin/client/ui';
@@ -13,7 +13,9 @@ import {
   type AuditModel,
   type AuditStatus,
 } from '../../shared/instruction-audit';
+import type { CatalogScope } from '../../shared/catalog';
 import { auditSourceNavigation, type AuditFileLocation } from '../audit-source-navigation';
+import { CATALOG_SCREEN } from '../screens/Catalog';
 import { ActivityButton, ActivityCard, ActivityStatus, ActivityText } from './ActivityCard';
 import type { Theme } from './PanelChrome';
 
@@ -46,6 +48,10 @@ const categoryLabel: Record<AuditFinding['category'], string> = {
   verbosity: 'Verbosity',
   'outdated-guidance': 'Outdated guidance',
   'unavailable-tools': 'Unavailable tools',
+  'unavailable-skills': 'Unavailable skills',
+  'applicability-conflict': 'Applicability conflict',
+  'unexpected-exposure': 'Unexpected exposure',
+  'missing-capability': 'Missing capability',
   'delivery-failure': 'Delivery failure',
 };
 
@@ -159,13 +165,19 @@ function ModelSettings({
 export function AuditFindings({
   theme,
   workspaceId,
+  agentId,
   findings,
   openFile,
+  catalog,
+  openScreen,
 }: {
   theme: Theme;
   workspaceId: string;
+  agentId?: string;
   findings: AuditFinding[];
   openFile?: (target: AuditFileLocation) => void;
+  catalog?: NonNullable<AuditStatus['latestReport']>['catalog'];
+  openScreen?: PluginSidebarItemProps['openScreen'];
 }) {
   const resolveSource = useRpc(auditSourceRpc);
   const [error, setError] = useState<string>();
@@ -185,7 +197,11 @@ export function AuditFindings({
     setOpening(sourceId);
     setError(undefined);
     try {
-      const target = await resolveSource({ workspaceId, sourceId });
+      const target = await resolveSource({
+        workspaceId,
+        ...(agentId ? { agentId } : {}),
+        sourceId,
+      });
       if (!active.current) return;
       if (target) openFile(target);
       else setError('The verified source is no longer available.');
@@ -214,25 +230,46 @@ export function AuditFindings({
             {categoryLabel[finding.category]} · {finding.confidence} · {finding.status}
           </ActivityText>
           <ActivityText theme={theme}>{finding.explanation}</ActivityText>
-          {finding.sources.map((source) =>
-            openFile ? (
-              <ActivityButton
-                key={source.id}
-                theme={theme}
-                label={`Open source ${source.label}`}
-                disabled={opening !== undefined}
-                onPress={() => void open(source.id)}
-              >
-                <ActivityText theme={theme} tone="running">
-                  {opening === source.id ? 'Opening source…' : source.label}
+          {finding.sources.map((source) => (
+            <View key={source.id} style={{ gap: 4 }}>
+              {openFile && source.locationAvailable !== false ? (
+                <ActivityButton
+                  theme={theme}
+                  label={`Open source ${source.label}`}
+                  disabled={opening !== undefined}
+                  onPress={() => void open(source.id)}
+                >
+                  <ActivityText theme={theme} tone="running">
+                    {opening === source.id ? 'Opening source…' : source.label}
+                  </ActivityText>
+                </ActivityButton>
+              ) : (
+                <ActivityText theme={theme} tone="muted">
+                  {source.label}
                 </ActivityText>
-              </ActivityButton>
-            ) : (
-              <ActivityText key={source.id} theme={theme} tone="muted">
-                {source.label}
-              </ActivityText>
-            ),
-          )}
+              )}
+              {source.catalogEntryId && catalog && openScreen && (
+                <View testID={`ltcook-instruction-audit-catalog-${catalog.id}`}>
+                  <ActivityButton
+                    theme={theme}
+                    label={`Inspect Catalog entry ${source.label}`}
+                    onPress={() =>
+                      openCatalogEntry({
+                        openScreen,
+                        scope: catalog.scope,
+                        snapshotId: catalog.id,
+                        entryId: source.catalogEntryId!,
+                      })
+                    }
+                  >
+                    <ActivityText theme={theme} tone="running">
+                      Inspect Catalog entry · {source.label}
+                    </ActivityText>
+                  </ActivityButton>
+                </View>
+              )}
+            </View>
+          ))}
         </View>
       ))}
       {error && (
@@ -244,11 +281,77 @@ export function AuditFindings({
   );
 }
 
+function openCatalogEntry({
+  openScreen,
+  scope,
+  snapshotId,
+  entryId,
+}: {
+  openScreen: PluginSidebarItemProps['openScreen'];
+  scope: CatalogScope;
+  snapshotId: string;
+  entryId: string;
+}) {
+  openScreen({
+    screenId: CATALOG_SCREEN,
+    params: {
+      scope: JSON.stringify(scope),
+      category: 'instructions',
+      snapshotId,
+      entryId,
+    },
+  });
+}
+
+export function AuditCatalogButton({
+  theme,
+  label,
+  scope,
+  openScreen,
+  testID,
+  snapshot,
+  entryId,
+}: {
+  theme: Theme;
+  label: string;
+  scope: CatalogScope;
+  openScreen: PluginSidebarItemProps['openScreen'];
+  testID: string;
+  snapshot?: NonNullable<AuditStatus['latestReport']>['catalog'];
+  entryId?: string;
+}) {
+  return (
+    <View testID={testID}>
+      <ActivityButton
+        theme={theme}
+        label={label}
+        onPress={() =>
+          openScreen({
+            screenId: CATALOG_SCREEN,
+            params: {
+              scope: JSON.stringify(snapshot?.scope ?? scope),
+              category: 'instructions',
+              ...(snapshot ? { snapshotId: snapshot.id } : {}),
+              ...(entryId ? { entryId } : {}),
+            },
+          })
+        }
+      >
+        <ActivityText theme={theme} tone="running">
+          {label}
+          {snapshot ? ` · ${new Date(snapshot.capturedAt).toLocaleString()}` : ''}
+        </ActivityText>
+      </ActivityButton>
+    </View>
+  );
+}
+
 export function WorkspaceInstructionAudit({
   theme,
   workspaceId,
   workspaceLabel,
   workspaceSelector,
+  selectedAgentId,
   openScreen,
   openFile,
   collapsible = false,
@@ -257,11 +360,23 @@ export function WorkspaceInstructionAudit({
   workspaceId: string;
   workspaceLabel: string;
   workspaceSelector?: ReactNode;
+  selectedAgentId?: string;
   collapsible?: boolean;
   openScreen: PluginSidebarItemProps['openScreen'];
   openFile?: (target: AuditFileLocation) => void;
 }) {
   const command = useRpc(instructionAuditRpc);
+  const [sessionScopeAgentId, setSessionScopeAgentId] = useState<string>();
+  const agentId =
+    selectedAgentId && selectedAgentId === sessionScopeAgentId ? selectedAgentId : undefined;
+  const auditScope = useMemo(
+    () => ({ workspaceId, ...(agentId ? { agentId } : {}) }),
+    [agentId, workspaceId],
+  );
+  const subscriptionInput = useMemo(() => auditScope, [auditScope]);
+  const scopeIdentity = JSON.stringify(auditScope);
+  const activeScopeIdentity = useRef(scopeIdentity);
+  activeScopeIdentity.current = scopeIdentity;
   const [status, setStatus] = useState<AuditStatus>();
   const [expanded, setExpanded] = useState(false);
   const [requestedApproval, setRequestedApproval] = useState<string>();
@@ -270,8 +385,14 @@ export function WorkspaceInstructionAudit({
   const inFlight = useRef(false);
   const active = useRef(true);
   const streamSequence = useRef(0);
-  const stream = useSubscription(instructionAuditSubscription, { workspaceId }, (next) => {
-    if (!active.current || next.workspaceId !== workspaceId) return;
+  const stream = useSubscription(instructionAuditSubscription, subscriptionInput, (next) => {
+    if (
+      !active.current ||
+      activeScopeIdentity.current !== scopeIdentity ||
+      next.workspaceId !== workspaceId ||
+      next.agentId !== agentId
+    )
+      return;
     streamSequence.current++;
     setStatus(next);
   });
@@ -286,6 +407,7 @@ export function WorkspaceInstructionAudit({
   async function send(request: AuditCommand) {
     if (inFlight.current) return;
     inFlight.current = true;
+    const requestScopeIdentity = scopeIdentity;
     const sequence = streamSequence.current;
     setBusy(true);
     setError(undefined);
@@ -298,12 +420,20 @@ export function WorkspaceInstructionAudit({
     if (mode) setRequestedApproval(undefined);
     try {
       const next = await command(request);
-      if (!active.current || next.workspaceId !== workspaceId) return;
+      if (
+        !active.current ||
+        activeScopeIdentity.current !== requestScopeIdentity ||
+        next.workspaceId !== workspaceId ||
+        next.agentId !== agentId
+      )
+        return;
       if (sequence === streamSequence.current) setStatus(next);
       if (next.approval && next.approval.mode === mode)
         setRequestedApproval(next.approval.boundary.revision);
     } catch (failure) {
-      if (active.current) setError(errorMessage(failure));
+      if (active.current && activeScopeIdentity.current === requestScopeIdentity) {
+        setError(errorMessage(failure));
+      }
     } finally {
       inFlight.current = false;
       if (active.current) setBusy(false);
@@ -311,6 +441,39 @@ export function WorkspaceInstructionAudit({
   }
 
   const disconnected = stream.status === 'error' || stream.status === 'closed';
+  const scopeSelector = selectedAgentId ? (
+    <SettingsSelect
+      testID="ltcook-instruction-audit-agent-scope"
+      label="Audit scope"
+      value={agentId ? `agent:${agentId}` : 'workspace'}
+      options={[
+        { value: 'workspace', label: `Workspace · ${workspaceLabel}` },
+        { value: `agent:${selectedAgentId}`, label: `Selected session · ${selectedAgentId}` },
+      ]}
+      onValueChange={(value) => {
+        setSessionScopeAgentId(value === 'workspace' ? undefined : selectedAgentId);
+        setStatus(undefined);
+        setRequestedApproval(undefined);
+        setError(undefined);
+      }}
+    />
+  ) : null;
+  const currentCatalogScope: CatalogScope = agentId
+    ? { kind: 'agent', agentId }
+    : { kind: 'workspace', workspaceId };
+  const catalogAction = (
+    <AuditCatalogButton
+      theme={theme}
+      label={
+        agentId
+          ? `Open Catalog · Agent ${agentId} · Instructions`
+          : 'Open Catalog · Workspace Instructions'
+      }
+      scope={currentCatalogScope}
+      openScreen={openScreen}
+      testID="ltcook-instruction-audit-catalog-current"
+    />
+  );
 
   function renderCard(controls: ReactNode) {
     if (collapsible) {
@@ -320,11 +483,18 @@ export function WorkspaceInstructionAudit({
           title="Instruction Audit"
           icon="ClipboardCheck"
           summary={null}
-          summaryLabel="Workspace instruction conflicts"
+          summaryLabel={
+            agentId
+              ? `Session instruction conflicts · ${agentId}`
+              : 'Workspace instruction conflicts'
+          }
           status={disconnected ? 'Unavailable' : status ? phaseLabel[status.phase] : 'Loading'}
           open={expanded}
           onToggle={() => setExpanded((open) => !open)}
         >
+          {workspaceSelector}
+          {scopeSelector}
+          {catalogAction}
           {controls}
         </ActivityCard>
       );
@@ -332,6 +502,9 @@ export function WorkspaceInstructionAudit({
     return (
       <View style={auditCardStyle(theme)}>
         <AuditHeading theme={theme} phase={status?.phase} />
+        {workspaceSelector}
+        {scopeSelector}
+        {catalogAction}
         {controls}
       </View>
     );
@@ -340,7 +513,6 @@ export function WorkspaceInstructionAudit({
   if (!status) {
     return renderCard(
       <>
-        {workspaceSelector}
         <ActivityText theme={theme} tone={disconnected ? 'warning' : 'muted'}>
           {disconnected ? 'Could not load Instruction Audit.' : 'Loading Instruction Audit…'}
         </ActivityText>
@@ -357,7 +529,13 @@ export function WorkspaceInstructionAudit({
 
   return renderCard(
     <>
-      {workspaceSelector}
+      {agentId && (
+        <ActivityText theme={theme} tone="muted">
+          Session-specific Instruction Audit · Agent {agentId}. Only eligible session guidance
+          covered by a session-specific authorization is sent to hosted evaluation. Raw
+          conversations and captured system prompts remain excluded.
+        </ActivityText>
+      )}
       {disconnected && (
         <ActivityText theme={theme} tone="warning">
           Instruction Audit updates are disconnected.
@@ -375,31 +553,35 @@ export function WorkspaceInstructionAudit({
           {error}
         </ActivityText>
       )}
-      <SettingsSwitch
-        label="Continuous Audit"
-        value={status.settings.enabled}
-        disabled={disabled || (!status.continuousAvailable && !status.settings.enabled)}
-        onValueChange={(enabled) => void send({ action: 'continuous', workspaceId, enabled })}
-      />
-      <ModelSettings
-        theme={theme}
-        mode="continuous"
-        value={status.settings.continuous}
-        choices={status.modelChoices}
-        disabled={disabled}
-        onChange={(model) =>
-          void send({ action: 'configure', mode: 'continuous', workspaceId, model })
-        }
-      >
-        {status.grant.continuous && (
-          <ConsentButton
-            theme={theme}
-            label="Revoke hosted Continuous Audit access"
-            disabled={disabled}
-            onPress={() => void send({ action: 'revoke', workspaceId, mode: 'continuous' })}
+      {!agentId && (
+        <>
+          <SettingsSwitch
+            label="Continuous Audit"
+            value={status.settings.enabled}
+            disabled={disabled || (!status.continuousAvailable && !status.settings.enabled)}
+            onValueChange={(enabled) => void send({ action: 'continuous', ...auditScope, enabled })}
           />
-        )}
-      </ModelSettings>
+          <ModelSettings
+            theme={theme}
+            mode="continuous"
+            value={status.settings.continuous}
+            choices={status.modelChoices}
+            disabled={disabled}
+            onChange={(model) =>
+              void send({ action: 'configure', mode: 'continuous', ...auditScope, model })
+            }
+          >
+            {status.grant.continuous && (
+              <ConsentButton
+                theme={theme}
+                label="Revoke hosted Continuous Audit access"
+                disabled={disabled}
+                onPress={() => void send({ action: 'revoke', ...auditScope, mode: 'continuous' })}
+              />
+            )}
+          </ModelSettings>
+        </>
+      )}
       <View style={row}>
         <View style={{ flex: 1 }}>
           <ActivityText theme={theme}>Manual Audit</ActivityText>
@@ -408,7 +590,7 @@ export function WorkspaceInstructionAudit({
           theme={theme}
           label="Run Manual Audit"
           disabled={manualDisabled || status.manualRunning}
-          onPress={() => void send({ action: 'run', workspaceId })}
+          onPress={() => void send({ action: 'run', ...auditScope })}
         >
           <Icon name="Play" size={11} color={theme.colors.accent} />
           <ActivityText theme={theme} strong>
@@ -422,20 +604,22 @@ export function WorkspaceInstructionAudit({
         value={status.settings.manual}
         choices={status.modelChoices}
         disabled={manualDisabled}
-        onChange={(model) => void send({ action: 'configure', mode: 'manual', workspaceId, model })}
+        onChange={(model) =>
+          void send({ action: 'configure', mode: 'manual', ...auditScope, model })
+        }
       >
         <ConsentButton
           theme={theme}
           label="Run local static checks"
           disabled={manualDisabled || status.manualRunning}
-          onPress={() => void send({ action: 'run', workspaceId, consent: 'static' })}
+          onPress={() => void send({ action: 'run', ...auditScope, consent: 'static' })}
         />
         {status.grant.manual && (
           <ConsentButton
             theme={theme}
             label="Revoke hosted Manual Audit access"
             disabled={manualDisabled}
-            onPress={() => void send({ action: 'revoke', workspaceId, mode: 'manual' })}
+            onPress={() => void send({ action: 'revoke', ...auditScope, mode: 'manual' })}
           />
         )}
       </ModelSettings>
@@ -452,7 +636,7 @@ export function WorkspaceInstructionAudit({
             onPress={() =>
               void send({
                 action: 'run',
-                workspaceId,
+                ...auditScope,
                 consent: 'once',
                 boundaryRevision: manualApproval.boundary.revision,
               })
@@ -460,12 +644,16 @@ export function WorkspaceInstructionAudit({
           />
           <ConsentButton
             theme={theme}
-            label="Remember for this workspace and source scope"
+            label={
+              agentId
+                ? 'Remember for this session and source scope'
+                : 'Remember for this workspace and source scope'
+            }
             disabled={disabled}
             onPress={() =>
               void send({
                 action: 'run',
-                workspaceId,
+                ...auditScope,
                 consent: 'remember',
                 boundaryRevision: manualApproval.boundary.revision,
               })
@@ -475,7 +663,7 @@ export function WorkspaceInstructionAudit({
             theme={theme}
             label="Run local static checks"
             disabled={disabled}
-            onPress={() => void send({ action: 'run', workspaceId, consent: 'static' })}
+            onPress={() => void send({ action: 'run', ...auditScope, consent: 'static' })}
           />
           <ConsentButton
             theme={theme}
@@ -512,7 +700,7 @@ export function WorkspaceInstructionAudit({
               onPress={() =>
                 void send({
                   action: 'continuous',
-                  workspaceId,
+                  ...auditScope,
                   enabled: true,
                   boundaryRevision: recurringApproval.boundary.revision,
                 })
@@ -536,8 +724,11 @@ export function WorkspaceInstructionAudit({
           <AuditFindings
             theme={theme}
             workspaceId={workspaceId}
+            agentId={agentId}
             findings={status.conflicts}
             openFile={openFile}
+            catalog={status.latestReport?.catalog}
+            openScreen={openScreen}
           />
         ) : (
           <ActivityText theme={theme} tone="muted">
@@ -553,6 +744,7 @@ export function WorkspaceInstructionAudit({
           label="Last full audit"
           report={status.lastAudit}
           workspaceId={workspaceId}
+          agentId={agentId}
           openScreen={openScreen}
         />
       ) : (
@@ -566,6 +758,7 @@ export function WorkspaceInstructionAudit({
           label="Latest audit report"
           report={status.latestReport}
           workspaceId={workspaceId}
+          agentId={agentId}
           openScreen={openScreen}
         />
       )}
@@ -578,29 +771,51 @@ function ReportButton({
   label,
   report,
   workspaceId,
+  agentId,
   openScreen,
 }: {
   theme: Theme;
   label: string;
   report: NonNullable<AuditStatus['lastAudit']>;
   workspaceId: string;
+  agentId?: string;
   openScreen: PluginSidebarItemProps['openScreen'];
 }) {
   return (
-    <ActivityButton
-      theme={theme}
-      label={`Open ${label.toLowerCase()}`}
-      onPress={() =>
-        openScreen({
-          screenId: INSTRUCTION_AUDIT_REPORT_SCREEN,
-          params: { workspaceId, runId: report.id },
-        })
-      }
-    >
-      <ActivityText theme={theme} tone="running">
-        {label} · {new Date(report.finishedAt).toLocaleString()}
-      </ActivityText>
-    </ActivityButton>
+    <View style={sections}>
+      <ActivityButton
+        theme={theme}
+        label={`Open ${label.toLowerCase()}`}
+        onPress={() =>
+          openScreen({
+            screenId: INSTRUCTION_AUDIT_REPORT_SCREEN,
+            params: {
+              workspaceId,
+              runId: report.id,
+              ...(agentId ? { agentId } : {}),
+            },
+          })
+        }
+      >
+        <ActivityText theme={theme} tone="running">
+          {label} · {new Date(report.finishedAt).toLocaleString()}
+        </ActivityText>
+      </ActivityButton>
+      {report.catalog ? (
+        <AuditCatalogButton
+          theme={theme}
+          label="Open evaluated Catalog snapshot"
+          scope={report.catalog.scope}
+          snapshot={report.catalog}
+          openScreen={openScreen}
+          testID={`ltcook-instruction-audit-catalog-${report.catalog.id}`}
+        />
+      ) : (
+        <ActivityText theme={theme} tone="muted">
+          No retained Catalog snapshot is linked to this report.
+        </ActivityText>
+      )}
+    </View>
   );
 }
 
@@ -629,11 +844,25 @@ function AuditApprovalBoundary({
   boundary: NonNullable<AuditStatus['approval']>['boundary'];
 }) {
   return (
-    <ActivityText theme={theme}>
-      {[boundary.provider, boundary.endpoint, boundary.dataHandling, ...boundary.sources].join(
-        ' · ',
+    <View style={sections}>
+      <ActivityText theme={theme}>
+        {[boundary.provider, boundary.endpoint, boundary.dataHandling, ...boundary.sources].join(
+          ' · ',
+        )}
+      </ActivityText>
+      {boundary.session && (
+        <>
+          <ActivityText theme={theme} strong>
+            Authorized session · Agent {boundary.session.agentId} · Native session{' '}
+            {boundary.session.nativeSessionId} · Checkout {boundary.session.checkoutId}
+          </ActivityText>
+          <ActivityText theme={theme}>
+            Only eligible session guidance covered by a session-specific authorization is sent to
+            hosted evaluation. Raw conversations and captured system prompts remain excluded.
+          </ActivityText>
+        </>
       )}
-    </ActivityText>
+    </View>
   );
 }
 

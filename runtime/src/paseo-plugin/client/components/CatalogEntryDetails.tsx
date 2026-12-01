@@ -35,10 +35,10 @@ function sourcePath(detail: CatalogDetail): string | undefined {
   return detail.sourceTarget?.path.split(/[\\/]/).pop();
 }
 
-function observationLabel(entry: CatalogDetail['entry']): string[] {
+function observationLabel(entry: CatalogDetail['entry'], historical: boolean): string[] {
   return entry.observations.map(
     ({ claim, state, freshness, reason }) =>
-      `${claim}: ${state} · ${freshness}${reason ? ` · ${reason}` : ''}`,
+      `${claim}: ${state} · ${historical && freshness === 'current' ? 'current at capture' : freshness}${reason ? ` · ${reason}` : ''}`,
   );
 }
 
@@ -72,6 +72,7 @@ export function CatalogEntryDetails({
   detail,
   loading,
   error,
+  historical = false,
   scopeOptions,
   sourceNavigationAvailable,
   onBack,
@@ -82,6 +83,7 @@ export function CatalogEntryDetails({
   detail?: CatalogDetail;
   loading: boolean;
   error?: string;
+  historical?: boolean;
   scopeOptions: readonly CatalogScopeOption[];
   sourceNavigationAvailable: boolean;
   onBack: () => void;
@@ -139,7 +141,7 @@ export function CatalogEntryDetails({
             {line}
           </Label>
         ))}
-        {observationLabel(entry).map((observation, index) => (
+        {observationLabel(entry, historical).map((observation, index) => (
           <Label key={`${entry.id}-observation-${index}`} theme={theme} muted>
             {observation}
           </Label>

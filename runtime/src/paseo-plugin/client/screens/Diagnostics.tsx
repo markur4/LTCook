@@ -1,11 +1,16 @@
 import { defineRpc } from '@getpaseo/plugin';
-import { useRpc, type PluginHostProps, type PluginScreenProps } from '@getpaseo/plugin/client';
+import {
+  useRpc,
+  type PluginHostProps,
+  type PluginOpenScreenInput,
+  type PluginScreenProps,
+} from '@getpaseo/plugin/client';
 import { useCallback, useEffect, useState } from 'react';
 import { ScrollView, Text, TextInput, View } from 'react-native';
 import { EvalRequestSchema, EvalResponseSchema } from '../../shared/evals';
 import { auditReportRpc, type AuditReport } from '../../shared/instruction-audit';
 import { auditSourceNavigation } from '../audit-source-navigation';
-import { AuditFindings } from '../components/InstructionAudit';
+import { AuditCatalogButton, AuditFindings } from '../components/InstructionAudit';
 import { Action, Card, Label } from '../components/PanelChrome';
 
 const evalsRpc = defineRpc({
@@ -487,9 +492,11 @@ export function Diagnostics({
   );
 }
 
-export function InstructionAuditReportScreen(props: PluginScreenProps) {
+export function InstructionAuditReportScreen(
+  props: PluginScreenProps & { openCatalogScreen?: (input: PluginOpenScreenInput) => void },
+) {
   const { theme, params } = props;
-  const { workspaceId, runId } = params;
+  const { workspaceId, runId, agentId } = params;
   const requestReport = useRpc(auditReportRpc);
   const [report, setReport] = useState<AuditReport | null>();
   const [error, setError] = useState<string>();
@@ -499,7 +506,7 @@ export function InstructionAuditReportScreen(props: PluginScreenProps) {
     let active = true;
     setReport(undefined);
     setError(undefined);
-    void requestReport({ workspaceId, runId }).then(
+    void requestReport({ workspaceId, runId, ...(agentId ? { agentId } : {}) }).then(
       (result) => {
         if (active) setReport(result);
       },
@@ -510,7 +517,7 @@ export function InstructionAuditReportScreen(props: PluginScreenProps) {
     return () => {
       active = false;
     };
-  }, [requestReport, runId, workspaceId]);
+  }, [agentId, requestReport, runId, workspaceId]);
 
   const visible = report?.id === runId ? report : undefined;
   return (
@@ -533,6 +540,34 @@ export function InstructionAuditReportScreen(props: PluginScreenProps) {
             </Label>
             {visible.detail && <Label theme={theme}>{visible.detail}</Label>}
           </Card>
+          {visible.catalog ? (
+            <Card theme={theme}>
+              <Label theme={theme} heading>
+                Evaluated Catalog snapshot
+              </Label>
+              <Label theme={theme} muted>
+                {visible.catalog.id} · Captured{' '}
+                {new Date(visible.catalog.capturedAt).toLocaleString()}
+                {visible.catalog.session?.agentId
+                  ? ` · Agent ${visible.catalog.session.agentId}`
+                  : ''}
+              </Label>
+              {props.openCatalogScreen && (
+                <AuditCatalogButton
+                  theme={theme}
+                  label="Inspect evaluated Catalog instructions"
+                  scope={visible.catalog.scope}
+                  snapshot={visible.catalog}
+                  openScreen={props.openCatalogScreen}
+                  testID={`ltcook-instruction-audit-catalog-${visible.catalog.id}`}
+                />
+              )}
+            </Card>
+          ) : (
+            <Label theme={theme} muted>
+              This report did not retain a Catalog snapshot reference.
+            </Label>
+          )}
           {visible.coverage.length > 0 && (
             <Card theme={theme}>
               <Label theme={theme}>Coverage</Label>
@@ -548,8 +583,11 @@ export function InstructionAuditReportScreen(props: PluginScreenProps) {
               key={`${workspaceId}:${runId}`}
               theme={theme}
               workspaceId={workspaceId}
+              agentId={agentId}
               findings={visible.findings}
               openFile={auditSourceNavigation(props)}
+              catalog={visible.catalog}
+              openScreen={props.openCatalogScreen}
             />
           ) : (
             <Label theme={theme} muted>

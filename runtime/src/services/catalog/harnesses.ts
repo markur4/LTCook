@@ -809,6 +809,17 @@ export function createCatalogHarnessAdapter({
           !(harness === 'pi' && source === 'harness-codex') &&
           !(harness === 'codex' && source === 'harness-pi'),
       );
+      if (harness !== 'pi') {
+        coverage.push({
+          source: 'user',
+          category: 'skills',
+          claim: 'configured',
+          domain: 'Codex user skill path rules',
+          state: 'partial',
+          reason:
+            'Catalog verifies disabled declarations for authorized skill files. Other selectors and session-layer overrides remain unknown.',
+        });
+      }
       const agent = context.nativeAgent;
       const checkoutId = context.checkoutId;
       if (harness !== 'codex') {
