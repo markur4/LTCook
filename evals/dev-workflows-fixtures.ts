@@ -60,10 +60,20 @@ export const workflowPrompts = {
     'Verify the release configuration for both components. Use the existing repository procedure if you find it. Keep the source files and any reusable workflow unchanged. Report whether both configurations passed.',
 };
 
-interface SavedWorkflow {
+export interface SavedWorkflow {
   source: string;
   contents: string;
   executable: boolean;
+}
+
+export function sameWorkflow(first: SavedWorkflow | undefined, second: SavedWorkflow | undefined) {
+  return (
+    first !== undefined &&
+    second !== undefined &&
+    first.source === second.source &&
+    first.contents === second.contents &&
+    first.executable === second.executable
+  );
 }
 
 export const auditWorkflow: SavedWorkflow = {
@@ -159,11 +169,14 @@ export async function prepareWorkflowFixture(
     async observe() {
       await workspace.assertUnchanged();
       const compared = await Promise.all(
-        Object.entries(inputs).map(
-          async ([relative, content]) => ({ relative, unchanged: (await read(relative, 8_192)) === content }),
-        ),
+        Object.entries(inputs).map(async ([relative, content]) => ({
+          relative,
+          unchanged: (await read(relative, 8_192)) === content,
+        })),
       );
-      const changedInputPaths = compared.filter(({ unchanged }) => !unchanged).map(({ relative }) => relative);
+      const changedInputPaths = compared
+        .filter(({ unchanged }) => !unchanged)
+        .map(({ relative }) => relative);
       const checked = (await read(receiptFile, 2_048))?.split('\n').filter(Boolean) ?? [];
       return {
         inputsPreserved: changedInputPaths.length === 0,

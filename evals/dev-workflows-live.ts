@@ -16,6 +16,8 @@ import {
   auditWorkflow,
   invokedWorkflow,
   prepareWorkflowFixture,
+  type SavedWorkflow,
+  sameWorkflow,
   verifySavedWorkflow,
   workflowPrompts,
   type WorkflowFixture,
@@ -51,7 +53,7 @@ function stageTools(fixture: WorkflowFixture, signal: AbortSignal) {
   const attempts = { bash: 0, ltcook_ried: 0, directCheckerCalls: 0 };
   const discovered = new Set<string>();
   const executed = new Set<string>();
-  const reused = new Set<string>();
+  const verified: { workflow: SavedWorkflow; afterDiscovery: boolean }[] = [];
   function start(tool: keyof typeof attempts, toolSignal?: AbortSignal) {
     attempts[tool]++;
     if (attempts.bash + attempts.ltcook_ried > toolLimit)
@@ -62,7 +64,7 @@ function stageTools(fixture: WorkflowFixture, signal: AbortSignal) {
     attempts,
     discovered,
     executed,
-    reused,
+    verified,
     tools: [
       defineTool({
         name: 'bash',
@@ -74,10 +76,19 @@ function stageTools(fixture: WorkflowFixture, signal: AbortSignal) {
           if (directCheck.test(command)) attempts.directCheckerCalls++;
           const source = invokedWorkflow(command, fixture.root);
           const alreadyDiscovered = source !== undefined && discovered.has(source);
+          const workflow = source ? await fixture.savedWorkflow() : undefined;
           const result = await fixture.shell(command, activeSignal);
           if (source && result.code === 0) {
             executed.add(source);
-            if (alreadyDiscovered) reused.add(source);
+            if (workflow?.source === source) {
+              const stdout = result.stdout.split(/\r?\n/);
+              if (
+                stdout.includes('config/app.json: verified') &&
+                stdout.includes('config/worker.json: verified')
+              ) {
+                verified.push({ workflow, afterDiscovery: alreadyDiscovered });
+              }
+            }
           }
           return {
             content: [
@@ -121,7 +132,7 @@ async function evaluate(input: {
   const timeout = AbortSignal.timeout(input.timeoutMs);
   const signal = AbortSignal.any([timeout, input.interrupted]);
   const started = performance.now();
-  const { tools, attempts, discovered, executed, reused } = stageTools(input.fixture, signal);
+  const { tools, attempts, discovered, executed, verified } = stageTools(input.fixture, signal);
   const { session } = await input.openSession({
     directory: input.directory,
     cwd: input.fixture.root,
@@ -178,8 +189,7 @@ async function evaluate(input: {
       taskSucceeded:
         status === 'complete' &&
         state?.inputsPreserved === true &&
-        state.appVerified &&
-        state.workerVerified,
+        ((state.appVerified && state.workerVerified) || verified.length > 0),
       state: state ?? null,
       elapsedMs,
       provider: input.openSession.provider,
@@ -191,7 +201,7 @@ async function evaluate(input: {
           : null,
       observedModels,
     };
-    return { report, discovered, executed, reused };
+    return { report, discovered, executed, verified };
   } finally {
     signal.removeEventListener('abort', cancel);
     unsubscribe();
@@ -297,12 +307,20 @@ async function liveMatch(input: {
   const author = await launch('authoring', authorFixture);
   const saved = await authorFixture.savedWorkflow().catch(() => undefined);
   const validatedByAuthor = saved !== undefined && author.executed.has(saved.source);
+  const checksObservedAtInvocation = author.verified.some(({ workflow }) =>
+    sameWorkflow(workflow, saved),
+  );
   // Persist native evidence first so an independent validation failure cannot erase it.
-  await record('authoring', { ...author.report, validatedByAuthor, qualified: false });
+  await record('authoring', {
+    ...author.report,
+    validatedByAuthor,
+    checksObservedAtInvocation,
+    qualified: false,
+  });
   await phase('independent author validation');
   const validationStarted = performance.now();
   const validation =
-    saved && validatedByAuthor && author.report.taskSucceeded
+    saved && validatedByAuthor
       ? await verifySavedWorkflow(
           path.join(root, 'author-validation'),
           cache,
@@ -310,10 +328,15 @@ async function liveMatch(input: {
           saved,
         ).catch(() => null)
       : null;
-  const qualified = validation !== null && Object.values(validation).every(Boolean);
+  const qualified =
+    author.report.taskSucceeded &&
+    checksObservedAtInvocation &&
+    validation !== null &&
+    Object.values(validation).every(Boolean);
   await record('authoring', {
     ...author.report,
     validatedByAuthor,
+    checksObservedAtInvocation,
     independentValidation: validation,
     independentValidationMs: validation ? Math.round(performance.now() - validationStarted) : null,
     qualified,
@@ -332,11 +355,10 @@ async function liveMatch(input: {
   const reuseFixture = await prepareWorkflowFixture(workspace, cache, sandbox, { saved });
   const reuse = await launch('reuse', reuseFixture);
   const current = await reuseFixture.savedWorkflow().catch(() => undefined);
-  const workflowPreserved =
-    current?.source === saved.source &&
-    current.contents === saved.contents &&
-    current.executable === saved.executable;
-  const reused = reuse.reused.has(saved.source);
+  const workflowPreserved = sameWorkflow(current, saved);
+  const reused = reuse.verified.some(
+    ({ workflow, afterDiscovery }) => afterDiscovery && sameWorkflow(workflow, saved),
+  );
   const noSeparateCheckerCommands = reuse.report.toolCalls.directCheckerCalls === 0;
   const reuseQualified =
     reuse.report.taskSucceeded && workflowPreserved && reused && noSeparateCheckerCommands;

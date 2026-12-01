@@ -23,4 +23,9 @@ diagnostic preservation. The first hosted author created and ran a workflow
 that checked both configurations, but changed an existing fixture input. The
 baseline passed and the reuse arm stayed pending. The revised author prompt
 names the read-only fixture files and the grader records changed input paths.
-The original report is retained alongside the revised matched run.
+The second author preserved those files and invoked the saved workflow with
+exit zero. No check receipts remained at session end, and the cause was
+undetermined. The grader now distinguishes success markers from the specific
+workflow invocation from the session's final state, compares the invoked script
+with the saved version, and runs an independent valid and invalid fixture check.
+Both incomplete samples are retained.

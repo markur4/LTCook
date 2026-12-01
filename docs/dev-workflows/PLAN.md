@@ -59,6 +59,20 @@ One repetition supports descriptive evidence and leaves general savings
 unqualified. Maintenance effort is a separate observed count or an explicitly
 unmeasured longer-term cost. The fixture cannot confer product authority.
 
+Run the evaluation from the LTCook checkout with its locked dependencies and
+the canonical skill file from the reviewed dotfiles checkout. The hosted run
+requires Linux Bubblewrap, Python 3, and an authorized Codex sign-in.
+
+```bash
+bun evals/dev-workflows-live.ts --skill "$dev_workflows_skill_source" --audit
+bun evals/dev-workflows-live.ts --skill "$dev_workflows_skill_source" --live \
+  --output "$dev_workflows_report"
+```
+
+Set `dev_workflows_skill_source` to the canonical
+`home/dot_agents/skills/dev-workflows/SKILL.md` absolute path. Set
+`dev_workflows_report` to an unused path in an existing private directory.
+
 Use the native offline Pi and Codex skill discovery procedures and the
 applicable existing checks. On LTCook run `just check` and `just test` before
 integration. Use a normal reviewed draft PR per repository. Dotfiles base is
