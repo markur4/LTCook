@@ -1,0 +1,707 @@
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
+import { redact, redactDiagnosticText } from '../../diagnostics/telemetry.js';
+import {
+  catalogCoverageSchema,
+  catalogEntrySchema,
+  type CatalogCoverage,
+  type CatalogDetail,
+  type CatalogEntry,
+  type CatalogObservation,
+  type CatalogScope,
+  type CatalogSnapshot,
+  type CatalogSource,
+} from '../../paseo-plugin/shared/catalog.js';
+import { parseSkillMarkdown } from '../../paseo-plugin/server/activity-uses.js';
+import { assertRepositoryPathVisible, readBoundedFile } from '../../repository/filesystem.js';
+import {
+  captureInstructionAnchor,
+  collectInstructionInventory,
+  instructionHash,
+  verifyInstructionLocation,
+  type InstructionAnchor,
+  type InstructionCoverage,
+  type InstructionRoot,
+  type InstructionSeed,
+  type InstructionSource,
+} from '../instruction-audit/inventory.js';
+import type { ResolvedInstructionSources } from '../instruction-audit/sources.js';
+import type { CatalogPaseoAgent, PiCatalogGuidance } from './harnesses.js';
+
+export interface CatalogContext {
+  identity: string;
+  instructions: ResolvedInstructionSources;
+  workspaces: ReadonlyMap<string, string>;
+  nativeAgent?: CatalogPaseoAgent;
+  nativeGuidance?: {
+    sources: readonly PiCatalogGuidance[];
+    observedAt: number;
+    freshness: CatalogObservation['freshness'];
+    nativeSessionId: string;
+  };
+  nativeSessionId?: string;
+  agentId?: string;
+  checkoutId?: string;
+  harness?: 'pi' | 'codex';
+  teamId?: string;
+  role?: string;
+  model?: string;
+  agentLive?: boolean;
+}
+
+export interface CatalogContribution {
+  entries: readonly CatalogEntry[];
+  coverage: readonly CatalogCoverage[];
+}
+
+export interface CatalogAdapter {
+  unavailable: readonly CatalogCoverage[];
+  collect(
+    scope: CatalogScope,
+    context: CatalogContext,
+  ): Promise<CatalogContribution> | CatalogContribution;
+}
+
+interface CatalogOptions {
+  resolve(scope: CatalogScope): Promise<CatalogContext | undefined>;
+  adapters?: readonly CatalogAdapter[];
+  now?: () => number;
+}
+
+interface CapturedFile {
+  rootId: string;
+  rootIdentity: string;
+  relative: string;
+  hash: string;
+  anchor?: InstructionAnchor;
+}
+
+interface CapturedSnapshot {
+  snapshot: CatalogSnapshot;
+  identity: string;
+  generation: number;
+  files: ReadonlyMap<string, CapturedFile>;
+}
+
+const freshnessMs = 5_000;
+const maxSnapshots = 32;
+const maxDocumentBytes = 256 * 1024;
+const instructionCategories = ['instructions', 'skills'] as const;
+
+function scopeKey(scope: CatalogScope) {
+  switch (scope.kind) {
+    case 'global':
+      return scope.kind;
+    case 'harness':
+      return JSON.stringify([scope.kind, scope.harness]);
+    case 'workspace':
+      return JSON.stringify([scope.kind, scope.workspaceId]);
+    case 'team':
+      return JSON.stringify([scope.kind, scope.teamId]);
+    case 'role':
+      return JSON.stringify([scope.kind, scope.teamId, scope.role]);
+    case 'agent':
+      return JSON.stringify([scope.kind, scope.agentId]);
+  }
+}
+
+function rootSource(id: string, kind?: InstructionRoot['kind']): CatalogSource {
+  if (kind === 'global') return 'user';
+  if (
+    kind === 'workspace' ||
+    id.startsWith('workspace') ||
+    id.startsWith('paseo-workspace') ||
+    id === 'agent-checkout'
+  )
+    return 'repository';
+  if (kind === 'core' || id === 'core-guidance') return 'ltcook';
+  if (kind === 'team' || id.startsWith('team-')) return 'ltcook-team';
+  if (kind === 'harness' || id.startsWith('native-'))
+    return id.includes('codex') ? 'harness-codex' : 'harness-pi';
+  return 'user';
+}
+
+function rootCoverage(
+  rootId: string,
+  state: CatalogCoverage['state'],
+  reason?: string,
+  kind?: InstructionRoot['kind'],
+) {
+  return instructionCategories.map((category): CatalogCoverage => ({
+    source: rootSource(rootId, kind),
+    category,
+    claim: 'discovered',
+    domain: `Recognized guidance files and references in ${redactDiagnosticText(rootId)}`,
+    state,
+    reason: reason && redactDiagnosticText(reason),
+  }));
+}
+
+function describeUnavailable(
+  row: InstructionCoverage,
+  kind?: InstructionRoot['kind'],
+  state: CatalogCoverage['state'] = 'partial',
+) {
+  return rootCoverage(
+    row.rootId,
+    state,
+    row.reason ?? 'An authorized source could not be inspected.',
+    kind,
+  ).map((entry) => ({ ...entry, domain: `${entry.domain}: ${redactDiagnosticText(row.path)}` }));
+}
+
+function scopesFor(
+  selection: CatalogScope,
+  root: InstructionRoot,
+  context: CatalogContext,
+  source: InstructionSource,
+): CatalogScope[] {
+  const scopes: CatalogScope[] = [{ kind: 'global' }];
+  const workspaceId = context.workspaces.get(root.id);
+  if (root.kind === 'workspace' && workspaceId) scopes.push({ kind: 'workspace', workspaceId });
+  if (root.kind === 'team') {
+    const teamId =
+      source.scope.conditions?.teamId ?? context.teamId ?? root.id.replace(/^team-/, '');
+    scopes.push({ kind: 'team', teamId });
+    for (const role of source.scope.actors ?? []) scopes.push({ kind: 'role', teamId, role });
+  }
+  for (const harness of source.scope.harnesses ?? []) {
+    if (harness === 'pi' || harness === 'codex') scopes.push({ kind: 'harness', harness });
+  }
+  if (selection.kind === 'agent') scopes.push(selection);
+  return unique(scopes, scopeKey);
+}
+
+function applicability(source: InstructionSource, scope: CatalogScope, context: CatalogContext) {
+  const harness = scope.kind === 'harness' ? scope.harness : context.harness;
+  const role = scope.kind === 'role' ? scope.role : context.role;
+  const harnesses = source.scope.harnesses;
+  const roles = source.scope.actors;
+  if (harness && harnesses?.length && !harnesses.includes(harness)) return 'excluded';
+  if (role && roles?.length && !roles.includes(role)) return 'excluded';
+  if ((harnesses?.length && !harness) || (roles?.length && !role)) return 'unknown';
+  return source.applicability === 'applies' ? 'confirmed' : 'unknown';
+}
+
+function fileEntry(
+  root: InstructionRoot,
+  source: InstructionSource,
+  scope: CatalogScope,
+  context: CatalogContext,
+  observedAt: number,
+): { entry: CatalogEntry; file: CapturedFile } {
+  const workspace = root.workspace;
+  const line = source.text.split(/\r?\n/).findIndex((value) => value.trim());
+  const anchor =
+    line < 0
+      ? undefined
+      : captureInstructionAnchor(source.text, {
+          startLine: line + 1,
+          endLine: line + 1,
+        });
+  const kind = source.kind === 'skill' ? 'skills' : 'instructions';
+  const registration = [workspace.root, workspace.cacheIdentity, source.path];
+  const scopedEvidence =
+    scope.kind === 'agent'
+      ? {
+          agentId: context.agentId ?? scope.agentId,
+          nativeSessionId: context.nativeSessionId,
+          checkoutId: context.checkoutId,
+        }
+      : {};
+  const observations: CatalogObservation[] = [
+    {
+      claim: 'discovered',
+      state: 'confirmed',
+      freshness: 'current',
+      observedAt,
+      provenance: 'Authorized file discovery',
+      ...scopedEvidence,
+    },
+    {
+      claim: 'applicable',
+      state: applicability(source, scope, context),
+      freshness: 'current',
+      observedAt,
+      provenance: 'Declared instruction scope',
+      ...scopedEvidence,
+    },
+  ];
+  const native = scope.kind === 'agent' ? context.nativeGuidance : undefined;
+  const absolute = path.resolve(workspace.root, source.path);
+  const loaded = native?.sources.find(
+    (entry) => (entry.kind === 'skill') === (kind === 'skills') && entry.path === absolute,
+  );
+  if (native && loaded) {
+    // > The native registration confirms which file was selected. It supplies no content digest.
+    const evidence = {
+      ...scopedEvidence,
+      nativeSessionId: native.nativeSessionId,
+      freshness: native.freshness,
+      observedAt: native.observedAt,
+      provenance: 'Managed Pi guidance inspection',
+    };
+    observations.push(
+      {
+        ...evidence,
+        claim: 'applicable',
+        state: loaded.applicable ? 'confirmed' : 'excluded',
+      },
+      {
+        ...evidence,
+        claim: 'selected',
+        state: loaded.loaded ? 'confirmed' : 'excluded',
+      },
+      {
+        ...evidence,
+        claim: 'loaded',
+        state: loaded.loaded ? 'unknown' : 'excluded',
+        reason: loaded.loaded
+          ? 'The native result identifies the selected file but provides no digest of its loaded content.'
+          : undefined,
+      },
+    );
+  }
+  const filename = path.posix.basename(source.path);
+  const name =
+    kind === 'skills' && /^SKILL\.md$/i.test(filename)
+      ? (parseSkillMarkdown(source.text)?.name ??
+        path.posix.basename(path.posix.dirname(source.path)))
+      : filename;
+  return {
+    entry: {
+      id: instructionHash(JSON.stringify(registration)),
+      category: kind,
+      name: redactDiagnosticText(name),
+      source: rootSource(root.id, root.kind),
+      scopes: scopesFor(scope, root, context, source),
+      provenance: [
+        {
+          origin: redactDiagnosticText(source.scope.authority ?? root.id),
+          path: redactDiagnosticText(source.path),
+          mechanism: 'Authorized file discovery',
+        },
+      ],
+      observations,
+      precedence: source.scope.precedence?.subjectTo?.map((value) => redactDiagnosticText(value)),
+    },
+    file: {
+      rootId: root.id,
+      rootIdentity: workspace.cacheIdentity,
+      relative: source.path,
+      hash: source.hash,
+      anchor,
+    },
+  };
+}
+
+function unique<T>(
+  values: readonly T[],
+  key: (value: T) => string = (value) => JSON.stringify(value),
+): T[] {
+  const rows = new Map(values.map((value) => [key(value), value]));
+  return [...rows.keys()].sort().map((id) => rows.get(id)!);
+}
+
+function combineOptional(first?: string[], second?: string[]) {
+  return first || second ? unique([...(first ?? []), ...(second ?? [])]) : undefined;
+}
+
+function mergeEntries(entries: readonly CatalogEntry[]): CatalogEntry[] {
+  const byId = new Map<string, CatalogEntry>();
+  for (const entry of unique(entries)) {
+    const prior = byId.get(entry.id);
+    if (!prior) {
+      byId.set(entry.id, entry);
+      continue;
+    }
+    const usesRegistry = prior.provenance.some(({ origin }) => origin === 'LTCook tool registry');
+    const [main, supplement] = usesRegistry ? [prior, entry] : [entry, prior];
+    byId.set(entry.id, {
+      ...main,
+      description: main.description ?? supplement.description,
+      namespace: main.namespace ?? supplement.namespace,
+      transport: main.transport ?? supplement.transport,
+      parameters: main.parameters ?? supplement.parameters,
+      instructionOrder: main.instructionOrder ?? supplement.instructionOrder,
+      scopes: unique([...prior.scopes, ...entry.scopes], scopeKey),
+      provenance: unique([...prior.provenance, ...entry.provenance]),
+      observations: unique([...prior.observations, ...entry.observations]),
+      restrictions: combineOptional(prior.restrictions, entry.restrictions),
+      dependencies: combineOptional(prior.dependencies, entry.dependencies),
+      precedence: combineOptional(prior.precedence, entry.precedence),
+      supportingFiles: combineOptional(prior.supportingFiles, entry.supportingFiles),
+    });
+  }
+  return [...byId.values()].sort(
+    (first, second) =>
+      first.category.localeCompare(second.category) ||
+      first.name.localeCompare(second.name) ||
+      first.id.localeCompare(second.id),
+  );
+}
+
+/** Config homes can contain private runtime state. Read only their explicitly named guidance. */
+async function collectExactInstructions(root: InstructionRoot, seeds: readonly InstructionSeed[]) {
+  const sources: InstructionSource[] = [];
+  const coverage: InstructionCoverage[] = [];
+  for (const seed of seeds) {
+    const text = await currentFile(root, seed.path);
+    if (text !== undefined) {
+      sources.push({
+        id: instructionHash(JSON.stringify([root.id, seed.path])),
+        rootId: root.id,
+        path: seed.path,
+        kind: seed.kind ?? 'rule',
+        scope: { ...root.scope, ...seed.scope },
+        applicability: seed.applicability ?? 'unknown',
+        hash: instructionHash(text),
+        text,
+        observations: [],
+      });
+      continue;
+    }
+    const absent = await lstat(path.join(root.workspace.root, seed.path)).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+    );
+    if (!absent)
+      coverage.push({
+        rootId: root.id,
+        path: seed.path,
+        state: 'inaccessible',
+        applicability: 'unknown',
+        observedLoaded: false,
+        reason: 'The named instruction file is unavailable, unsafe to read, or too large.',
+      });
+  }
+  await root.workspace.assertUnchanged();
+  return { sources, coverage, complete: coverage.length === 0 };
+}
+
+async function instructionContribution(
+  scope: CatalogScope,
+  context: CatalogContext,
+  observedAt: number,
+) {
+  const { roots, seeds, unavailable, exactRoots } = context.instructions;
+  const entries: CatalogEntry[] = [];
+  const files = new Map<string, CapturedFile>();
+  const coverage = unavailable
+    .filter(({ rootId }) => !roots.some(({ id }) => id === rootId))
+    .flatMap((row) => describeUnavailable(row, undefined, 'unknown'));
+  for (const root of [...roots].sort((a, b) => a.id.localeCompare(b.id))) {
+    for (const category of instructionCategories) {
+      const domain = `Authorized instruction files in ${redactDiagnosticText(root.id)}`;
+      const source = rootSource(root.id, root.kind);
+      coverage.push(
+        {
+          source,
+          category,
+          claim: 'applicable',
+          domain,
+          state: 'partial',
+          reason: 'Declared scope can constrain applicability, but files alone do not prove it.',
+        },
+        {
+          source,
+          category,
+          claim: 'loaded',
+          domain,
+          state: 'unknown',
+          reason: 'Filesystem discovery does not confirm native loading.',
+        },
+      );
+      if (category === 'skills')
+        coverage.push({
+          source,
+          category,
+          claim: 'invoked',
+          domain,
+          state: 'unknown',
+          reason: 'Filesystem discovery does not establish skill invocation.',
+        });
+    }
+    try {
+      const rootSeeds = seeds.filter(({ rootId }) => rootId === root.id);
+      const inventory = exactRoots?.has(root.id)
+        ? await collectExactInstructions(root, rootSeeds)
+        : await collectInstructionInventory({
+            roots: [root],
+            seeds: rootSeeds,
+            unavailable: unavailable.filter(({ rootId }) => rootId === root.id),
+          });
+      for (const source of inventory.sources) {
+        const { entry, file } = fileEntry(root, source, scope, context, observedAt);
+        entries.push(entry);
+        if (!files.has(entry.id) || context.workspaces.has(root.id)) files.set(entry.id, file);
+      }
+      coverage.push(
+        ...rootCoverage(
+          root.id,
+          inventory.complete ? 'complete' : 'partial',
+          inventory.complete
+            ? undefined
+            : 'Some authorized instruction files could not be inspected.',
+          root.kind,
+        ),
+      );
+      for (const row of inventory.coverage) {
+        if (row.state === 'inaccessible') coverage.push(...describeUnavailable(row, root.kind));
+      }
+    } catch {
+      coverage.push(
+        ...rootCoverage(
+          root.id,
+          'unknown',
+          'The authorized instruction root changed or could not be inspected.',
+          root.kind,
+        ),
+      );
+    }
+  }
+  return { entries, coverage, files };
+}
+
+async function currentFile(root: InstructionRoot, relative: string): Promise<string | undefined> {
+  try {
+    await root.workspace.assertUnchanged();
+    const file = await root.workspace.resolvePath(relative, { kind: 'file' });
+    assertRepositoryPathVisible(file.relative);
+    const bytes = await readBoundedFile(file.absolute, maxDocumentBytes);
+    await root.workspace.assertUnchanged();
+    return bytes && new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Assemble passive inventory and retain bounded, metadata-only snapshots for inspection. */
+export class CatalogService {
+  private readonly snapshots = new Map<string, CapturedSnapshot>();
+  private readonly latest = new Map<string, CapturedSnapshot>();
+  private readonly pending = new Map<string, { key: string; snapshot: Promise<CatalogSnapshot> }>();
+  private readonly scopeGenerations = new Map<string, number>();
+  private globalGeneration = 0;
+  private generationCounter = 0;
+  private sequence = 0;
+
+  constructor(private readonly options: CatalogOptions) {}
+
+  invalidate(scope?: CatalogScope): void {
+    if (!scope) {
+      this.globalGeneration = ++this.generationCounter;
+      this.scopeGenerations.clear();
+      return;
+    }
+    const key = scopeKey(scope);
+    if (this.latest.has(key) || [...this.pending.values()].some((request) => request.key === key))
+      this.scopeGenerations.set(key, ++this.generationCounter);
+  }
+
+  async snapshot(scope: CatalogScope, refresh = false): Promise<CatalogSnapshot> {
+    const context = await this.options.resolve(scope);
+    if (!context) throw new Error('Catalog scope is unavailable.');
+    const key = scopeKey(scope);
+    const generation = this.generation(key);
+    const prior = this.latest.get(key);
+    if (
+      !refresh &&
+      prior?.identity === context.identity &&
+      prior.generation === generation &&
+      prior.snapshot.session?.live === context.agentLive &&
+      this.now() - prior.snapshot.capturedAt < freshnessMs
+    )
+      return prior.snapshot;
+    const request = JSON.stringify([key, context.identity, context.agentLive, generation]);
+    const pending = this.pending.get(request);
+    if (pending) return pending.snapshot;
+    const snapshot = this.collect(scope, context, generation);
+    this.pending.set(request, { key, snapshot });
+    try {
+      return await snapshot;
+    } finally {
+      this.pending.delete(request);
+      this.releaseScope(key);
+    }
+  }
+
+  async detail(snapshotId: string, entryId: string): Promise<CatalogDetail | null> {
+    const record = this.snapshots.get(snapshotId);
+    const stored = record?.snapshot.entries.find(({ id }) => id === entryId);
+    if (!record || !stored) return null;
+    const context = await this.options.resolve(record.snapshot.scope);
+    if (context?.identity !== record.identity) return null;
+    const freshness =
+      record.snapshot.session?.live && context.agentLive === false
+        ? 'historical'
+        : this.freshness(record);
+    const entry = freshness
+      ? {
+          ...stored,
+          observations: stored.observations.map((observation): CatalogObservation =>
+            observation.freshness === 'current' ? { ...observation, freshness } : observation,
+          ),
+        }
+      : stored;
+    const detail = { snapshotId, entry };
+    const file = record.files.get(entryId);
+    if (!file)
+      return entry.category === 'tools'
+        ? detail
+        : {
+            ...detail,
+            contentStatus: 'unavailable',
+            reason: 'The source adapter supplied metadata without accessible document content.',
+          };
+
+    const root = context.instructions.roots.find(({ id }) => id === file.rootId);
+    const unavailable = {
+      ...detail,
+      contentStatus: 'unavailable' as const,
+      reason: 'The historical source is no longer accessible in this scope.',
+    };
+    if (root?.workspace.cacheIdentity !== file.rootIdentity) return unavailable;
+    const text = await currentFile(root, file.relative);
+    if (text === undefined) return unavailable;
+    if (instructionHash(text) !== file.hash)
+      return {
+        ...detail,
+        contentStatus: 'changed',
+        reason: 'The current source differs from the captured document.',
+      };
+    const workspaceId = context.workspaces.get(root.id);
+    const range =
+      workspaceId && file.anchor
+        ? await verifyInstructionLocation(root.workspace, file.relative, file.anchor)
+        : undefined;
+    const latest = await this.options.resolve(record.snapshot.scope);
+    if (latest?.identity !== record.identity) return null;
+    if (
+      !latest.instructions.roots.some(
+        ({ id, workspace }) => id === root.id && workspace.cacheIdentity === file.rootIdentity,
+      )
+    )
+      return unavailable;
+    return {
+      ...detail,
+      content: redactDiagnosticText(text),
+      contentStatus: 'available',
+      sourceTarget:
+        range && workspaceId && latest.workspaces.get(root.id) === workspaceId
+          ? { workspaceId, ...range }
+          : undefined,
+    };
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  private generation(key: string) {
+    return this.scopeGenerations.get(key) ?? this.globalGeneration;
+  }
+
+  private releaseScope(key: string) {
+    if (!this.latest.has(key) && ![...this.pending.values()].some((request) => request.key === key))
+      this.scopeGenerations.delete(key);
+  }
+
+  private freshness(record: CapturedSnapshot): 'historical' | 'stale' | undefined {
+    const key = scopeKey(record.snapshot.scope);
+    const latest = this.latest.get(key);
+    if (latest && latest !== record) return 'historical';
+    if (
+      record.generation !== this.generation(key) ||
+      this.now() - record.snapshot.capturedAt >= freshnessMs
+    )
+      return 'stale';
+  }
+
+  private async collect(
+    scope: CatalogScope,
+    context: CatalogContext,
+    generation: number,
+  ): Promise<CatalogSnapshot> {
+    const observedAt = this.now();
+    const adapters = this.options.adapters ?? [];
+    const [instructions, results] = await Promise.all([
+      instructionContribution(scope, context, observedAt),
+      Promise.allSettled(
+        adapters.map(async (adapter) => {
+          const result = await adapter.collect(scope, context);
+          return {
+            entries: result.entries.map((entry) => catalogEntrySchema.parse(redact(entry))),
+            coverage: result.coverage.map((entry) => catalogCoverageSchema.parse(redact(entry))),
+          };
+        }),
+      ),
+    ]);
+    const entries = instructions.entries;
+    const coverage = instructions.coverage;
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'fulfilled') {
+        entries.push(...result.value.entries);
+        coverage.push(...result.value.coverage);
+      } else {
+        for (const row of adapters[index]!.unavailable)
+          coverage.push({
+            ...row,
+            state: 'unknown',
+            reason: row.reason ?? 'The discovery adapter was unavailable.',
+          });
+      }
+    }
+    const current = await this.options.resolve(scope);
+    const key = scopeKey(scope);
+    if (
+      current?.identity !== context.identity ||
+      current.agentLive !== context.agentLive ||
+      generation !== this.generation(key)
+    )
+      throw new Error(
+        'Catalog scope changed during discovery. Refresh to inspect the current scope.',
+      );
+    const capturedAt = this.now();
+    const session =
+      scope.kind === 'agent'
+        ? {
+            agentId: context.agentId ?? scope.agentId,
+            nativeSessionId: context.nativeSessionId,
+            checkoutId: context.checkoutId,
+            harness: context.harness,
+            model: context.model && redactDiagnosticText(context.model),
+            teamId: context.teamId,
+            role: context.role,
+            live: context.agentLive,
+          }
+        : undefined;
+    const snapshot = {
+      id: instructionHash(JSON.stringify([key, context.identity, capturedAt, ++this.sequence])),
+      scope,
+      capturedAt,
+      session,
+      entries: mergeEntries(entries),
+      coverage: unique(coverage),
+    } satisfies CatalogSnapshot;
+    const captured = {
+      snapshot,
+      identity: context.identity,
+      generation,
+      files: instructions.files,
+    };
+    this.latest.set(key, captured);
+    this.snapshots.set(snapshot.id, captured);
+    if (this.snapshots.size > maxSnapshots) {
+      const first = this.snapshots.keys().next().value;
+      if (first) {
+        const expired = this.snapshots.get(first)!;
+        this.snapshots.delete(first);
+        const expiredKey = scopeKey(expired.snapshot.scope);
+        if (this.latest.get(expiredKey) === expired) this.latest.delete(expiredKey);
+        this.releaseScope(expiredKey);
+      }
+    }
+    return snapshot;
+  }
+}

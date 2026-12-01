@@ -3,6 +3,7 @@ import { useWindowDimensions } from 'react-native';
 import { ScrollView, SidebarRow } from '@getpaseo/plugin/client/ui';
 import { type PluginClientContext, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { TeamsBrowser } from './client/screens/TeamsBrowser';
+import { Catalog, CATALOG_SCREEN } from './client/screens/Catalog';
 import { TeamStatus } from './client/screens/TeamStatus';
 import { TurnSkills } from './client/components/TurnSkills';
 import { TURN_SKILLS_TIMELINE_KIND, TurnSkillsTimelineSchema } from './shared/activity';
@@ -81,6 +82,23 @@ function ServicesSidebar(props: PluginSidebarItemProps) {
 export default function contribute(client: PluginClientContext) {
   const ActivityDefault = createActivityDefault(client);
   const cleanup = [
+    client.addScreen({ id: CATALOG_SCREEN, title: 'Catalog', Component: Catalog }),
+    client.addSidebarHeaderItem({
+      id: 'catalog',
+      title: 'Catalog',
+      Component: (props) => (
+        <SidebarRow
+          icon="BookOpen"
+          active={props.currentScreen?.screenId === CATALOG_SCREEN}
+          onPress={() =>
+            props.openScreen({
+              screenId: CATALOG_SCREEN,
+              params: { scope: JSON.stringify({ kind: 'global' }) },
+            })
+          }
+        />
+      ),
+    }),
     client.addScreen({ id: 'teams-browser', title: 'Teams', Component: TeamsBrowser }),
     client.addSidebarHeaderItem({
       id: 'teams-browser',

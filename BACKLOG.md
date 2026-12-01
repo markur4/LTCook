@@ -31,6 +31,8 @@ entry to its issue.
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
    4. [Native Deliver and Run](#native-deliver-and-run)
+   5. [Catalog](#catalog)
+      1. [P2 / E1 \[Feature\] - *Add Catalog for tools, instructions, and skills*](#issue-159)
 2. [Planned Pass — Retained tool-call history](#planned-pass--retained-tool-call-history)
    1. [P2 / E2 \[Feature\] - *Browse and search retained agent tool-call history*](#issue-157)
 3. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
@@ -76,6 +78,18 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 - **Why not fixed now:** The approved work spans three successive Passes.
 - **Evidence:** Core owns scoped Pass authority. BugFix has bounded delivery primitives, and ordinary workspace MCP grants cover reads.
 - **Suggested next step:** Integrate Deliver and the process primitive, then Run, then trusted evidence and the combined evaluation.
+
+## Catalog
+
+<a id="issue-159"></a>
+
+### P2 / E1 [Feature] - *Add Catalog for tools, instructions, and skills*
+- **Issue:** https://github.com/markur4/LTCook/issues/159
+- **Area:** Runtime discovery, the Paseo plugin, Pi and Codex evidence, and Instruction Audit.
+- **Observed while:** Planning shared inspection of tools, instructions, and skills.
+- **Why not fixed now:** The approved work uses three consecutive Passes.
+- **Evidence:** Existing registrations and instruction inventory give authoritative but different kinds of evidence across harnesses.
+- **Suggested next step:** Follow the [Catalog Goal plan](docs/catalog/Goal-Plan-Catalog.md).
 
 <br>
 

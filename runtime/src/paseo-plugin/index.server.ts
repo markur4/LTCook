@@ -38,6 +38,7 @@ import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/pa
 import { readSkillDocument } from './server/skill-documents';
 import { WORKSPACE_MCP_SERVER } from './shared/workspace-tools';
 import { SessionWorktreesSchema, sessionWorktreesSubscription } from './shared/session-worktrees';
+import { catalogDetailRpc, catalogSnapshotRpc } from './shared/catalog';
 import { discardPastedTextRpc, pastedTextRpc, pastedTextSearchRpc } from './shared/pasted-text';
 import { workspaceActivityRpc, workspaceServicesRpc } from './shared/workspace-services';
 import {
@@ -943,6 +944,12 @@ export default function contribute(server: PluginServerContext) {
   ];
   server.handle(teamCatalog, async () =>
     TeamCatalogResponseSchema.parse(await runtimeJson('/v1/team/catalog', {})),
+  );
+  server.handle(catalogSnapshotRpc, async (input) =>
+    catalogSnapshotRpc.output.parse(await runtimeJson('/v1/catalog/snapshot', input)),
+  );
+  server.handle(catalogDetailRpc, async (input) =>
+    catalogDetailRpc.output.parse(await runtimeJson('/v1/catalog/detail', input)),
   );
   server.handle(modelCatalog, async (input) =>
     ModelCatalogResponseSchema.parse(await runtimeJson('/v1/model/catalog', input)),

@@ -13,26 +13,19 @@ import { DELIVER_TOOL_NAME, isDeliverEnabled } from './tools/deliver.js';
 import { managedDeliverTool } from './integrations/deliver-runtime.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
-import {
-  nativePiIncludesCoreGuidance,
-  readInspectGuidance,
-} from './integrations/native-guidance.js';
+import { readInspectGuidance } from './integrations/native-guidance.js';
 import { INSPECT_TOOL_NAME } from './tools/workspace-tools.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
 import { verifyDeployedBuild } from './integrations/deployed-build.js';
 import { PaseoWorkspaceServices } from './integrations/paseo-workspace-services.js';
 import { SessionWorktrees } from './integrations/session-worktrees.js';
 import { createColgrepProvider } from './repository/providers/colgrep.js';
-import { openRepositoryWorkspace, type RepositoryWorkspace } from './repository/workspace.js';
+import type { RepositoryWorkspace } from './repository/workspace.js';
 import { InstructionAuditService } from './services/instruction-audit/service.js';
 import { InstructionAuditState } from './services/instruction-audit/state.js';
 import { continuousAuditLimitsFromEnvironment } from './services/instruction-audit/scheduler.js';
-import {
-  instructionHash,
-  type InstructionRoot,
-  type InstructionCoverage,
-  type InstructionSeed,
-} from './services/instruction-audit/inventory.js';
+import { resolveAuditWorkspaceSources } from './services/instruction-audit/sources.js';
+import { createPaseoCatalog } from './integrations/paseo.js';
 import {
   repositoryIndexDiagnosticEvent,
   type RepositoryIndexService,
@@ -616,6 +609,16 @@ async function run(): Promise<void> {
     };
     api.setRuntime(runtimeController);
     runtimeController.recoverSubagentCleanup();
+    const { catalog, acceptObservation } = createPaseoCatalog({
+      api: nativeApi,
+      runtime: runtimeController,
+      appRoot,
+      teams,
+      tools,
+      teamSelection,
+      environment: process.env,
+    });
+    api.setCatalog(catalog, acceptObservation);
     try {
       instructionAudit = new InstructionAuditService({
         state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
@@ -634,136 +637,27 @@ async function run(): Promise<void> {
           const native = await nativeApi.workspaces.ref(id).refresh();
           const directory = native?.workspaceDirectory ?? native?.projectRootPath;
           if (!directory || native?.internal || native?.archivingAt) return;
-          const checkout = await openRepositoryWorkspace(directory);
-          const roots: InstructionRoot[] = [
-            { id: 'workspace', kind: 'workspace', workspace: checkout },
-          ];
-          const seeds: InstructionSeed[] = [];
-          const unavailable: InstructionCoverage[] = [];
-          function omit(rootId: string, path: string, reason: string) {
-            unavailable.push({
-              rootId,
-              path,
-              reason,
-              state: 'inaccessible',
-              applicability: 'unknown',
-              observedLoaded: false,
-            });
-          }
-          async function sourceRoot(id: string, kind: InstructionRoot['kind'], directory?: string) {
-            if (!directory) return;
-            if (!path.isAbsolute(directory)) {
-              omit(id, '.', 'The configured source root is not an absolute directory.');
-              return;
-            }
-            try {
-              const root = await openRepositoryWorkspace(directory);
-              roots.push({ id, kind, workspace: root });
-              return root;
-            } catch {
-              omit(id, '.', 'The configured source root could not be opened.');
-            }
-          }
-          const core = await sourceRoot(
-            'core-guidance',
-            'core',
-            path.join(appRoot, 'runtime', 'resources'),
-          );
-          if (core) {
-            try {
-              const catalogPath = await core.resolvePath('catalog.json', { kind: 'file' });
-              const catalog = z
-                .array(z.object({ path: z.string(), kind: z.enum(['rule', 'skill']) }))
-                .parse(JSON.parse(await fs.readFile(catalogPath.absolute, 'utf8')));
-              for (const resource of catalog)
-                seeds.push({
-                  rootId: 'core-guidance',
-                  path: resource.path,
-                  kind: resource.kind,
-                  scope: {
-                    authority: 'LTCook Core',
-                    harnesses: ['pi'],
-                    precedence: { subjectTo: ['Platform policy', 'Authorized user instructions'] },
-                  },
-                  applicability:
-                    resource.kind === 'rule' && nativePiIncludesCoreGuidance(resource.path)
-                      ? 'applies'
-                      : 'unknown',
-                });
-            } catch {
-              omit(
-                'core-guidance',
-                'catalog.json',
-                'The authoritative Core catalog was not available.',
-              );
-            }
-          }
-          await sourceRoot('global-guidance', 'global', process.env.LTCOOK_GUIDANCE_DIR);
-          await sourceRoot('shared-skills', 'global', process.env.LTCOOK_SHARED_SKILLS_DIR);
-          const piDirectory = process.env.LTCOOK_PI_AUTH_DIR;
-          if (
-            piDirectory &&
-            (await fs.stat(path.join(piDirectory, 'skills')).catch(() => undefined))?.isDirectory()
-          )
-            await sourceRoot('native-pi-skills', 'harness', path.join(piDirectory, 'skills'));
-          const teamIds = new Set(
-            runtimeController.listSessions(checkout.root).map(({ teamId }) => teamId),
-          );
-          const installed = teams
-            .catalog()
-            .filter(
-              ({ status, teamId, selection }) =>
-                status === 'installed' &&
-                (teamIds.size
-                  ? teamIds.has(teamId)
-                  : selection === (teamSelection || 'default-minimal')),
-            );
-          for (const entry of installed) {
-            const id = `team-${entry.selection}`;
-            const teamRoot = await sourceRoot(
-              id,
-              'team',
-              path.join(appRoot, 'teams', entry.selection, 'resources'),
-            );
-            if (!teamRoot) continue;
-            const definition = teams.resolve(entry.selection).definition;
-            for (const resource of definition.resources) {
-              if (!resource.url.startsWith('file:')) continue;
-              const absolute = fileURLToPath(resource.url);
-              if (!isWithin(teamRoot.root, absolute)) continue;
-              const members = definition.members.filter(
-                ({ rules, skills }) =>
-                  rules.includes(resource.path) || skills.includes(resource.path),
-              );
-              seeds.push({
-                rootId: id,
-                path: path.relative(teamRoot.root, absolute).split(path.sep).join('/'),
-                kind: resource.kind,
-                applicability: members.length && resource.kind === 'rule' ? 'applies' : 'unknown',
-                scope: {
-                  authority: 'Installed Team',
-                  actors: members.map(({ key }) => key),
-                  harnesses: ['pi'],
-                },
-              });
-            }
-          }
-          return {
+          return resolveAuditWorkspaceSources({
             id,
-            identity: instructionHash(JSON.stringify([id, checkout.root, checkout.cacheIdentity])),
-            roots,
-            seeds,
-            unavailable,
-          };
+            directory,
+            appRoot,
+            environment: process.env,
+            teams,
+            listTeamIds: (root) =>
+              new Set(runtimeController.listSessions(root).map(({ teamId }) => teamId)),
+            teamSelection,
+          });
         },
       });
       api.setInstructionAudit(instructionAudit);
       instructionAudit.start();
       const auditEvents = new AbortController();
-      const detachAgents = backend.subscribeLifecycle?.(() =>
-        instructionAudit?.foregroundChanged(),
-      );
+      const detachAgents = backend.subscribeLifecycle?.((agentId) => {
+        catalog.invalidate({ kind: 'agent', agentId });
+        instructionAudit?.foregroundChanged();
+      });
       const detachWorkspaces = nativeApi.workspaces.subscribe((event) => {
+        catalog.invalidate();
         if (event?.kind === 'upsert') instructionAudit?.workspaceChanged(event.workspace.id);
         else instructionAudit?.workspaceChanged();
       });

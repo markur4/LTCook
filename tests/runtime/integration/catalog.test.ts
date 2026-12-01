@@ -1,0 +1,156 @@
+import { expect, test } from 'bun:test';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
+import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
+import { catalogSnapshotSchema } from '../../../runtime/src/paseo-plugin/shared/catalog.js';
+import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
+import {
+  CatalogPiObservations,
+  createCatalogHarnessAdapter,
+} from '../../../runtime/src/services/catalog/harnesses.js';
+import { CatalogService } from '../../../runtime/src/services/catalog/service.js';
+
+async function unusedPort(): Promise<number> {
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  await new Promise<void>((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve())),
+  );
+  if (!address || typeof address === 'string') throw new Error('Loopback port is unavailable.');
+  return address.port;
+}
+
+test('operator routes enforce authentication and disclose no historical source after removal', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-catalog-api-'));
+  const token = 'catalog-fixture-operator';
+  const api = new RuntimeApi(
+    undefined,
+    token,
+    `127.0.0.1:${await unusedPort()}`,
+    new SessionActivation(),
+  );
+  try {
+    const file = path.join(root, 'AGENTS.md');
+    await writeFile(file, '# Fixture\nRead the fixture instructions.\n');
+    const workspace = await openRepositoryWorkspace(root);
+    const service = new CatalogService({
+      resolve: async (scope) =>
+        scope.kind === 'global'
+          ? {
+              identity: 'fixture-global',
+              instructions: {
+                roots: [{ id: 'fixture', kind: 'workspace', workspace }],
+                seeds: [],
+                unavailable: [],
+              },
+              workspaces: new Map([['fixture', 'fixture-workspace']]),
+            }
+          : undefined,
+    });
+    const observations: unknown[] = [];
+    api.setCatalog(service, async (session, agent, value) => {
+      if (session !== 'fixture-session' || agent !== 'alpha') return false;
+      observations.push(value);
+      return true;
+    });
+    const endpoint = await api.listen();
+    const post = (route: string, body: Record<string, unknown>, bearer: string) =>
+      fetch(`${endpoint}/v1/catalog/${route}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const read = { scope: { kind: 'global' } };
+    const alpha = agentBearer(token, 'alpha');
+    expect((await post('snapshot', read, 'wrong-token')).status).toBe(401);
+    expect((await post('snapshot', { ...read, nativeAgentId: 'alpha' }, alpha)).status).toBe(403);
+    const observation = {
+      nativeAgentId: 'alpha',
+      sessionId: 'fixture-session',
+      observation: { marker: 'sanitized fixture' },
+    };
+    expect((await post('observe', observation, token)).status).toBe(403);
+    expect((await post('observe', { ...observation, nativeAgentId: 'beta' }, alpha)).status).toBe(
+      401,
+    );
+    expect((await post('observe', { ...observation, sessionId: 'other' }, alpha)).status).toBe(403);
+    expect((await post('observe', observation, alpha)).status).toBe(204);
+    expect(observations).toEqual([observation.observation]);
+
+    const response = await post('snapshot', read, token);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const snapshot = catalogSnapshotSchema.parse(await response.json());
+    const item = snapshot.entries.find(({ name }) => name === 'AGENTS.md');
+    expect(item).toBeDefined();
+    const link = { snapshotId: snapshot.id, entryId: item!.id };
+    const detail = await post('detail', link, token);
+    expect(await detail.json()).toMatchObject({
+      contentStatus: 'available',
+      sourceTarget: { workspaceId: 'fixture-workspace', path: workspace.root + '/AGENTS.md' },
+    });
+    await rm(file);
+    const historical = await post('detail', link, token);
+    expect(await historical.json()).toMatchObject({ contentStatus: 'unavailable' });
+  } finally {
+    await api.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('manual Global refresh lists a configured Codex MCP server without contacting it', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-catalog-mcp-'));
+  let connections = 0;
+  const server = createServer((socket) => {
+    connections++;
+    socket.end();
+  }).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Loopback port is unavailable.');
+    await writeFile(
+      path.join(root, 'config.toml'),
+      `[mcp_servers.fixture_disconnected]\nurl = "http://127.0.0.1:${address.port}/mcp"\nbearer_token_env_var = "PRIVATE_FIXTURE_NAME"\n`,
+    );
+    const service = new CatalogService({
+      resolve: async () => ({
+        identity: 'offline',
+        instructions: { roots: [], seeds: [], unavailable: [] },
+        workspaces: new Map(),
+      }),
+      adapters: [
+        createCatalogHarnessAdapter({
+          observations: new CatalogPiObservations(),
+          environment: {
+            CODEX_HOME: root,
+            PI_CODING_AGENT_DIR: root,
+            PRIVATE_FIXTURE_NAME: 'private-fixture-value',
+          },
+        }),
+      ],
+    });
+    const initial = await service.snapshot({ kind: 'global' });
+    const refreshed = await service.snapshot({ kind: 'global' }, true);
+    for (const snapshot of [initial, refreshed]) {
+      const fixture = snapshot.entries.find(({ name }) => name === 'fixture_disconnected');
+      expect(fixture?.observations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ claim: 'configured', state: 'confirmed' }),
+          expect.objectContaining({ claim: 'exposed', state: 'unknown' }),
+        ]),
+      );
+      expect(JSON.stringify(snapshot)).not.toContain('private-fixture-value');
+      expect(JSON.stringify(snapshot)).not.toContain('PRIVATE_FIXTURE_NAME');
+    }
+    expect(connections).toBe(0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});

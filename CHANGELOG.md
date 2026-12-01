@@ -36,6 +36,10 @@ All notable changes to `ltcook` will be documented in this file.
 - Paseo Activity separates Recent tool and shell calls, groups shell calls by
   executable, and opens the recorded command and output in a reusable Tool Call tab.
 
+- Catalog in Paseo opens a read-only inventory of tools, instructions, and
+  skills globally or from Activity. Discovery reports gaps in the available
+  evidence and opens verified source ranges in authorized Git worktrees.
+
 - Tool-selection Behavior Evaluation covers LTCook tools and follows up on a
   missed recommendation to identify guidance and capability gaps.
 
