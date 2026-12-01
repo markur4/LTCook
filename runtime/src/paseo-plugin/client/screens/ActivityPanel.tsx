@@ -56,6 +56,7 @@ type ActivityWorkspaceView = {
   agentViews: ReadonlyMap<string, ActivityAgentView>;
   callScrollByAgent: Map<string, number>;
   sidebarScrollOffset?: number;
+  returnScrollOffset?: number;
 };
 
 type ViewportObserver = new (
@@ -226,6 +227,10 @@ function ObservedActivity(
         !unavailable && nativeAddress
           ? (call: ToolCall, target: ToolOccurrence) => {
               const previous = workspaceView.detailFocus;
+              const previousScroll = workspaceView.returnScrollOffset;
+              if (nativeAddress !== selectedWorkspaceId) {
+                workspaceView.returnScrollOffset = workspaceView.sidebarScrollOffset;
+              }
               if (props.focusedChatAgentId === undefined && workspaceId === selectedWorkspaceId) {
                 workspaceView.detailFocus = {
                   agentId: agent.id,
@@ -237,6 +242,7 @@ function ObservedActivity(
                 changeView({ ...view, selectedCall: target });
               } catch {
                 workspaceView.detailFocus = previous;
+                workspaceView.returnScrollOffset = previousScroll;
                 toast.error('Could not open the Tool Call tab.');
               }
             }
@@ -491,21 +497,31 @@ function ActivityPanel(props: ActivityPanelProps) {
   const sidebar = useRef<NativeScrollView | null>(null);
   const sidebarSize = useRef({ viewport: 0, content: 0 });
   const pendingSidebarOffset = useRef(0);
+  const appliedSidebarOffset = useRef<number | undefined>(undefined);
   const trackSidebar = useCallback(
     (view: NativeScrollView | null) => {
       sidebar.current = view;
       if (!view) return;
       sidebarSize.current = { viewport: 0, content: 0 };
-      pendingSidebarOffset.current = workspaceView.sidebarScrollOffset ?? 0;
+      appliedSidebarOffset.current = undefined;
+      pendingSidebarOffset.current =
+        workspaceView.returnScrollOffset ?? workspaceView.sidebarScrollOffset ?? 0;
     },
     [workspaceView],
   );
   function restoreSidebarScroll() {
     const { viewport, content } = sidebarSize.current;
     const y = pendingSidebarOffset.current;
-    if (y > 0 && viewport > 0 && content - viewport >= y) {
-      pendingSidebarOffset.current = 0;
-      sidebar.current?.scrollTo({ y, animated: false });
+    const available = content - viewport;
+    if (y > 0 && viewport > 0 && available > 0) {
+      const restored = Math.min(y, available);
+      if (restored === y) {
+        workspaceView.returnScrollOffset = undefined;
+        workspaceView.sidebarScrollOffset = y;
+        pendingSidebarOffset.current = 0;
+      }
+      appliedSidebarOffset.current = restored;
+      sidebar.current?.scrollTo({ y: restored, animated: false });
     }
   }
   const workspaceLabel = useWorkspace(
@@ -554,6 +570,12 @@ function ActivityPanel(props: ActivityPanelProps) {
             }}
             onScroll={({ nativeEvent }) => {
               const y = Math.max(0, nativeEvent.contentOffset.y);
+              const applied = appliedSidebarOffset.current;
+              if (applied !== undefined && Math.abs(y - applied) > 2) {
+                pendingSidebarOffset.current = 0;
+                appliedSidebarOffset.current = undefined;
+                workspaceView.returnScrollOffset = undefined;
+              }
               if (!pendingSidebarOffset.current || y > 0) workspaceView.sidebarScrollOffset = y;
             }}
           >

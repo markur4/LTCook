@@ -1373,12 +1373,12 @@ try {
   await browser('fill', crossSearch, 'sleep');
   await clickActivity(`${crossCard} [aria-label="sleep, 2 calls"]`);
   const crossDetailsAction = `${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`;
-  const sidebarOffset = `document.querySelector('[data-testid="ltcook-activity-sidebar-scroll"]')?.scrollTop`;
+  const sidebar = `document.querySelector('[data-testid="ltcook-activity-sidebar-scroll"]')`;
+  const sidebarOffset = `${sidebar}?.scrollTop`;
   await scrollToActivity(crossDetailsAction);
   const savedSidebarOffset = Number(await browser('eval', sidebarOffset));
   assert(savedSidebarOffset > 0, 'Scrolled the Leader sidebar to the cross-workspace worker');
   await browser('click', crossDetailsAction);
-  await browser('wait', detailsPanel);
   await browser('wait', '--text', 'sleep 7');
   await browser('click', `${detailsPanel} [aria-label="Show in Chat"]`);
   const crossTitle = (await crossAgent.refresh())?.agent.title;
@@ -1386,13 +1386,26 @@ try {
   await waitForComposer(crossTitle);
   await clickButton(`Back to ${mobileLeader.agent.title}`);
   await waitForComposer(mobileLeader.agent.title);
-  await browser(
-    'wait',
-    '--fn',
-    `document.querySelector(${JSON.stringify(crossSearch)})?.value === 'sleep' &&
-     document.querySelector(${JSON.stringify(crossDetailsAction)}) &&
-     Math.abs((${sidebarOffset}) - ${savedSidebarOffset}) < 3`,
-  );
+  try {
+    await browser(
+      'wait',
+      '--fn',
+      `(() => {
+        const sidebar = ${sidebar};
+        return document.querySelector(${JSON.stringify(crossSearch)})?.value === 'sleep' &&
+          document.querySelector(${JSON.stringify(crossDetailsAction)}) && sidebar &&
+          Math.abs(sidebar.scrollTop - Math.min(${savedSidebarOffset}, sidebar.scrollHeight - sidebar.clientHeight)) < 3;
+      })()`,
+    );
+  } catch (error) {
+    const actual = await browser(
+      'eval',
+      `(() => { const sidebar = ${sidebar}; return sidebar && { offset: sidebar.scrollTop, extent: sidebar.scrollHeight - sidebar.clientHeight }; })()`,
+    );
+    throw new Error(`Could not restore Activity sidebar offset ${savedSidebarOffset}: ${actual}`, {
+      cause: error,
+    });
+  }
 
   stage = 'native-activity-call-details';
   const leaderWorkspaceId = mobileLeader.agent.workspaceId;
@@ -1424,13 +1437,16 @@ try {
   await clickActivity(
     `${workerRows}:has([aria-label^="bash call, Success,"]) [aria-label^="Open Tool Call, awk"]`,
   );
-  await browser('wait', detailsPanel);
   await browser(
     'wait',
     '--fn',
-    `document.querySelector(${JSON.stringify(recordedOutput)})?.textContent.includes('alpha') &&
+    `Array.from(document.querySelectorAll(${JSON.stringify(recordedOutput)})).some(output =>
+       output.getClientRects().length && output.textContent.includes('alpha')) &&
      document.querySelector(${JSON.stringify(workerSearch)})?.value === 'awk'`,
   );
+  const visibleToolCallTabs = `Array.from(document.querySelectorAll('[aria-label="Tool Call"][aria-selected]'))
+    .filter(tab => tab.getClientRects().length && !tab.closest('[aria-hidden="true"]')).length`;
+  assert.equal(Number(await browser('eval', visibleToolCallTabs)), 1);
   await clickActivity(
     `${workerRows}:has([aria-label^="bash call, Failed,"]) [aria-label^="Open Tool Call, awk"]`,
   );
@@ -1448,8 +1464,8 @@ try {
     `document.querySelector(${JSON.stringify(recordedOutput)})?.textContent.includes('beta')`,
   );
   assert.equal(
-    (await browser('get', 'count', '[aria-label="Tool Call"][aria-selected]')).trim(),
-    '1',
+    Number(await browser('eval', visibleToolCallTabs)),
+    1,
     'Both invocations reuse the same agent-scoped Tool Call tab',
   );
 
