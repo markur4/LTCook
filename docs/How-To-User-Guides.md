@@ -230,8 +230,12 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   agent tab when the conversation is available. The tab keeps messages it
   already received after the session ends. Open the native chat for available
   archived history.
-  The left sidebar's **Services → BugHunter** row contains installation-wide
-  controls when BugHunter is enabled for the installation.
+  Diagnostic findings can appear before a hunt is queued. Open one to see the
+  affected scope, evidence, next action, recovery status, and separate reasons
+  why an investigation or repair is waiting.
+  The left sidebar's **Services → BugHunter** row shows installation findings
+  and available scan controls when BugHunter is enabled. A checkout and the
+  existing authorization are required for source repairs.
 - **Team** shows the focused LTCook Session's Leader, persistent and temporary
   members, available temporary roles, active Passes, progress, and blockers.
   **Agent Focus** shows role settings, assignments, handoffs, and reports.

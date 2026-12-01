@@ -97,6 +97,7 @@ class AgentTimeline {
     private readonly provider: PaseoAgent['provider'],
     private readonly reportPaseo?: PaseoDiagnosticReporter,
     private readonly internal = false,
+    private readonly userFacing = false,
   ) {
     this.stop = agent.timeline.subscribe((update) => {
       const { event } = update;
@@ -180,6 +181,7 @@ class AgentTimeline {
       if (this.signal.aborted || this.subscriptionFailed) return;
       const generation = this.timelineGeneration;
       const diagnostics = { signal: this.signal, internal: this.internal };
+      const started = performance.now();
       const tail = await observePaseoTimeline(
         this.agent.timeline,
         { direction: 'tail', projection: 'canonical', limit: timelinePageSize },
@@ -188,6 +190,11 @@ class AgentTimeline {
       );
       if (this.signal.aborted || generation !== this.timelineGeneration) return;
       if (tail.error) throw new Error('Timeline unavailable.');
+      if (this.userFacing && !this.internal && tail.agent)
+        this.reportPaseo?.recordActivityTimeline?.(
+          tail.agent.workspaceId,
+          performance.now() - started,
+        );
       const turn = tail.agent ? tail.agent.activeTurn : activeTurn;
       const startedAt = turn?.startedAt ? timelineTime(turn.startedAt) : 0;
       const olderEvents: Timeline['entries'][] = [];
@@ -430,6 +437,7 @@ export async function observeActivity(
           agent.provider,
           reportPaseo,
           agent.metadata?.[BUG_HUNTER_AGENT_METADATA] === true,
+          agent.id === agentId,
         );
         observations.set(agent.id, observation);
       }

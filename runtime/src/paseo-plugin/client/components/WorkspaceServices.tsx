@@ -101,7 +101,10 @@ export function InstallationBugHunter({ theme }: { theme: Theme }) {
         {diagnostic}
       </ActivityText>
     );
-  if (!snapshot?.installationScan) return null;
+  if (!snapshot?.installationScan)
+    return snapshot?.diagnostics?.findings?.length ? (
+      <BugHunterActivity theme={theme} diagnostics={snapshot.diagnostics} installation />
+    ) : null;
   return (
     <BugHunterActivity
       theme={theme}

@@ -14,7 +14,7 @@ export const REPOSITORY_INDEX_TIMEOUT_MS = 15 * 60_000;
 const STALLED = 'Repository indexing exceeded its progress deadline.';
 
 export interface RepositoryIndexDiagnostic {
-  code: `repository-index.${'completed' | 'retrying' | 'failed' | 'blocked' | 'cancelled' | 'stalled'}`;
+  code: `repository-index.${'completed' | 'retrying' | 'failed' | 'blocked' | 'cancelled' | 'stalled' | 'assets-invalid'}`;
   severity: 'info' | 'warn' | 'error';
   outcome: 'success' | 'failure' | 'cancelled' | 'blocked' | 'incomplete';
   operationId: string;
@@ -49,6 +49,7 @@ export class RepositoryIndexError extends Error {
     readonly retryable: boolean,
     cause?: unknown,
     readonly outcome: 'failure' | 'blocked' = 'failure',
+    readonly diagnosticCode?: 'repository-index.assets-invalid',
   ) {
     super(message, { cause });
   }
@@ -165,6 +166,20 @@ export class RepositoryIndexService {
     const earliest = job.lastStartedAt + Math.min(this.reconcileMs, 2_000);
     if (now < earliest) return;
     job.dueAt = Math.min(job.dueAt, now);
+    this.schedule();
+  }
+
+  /** Retry only already-authorized jobs whose managed asset check can now pass. */
+  assetsVerified(): void {
+    if (this.closed) return;
+    const now = Date.now();
+    for (const job of this.jobs.values()) {
+      if (
+        job.failure?.diagnosticCode === 'repository-index.assets-invalid' &&
+        job.dueAt === Infinity
+      )
+        job.dueAt = now;
+    }
     this.schedule();
   }
 
@@ -367,14 +382,16 @@ export class RepositoryIndexService {
       job.dueAt = job.failure.retryable
         ? Date.now() + Math.min(this.retryInitialMs * 2 ** (job.failures - 1), this.retryMaximumMs)
         : Infinity;
-      const { message, cause, outcome, retryable } = job.failure;
+      const { diagnosticCode, message, cause, outcome, retryable } = job.failure;
       const blocked = outcome === 'blocked';
       report({
-        code: blocked
-          ? 'repository-index.blocked'
-          : retryable
-            ? 'repository-index.retrying'
-            : 'repository-index.failed',
+        code:
+          diagnosticCode ??
+          (blocked
+            ? 'repository-index.blocked'
+            : retryable
+              ? 'repository-index.retrying'
+              : 'repository-index.failed'),
         severity: blocked ? 'info' : retryable ? 'warn' : 'error',
         outcome,
         message,

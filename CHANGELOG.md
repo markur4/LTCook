@@ -446,6 +446,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- BugHunter surfaces ColGREP setup failures and Codex instruction-budget
+  warnings as durable findings, including during foreground work. Activity
+  shows the evidence and separate investigation and repair blockers.
+
 - Instruction Audit appears under Activity → Services and uses the current
   Paseo workspace. [#150](https://github.com/markur4/LTCook/issues/150)
 

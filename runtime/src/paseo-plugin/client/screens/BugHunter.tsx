@@ -10,7 +10,7 @@ import {
   ActivityText,
   statusLabel,
 } from '../components/ActivityCard';
-import { BugScanControls } from '../components/ActivityServices';
+import { BugScanControls, BugScanDiagnosticFindings } from '../components/ActivityServices';
 import { Card, Label, type Theme } from '../components/PanelChrome';
 
 export const BUG_HUNTER_PANEL_ID = 'bughunter';
@@ -53,6 +53,7 @@ function Diagnostics({
 }) {
   const { intake, lastSuccessfulIntake, intakeError, blocker, paseoLastObservedAt, aggregates } =
     diagnostics;
+  const findings = diagnostics.findings ?? [];
   return (
     <Card theme={theme}>
       <Label theme={theme} heading>
@@ -85,7 +86,20 @@ function Diagnostics({
           {blocker}
         </ActivityText>
       )}
-      {intake === 'ready' && aggregates.length === 0 && (
+      {diagnostics.repairBlocker && (
+        <ActivityField theme={theme} label="Repair">
+          {diagnostics.repairBlocker}
+        </ActivityField>
+      )}
+      {findings.length > 0 && (
+        <>
+          <Label theme={theme} heading>
+            Findings
+          </Label>
+          <BugScanDiagnosticFindings theme={theme} findings={findings} />
+        </>
+      )}
+      {intake === 'ready' && aggregates.length === 0 && findings.length === 0 && (
         <Label theme={theme} muted>
           No recent events in the available evidence.
         </Label>
@@ -115,7 +129,7 @@ function Diagnostics({
               ? new Date(item.lastAt).toLocaleString()
               : `${new Date(item.firstAt).toLocaleString()} – ${new Date(item.lastAt).toLocaleString()}`}
           </ActivityText>
-          {item.message && (
+          {item.message && !findings.some(({ code }) => code === item.code) && (
             <ActivityText theme={theme} tone="warning">
               {item.message}
             </ActivityText>

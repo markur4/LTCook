@@ -251,3 +251,48 @@ test('separates writer contention, a later failure, and an expected cancellation
       await service.close();
     }
   }));
+
+test('a verified asset check releases only indexing work blocked by invalid assets', () =>
+  withWorkspace(async (workspace) => {
+    const evidence: RepositoryIndexDiagnostic[] = [];
+    let assetsValid = false;
+    const service = new RepositoryIndexService(
+      async () => {
+        if (!assetsValid) {
+          throw new RepositoryIndexError(
+            'Managed assets are invalid.',
+            false,
+            undefined,
+            'failure',
+            'repository-index.assets-invalid',
+          );
+        }
+        return { generation: 'recovered-generation' };
+      },
+      {
+        onDiagnostic: (event) => {
+          evidence.push(event);
+        },
+      },
+    );
+    const release = service.activate(workspace);
+    try {
+      await waitFor(() => evidence.length === 1, 'Expected one asset failure');
+      expect(evidence[0]?.code).toBe('repository-index.assets-invalid');
+      expect(evidence[0]?.retryAt).toBeUndefined();
+      expect(service.status(workspace).activity).toBe('error');
+
+      assetsValid = true;
+      service.assetsVerified();
+      await waitFor(() => evidence.length === 2, 'Expected a fresh indexing result');
+      expect(evidence[1]).toMatchObject({
+        code: 'repository-index.completed',
+        generation: 'recovered-generation',
+        workspaceId: evidence[0]?.workspaceId,
+      });
+      expect(evidence[1]?.operationId).not.toBe(evidence[0]?.operationId);
+    } finally {
+      release();
+      await service.close();
+    }
+  }));

@@ -18,6 +18,29 @@ export function paseoDiagnosticEvent(observation: PaseoDiagnostic): DiagnosticEv
         durationMs: observation.durationMs,
         message: 'The Paseo handler ran slowly. Its reply outcome is unknown.',
       };
+    case 'instruction-budget': {
+      const { reportedBytes, limitBytes, nativeThreadId } = observation;
+      return {
+        ...base,
+        code: 'paseo.codex.instruction-budget',
+        operation: 'codex_instruction_initialization',
+        outcome: 'degraded',
+        context: { reportedBytes, limitBytes, provider: 'codex', nativeThreadId },
+        message:
+          'Codex reported a combined instruction budget overage. Project truncation is unverified.',
+      };
+    }
+    case 'activity-timeline-window': {
+      const { kind: _kind, ...context } = observation;
+      return {
+        ...base,
+        severity: 'info',
+        code: 'paseo.activity.timeline-window',
+        operation: 'activity_timeline',
+        outcome: 'success',
+        context,
+      };
+    }
     case 'source-delivery':
       return {
         ...base,
@@ -38,7 +61,17 @@ export function paseoDiagnosticEvent(observation: PaseoDiagnostic): DiagnosticEv
         code: 'paseo.copilot.configuration',
         operation: 'copilot_launch',
         outcome: 'blocked',
+        context: { paseoWorkspaceId: observation.paseoWorkspaceId },
         message: 'GitHub Copilot was requested. Install its CLI or select another provider.',
+      };
+    case 'copilot-launched':
+      return {
+        ...base,
+        code: 'paseo.copilot.launched',
+        operation: 'copilot_launch',
+        severity: 'info',
+        outcome: 'success',
+        context: { paseoWorkspaceId: observation.paseoWorkspaceId },
       };
     case 'timeline': {
       const outcome = observation.outcome;
