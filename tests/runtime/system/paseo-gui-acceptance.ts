@@ -1380,7 +1380,7 @@ try {
   assert(savedSidebarOffset > 0, 'Scrolled the Leader sidebar to the cross-workspace worker');
   await browser('click', crossDetailsAction);
   await browser('wait', '--text', 'sleep 7');
-  await browser('click', `${detailsPanel} [aria-label="Show in Chat"]`);
+  await clickButton('Show in Chat');
   const crossTitle = (await crossAgent.refresh())?.agent.title;
   assert(crossTitle);
   await waitForComposer(crossTitle);
@@ -1434,14 +1434,17 @@ try {
   await clickActivity(`${workerCard} [aria-label="awk, 2 calls, 1 failed"]`);
   const workerRows = `${workerCard} [data-testid="ltcook-activity-call"]`;
   const recordedOutput = `${detailsPanel} [data-testid="ltcook-tool-call-output"]`;
+  const visibleOutputIncludes = (value: string) =>
+    `Array.from(document.querySelectorAll(${JSON.stringify(recordedOutput)})).some(output =>
+      output.getClientRects().length && !output.closest('[aria-hidden="true"]') &&
+      output.textContent.includes(${JSON.stringify(value)}))`;
   await clickActivity(
     `${workerRows}:has([aria-label^="bash call, Success,"]) [aria-label^="Open Tool Call, awk"]`,
   );
   await browser(
     'wait',
     '--fn',
-    `Array.from(document.querySelectorAll(${JSON.stringify(recordedOutput)})).some(output =>
-       output.getClientRects().length && output.textContent.includes('alpha')) &&
+    `${visibleOutputIncludes('alpha')} &&
      document.querySelector(${JSON.stringify(workerSearch)})?.value === 'awk'`,
   );
   const visibleToolCallTabs = `Array.from(document.querySelectorAll('[aria-label="Tool Call"][aria-selected]'))
@@ -1458,11 +1461,7 @@ try {
   );
   assert(chosen?.turnId && chosen.item.type === 'tool_call' && chosen.item.detail.type === 'shell');
   assert.equal(chosen.item.status, 'failed');
-  await browser(
-    'wait',
-    '--fn',
-    `document.querySelector(${JSON.stringify(recordedOutput)})?.textContent.includes('beta')`,
-  );
+  await browser('wait', '--fn', visibleOutputIncludes('beta'));
   assert.equal(
     Number(await browser('eval', visibleToolCallTabs)),
     1,
@@ -1470,7 +1469,9 @@ try {
   );
 
   stage = 'native-activity-aged-call-details';
-  await browser('fill', workerSearch, '');
+  await clickActivity(workerSearch);
+  await browser('press', 'Control+a');
+  await browser('press', 'Backspace');
   await fixtureWorker.send('Age out the selected Activity call');
   await fixtureWorker.waitForFinish(30_000);
   await browser(
@@ -1480,16 +1481,13 @@ try {
      !document.querySelector(${JSON.stringify(`${workerCard} [aria-label^="awk,"]`)})`,
   );
   await browser('reload');
-  await browser(
-    'wait',
-    '--fn',
-    `document.querySelector(${JSON.stringify(recordedOutput)})?.textContent.includes('beta')`,
-  );
-  await browser('click', `${detailsPanel} [aria-label="Show in Chat"]`);
+  await browser('wait', '--fn', visibleOutputIncludes('beta'));
+  await clickButton('Show in Chat');
   await waitForCallInChat(chosen.turnId, chosen.item.callId);
   await clickButton(mobileLeader.agent.title);
   await waitForComposer(mobileLeader.agent.title);
   await browser('wait', '--text', 'RAG Index');
+  await browser('set', 'viewport', '1440', '1000');
 
   memory = new ConversationRecords({
     databasePath: path.join(directory, 'activity-conversation.sqlite'),
@@ -1674,7 +1672,7 @@ try {
   await waitForComposer('Adjutant');
   await inspectStage('panel-direct-child-conversation');
   stage = 'native-activity-delegation-handoff';
-  await openActivityPanel();
+  await clickButton('Activity');
   await browser('wait', '[aria-label^="Last delegation handoff,"]');
   await browser('click', '[aria-label^="Last delegation handoff,"]');
   await browser('wait', '--text', 'Action batches represented');
