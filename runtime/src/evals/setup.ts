@@ -25,6 +25,7 @@ export type EvaluationContext = {
   guidanceDirectory: string;
   sharedSkillsDirectory: string;
   smolModel?: string;
+  localEvalsModel?: string;
   webConfiguration: Record<string, unknown>;
   limitations: string[];
   summarization?: OllamaSettings;

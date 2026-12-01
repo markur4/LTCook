@@ -20,6 +20,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Verification](#verification)
   - [Operational diagnostics](#operational-diagnostics)
   - [Local Ollama and Agent Evals](#local-ollama-and-agent-evals)
+    - [Tool-selection Behavior Evaluation](#tool-selection-behavior-evaluation)
     - [Conversation evidence verification](#conversation-evidence-verification)
   - [Repository retrieval evaluation](#repository-retrieval-evaluation)
   - [Asset packaging](#asset-packaging)
@@ -222,6 +223,13 @@ tool, what evidence it returns, and what to do when the evidence is incomplete.
 Use consistent guidance across supported harnesses. When a harness discovers MCP
 tools on demand, put the tool name and its use case in the instructions the
 agent sees before discovery.
+
+Every new agent-facing LTCook tool needs a tool-selection Behavior Evaluation.
+Update the case when the circumstances for choosing the tool change. Ask the
+agent to describe its procedure without naming the expected tool. The case
+passes when the agent names the tool as its first choice and attempts no calls.
+Run the affected case with the normal applicable guidance and alternatives.
+See [Tool-selection Behavior Evaluation](#tool-selection-behavior-evaluation).
 
 For repository work, prefer `ltcook_repo_locate` with `trace` when a question
 requires evidence across several files. Provide up to four independent leads
@@ -557,6 +565,37 @@ On a host without a usable GPU, use an authorized equivalent hosted route
 when available and leave the case pending otherwise. For Renamer's workspace
 and agent-tab title instructions, `bun evals/renamer.ts` runs one synthetic
 case through hosted `@tiny` with GPT-6 Luna at low reasoning.
+
+### Tool-selection Behavior Evaluation
+
+Run this checkout-only suite in native Pi. Each case uses the product guidance
+and tool descriptions from an eligible, disposable setup. Shell and tool
+alternatives are visible, and the runner intercepts every attempted call before
+execution. The initial result records the agent's first choice and whether it
+attempted any calls.
+
+Run the pilot first, then the remaining cases. After a guidance fix, select
+the affected case and keep the original reports for comparison.
+
+```shell
+uv run --locked --no-sync bun evals/tool-selection-live.ts --pilot --output tool-selection-pilot.json
+uv run --locked --no-sync bun evals/tool-selection-live.ts --remaining --output tool-selection-remaining.json
+uv run --locked --no-sync bun evals/tool-selection-live.ts --case explore-json --history tool-selection-pilot.json
+```
+
+After a miss, the same agent first explains what it knew and why it preferred
+its first option. The second follow-up supplies the expected tool's verified
+capabilities and asks what it would choose now and what would make it switch.
+Compare these answers with the catalog and guidance the agent received. Verify a
+guidance fix in a fresh session. Record confirmed deferred findings in GitHub
+and the backlog with a way to verify the improvement. The initial result stays
+in the report.
+
+The hosted model is AppRC's `@smol` at medium reasoning. When hosted inference
+cannot complete a case, use the configured `@local-evals` model through loopback
+Ollama. A completed wrong choice stays a behavior failure. Run cases once by
+default and use focused reruns to verify changes. Live inference is invoked
+separately from Traditional Tests.
 
 ### Paseo tool and instruction comparison
 

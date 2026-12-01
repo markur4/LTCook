@@ -23,6 +23,8 @@ type PiEvaluationSessionOptions = {
   directory: string;
   cwd?: string;
   instructions: string;
+  appendInstructions?: boolean;
+  skillPaths?: readonly string[];
 } & Pick<CreateAgentSessionOptions, 'tools' | 'customTools'>;
 
 export type PiEvaluationSampling = { temperature: number; outputCap: number };
@@ -94,7 +96,7 @@ export async function prepareHostedPiEvaluation(
   directory: string,
   signal: AbortSignal,
   modelId: string,
-  reasoning: 'low' | 'high',
+  reasoning: 'low' | 'medium' | 'high',
   options?: { subscriptionOnly: boolean },
 ) {
   const { authMethod } = await codexAuthorization(signal);
@@ -104,10 +106,17 @@ export async function prepareHostedPiEvaluation(
   const provider = authMethod === 'apikey' ? 'openai' : 'openai-codex';
   const modelRuntime = await hostedPiModelRuntime(directory, null);
   const model = modelRuntime.getModel(provider, modelId);
-  if (!model) throw new Error(`The Codex-authenticated Pi catalog cannot resolve ${modelId}.`);
+  if (!model?.reasoning || model.thinkingLevelMap?.[reasoning] === null)
+    throw new Error(`Pi cannot run ${modelId} at ${reasoning} reasoning.`);
   return Object.assign(
-    (input: PiEvaluationSessionOptions) =>
-      createPiEvaluationSession(input, modelRuntime, model, reasoning),
+    async (input: PiEvaluationSessionOptions) => {
+      const result = await createPiEvaluationSession(input, modelRuntime, model, reasoning);
+      if (result.session.thinkingLevel !== reasoning) {
+        result.session.dispose();
+        throw new Error('Pi did not retain the requested evaluation reasoning level.');
+      }
+      return result;
+    },
     { provider, model: model.id },
   );
 }
@@ -145,10 +154,18 @@ async function hostedPiModelRuntime(directory: string, modelsPath: string | null
 }
 
 async function createPiEvaluationSession(
-  { directory, cwd = directory, instructions, tools, customTools }: PiEvaluationSessionOptions,
+  {
+    directory,
+    cwd = directory,
+    instructions,
+    appendInstructions,
+    skillPaths,
+    tools,
+    customTools,
+  }: PiEvaluationSessionOptions,
   modelRuntime: ModelRuntime,
   model: NonNullable<CreateAgentSessionOptions['model']>,
-  thinkingLevel: 'off' | 'low' | 'high' | 'xhigh',
+  thinkingLevel: 'off' | 'low' | 'medium' | 'high' | 'xhigh',
 ) {
   await mkdir(directory, { recursive: true });
   const settings = SettingsManager.inMemory({ retry: { enabled: false } });
@@ -157,11 +174,14 @@ async function createPiEvaluationSession(
     agentDir: directory,
     settingsManager: settings,
     noExtensions: true,
-    noSkills: true,
+    noSkills: !skillPaths?.length,
+    ...(skillPaths?.length ? { additionalSkillPaths: [...skillPaths] } : {}),
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,
-    systemPrompt: instructions,
+    ...(appendInstructions
+      ? { appendSystemPrompt: [instructions] }
+      : { systemPrompt: instructions }),
   });
   await resources.reload();
   return createAgentSession({

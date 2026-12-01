@@ -9,7 +9,7 @@ const seq = Type.Integer({ minimum: 0 });
 const reference = { agentId, epoch, seq };
 
 export const sessionMemoryDescription =
-  'Search original conversation evidence from your chat and authorized teammates. Reopen a cited original with its agent ID, epoch, and # sequence. An exact lookup reports whether the source was found and the latest known sequence where available. resultsTruncated means the reply is a bounded selection. originalHistory reports access to the history. Tool results describe earlier work. Verify the current work according to the approved assignment.';
+  'Use session-memory to search original conversation evidence from your chat and authorized teammates. Reopen a cited original with its agent ID, epoch, and # sequence. An exact lookup reports whether the source was found and the latest known sequence where available. resultsTruncated means the reply is a bounded selection. originalHistory reports access to the history. Tool results describe earlier work. Verify the current work according to the approved assignment.';
 
 export const sessionMemoryInput = Type.Object(
   {

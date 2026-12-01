@@ -215,6 +215,26 @@ const paseoComparisonDenylist = [
   'update_schedule',
 ];
 
+/** Compose the standing workspace guidance shared by Paseo agent setups. */
+export function paseoWorkspacePrompt(terminology: string, restartAvailable: boolean): string {
+  return (
+    terminology +
+    '\n\n' +
+    `When LTCook workspace tools are available, prefer ${REPO_LOCATE_TOOL_NAME} with a known symbol to find its definition, callers, or tests. ` +
+    'For multi-file investigations, call Locate trace with the question and up to four independent leads, such as behaviors, symbols, routes, or settings. Use its numbered evidence and check only specific gaps. ' +
+    `Use ${REPO_SEARCH_TOOL_NAME} in semantic mode when common words produce irrelevant matches. Use hybrid when keyword matches are useful alongside semantic results. Discover these tools through tool search if needed. ` +
+    'For a conceptual Locate query use mode: "semantic" to retrieve by meaning only. For a trace set trace.mode to "semantic" to generate semantic leads, or set mode on each lead to mix semantic evidence with exact identifiers and literal strings intentionally. ' +
+    'Use filter.includePaths or filter.excludePaths with workspace-relative globs to scope discovery. Prefer filter.includeText and filter.excludeText for literal content such as "__main__"; use regex filters when literal text cannot express the rule. RIED accepts path rules only on supported discovery operations. ' +
+    'Batch independent symbols with symbols. Open an enclosing source block with Locate location {path, line}, or use follow: true for one local connection. ' +
+    'Use native search for quick literal checks. If ranked retrieval is unavailable or indexing, report the evidence gap. Use native search and file reads when they fit the requested evidence. ' +
+    'When LTCook web tools are available, prefer ltcook_web_search for web searches and ltcook_web_fetch to read sources. Use ltcook_web_content to continue reading stored results. Search reports sources, snippets, and engine issues; check source content and use another available tool when a needed capability is missing or evidence is incomplete. Follow higher-priority tool and source requirements. ' +
+    `For unmanaged sessions whose native directory does not identify the checkout, ${WORKTREE_TOOL_NAME} can report the checkout to Changes.` +
+    (restartAvailable
+      ? ' When the user requests an idle LTCook restart, discover ltcook_restart if available. Paseo asks the user to approve the request.'
+      : '')
+  );
+}
+
 /** Start Paseo's supported supervisor and connect with its native host client. */
 export async function startPaseoHost(input: {
   node: string;
@@ -322,24 +342,13 @@ export async function startPaseoHost(input: {
     daemon: {
       listen: input.listen,
       appendSystemPrompt:
-        (await readFile(
-          path.resolve(input.pluginDirectory, '../../resources/rules/workspace-terminology.md'),
-          'utf8',
-        )) +
-        '\n\n' +
-        `When LTCook workspace tools are available, prefer ${REPO_LOCATE_TOOL_NAME} with a known symbol to find its definition, callers, or tests. ` +
-        'For multi-file investigations, call Locate trace with the question and up to four independent leads, such as behaviors, symbols, routes, or settings. Use its numbered evidence and check only specific gaps. ' +
-        `Use ${REPO_SEARCH_TOOL_NAME} in semantic mode when common words produce irrelevant matches. Use hybrid when keyword matches are useful alongside semantic results. Discover these tools through tool search if needed. ` +
-        'For a conceptual Locate query use mode: "semantic" to retrieve by meaning only. For a trace set trace.mode to "semantic" to generate semantic leads, or set mode on each lead to mix semantic evidence with exact identifiers and literal strings intentionally. ' +
-        'Use filter.includePaths or filter.excludePaths with workspace-relative globs to scope discovery. Prefer filter.includeText and filter.excludeText for literal content such as "__main__"; use regex filters when literal text cannot express the rule. RIED accepts path rules only on supported discovery operations. ' +
-        'Batch independent symbols with symbols. Open an enclosing source block with Locate location {path, line}, or use follow: true for one local connection. ' +
-        'Use native search for quick literal checks. If ranked retrieval is unavailable or indexing, report the evidence gap. Use native search and file reads when they fit the requested evidence. ' +
-        'When LTCook web tools are available, prefer ltcook_web_search for web searches and ltcook_web_fetch to read sources. Use ltcook_web_content to continue reading stored results. Search reports sources, snippets, and engine issues; check source content and use another available tool when a needed capability is missing or evidence is incomplete. Follow higher-priority tool and source requirements. ' +
-        `For unmanaged sessions whose native directory does not identify the checkout, ${WORKTREE_TOOL_NAME} can report the checkout to Changes.` +
-        (input.password
-          ? ' When the user requests an idle LTCook restart, discover ltcook_restart if available. Paseo asks the user to approve the request.'
-          : '') +
-        (education ? `\n\n${education}` : ''),
+        paseoWorkspacePrompt(
+          await readFile(
+            path.resolve(input.pluginDirectory, '../../resources/rules/workspace-terminology.md'),
+            'utf8',
+          ),
+          Boolean(input.password),
+        ) + (education ? `\n\n${education}` : ''),
       mcp: { enabled: enabledNativeTools, injectIntoAgents: enabledNativeTools },
       ...(input.password ? { auth: { password: hashDaemonPassword(input.password) } } : {}),
     },

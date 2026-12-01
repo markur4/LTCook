@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  behaviorColdTimeoutMs,
+  maxBehaviorElapsedMs,
+  recentBehaviorBudget,
+} from './behavior-timing.js';
 
 const arms = ['A', 'B', 'C'] as const;
 type Arm = (typeof arms)[number];
@@ -23,9 +28,7 @@ export interface InspectWorkloadFixture {
     'structural-exploration' | 'targeted-retrieval' | 'bulk-transform' | 'recovery' | 'no-use';
 }
 
-export const inspectColdTimeoutMs = 120_000;
-const timingMultiplier = 3;
-const maxHistoricalElapsedMs = Math.floor(2_147_483_647 / timingMultiplier);
+export const inspectColdTimeoutMs = behaviorColdTimeoutMs;
 
 const timingSelection = z.object({
   provider: z.string(),
@@ -48,7 +51,7 @@ export const inspectTimingReportSchema = z.object({
       status: z.string(),
       complete: z.boolean(),
       correct: z.boolean(),
-      elapsedMs: z.number().nonnegative().max(maxHistoricalElapsedMs),
+      elapsedMs: z.number().nonnegative().max(maxBehaviorElapsedMs),
     }),
   ),
 });
@@ -84,14 +87,8 @@ export function inspectAttemptBudget(
       return row.complete && row.correct && row.status === 'complete' && row.elapsedMs > 0
         ? [{ runId: timing.runId, elapsedMs: row.elapsedMs }]
         : [];
-    })
-    .slice(0, 5);
-  return {
-    timeoutMs: recent.length
-      ? Math.ceil(Math.max(...recent.map(({ elapsedMs }) => elapsedMs)) * timingMultiplier)
-      : inspectColdTimeoutMs,
-    referenceRuns: recent.map(({ runId }) => runId),
-  };
+    });
+  return recentBehaviorBudget(recent);
 }
 
 const thresholds = {

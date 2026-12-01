@@ -49,6 +49,7 @@ entry to its issue.
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
 9. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
+   2. [P2 / E2 \[Bug\] - *Correct the Session Memory name agents recommend*](#issue-155)
 
 <br>
 
@@ -253,3 +254,15 @@ proposals that are waiting for scheduling decisions.
 - **Why not fixed now:** The current implementation met the measured deadlines and recall checks.
 - **Evidence:** Exact lookup remained bounded while targeted broad search traversed more history.
 - **Suggested next step:** Reassess indexing only when representative loads show missed deadlines or recall loss. CSC-06B.
+
+<br>
+
+<a id="issue-155"></a>
+
+## P2 / E2 [Bug] - *Correct the Session Memory name agents recommend*
+- **Issue:** https://github.com/markur4/LTCook/issues/155
+- **Area:** `runtime/src/tools/session-memory.ts` and the `recover-session-decision` Behavior Evaluation.
+- **Observed while:** Qualifying the tool-selection suite.
+- **Why not fixed now:** Naming the registered tool in its description did not resolve the miss in a fresh matched session.
+- **Evidence:** Hosted GPT-6 Luna at medium first recommended `ltcook-session-memory` in both runs. Follow-ups identified the registered name `session-memory` and the expected procedure.
+- **Suggested next step:** Find the source of the naming mismatch and verify a fresh first-choice pass with zero attempted calls.
