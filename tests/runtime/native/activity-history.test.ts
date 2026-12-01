@@ -11,7 +11,10 @@ import {
   pauseActivitySearch,
   type ActivityHistoryState,
 } from '../../../runtime/src/paseo-plugin/client/activity-history-state';
-import { mergeActivityCalls } from '../../../runtime/src/paseo-plugin/client/activity-call-groups';
+import {
+  mergeActivityCalls,
+  refreshActivityCalls,
+} from '../../../runtime/src/paseo-plugin/client/activity-call-groups';
 import type { Timeline } from '../../../runtime/src/paseo-plugin/server/activity-uses';
 import type {
   ActivityHistoryCursor,
@@ -258,6 +261,16 @@ test('migrates a verified unscoped live occurrence while retaining another turn'
     ['failed', 12],
     ['failed', 14],
   ]);
+});
+
+test('refreshes only matched calls when a running history result completes', () => {
+  const running = { ...summary(undefined, 2, 2), status: 'running' as const };
+  const completed = summary('older', 2, 12);
+  const anotherTurn = summary('newer', 6, 14);
+  const updated = refreshActivityCalls([running], [completed, anotherTurn]);
+  expect(updated).toEqual([completed]);
+  expect(refreshActivityCalls(updated, [anotherTurn])).toBe(updated);
+  expect(refreshActivityCalls(updated, [completed, anotherTurn])).toBe(updated);
 });
 
 test('keeps an empty partial search resumable and fences late events and replacements', () => {

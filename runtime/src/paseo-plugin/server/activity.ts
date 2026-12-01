@@ -71,7 +71,7 @@ export function nativeActivity(agent: PaseoAgent, events?: AgentEvents): AgentAc
     status: status(agent),
     updatedAt,
     context,
-    tools: events?.tools ?? null,
+    tools: agent.capabilities?.supportsToolInvocations === false ? null : (events?.tools ?? null),
     ...(events?.epoch ? { timelineEpoch: events.epoch } : {}),
     skills: events?.skills ?? null,
     canOpenConversation: true,

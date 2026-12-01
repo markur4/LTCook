@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState, View, type ScrollView as NativeScrollView } from 'react-native';
 import {
   useAgent,
@@ -115,6 +115,10 @@ function ObservedActivity(
   const [archiveResult, setArchiveResult] = useState<SubagentLifecycleStatus[]>();
   const context = props.reviewWorktreeContext;
   const selection = context?.agentId === selectedAgentId ? context : undefined;
+  useLayoutEffect(() => {
+    // The previous observer pauses its history searches while unmounting.
+    setAgentViews(workspaceView.agentViews);
+  }, [workspaceView]);
   const stream = useSubscription(
     activitySubscription,
     { agentId: selectedAgentId, reviewWorktree: selection?.worktree },

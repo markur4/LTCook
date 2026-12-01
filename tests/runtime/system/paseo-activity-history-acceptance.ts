@@ -31,7 +31,7 @@ const host = await startPaseoHost({
   environment: { ...process.env, PASEO_NODE_ENV: 'development' },
 });
 const client = createHostClient(host.listen, { clientId: 'activity-history-acceptance' });
-const pluginId = 'ltcook-team';
+const pluginId = 'ltcook';
 const node = process.env.LTCOOK_TEST_NODE ?? 'node';
 const browserSession = `ltcook-history-${randomUUID()}`;
 const run = promisify(execFile);
@@ -143,12 +143,14 @@ async function emit(agent: PaseoAgentHandle, prompt: string) {
   await agent.waitForFinish(10_000);
 }
 
-async function verifyBrowser(agentId: string) {
+async function verifyBrowser(agentId: string, childId: string) {
   const status = await fetch(`http://${host.listen}/api/status`);
   assert.equal(status.status, 200);
   const { serverId } = (await status.json()) as { serverId: string };
   assert(serverId);
   await browser('set', 'viewport', '1440', '1000');
+  await browser('open', `http://${host.listen}`);
+  await browser('wait', '--text', 'New workspace');
   await browser('open', `http://${host.listen}${buildAgentDeepLinkRoute({ serverId, agentId })}`);
   const card = `[data-testid="ltcook-activity-agent-${agentId}"]`;
   const scope = `${card} [data-testid="ltcook-activity-scope"]`;
@@ -175,6 +177,18 @@ async function verifyBrowser(agentId: string) {
     await browser('wait', '--fn', 'Number.isFinite(window.historyActivityPaint)');
     return Math.round(Number(await browser('eval', 'window.historyActivityPaint')));
   };
+  await browser('wait', '--text', 'History sample one');
+  if (Number(await browser('get', 'count', '[aria-label="Activity"][aria-selected]')) === 0) {
+    await browser('press', 'Control+k');
+    await browser(
+      'find',
+      'placeholder',
+      'Search commands, files, workspaces, and agents...',
+      'fill',
+      'Open Activity panel',
+    );
+    await browser('find', 'role', 'button', 'click', '--name', 'Open Activity panel', '--exact');
+  }
   await browser('wait', historyToggle);
   const scopeMs = await reactVisibleMs(historyToggle, '32 loaded calls');
   assert(scopeMs < 250, `Selecting Session History rendered in ${scopeMs} ms`);
@@ -197,17 +211,53 @@ async function verifyBrowser(agentId: string) {
   );
   await choose(`${scope} [aria-label="Recent"]`);
   await browser('wait', `${card} [aria-label*="32 recent,"]`);
+  const child = `[data-testid="ltcook-activity-agent-${childId}"]`;
+  await choose(`${child} [aria-label*=" recent,"]`);
+  await choose(`${child} [aria-label="Session History"]`);
+  const childSearch = `${child} [data-testid="ltcook-activity-history-search"]`;
+  await browser('fill', childSearch, 'echo');
+  const childSubmit = `${child} [aria-label="Search history"]`;
+  const openChild = `${child} [aria-label="Open History sample two conversation"]`;
+  await browser(
+    'eval',
+    `(() => {
+      const selector = ${JSON.stringify(child)};
+      window.historyHop = false;
+      const observer = new MutationObserver(() => {
+        const card = document.querySelector(selector);
+        if (!card?.textContent.includes('Partial results.') ||
+            !/[1-9]\\d* scanned calls/.test(card.textContent)) return;
+        const action = document.querySelector(${JSON.stringify(openChild)});
+        if (!action) return;
+        observer.disconnect();
+        window.historyHop = true;
+        action.click();
+      });
+      document.querySelector(${JSON.stringify(childSubmit)})?.addEventListener('click', () => {
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+      }, { once: true, capture: true });
+    })()`,
+  );
+  await choose(childSubmit);
+  await browser('wait', '--fn', 'window.historyHop === true');
+  await browser('wait', '--text', 'Partial results. Search paused.');
+  await choose(`${child} [aria-label="Continue search"]`);
+  await browser('wait', '--text', '3000 matches · 3025 scanned calls');
+  await browser('wait', '--text', 'Search complete.');
   return { scopeMs, searchFeedbackMs };
 }
 
 try {
   await client.connect();
   const nativeWorkspace = await host.api.workspaces.open(workspace);
-  const agents = await Promise.all(
-    ['History sample one', 'History sample two'].map((title) =>
-      nativeWorkspace.agents.create({ title, config: { provider: 'mock/five-minute-stream' } }),
-    ),
-  );
+  const config = { provider: 'mock/five-minute-stream' };
+  const leader = await nativeWorkspace.agents.create({ title: 'History sample one', config });
+  const child = await nativeWorkspace.agents.create({
+    title: 'History sample two',
+    config,
+    parent: leader.id,
+  });
+  const agents = [leader, child];
   for (const agent of agents) {
     await emit(agent, 'emit 24576 byte large diff agent stream update');
   }
@@ -256,7 +306,15 @@ try {
     assert(run.largestPageBytes < 256 * 1024);
   }
   assert.equal((await page(address('another-workspace', first.id))).kind, 'unavailable');
-  const browserTiming = await verifyBrowser(first.id);
+  const browserTiming = await verifyBrowser(first.id, second.id).catch(async (error) => {
+    console.error(
+      (await browser('snapshot').catch(() => ''))
+        .split('\n')
+        .filter((line) => /Activity|History|Loading|Excluded|Workspace|Conversation/.test(line))
+        .join('\n'),
+    );
+    throw error;
+  });
   const metrics = ({ matches, next, ...measurements }: Awaited<ReturnType<typeof search>>) => ({
     ...measurements,
     matches: matches.length,

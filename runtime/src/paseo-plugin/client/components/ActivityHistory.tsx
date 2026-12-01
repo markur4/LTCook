@@ -7,7 +7,11 @@ import {
   type ActivityHistoryEvent,
   type ToolCall,
 } from '../../shared/activity';
-import { mergeActivityCalls, type ActivityCallIdentity } from '../activity-call-groups';
+import {
+  mergeActivityCalls,
+  refreshActivityCalls,
+  type ActivityCallIdentity,
+} from '../activity-call-groups';
 import {
   applyActivitySearchEvent,
   invalidateActivityHistory,
@@ -118,6 +122,24 @@ export function ActivityHistory({
     },
     [onChange],
   );
+
+  const browseCalls = browse.calls;
+  const searchCalls = search?.calls;
+  useLayoutEffect(() => {
+    if (!browseCalls.length && !searchCalls?.length) return;
+    onChange((previous) => {
+      const { browse, search } = previous;
+      const refreshedBrowse = refreshActivityCalls(browse.calls, recent);
+      const refreshedSearch = search && refreshActivityCalls(search.calls, recent);
+      if (refreshedBrowse === browse.calls && refreshedSearch === search?.calls) return previous;
+      return {
+        ...previous,
+        browse: refreshedBrowse === browse.calls ? browse : { ...browse, calls: refreshedBrowse },
+        search:
+          search && refreshedSearch !== undefined ? { ...search, calls: refreshedSearch } : search,
+      };
+    });
+  }, [browseCalls, onChange, recent, searchCalls]);
 
   function startSearch() {
     if (!query || search?.phase === 'running') return;
