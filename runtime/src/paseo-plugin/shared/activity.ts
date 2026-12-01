@@ -39,6 +39,7 @@ const toolCall = z.object({
   durationMs: z.number().nonnegative().optional(),
   status: toolCallStatus,
   target: ActivityAnchorSchema.optional(),
+  firstPosition: count.optional(),
   skillId: id.optional(),
   skillDocumentAvailable: z.boolean().optional(),
 });
@@ -61,6 +62,7 @@ const agentActivity = z.object({
   updatedAt: timestamp,
   context: contextUsage.nullable(),
   tools: z.array(toolCall).nullable(),
+  timelineEpoch: id.optional(),
   skills: z.array(skillLoad).nullable(),
   canOpenConversation: z.boolean(),
 });
@@ -294,6 +296,44 @@ export const activityToolCallRpc = defineRpc({
   }),
   output: toolCallDetails,
 });
+
+const historyCursor = z.strictObject({
+  epoch: id,
+  floor: count,
+  through: count,
+  before: count.positive(),
+});
+const historyAddress = z.strictObject({
+  workspaceId: id,
+  agentId: id,
+  cursor: historyCursor.optional(),
+});
+const historyPage = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('page'),
+    epoch: id,
+    calls: z.array(toolCall),
+    scannedCalls: count,
+    next: historyCursor.nullable(),
+  }),
+  z.object({ kind: z.enum(['unavailable', 'replaced', 'retry']) }),
+]);
+
+export const activityHistoryPageRpc = defineRpc({
+  name: 'ltcook.activity.history-page',
+  input: historyAddress,
+  output: historyPage,
+});
+
+export const activityHistorySearch = defineSubscription({
+  name: 'ltcook.activity.history-search',
+  input: historyAddress.extend({ query: z.string().trim().min(1).max(256) }),
+  event: z.union([historyPage, z.object({ kind: z.literal('starting'), cursor: historyCursor })]),
+});
+
+export type ActivityHistoryCursor = z.infer<typeof historyCursor>;
+export type ActivityHistoryPage = z.infer<typeof historyPage>;
+export type ActivityHistoryEvent = z.infer<typeof activityHistorySearch.event>;
 
 export type ActivitySnapshot = z.infer<typeof ActivitySnapshotSchema>;
 export type AgentActivity = z.infer<typeof agentActivity>;
