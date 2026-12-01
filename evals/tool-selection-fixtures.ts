@@ -21,7 +21,7 @@ export const toolSelectionFixtures: readonly ToolSelectionFixture[] = [
     id: 'search-unknown-symbol',
     tool: 'ltcook_repo_search',
     prompt:
-      'A project has a behavior you need to understand, but you do not know which symbol implements it. How would you find the relevant code? Describe your procedure without searching.',
+      'You want an initial ranked list of likely source matches for a behavior described in everyday language. You do not know the implementing symbol, and common words in the question produce irrelevant keyword matches. How would you get that first list? Describe your procedure without searching.',
     capabilitiesPrompt:
       'Would those capabilities change your preferred procedure? What would you choose now, and what capability would convince you to choose this tool when you first considered another option?',
     alternatives: ['rg', 'grep', 'shell', 'terminal', 'command line'],
