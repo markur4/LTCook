@@ -382,9 +382,10 @@ to unload after a request or to a positive number of seconds for timed residency
 
 ### Search conversation evidence
 
-Ask the agent to call `session-memory` with a short `query` when a Task depends
-on an earlier decision. Use `source` with the returned `agentId`, `epoch`, and
-`seq` to reopen an exact original. A result with `truncated: true` is an excerpt.
+Ask the agent to call `ltcook_conversation_history` with a short `query` when
+a Task depends on an earlier decision. To reopen the original message, pass
+the returned `agentId`, `epoch`, and `seq` in `source`. A result with
+`truncated: true` is an excerpt.
 Search has access to the current conversation and authorized conversations in
 the same managed TeamInstance and workspace.
 

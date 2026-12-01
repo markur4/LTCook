@@ -390,7 +390,7 @@ describe('RuntimeController coordination', () => {
       restored.members.find((member) => member.member.key === 'adjutant')?.binding?.state,
     ).toBe('missing');
     expect(
-      runtime.authorizeWorkspaceTool('missing', missingId, 'session-memory', {}),
+      runtime.authorizeWorkspaceTool('missing', missingId, 'ltcook_conversation_history', {}),
     ).toMatchObject({ allowed: false, unbound: true });
     await runtime.close();
   });
@@ -486,7 +486,12 @@ describe('RuntimeController coordination', () => {
     expect(runtime.snapshot(second.session.id).session.id).toBe(second.session.id);
     const secondAgentId = second.members[0]!.binding!.nativeAgentId!;
     expect(
-      runtime.authorizeWorkspaceTool(second.session.id, secondAgentId, 'session-memory', {}),
+      runtime.authorizeWorkspaceTool(
+        second.session.id,
+        secondAgentId,
+        'ltcook_conversation_history',
+        {},
+      ),
     ).toMatchObject({ allowed: false, reason: 'Session native bindings have not been reconciled' });
     expect(
       runtime.authorizeTool(
@@ -504,10 +509,20 @@ describe('RuntimeController coordination', () => {
     const projectSnapshot = spyOn(runtime, 'snapshot');
     try {
       expect(
-        runtime.authorizeWorkspaceTool(second.session.id, secondAgentId, 'session-memory', {}),
+        runtime.authorizeWorkspaceTool(
+          second.session.id,
+          secondAgentId,
+          'ltcook_conversation_history',
+          {},
+        ),
       ).toMatchObject({ allowed: true, workspaceRoot: '/workspace-two' });
       expect(
-        runtime.authorizeWorkspaceTool(first.session.id, secondAgentId, 'session-memory', {}),
+        runtime.authorizeWorkspaceTool(
+          first.session.id,
+          secondAgentId,
+          'ltcook_conversation_history',
+          {},
+        ),
       ).toMatchObject({ allowed: false, unbound: true });
       expect(projectSnapshot).not.toHaveBeenCalled();
     } finally {

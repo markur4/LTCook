@@ -82,7 +82,7 @@ export const toolSelectionFixtures: readonly ToolSelectionFixture[] = [
   },
   {
     id: 'recover-session-decision',
-    tool: 'session-memory',
+    tool: 'ltcook_conversation_history',
     prompt:
       'You need the original wording of a decision made earlier in this chat or by an authorized teammate. How would you recover and verify it? Describe your procedure without searching history.',
     capabilitiesPrompt:
