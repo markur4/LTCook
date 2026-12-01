@@ -5,10 +5,10 @@
 - [x] Record user approval for the Catalog Goal and Pass 1.
 - [x] Check the immutable base against `origin/main` and prepare the shared checkout.
 - [x] Create and link the durable Goal issue.
-- [ ] Implement shared source resolution and the scoped inventory.
-- [ ] Connect Pi and Codex evidence and document claim coverage.
-- [ ] Wire Catalog to the packaged Paseo sidebar, Activity and verified source navigation.
-- [ ] Run focused and packaged acceptance checks.
+- [x] Implement shared source resolution and the scoped inventory.
+- [x] Connect Pi and Codex evidence and document claim coverage.
+- [x] Wire Catalog to the packaged Paseo sidebar, Activity and verified source navigation.
+- [x] Run focused and packaged acceptance checks.
 - [ ] Run the local Traditional Test suite and record the results.
 - [ ] Publish the draft PR and preserve combined review evidence.
 - [ ] Integrate the reviewed revision into `main` and verify the result.

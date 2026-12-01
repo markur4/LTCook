@@ -616,6 +616,8 @@ try {
   const checkout = await openRepositoryWorkspace(workspace);
   instructionAudit = new InstructionAuditService({
     state: new InstructionAuditState(path.join(directory, 'instruction-audit.json')),
+    // > The browser exercises enrollment and the initial baseline. The integration suite owns real file events.
+    observeFiles: false,
     environment: {
       LTCOOK_MODEL_MEDIUM: 'openai-codex/gpt-6.1-terra',
       LTCOOK_MODEL_SMOL: 'openai-codex/gpt-6-luna',
@@ -925,8 +927,16 @@ try {
   await browser('click', `${explorer} [data-testid^="workspace-plugin-close-"]`);
   assert.equal((await browser('get', 'count', activityTab)).trim(), '0', 'Activity tab closes');
 
-  await clickButton('Teams');
-  await browser('wait', '--text', 'Default Minimal');
+  const openTeamsForFixtureWorkspace = async () => {
+    await clickButton('Teams');
+    await browser('wait', '--text', 'Default Minimal');
+    const workspaceChoice = `[aria-label=${JSON.stringify(`Manual fixture name · ${workspace}`)}]`;
+    if (Number((await browser('get', 'count', workspaceChoice)).trim()) > 0) {
+      await browser('click', workspaceChoice);
+    }
+  };
+  await openTeamsForFixtureWorkspace();
+  await browser('wait', '[aria-label="Open Leader chat"]');
   await inspectStage('teams-browser');
   await clickTeamAction('Default Minimal', 'Open Leader chat');
   await browser('wait', '--text', 'GUI native Leader response.');
@@ -983,7 +993,7 @@ try {
     1,
     'Open Leader reuses the existing Session',
   );
-  await clickButton('Teams');
+  await openTeamsForFixtureWorkspace();
   await clickTeamAction('Default Minimal', 'New Session');
   const newSessionDeadline = Date.now() + 30_000;
   while (runtime.listSessions(workspace, 'default-minimal').length !== 2) {
@@ -1022,7 +1032,7 @@ try {
 
   stage = 'native-team-temporary-archive';
   const desktopLeaderUrl = (await browser('get', 'url')).trim();
-  await clickButton('Teams');
+  await openTeamsForFixtureWorkspace();
   await clickTeamAction('Default', 'New Session');
   const cleanupDeadline = Date.now() + 20_000;
   let cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
