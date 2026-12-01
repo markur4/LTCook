@@ -82,6 +82,38 @@ test('Markdown get returns exact selected lines and preserves CRLF between them'
   });
 });
 
+test('Markdown outlines include CRLF headings and treat closing hashes as markers', () => {
+  const result = inspect('# Guide\r\n\r\n# ###\r\n\r\nSetup\r\n-----\r\n');
+
+  expect(result.entries).toEqual([
+    { heading: 'Guide', level: 1, span: { startLine: 1, endLine: 2 } },
+    { heading: '', level: 1, span: { startLine: 3, endLine: 6 } },
+    { heading: 'Setup', level: 2, span: { startLine: 5, endLine: 6 } },
+  ]);
+});
+
+test('Markdown outlines defer a heading that fits on the next page', () => {
+  const firstHeading = 'a'.repeat(60);
+  const secondHeading = 'b'.repeat(60);
+  const source = '# ' + firstHeading + '\n# ' + secondHeading;
+  const budgetBytes = 450;
+  const first = inspect(source, { budgetBytes });
+
+  expect(first).toMatchObject({
+    entries: [{ heading: firstHeading }],
+    outputOmitted: true,
+    queryComplete: false,
+    nextOffset: 1,
+  });
+  expect(first.diagnostics).toBeUndefined();
+  const second = inspect(source, { budgetBytes, offset: first.nextOffset });
+  expect(second).toMatchObject({
+    entries: [{ heading: secondHeading }],
+    outputOmitted: false,
+    queryComplete: true,
+  });
+});
+
 test('Markdown get paginates at complete line boundaries under the response budget', () => {
   const text = ['a'.repeat(180), 'b'.repeat(180), 'c'.repeat(180)].join('\n');
   const options = { mode: 'get', lines: { start: 1, end: 3 }, budgetBytes: 600 } as const;

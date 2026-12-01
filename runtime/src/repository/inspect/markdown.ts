@@ -11,21 +11,12 @@ function linesOf(text: string): Line[] {
   let start = 0;
   for (let index = 0; index < text.length; index++) {
     if (text[index] !== '\n' && text[index] !== '\r') continue;
-    const end = index > start && text[index - 1] === '\r' ? index - 1 : index;
-    lines.push({ start, end });
+    lines.push({ start, end: index });
     if (text[index] === '\r' && text[index + 1] === '\n') index++;
     start = index + 1;
   }
   if (start < text.length || lines.length === 0) lines.push({ start, end: text.length });
   return lines;
-}
-
-function headingText(line: string, level: number): string {
-  const prefix = new RegExp('^ {0,3}#{1,' + level + '}(?:[ \\t]+|$)');
-  return line
-    .replace(prefix, '')
-    .replace(/[ \t]+#+[ \t]*$/, '')
-    .trim();
 }
 
 function lineIndexAtOffset(lines: Line[], offset: number): number {
@@ -52,15 +43,17 @@ function headingsOf(source: string, lines: Line[]): Heading[] {
     const startLine = startIndex + 1;
     const endLine = endIndex + 1;
     if (startIndex < 0 || endIndex < startIndex) continue;
-    const rawTitle =
-      match[1] === 'ATXHeading'
-        ? headingText(source.slice(lines[startLine - 1]!.start, lines[startLine - 1]!.end), level)
-        : lines
-            .slice(startLine - 1, endLine - 1)
-            .map(({ start, end }) => source.slice(start, end).trim())
-            .join('\n')
-            .trim();
-    headings.push({ heading: rawTitle, level, startLine, endLine });
+    let heading: string;
+    if (match[1] === 'ATXHeading') {
+      const [opening, closing] = cursor.node.getChildren('HeaderMark');
+      heading = source.slice(opening?.to ?? cursor.from + level, closing?.from ?? cursor.to).trim();
+    } else {
+      heading = lines
+        .slice(startIndex, endIndex)
+        .map(({ start, end }) => source.slice(start, end).trim())
+        .join('\n');
+    }
+    headings.push({ heading, level, startLine, endLine });
   } while (cursor.next());
 
   const result = Array.from(headings);
@@ -132,6 +125,7 @@ function inspectHeadings(headings: Heading[], options: InspectOptions): InspectR
       continue;
     }
     result.entries.pop();
+    if (consumed > 0) break;
     result.outputOmitted = true;
     result.diagnostics = [
       { code: 'result-budget', message: 'A Markdown heading exceeds the response limit.' },
@@ -234,7 +228,8 @@ export function inspectMarkdown(text: string, options: InspectOptions): InspectR
       'markdown-mode',
       'Markdown supports auto, structure, and get modes.',
     );
-  const lines = linesOf(text);
-  if (mode === 'get') return inspectLines(text, lines, options);
-  return inspectHeadings(headingsOf(text, lines), options);
+  if (mode === 'get') return inspectLines(text, linesOf(text), options);
+  // > Lezer splits at LF. Normalize only the outline input and map its offsets to line numbers.
+  const source = text.replace(/\r\n?/g, '\n');
+  return inspectHeadings(headingsOf(source, linesOf(source)), options);
 }
