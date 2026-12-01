@@ -24,6 +24,7 @@ import type {
 import { readBoundedFile } from '../../repository/filesystem.js';
 import { parseInspectDocuments, type InspectNode } from '../../repository/inspect/adapters.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../../repository/workspace.js';
+import { managedPiRegistryDomain } from '../../paseo-plugin/shared/catalog.js';
 import type { CatalogAdapter, CatalogContext } from './service.js';
 
 const piOrigin = 'Pi native tool registry';
@@ -425,7 +426,7 @@ function piCoverage(evidence: ReturnType<CatalogPiObservations['get']>): Catalog
       source: 'harness-pi',
       category: 'tools',
       claim,
-      domain: 'Managed Pi native registry',
+      domain: managedPiRegistryDomain,
       state,
       reason:
         claim === 'exposed'

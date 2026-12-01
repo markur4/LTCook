@@ -12,6 +12,10 @@ import {
   CatalogService,
   type CatalogContext,
 } from '../../../runtime/src/services/catalog/service.js';
+import {
+  collectInstructionInventory,
+  instructionHash,
+} from '../../../runtime/src/services/instruction-audit/inventory.js';
 import { resolveInstructionSources } from '../../../runtime/src/services/instruction-audit/sources.js';
 
 const tempPaths: string[] = [];
@@ -469,4 +473,73 @@ test('presents the current authorized scope labels when the inventory cache sees
   const next = await service.snapshot(global);
   expect(next.id).not.toBe(first.id);
   expect(next.scopeOptions).toEqual([{ scope: workspaceScope, label }]);
+});
+
+test('loads the exact retained capture while the authorized session and checkout still match', async () => {
+  const { context, file } = await checkout();
+  const scope = { kind: 'agent', agentId: 'native-agent' } satisfies CatalogScope;
+  let now = 100;
+  let contextIdentity = 'first-checkout';
+  let live = true;
+  const service = new CatalogService({
+    now: () => now,
+    resolve: async () => ({
+      ...context,
+      identity: contextIdentity,
+      agentId: scope.agentId,
+      workspaceId: 'paseo-workspace',
+      nativeSessionId: 'native-session',
+      agentLive: live,
+    }),
+  });
+  const original = await service.snapshot(scope);
+  expect(original.session?.workspaceId).toBe('paseo-workspace');
+  live = false;
+  now = 10_000;
+  await writeFile(file, '# Later source text\n');
+  const later = await service.snapshot(scope, true);
+  expect(later.id).not.toBe(original.id);
+  const retained = await service.retainedSnapshot(scope, original.id);
+  expect(retained).toEqual(original);
+  retained.entries.splice(0);
+  expect((await service.retainedSnapshot(scope, original.id)).entries).toEqual(original.entries);
+  await expect(
+    service.retainedSnapshot({ kind: 'agent', agentId: 'other' }, original.id),
+  ).rejects.toThrow('another scope');
+  await expect(service.retainedSnapshot(scope, 'expired')).rejects.toThrow('expired');
+  contextIdentity = 'replacement-checkout';
+  await expect(service.retainedSnapshot(scope, original.id)).rejects.toThrow(
+    'source access changed',
+  );
+});
+
+test('ties Audit file references to the exact captured Catalog entry and digest, with metadata only', async () => {
+  const { context, file } = await checkout();
+  const roots = context.instructions.roots.map((root) => ({ ...root, id: 'existing-audit-root' }));
+  const inventory = await collectInstructionInventory({ roots });
+  const service = new CatalogService({ resolve: async () => context });
+  const capture = await service.auditCapture(
+    { kind: 'workspace', workspaceId: 'paseo-workspace' },
+    { roots, inventory },
+  );
+  expect(capture.files).toContainEqual({
+    entryId: capture.snapshot.entries.find(({ name }) => name === 'AGENTS.md')!.id,
+    rootIdentity: roots[0]!.workspace.cacheIdentity,
+    rootPath: roots[0]!.workspace.root,
+    relative: 'AGENTS.md',
+    hash: instructionHash(instruction),
+  });
+  expect(JSON.stringify(capture)).not.toContain('abcdef-test-secret');
+  const changedText = '# Changed after the Audit inventory was read\n';
+  await writeFile(file, changedText);
+  const changed = await service.auditCapture(
+    { kind: 'workspace', workspaceId: 'paseo-workspace' },
+    { roots, inventory },
+  );
+  expect(changed.files.find(({ relative }) => relative === 'AGENTS.md')?.hash).toBe(
+    instructionHash(changedText),
+  );
+  expect(await service.detail(capture.snapshot.id, capture.files[0]!.entryId)).toMatchObject({
+    contentStatus: 'changed',
+  });
 });
