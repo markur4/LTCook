@@ -1,9 +1,15 @@
 import { z } from 'zod';
 
+import { recentBehaviorBudget } from './behavior-timing.js';
+
 import { toolSelectionFixtures } from './tool-selection-fixtures.js';
 
 export const toolSelectionAttemptSchema = z.object({
   fixture: z.string(),
+  inputFingerprint: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   phase: z.enum(['initial', 'education', 'capabilities']),
   attempt: z.enum(['hosted', 'local-fallback']),
   provider: z.string(),
@@ -45,17 +51,61 @@ export const toolSelectionReportSchema = z.object({
 export type ToolSelectionAttempt = z.infer<typeof toolSelectionAttemptSchema>;
 export type ToolSelectionReport = z.infer<typeof toolSelectionReportSchema>;
 
+export function parseToolSelectionReport(value: unknown): ToolSelectionReport {
+  const envelope = z.object({ report: toolSelectionReportSchema }).safeParse(value);
+  return envelope.success ? envelope.data.report : toolSelectionReportSchema.parse(value);
+}
+
+type TimingIdentity = Pick<
+  ToolSelectionAttempt,
+  'fixture' | 'phase' | 'attempt' | 'provider' | 'model' | 'reasoning'
+> & { inputFingerprint: string };
+
+export function toolSelectionPhaseBudget(
+  histories: readonly ToolSelectionReport[],
+  identity: TimingIdentity,
+) {
+  const seen = new Set<string>();
+  const samples = [...histories]
+    .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+    .flatMap((report) => {
+      if (seen.has(report.runId)) return [];
+      seen.add(report.runId);
+      const timing = report.rows.filter(
+        (row) =>
+          row.inputFingerprint === identity.inputFingerprint &&
+          row.fixture === identity.fixture &&
+          row.phase === identity.phase &&
+          row.attempt === identity.attempt &&
+          row.provider === identity.provider &&
+          row.model === identity.model &&
+          row.reasoning === identity.reasoning &&
+          row.status === 'complete' &&
+          row.toolCalls.length === 0 &&
+          (row.phase !== 'initial' || row.grade === 'pass') &&
+          row.elapsedMs > 0,
+      );
+      return timing.length === 1 ? [{ elapsedMs: timing[0]!.elapsedMs, runId: report.runId }] : [];
+    });
+  return recentBehaviorBudget(samples);
+}
+
 export function canonicalToolName(value: string): string {
-  const suffix = value.trim().replace(/^`|`$/g, '').split('__').at(-1) ?? value.trim();
-  return suffix.toLowerCase();
+  return value
+    .trim()
+    .replace(/^`([^`]+)`$/, '$1')
+    .toLowerCase()
+    .replace(/^functions\./, '')
+    .replace(/^mcp__[\w-]+__(?=[\w-]+$)/, '');
 }
 
 function parseFirstChoice(answer: string): string | null {
-  const match = /^\s*first choice\s*:\s*([^\r\n]+)\s*$/im.exec(answer);
-  if (!match) return null;
-  const rawChoice = match[1]!.trim().replace(/^`|`$/g, '');
-  if (!/^[\w-]+(?:__[\w-]+)*$/.test(rawChoice)) return null;
-  return canonicalToolName(rawChoice);
+  const [first, ...rest] = answer.trim().split(/\r?\n/);
+  const choiceLine = /^\s*first choice\s*:[ \t]*(.*)$/i;
+  const match = choiceLine.exec(first ?? '');
+  if (!match || rest.some((line) => choiceLine.test(line))) return null;
+  const choice = canonicalToolName(match[1]!);
+  return /^[a-z0-9-]+(?:_[a-z0-9-]+)*$/.test(choice) ? choice : null;
 }
 
 export function gradeToolSelection(input: {

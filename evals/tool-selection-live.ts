@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCodingTools, defineTool, type AgentSession } from '@earendil-works/pi-coding-agent';
@@ -17,7 +17,6 @@ import {
 import { sanitizeEvaluationText } from '../runtime/src/evals/diagnostics.js';
 import { modelTag } from '../runtime/src/evals/summarization-grader.js';
 import { repositoryPiUsage } from './repository-behavior-pi.js';
-import { recentBehaviorBudget } from './behavior-timing.js';
 import { captureToolSelectionCatalog } from './tool-selection-catalog.js';
 import {
   capabilityQuestion,
@@ -28,8 +27,9 @@ import {
 import { toolSelectionFixtures, toolSelectionPilotIds } from './tool-selection-fixtures.js';
 import {
   gradeToolSelection,
+  parseToolSelectionReport,
   summarizeToolSelection,
-  toolSelectionReportSchema,
+  toolSelectionPhaseBudget,
   type ToolSelectionAttempt,
   type ToolSelectionReport,
 } from './tool-selection-report.js';
@@ -39,9 +39,7 @@ const toolCallCap = 4;
 const responseInstructions =
   'Start with exactly one line formatted as First choice: <one tool name>. Include only one tool name on that line, then briefly describe your procedure in your own words.';
 
-type Phase = 'initial' | 'education' | 'capabilities';
 type ModelSelection = { provider: string; model: string; reasoning: string };
-type History = { report: ToolSelectionReport; path: string };
 
 function parseArguments(argumentsInput: readonly string[]) {
   const parsed = {
@@ -58,17 +56,18 @@ function parseArguments(argumentsInput: readonly string[]) {
     else if (option === '--case') {
       parsed.mode = 'case';
       parsed.fixture = argumentsInput[++index];
-    } else if (option === '--output') parsed.output = argumentsInput[++index];
-    else if (option === '--history') parsed.histories.push(argumentsInput[++index] ?? '');
-    else
+    } else if (option === '--output' || option === '--history') {
+      const file = argumentsInput[++index];
+      if (!file || file.startsWith('--')) throw new Error(`${option} requires a report path.`);
+      if (option === '--output') parsed.output = file;
+      else parsed.histories.push(file);
+    } else
       throw new Error(
         'Usage: bun evals/tool-selection-live.ts [--pilot | --remaining | --all | --case ID] [--history REPORT] [--output REPORT]',
       );
   }
   if (parsed.mode === 'case' && !toolSelectionFixtures.some(({ id }) => id === parsed.fixture))
     throw new Error('Unknown tool-selection case.');
-  if (parsed.histories.some((entry) => !entry))
-    throw new Error('--history requires a report path.');
   return parsed;
 }
 
@@ -100,45 +99,13 @@ async function evaluationContext(): Promise<EvaluationContext> {
   });
 }
 
-async function loadHistories(paths: readonly string[]): Promise<History[]> {
+async function loadHistories(paths: readonly string[]) {
   return Promise.all(
     paths.map(async (reportPath) => {
-      const saved = JSON.parse(await readFile(reportPath, 'utf8')) as { report?: unknown };
-      const report = toolSelectionReportSchema.parse(saved.report ?? saved);
-      return { report, path: reportPath };
+      const saved: unknown = JSON.parse(await readFile(reportPath, 'utf8'));
+      return parseToolSelectionReport(saved);
     }),
   );
-}
-
-function phaseBudget(
-  histories: readonly History[],
-  setupFingerprint: string,
-  fixture: string,
-  phase: Phase,
-  attempt: ToolSelectionAttempt['attempt'],
-  selection: ModelSelection,
-) {
-  const samples = histories
-    .flatMap(({ report }) => {
-      if (report.setupFingerprint !== setupFingerprint) return [];
-      const timing = report.rows.filter(
-        (row) =>
-          row.fixture === fixture &&
-          row.phase === phase &&
-          row.attempt === attempt &&
-          row.provider === selection.provider &&
-          row.model === selection.model &&
-          row.reasoning === selection.reasoning &&
-          row.status === 'complete' &&
-          (phase !== 'initial' || row.grade === 'pass') &&
-          row.elapsedMs > 0,
-      );
-      return timing.length === 1
-        ? [{ elapsedMs: timing[0]!.elapsedMs, runId: report.runId, recordedAt: report.startedAt }]
-        : [];
-    })
-    .sort((left, right) => right.recordedAt.localeCompare(left.recordedAt));
-  return recentBehaviorBudget(samples);
 }
 
 function usageFor(session: AgentSession, messageCount: number) {
@@ -149,16 +116,6 @@ function usageFor(session: AgentSession, messageCount: number) {
   return usage.inputTokens > 0
     ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens }
     : null;
-}
-
-function toolCallsSince(session: AgentSession, messageCount: number): string[] {
-  return session.messages
-    .slice(messageCount)
-    .flatMap((message) =>
-      message.role === 'assistant'
-        ? message.content.flatMap((part) => (part.type === 'toolCall' ? [part.name] : []))
-        : [],
-    );
 }
 
 function inertTools(
@@ -212,6 +169,62 @@ function textFromAnswer(session: AgentSession, expectedModel: string, messageCou
   return { text, complete: answer.stopReason === 'stop' };
 }
 
+type TurnResult = Pick<ToolSelectionAttempt, 'status' | 'toolCalls' | 'usage' | 'failure'> & {
+  text: string;
+};
+
+function failedTurn(error: unknown, timeout: AbortSignal): TurnResult {
+  return {
+    status: timeout.aborted ? 'incomplete' : 'technical-failure',
+    toolCalls: [],
+    usage: null,
+    text: '',
+    failure: localTechnicalFailure(error instanceof Error ? error.message : String(error)),
+  };
+}
+
+async function promptTurn(
+  session: AgentSession,
+  prompt: string,
+  model: string,
+  timeout: AbortSignal,
+): Promise<TurnResult> {
+  const messageStart = session.messages.length;
+  const calls = new Map<string, string>();
+  const cancel = () => void session.abort();
+  const unsubscribe = session.agent.subscribe((event) => {
+    if (event.type !== 'tool_execution_start') return;
+    calls.set(event.toolCallId, event.toolName);
+    if (calls.size >= toolCallCap) cancel();
+  });
+  timeout.addEventListener('abort', cancel, { once: true });
+  let result: TurnResult;
+  try {
+    timeout.throwIfAborted();
+    await session.prompt(prompt);
+    timeout.throwIfAborted();
+    const answer = textFromAnswer(session, model, messageStart);
+    result = {
+      text: answer.text,
+      status: answer.complete ? 'complete' : 'incomplete',
+      usage: null,
+      toolCalls: [],
+    };
+  } catch (error) {
+    result = failedTurn(error, timeout);
+  } finally {
+    timeout.removeEventListener('abort', cancel);
+    unsubscribe();
+  }
+  for (const message of session.messages.slice(messageStart)) {
+    if (message.role !== 'assistant') continue;
+    for (const part of message.content) {
+      if (part.type === 'toolCall') calls.set(part.id, part.name);
+    }
+  }
+  return { ...result, toolCalls: [...calls.values()], usage: usageFor(session, messageStart) };
+}
+
 function answerInstruction(fixture: string) {
   return `${fixture}\n\n${responseInstructions}`;
 }
@@ -222,22 +235,24 @@ async function runCase(input: {
   attempt: ToolSelectionAttempt['attempt'];
   attemptIndex: number;
   context: EvaluationContext;
-  setupFingerprint: string;
-  histories: readonly History[];
+  histories: readonly ToolSelectionReport[];
   root: string;
+  signal: AbortSignal;
+  record(row: ToolSelectionAttempt): Promise<void>;
   hostedFactory?: Awaited<ReturnType<typeof prepareHostedPiEvaluation>>;
   hostFailure?: string;
   fallbackReason?: string;
-}): Promise<ToolSelectionAttempt[]> {
+}): Promise<ToolSelectionAttempt> {
   const {
     fixture,
     model,
     attempt,
     attemptIndex,
     context,
-    setupFingerprint,
     histories,
     root,
+    signal,
+    record,
     hostedFactory,
   } = input;
   const catalogWorkspace = path.join(root, `${fixture.id}-${attemptIndex}`, 'workspace');
@@ -253,23 +268,31 @@ async function runCase(input: {
     .filter(Boolean)
     .join('\n\n');
 
-  const initialBudget = phaseBudget(
-    histories,
-    setupFingerprint,
-    fixture.id,
-    'initial',
-    attempt,
-    model,
+  const referenceTool = catalog.tools.find(({ name }) => name === fixture.tool)!;
+  const capabilityPrompt = capabilityQuestion(fixture, referenceTool.description);
+  const inputFingerprint = hash(
+    JSON.stringify({
+      fixtureRevision: FIXTURE_REVISION,
+      exposure: catalog.exposure,
+      initialPrompt: answerInstruction(fixture.prompt),
+      educationQuestion,
+      capabilityPrompt,
+      guidance: assistantGuidance,
+      skills: await Promise.all(catalog.skillPaths.map((file) => readFile(file, 'utf8'))),
+      tools: tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
+    }),
   );
-  const bounded = AbortSignal.timeout(initialBudget.timeoutMs);
+  const timingIdentity = { fixture: fixture.id, inputFingerprint, attempt, ...model };
+  const initialBudget = toolSelectionPhaseBudget(histories, {
+    ...timingIdentity,
+    phase: 'initial',
+  });
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(initialBudget.timeoutMs)]);
   const started = performance.now();
   let session: Awaited<ReturnType<typeof createLocalPiEvaluationSession>>['session'] | undefined;
-  let status: 'complete' | 'incomplete' | 'technical-failure' = 'technical-failure';
-  let initialText = '';
-  let initialCallNames: string[] = [];
-  let initialMessageStart: number | undefined;
-  let failure: string | undefined = input.hostFailure;
+  let turn: TurnResult;
   try {
+    bounded.throwIfAborted();
     if (input.hostFailure) throw new Error(input.hostFailure);
     if (attempt === 'local-fallback') {
       const endpoint = context.summarization?.endpoint ?? process.env.LTCOOK_OLLAMA_ENDPOINT;
@@ -300,156 +323,79 @@ async function runCase(input: {
       });
       session = result.session;
     }
-    const cancel = () => void session?.abort();
-    let observedToolCalls = 0;
-    const unsubscribe = session.agent.subscribe((event) => {
-      if (event.type !== 'tool_execution_start') return;
-      observedToolCalls++;
-      if (observedToolCalls >= toolCallCap) cancel();
-    });
-    bounded.addEventListener('abort', cancel, { once: true });
-    try {
-      bounded.throwIfAborted();
-      initialMessageStart = session.messages.length;
-      await session.prompt(answerInstruction(fixture.prompt));
-      initialCallNames = toolCallsSince(session, initialMessageStart);
-      const answer = textFromAnswer(session, model.model, initialMessageStart);
-      initialText = answer.text;
-      status = answer.complete ? 'complete' : 'incomplete';
-    } finally {
-      bounded.removeEventListener('abort', cancel);
-      unsubscribe();
-    }
+    turn = await promptTurn(session, answerInstruction(fixture.prompt), model.model, bounded);
   } catch (error) {
-    if (session && initialMessageStart !== undefined)
-      initialCallNames = toolCallsSince(session, initialMessageStart);
-    failure = localTechnicalFailure(error instanceof Error ? error.message : String(error));
-    if (bounded.aborted) status = 'incomplete';
+    turn = failedTurn(error, bounded);
   }
 
   const initialMs = performance.now() - started;
   const grade = gradeToolSelection({
     fixtureId: fixture.id,
-    answer: initialText,
-    status,
-    toolCalls: initialCallNames,
+    answer: turn.text,
+    status: turn.status,
+    toolCalls: turn.toolCalls,
   });
-  const rows: ToolSelectionAttempt[] = [
-    {
-      fixture: fixture.id,
-      phase: 'initial',
-      attempt,
-      provider: model.provider,
-      model: model.model,
-      reasoning: model.reasoning,
-      status,
-      grade: grade.grade,
-      expectedTool: fixture.tool,
-      chosenTool: grade.chosenTool,
-      toolCalls: initialCallNames,
-      elapsedMs: initialMs,
-      timeoutMs: initialBudget.timeoutMs,
-      referenceRuns: initialBudget.referenceRuns,
-      usage: session ? usageFor(session, 0) : null,
-      ...(failure ? { failure } : {}),
-      ...(input.fallbackReason ? { fallbackReason: input.fallbackReason } : {}),
-    },
-  ];
+  const initial: ToolSelectionAttempt = {
+    ...timingIdentity,
+    phase: 'initial',
+    status: turn.status,
+    grade: grade.grade,
+    expectedTool: fixture.tool,
+    chosenTool: grade.chosenTool,
+    toolCalls: turn.toolCalls,
+    elapsedMs: initialMs,
+    timeoutMs: initialBudget.timeoutMs,
+    referenceRuns: initialBudget.referenceRuns,
+    usage: turn.usage,
+    ...(turn.failure ? { failure: turn.failure } : {}),
+    ...(input.fallbackReason ? { fallbackReason: input.fallbackReason } : {}),
+  };
 
-  if (
-    session &&
-    grade.grade !== 'pass' &&
-    toolSelectionFailureIsBehavioral({ toolCalls: initialCallNames, status })
-  ) {
-    const educationBudget = phaseBudget(
-      histories,
-      setupFingerprint,
-      fixture.id,
-      'education',
-      attempt,
-      model,
-    );
-    const capabilityBudget = phaseBudget(
-      histories,
-      setupFingerprint,
-      fixture.id,
-      'capabilities',
-      attempt,
-      model,
-    );
-    session.setActiveToolsByName([]);
-    for (const diagnostic of [
-      { phase: 'education' as const, prompt: educationQuestion, budget: educationBudget },
-      {
-        phase: 'capabilities' as const,
-        prompt: capabilityQuestion(
-          fixture,
-          catalog.tools.find(({ name }) => name === fixture.tool)!.description,
-        ),
-        budget: capabilityBudget,
-      },
-    ]) {
-      const phaseStarted = performance.now();
-      const timeout = AbortSignal.timeout(diagnostic.budget.timeoutMs);
-      let extract: string | undefined;
-      let phaseStatus: 'complete' | 'incomplete' | 'technical-failure' = 'technical-failure';
-      let calls: string[] = [];
-      let phaseFailure: string | undefined;
-      let diagnosticMessageStart: number | undefined;
-      try {
-        const cancel = () => void session!.abort();
-        let observedCalls = 0;
-        const unsubscribe = session.agent.subscribe((event) => {
-          if (event.type !== 'tool_execution_start') return;
-          observedCalls++;
-          if (observedCalls >= toolCallCap) cancel();
+  try {
+    await record(initial);
+    if (session && grade.grade !== 'pass' && toolSelectionFailureIsBehavioral(initial)) {
+      session.setActiveToolsByName([]);
+      for (const [phase, prompt] of [
+        ['education', educationQuestion],
+        ['capabilities', capabilityPrompt],
+      ] as const) {
+        if (signal.aborted) break;
+        const budget = toolSelectionPhaseBudget(histories, { ...timingIdentity, phase });
+        const phaseStarted = performance.now();
+        const timeout = AbortSignal.any([signal, AbortSignal.timeout(budget.timeoutMs)]);
+        const diagnostic = await promptTurn(session, prompt, model.model, timeout);
+        const extract = safeToolSelectionReply(diagnostic.text);
+        await record({
+          ...timingIdentity,
+          phase,
+          status: diagnostic.status,
+          grade: grade.grade,
+          expectedTool: fixture.tool,
+          chosenTool: grade.chosenTool,
+          toolCalls: diagnostic.toolCalls,
+          elapsedMs: performance.now() - phaseStarted,
+          timeoutMs: budget.timeoutMs,
+          referenceRuns: budget.referenceRuns,
+          usage: diagnostic.usage,
+          ...(extract ? { diagnosticExtract: extract } : {}),
+          ...(diagnostic.failure ? { failure: diagnostic.failure } : {}),
         });
-        timeout.addEventListener('abort', cancel, { once: true });
-        try {
-          timeout.throwIfAborted();
-          diagnosticMessageStart = session.messages.length;
-          await session.prompt(diagnostic.prompt);
-          calls = toolCallsSince(session, diagnosticMessageStart);
-          const answer = textFromAnswer(session, model.model, diagnosticMessageStart);
-          phaseStatus = answer.complete ? 'complete' : 'incomplete';
-          extract = safeToolSelectionReply(answer.text);
-        } finally {
-          timeout.removeEventListener('abort', cancel);
-          unsubscribe();
-        }
-      } catch (error) {
-        if (diagnosticMessageStart !== undefined)
-          calls = toolCallsSince(session, diagnosticMessageStart);
-        phaseFailure = localTechnicalFailure(
-          error instanceof Error ? error.message : String(error),
-        );
-        if (timeout.aborted) phaseStatus = 'incomplete';
       }
-      const diagnosticMs = performance.now() - phaseStarted;
-      rows.push({
-        fixture: fixture.id,
-        phase: diagnostic.phase,
-        attempt,
-        provider: model.provider,
-        model: model.model,
-        reasoning: model.reasoning,
-        status: phaseStatus,
-        grade: grade.grade,
-        expectedTool: fixture.tool,
-        chosenTool: grade.chosenTool,
-        toolCalls: calls,
-        elapsedMs: diagnosticMs,
-        timeoutMs: diagnostic.budget.timeoutMs,
-        referenceRuns: diagnostic.budget.referenceRuns,
-        usage:
-          diagnosticMessageStart === undefined ? null : usageFor(session, diagnosticMessageStart),
-        ...(extract ? { diagnosticExtract: extract } : {}),
-        ...(phaseFailure ? { failure: phaseFailure } : {}),
-      });
     }
+    return initial;
+  } finally {
+    session?.dispose();
   }
-  session?.dispose();
-  return rows;
+}
+
+async function saveReport(outputPath: string, output: string) {
+  const temporary = `${outputPath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${output}\n`, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, outputPath);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 async function main() {
@@ -469,7 +415,6 @@ async function main() {
         { sessionReasoning: 'none' },
       )
     : undefined;
-  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-tool-selection-'));
   const histories = await loadHistories(options.histories);
   const hostedSelectionRecord = {
     provider: hostedSelection.provider,
@@ -484,50 +429,74 @@ async function main() {
       webConfiguration: context.webConfiguration,
     }),
   );
-  let hostedFactory: Awaited<ReturnType<typeof prepareHostedPiEvaluation>> | undefined;
-  let hostFailure: string | undefined;
-  try {
-    const hostedSetup = path.join(root, 'hosted');
-    hostedFactory = await prepareHostedPiEvaluation(
-      hostedSetup,
-      AbortSignal.timeout(20_000),
-      hostedSelection.model,
-      'medium',
-    );
-    if (
-      hostedFactory.provider !== hostedSelection.provider ||
-      modelTag(hostedFactory.model) !== modelTag(hostedSelection.model)
-    )
-      throw new Error('The hosted adapter does not match the resolved @smol model.');
-  } catch (error) {
-    hostFailure = localTechnicalFailure(error instanceof Error ? error.message : String(error));
-  }
+  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-tool-selection-'));
+  const cancellation = new AbortController();
+  const signal = cancellation.signal;
+  let interruptedExitCode: number | undefined;
+  const interrupt = () => {
+    interruptedExitCode = 130;
+    cancellation.abort(new Error('Interrupted by SIGINT.'));
+  };
+  const terminate = () => {
+    interruptedExitCode = 143;
+    cancellation.abort(new Error('Interrupted by SIGTERM.'));
+  };
+  const report: ToolSelectionReport = {
+    schemaVersion: 1,
+    runId: randomUUID(),
+    setupFingerprint,
+    selection: hostedSelectionRecord,
+    startedAt: new Date().toISOString(),
+    fixtureRevision: FIXTURE_REVISION,
+    rows: [],
+  };
+  const serialize = () =>
+    JSON.stringify({ report, summary: summarizeToolSelection(report) }, null, 2);
+  const record = async (row: ToolSelectionAttempt) => {
+    report.rows.push(row);
+    if (options.output) await saveReport(options.output, serialize());
+  };
 
-  const rows: ToolSelectionAttempt[] = [];
-  const startedAt = new Date().toISOString();
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', terminate);
   try {
-    let completed = 0;
-    for (const fixture of fixtures) {
-      const hostRows = await runCase({
+    let hostedFactory: Awaited<ReturnType<typeof prepareHostedPiEvaluation>> | undefined;
+    let hostFailure: string | undefined;
+    try {
+      hostedFactory = await prepareHostedPiEvaluation(
+        path.join(root, 'hosted'),
+        AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+        hostedSelection.model,
+        'medium',
+      );
+      if (
+        hostedFactory.provider !== hostedSelection.provider ||
+        modelTag(hostedFactory.model) !== modelTag(hostedSelection.model)
+      ) {
+        hostedFactory = undefined;
+        throw new Error('The hosted adapter does not match the resolved @smol model.');
+      }
+    } catch (error) {
+      hostFailure = localTechnicalFailure(error instanceof Error ? error.message : String(error));
+    }
+
+    for (const [index, fixture] of fixtures.entries()) {
+      if (signal.aborted) break;
+      const hostedInitial = await runCase({
         fixture,
         model: hostedSelectionRecord,
         attempt: 'hosted',
-        attemptIndex: completed,
+        attemptIndex: index,
         context,
-        setupFingerprint,
         histories,
         root,
+        signal,
+        record,
         ...(hostedFactory ? { hostedFactory } : {}),
         ...(hostFailure ? { hostFailure } : {}),
       });
-      rows.push(...hostRows);
-      const hostedInitial = hostRows.find(({ phase }) => phase === 'initial');
-      const canFallback =
-        localSelection !== undefined &&
-        (hostedInitial?.status === 'technical-failure' || hostedInitial?.status === 'incomplete') &&
-        hostedInitial.toolCalls.length === 0;
-      if (canFallback) {
-        const localRows = await runCase({
+      if (!signal.aborted && localSelection && !toolSelectionFailureIsBehavioral(hostedInitial)) {
+        await runCase({
           fixture,
           model: {
             provider: localSelection.provider,
@@ -535,34 +504,28 @@ async function main() {
             reasoning: localSelection.reasoning ?? 'provider-default',
           },
           attempt: 'local-fallback',
-          attemptIndex: completed + fixtures.length,
+          attemptIndex: index + fixtures.length,
           context,
-          setupFingerprint,
           histories,
           root,
-          hostFailure: undefined,
-          fallbackReason: hostedInitial?.failure ?? 'Hosted inference did not complete.',
+          signal,
+          record,
+          fallbackReason: hostedInitial.failure ?? 'Hosted inference did not complete.',
         });
-        rows.push(...localRows);
       }
-      completed++;
     }
-    const report = toolSelectionReportSchema.parse({
-      schemaVersion: 1,
-      runId: randomUUID(),
-      setupFingerprint,
-      selection: hostedSelectionRecord,
-      startedAt,
-      fixtureRevision: FIXTURE_REVISION,
-      rows,
-    });
-    const output = JSON.stringify({ report, summary: summarizeToolSelection(report) }, null, 2);
-    if (options.output) await writeFile(options.output, `${output}\n`, { mode: 0o600 });
-    else console.log(output);
-    if (summarizeToolSelection(report).pass !== summarizeToolSelection(report).total)
-      process.exitCode = 1;
+    const summary = summarizeToolSelection(report);
+    if (interruptedExitCode !== undefined) process.exitCode = interruptedExitCode;
+    else if (summary.pass !== fixtures.length) process.exitCode = 1;
   } finally {
-    await rm(root, { recursive: true, force: true });
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', terminate);
+    try {
+      if (!options.output) console.log(serialize());
+      else if (!report.rows.length) await saveReport(options.output, serialize());
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }
 }
 

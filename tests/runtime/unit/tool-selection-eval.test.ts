@@ -17,7 +17,9 @@ import {
 import {
   canonicalToolName,
   gradeToolSelection,
+  parseToolSelectionReport,
   summarizeToolSelection,
+  toolSelectionPhaseBudget,
   toolSelectionReportSchema,
 } from '../../../evals/tool-selection-report.js';
 
@@ -79,6 +81,29 @@ test('the first-choice line must name only the expected tool', () => {
       toolCalls: [],
     }).grade,
   ).toBe('no-tool-choice');
+});
+
+test('provider-qualified tool choices pass and contradictory choice lines fail', () => {
+  const input = {
+    fixtureId: 'report-team-task',
+    status: 'complete' as const,
+    toolCalls: [],
+  };
+  expect(
+    gradeToolSelection({
+      ...input,
+      answer: 'First choice: `functions.ltcook_team`\nI would submit the Task report.',
+    }),
+  ).toEqual({ grade: 'pass', chosenTool: 'ltcook_team' });
+
+  for (const answer of [
+    'I recommend bash.\nFirst choice: ltcook_team',
+    'First choice: ltcook_team\nFirst choice: bash',
+    'First choice: unknown__ltcook_team',
+    'First choice:\nltcook_team',
+  ]) {
+    expect(gradeToolSelection({ ...input, answer }).grade).toBe('no-tool-choice');
+  }
 });
 
 test('a tool attempt fails even when Pi did not complete the answer', () => {
@@ -169,4 +194,57 @@ test('summary counts final fallback outcomes and ignores the earlier hosted fail
     ],
   });
   expect(summarizeToolSelection(report)).toMatchObject({ total: 1, pass: 1, technicalFailure: 0 });
+});
+
+test('timing history uses only comparable successful phases and unique runs', () => {
+  const inputFingerprint = 'a'.repeat(64);
+  const identity = {
+    fixture: 'explore-json',
+    inputFingerprint,
+    phase: 'initial' as const,
+    attempt: 'hosted' as const,
+    provider: 'openai-codex',
+    model: 'gpt-6-luna',
+    reasoning: 'medium',
+  };
+  const report = parseToolSelectionReport({
+    report: {
+      schemaVersion: 1,
+      runId: 'b6f79423-f2fd-4abd-8117-1101edb2910b',
+      setupFingerprint: inputFingerprint,
+      selection: identity,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      fixtureRevision: 'agent-evals-v6',
+      rows: [
+        {
+          ...identity,
+          status: 'complete',
+          grade: 'pass',
+          expectedTool: 'ltcook_explore_file',
+          chosenTool: 'ltcook_explore_file',
+          toolCalls: [],
+          elapsedMs: 120,
+          timeoutMs: 120_000,
+          referenceRuns: [],
+          usage: null,
+        },
+      ],
+    },
+  });
+  const unrelated = {
+    ...report,
+    runId: '00989fdf-f466-4bfc-a0da-2ac05ddce5e1',
+    rows: [
+      { ...report.rows[0]!, inputFingerprint: 'b'.repeat(64), elapsedMs: 1000 },
+      { ...report.rows[0]!, grade: 'wrong-tool' as const, elapsedMs: 1000 },
+    ],
+  };
+  expect(toolSelectionPhaseBudget([unrelated, report, report], identity)).toEqual({
+    timeoutMs: 360,
+    referenceRuns: [report.runId],
+  });
+  expect(toolSelectionPhaseBudget([report], { ...identity, phase: 'education' })).toEqual({
+    timeoutMs: 120_000,
+    referenceRuns: [],
+  });
 });
