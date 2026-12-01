@@ -410,10 +410,10 @@ BugHunter starts by default in `dev` mode, which is the default mode for a
 registered editable installation. A host-wide mode setting takes precedence.
 In `user` mode, set the host-wide
 `runtime.services.bughunter.enabled` setting to `true` to start it. An explicit
-`false` disables it in either mode. Use `runtime.services.bughunter.workspace`
-to name the checkout to investigate. With no configured checkout, BugScan
-collects installation evidence and runs read-only investigations. Its scan
-controls are available from the host-wide Services sidebar.
+`false` disables it in either mode. BugScan uses the registered editable
+checkout for source investigation. Installations without one can collect
+installation evidence and run read-only investigations. Scan controls are
+available from the host-wide Services sidebar.
 
 BugScan opens a diagnostic finding on the first current ColGREP asset
 validation failure, Codex instruction-budget warning, or explicit launch

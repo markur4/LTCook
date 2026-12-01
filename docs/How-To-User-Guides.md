@@ -73,9 +73,8 @@ Podman and its Compose provider. Missing native prerequisites can require normal
 host elevation; this preparation does not start containers. `--skip-setup`
 skips only optional configuration, not required initialization.
 
-Editable installations start BugHunter in `dev` mode by default. Set
-`runtime.services.bughunter.workspace` to the absolute checkout path to allow
-source inspection. BugFix actions require a standing grant.
+Editable installations start BugHunter in `dev` mode by default and use the
+registered checkout for source inspection. BugFix actions require a standing grant.
 See [BugHunter settings](References.md#workspace-service-settings).
 
 > [!WARNING]

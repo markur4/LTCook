@@ -191,7 +191,7 @@ function scanDiagnostics(scan: BugScanActivity, dependencies: ActivityDependenci
     scan.mode === 'user'
       ? 'Source repair is disabled in User mode.'
       : !scan.requireWorkspace
-        ? 'No repair checkout configured.'
+        ? 'Source repair requires a registered editable LTCook checkout.'
         : !dependencies.bugFix
           ? 'BugFix setup is unavailable.'
           : dependencies.hasBugFixGrant?.() === false

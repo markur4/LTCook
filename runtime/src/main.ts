@@ -692,10 +692,10 @@ async function run(): Promise<void> {
     }
     if (process.env.LTCOOK_BUGHUNTER_ENABLED === 'true') {
       try {
-        const configuredWorkspace = process.env.LTCOOK_BUGHUNTER_WORKSPACE || undefined;
+        const editableCheckout = process.env.LTCOOK_INTERNAL_EDITABLE_CHECKOUT || undefined;
         const mode = z.enum(['user', 'dev']).parse(process.env.LTCOOK_BUGHUNTER_MODE ?? 'user');
-        if (configuredWorkspace && !path.isAbsolute(configuredWorkspace))
-          throw new Error('BugHunter workspace must be an absolute authorized directory.');
+        if (editableCheckout && !path.isAbsolute(editableCheckout))
+          throw new Error('The registered editable checkout path must be absolute.');
         const activeMinutes = Number(process.env.LTCOOK_BUGHUNTER_ACTIVE_MINUTES ?? 45);
         const budgetMs = z
           .number()
@@ -751,7 +751,7 @@ async function run(): Promise<void> {
           runtime: runtimeController,
           logPath: path.resolve(logs),
           stateDirectory: bugHunterStateDirectory,
-          configuredWorkspace,
+          configuredWorkspace: editableCheckout,
           currentBuildIdentity: runningBuildIdentity,
           budgetMs,
           canStartAutomatic: () => preferences.enabled('bughunter'),
@@ -776,7 +776,7 @@ async function run(): Promise<void> {
         api.setBugScan(
           bugScan.service,
           bugScan.scope,
-          configuredWorkspace !== undefined,
+          editableCheckout !== undefined,
           (scope, hunts) => runtimeController.bugHunterConversations(scope, hunts),
           mode,
         );
@@ -800,7 +800,7 @@ async function run(): Promise<void> {
             grant?.maxModelRequests ?? manualModelRequests,
           );
         });
-        if (mode === 'dev' && configuredWorkspace) {
+        if (mode === 'dev' && editableCheckout) {
           try {
             bugFix = await startBugFix({
               runtime: runtimeController,

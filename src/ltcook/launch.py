@@ -279,11 +279,9 @@ def resolve_launch(
         environment.update(
             section.current_env_mapping(prefixed=True, include_empty=True)
         )
-    if (
-        environment.get("LTCOOK_BUGHUNTER_MODE") == "user"
-        and "LTCOOK_BUGHUNTER_MODE" not in global_resolved.values
-        and global_resolved.paths.source == "installation"
-    ):
+    # > Pass only the registered checkout to the runtime, ignoring inherited values.
+    environment.pop("LTCOOK_INTERNAL_EDITABLE_CHECKOUT", None)
+    if global_resolved.paths.source == "installation":
         installation = APP_RC.installation(environment=shell).inspect()
         if (
             installation.status == "ready"
@@ -291,7 +289,11 @@ def resolve_launch(
             and installation.record is not None
             and isinstance(installation.record.active_runtime, EditableCheckout)
         ):
-            environment["LTCOOK_BUGHUNTER_MODE"] = "dev"
+            environment["LTCOOK_INTERNAL_EDITABLE_CHECKOUT"] = str(
+                installation.record.active_runtime.project
+            )
+            if "LTCOOK_BUGHUNTER_MODE" not in global_resolved.values:
+                environment["LTCOOK_BUGHUNTER_MODE"] = "dev"
     if (
         environment.get("LTCOOK_BUGHUNTER_MODE") == "dev"
         and "LTCOOK_BUGHUNTER_ENABLED" not in global_resolved.values

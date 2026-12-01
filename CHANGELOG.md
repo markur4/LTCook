@@ -446,6 +446,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🔥 Removed
 
+- **Breaking:** 💥 BugHunter uses the registered editable LTCook checkout.
+  Remove `runtime.services.bughunter.workspace` or
+  `LTCOOK_BUGHUNTER_WORKSPACE` from existing configuration. Packaged
+  installations scan installation diagnostics.
+
 - **Breaking:** 💥 Removed the Clarify reply button. Saved rewrites are no
   longer accessible. The original replies remain available in Paseo.
 - **Breaking:** 💥 Removed continuous Session Memory summaries and redo
