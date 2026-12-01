@@ -2467,9 +2467,10 @@ try {
     'potential',
     'Incomplete skill coverage cannot confirm absence',
   );
-  assert(
-    skillFinding?.sources.some(({ catalogEntryId }) => catalogEntryId === agentCatalogEntry.id),
+  const skillEvidence = skillFinding?.sources.find(
+    ({ catalogEntryId }) => catalogEntryId === agentCatalogEntry.id,
   );
+  assert(skillEvidence, 'The missing-skill finding links to the analyzed checkout file');
   const historicalCatalog = sessionReport?.catalog;
   assert(historicalCatalog, 'Audit records the exact evaluated inventory');
 
@@ -2480,8 +2481,9 @@ try {
     catalogSourceText + 'The fixture source changed after Audit.\n',
   );
   await browser('wait', `[data-testid="ltcook-instruction-audit-catalog-${historicalCatalog.id}"]`);
-  await browser('find', 'role', 'button', 'click', '--name', 'Inspect Catalog entry');
+  await clickButton(`Inspect Catalog entry ${skillEvidence.label}`);
   await browser('wait', '--text', `Snapshot ${historicalCatalog.id}`);
+  await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
   await browser('wait', '--text', 'The current source differs from the captured document.');
   await writeFile(sessionAuditSource, catalogSourceText);
 
