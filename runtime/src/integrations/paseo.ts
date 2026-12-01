@@ -37,7 +37,7 @@ import {
   WORKTREE_TOOL_NAME,
   REPO_SEARCH_TOOL_NAME,
 } from '../tools/workspace-tools.js';
-import { agentEnvironment } from './native-policy.js';
+import { agentEnvironment, nativeToolAllowed } from './native-policy.js';
 import { configurePiExtensions } from './pi-settings.js';
 import { isWithin } from '../path-containment.js';
 import { PASEO_EVAL_READ_ONLY_TOOLS } from '../guidance-api/index.js';
@@ -52,6 +52,7 @@ import {
 } from '../services/catalog/harnesses.js';
 import { CatalogService, type CatalogContext } from '../services/catalog/service.js';
 import { resolveInstructionSources } from '../services/instruction-audit/sources.js';
+import type { AuditCapabilityPolicy } from '../services/instruction-audit/catalog.js';
 import {
   instructionHash,
   type InstructionRoot,
@@ -250,7 +251,10 @@ export function createPaseoCatalog({
       targetId,
     };
   }
-  const resolveCatalog = async (scope: CatalogScope): Promise<CatalogContext | undefined> => {
+  const resolveCatalog = async (
+    scope: CatalogScope,
+    includeCatalogSources = true,
+  ): Promise<CatalogContext | undefined> => {
     const roots: InstructionRoot[] = [];
     const unavailable: InstructionCoverage[] = [];
     const workspaces = new Map<string, string>();
@@ -360,7 +364,7 @@ export function createPaseoCatalog({
       environment: environment,
       teams,
       roots,
-      includeCatalogSources: true,
+      includeCatalogSources,
       selectTeam: (entry) => {
         if (fields.teamId) return entry.teamId === fields.teamId;
         if (scope.kind === 'workspace' && roots[0]) {
@@ -369,7 +373,7 @@ export function createPaseoCatalog({
             ? ids.includes(entry.teamId)
             : entry.selection === (teamSelection || 'default-minimal');
         }
-        return scope.kind === 'global' || fields.harness === 'pi';
+        return scope.kind === 'global' || (includeCatalogSources && fields.harness === 'pi');
       },
     });
     if (navigationWorkspaceId)
@@ -387,9 +391,20 @@ export function createPaseoCatalog({
     };
     return {
       ...fields,
+      workspaceId: navigationWorkspaceId,
       scopeOptions,
       nativeGuidance,
-      identity: instructionHash(JSON.stringify([scope, fields.nativeSessionId, fields.checkoutId])),
+      identity: instructionHash(
+        JSON.stringify([
+          scope,
+          fields.nativeSessionId,
+          fields.checkoutId,
+          navigationWorkspaceId,
+          fields.harness,
+          fields.teamId,
+          fields.role,
+        ]),
+      ),
       workspaces,
       instructions: {
         ...instructions,
@@ -397,6 +412,76 @@ export function createPaseoCatalog({
       },
     };
   };
+  async function resolveAuditSession(workspaceId: string, agentId: string) {
+    const context = await resolveCatalog({ kind: 'agent', agentId }, false);
+    if (!context?.nativeSessionId || !context.checkoutId || !context.workspaceId) return;
+    if (context.workspaceId !== workspaceId && context.nativeAgent?.workspaceId !== workspaceId)
+      return;
+    const policy: AuditCapabilityPolicy[] = [];
+    if (context.nativeAgent?.harness === 'pi' && context.teamId && context.role) {
+      const installed = teams
+        .catalog()
+        .find(({ teamId, status }) => teamId === context.teamId && status === 'installed');
+      const definition = installed && teams.resolve(installed.selection).definition;
+      const member = definition && definition.members.find(({ key }) => key === context.role);
+      if (member?.readOnly) {
+        const observed = piCatalog.get(context.nativeAgent, context.checkoutId);
+        const names = new Set(
+          observed?.freshness === 'current'
+            ? observed.observation.tools.map(({ name }) => name)
+            : [],
+        );
+        for (const name of names) {
+          if (nativeToolAllowed(member.readOnly, name)) continue;
+          policy.push({
+            category: 'tools',
+            name,
+            claim: 'executable',
+            expectation: 'forbidden',
+            provenance: 'Managed Pi runtime read-only Team role policy',
+          });
+        }
+      }
+      const root =
+        installed &&
+        context.instructions.roots.find(({ id }) => id === `team-${installed.selection}`);
+      if (definition && member && root) {
+        for (const resource of definition.resources) {
+          if (
+            !resource.required ||
+            resource.kind !== 'skill' ||
+            !member.skills.includes(resource.path)
+          )
+            continue;
+          if (!resource.url.startsWith('file:')) continue;
+          const file = fileURLToPath(resource.url);
+          if (!isWithin(root.workspace.root, file)) continue;
+          policy.push({
+            category: 'skills',
+            name: resource.path,
+            path: path.relative(root.workspace.root, file).split(path.sep).join('/'),
+            claim: 'selected',
+            expectation: 'required',
+            source: 'ltcook-team',
+            provenance: 'Installed Team role skill requirement',
+          });
+        }
+      }
+    }
+    return {
+      ...context.instructions,
+      id: workspaceId,
+      identity: context.identity,
+      session: {
+        agentId,
+        nativeSessionId: context.nativeSessionId,
+        checkoutId: context.checkoutId,
+      },
+      sourceWorkspaceIds: context.workspaces,
+      role: context.role,
+      policy,
+    };
+  }
   const runtimeCatalogRegisteredAt = Date.now();
   const catalog = new CatalogService({
     resolve: resolveCatalog,
@@ -457,7 +542,7 @@ export function createPaseoCatalog({
     if (accepted) catalog.invalidate({ kind: 'agent', agentId });
     return accepted;
   };
-  return { catalog, acceptObservation };
+  return { catalog, acceptObservation, resolveAuditSession };
 }
 
 const exec = promisify(execFile);

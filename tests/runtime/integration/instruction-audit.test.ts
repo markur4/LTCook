@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { PreparedAuditModel } from '../../../runtime/src/services/instruction-audit/authorization.js';
@@ -324,4 +324,274 @@ test('the last full report remains accessible after partial runs rotate history'
     expect((await service.report(workspaceId, full!.id))?.status).toBe('complete');
     expect((await service.report(workspaceId, status.latestReport!.id))?.status).toBe('incomplete');
   });
+});
+
+test('session Audit binds consent and report provenance to the exact native checkout', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-instruction-audit-session-'));
+  const directory = path.join(root, 'checkout');
+  await mkdir(directory);
+  await writeFile(
+    path.join(directory, 'AGENTS.md'),
+    [
+      'Always run the local check.',
+      'Never run the local check.',
+      'Use `tool:disabled-tool`.',
+      'Use skill `missing-skill`.',
+      '[Private log](conversation-history.md)',
+    ].join('\n'),
+  );
+  await writeFile(
+    path.join(directory, 'conversation-history.md'),
+    'private-session-payload-marker',
+  );
+  const workspace = await openRepositoryWorkspace(directory);
+  const scope = { workspaceId, agentId: 'native-agent-xyz' };
+  const stateFile = path.join(root, 'state.json');
+  const roots = [{ id: 'workspace', kind: 'workspace' as const, workspace }];
+  const seeds = [{ rootId: 'workspace', path: 'AGENTS.md', applicability: 'applies' as const }];
+  let nativeSessionId = 'exact-runtime-binding-xyz';
+  let captureIndex = 0;
+  let delayProvider = false;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const service = new InstructionAuditService({
+    state: new InstructionAuditState(stateFile),
+    environment: {},
+    async workspace(id) {
+      return id === workspaceId ? { id, identity: 'workspace-identity', roots, seeds } : undefined;
+    },
+    async session(id, agentId) {
+      if (id !== workspaceId || agentId !== scope.agentId) return undefined;
+      return {
+        id,
+        identity: 'session-roots',
+        roots,
+        seeds,
+        session: { agentId, nativeSessionId, checkoutId: workspace.cacheIdentity },
+        sourceWorkspaceIds: new Map([['workspace', 'verified-checkout-target']]),
+        policy: [
+          {
+            category: 'tools',
+            claim: 'exposed',
+            name: 'missing-tool',
+            expectation: 'required',
+            provenance: 'Authoritative role requirement',
+          },
+          {
+            category: 'tools',
+            claim: 'exposed',
+            name: 'disabled-tool',
+            source: 'harness-pi',
+            expectation: 'required',
+            provenance: 'Authoritative role requirement',
+          },
+          {
+            category: 'tools',
+            claim: 'exposed',
+            name: 'forbidden-tool',
+            expectation: 'forbidden',
+            provenance: 'Authoritative role restriction',
+          },
+        ],
+      };
+    },
+    async captureCatalog(selector, { inventory }) {
+      const session =
+        selector.kind === 'agent'
+          ? {
+              agentId: selector.agentId,
+              nativeSessionId,
+              checkoutId: workspace.cacheIdentity,
+              harness: 'pi' as const,
+            }
+          : undefined;
+      const files = inventory.sources.map((source) => ({
+        entryId: source.id,
+        rootIdentity: workspace.cacheIdentity,
+        rootPath: workspace.root,
+        relative: source.path,
+        hash: source.hash,
+      }));
+      return {
+        files,
+        snapshot: {
+          id: `captured-inventory-${++captureIndex}`,
+          scope: selector,
+          capturedAt: captureIndex,
+          session,
+          coverage: [
+            {
+              source: 'harness-pi',
+              category: 'tools',
+              claim: 'exposed',
+              domain: 'Partially observed tools',
+              state: 'partial',
+            },
+          ],
+          entries: [
+            ...files.map(({ entryId, relative }) => ({
+              id: entryId,
+              name: relative,
+              category: 'instructions' as const,
+              source: 'repository' as const,
+              scopes: [selector],
+              observations: [],
+              provenance: [{ origin: 'Fixture guidance', path: relative }],
+            })),
+            ...['disabled-tool', 'forbidden-tool'].map((name) => ({
+              id: name,
+              name,
+              category: 'tools' as const,
+              source: 'harness-pi' as const,
+              scopes: [selector],
+              provenance: [{ origin: 'Fixture runtime' }],
+              observations: session
+                ? [
+                    {
+                      claim: 'exposed' as const,
+                      state:
+                        name === 'disabled-tool' ? ('excluded' as const) : ('confirmed' as const),
+                      freshness: 'current' as const,
+                      observedAt: 1,
+                      provenance: 'Fixture runtime',
+                      agentId: session.agentId,
+                      nativeSessionId: session.nativeSessionId,
+                      checkoutId: session.checkoutId,
+                    },
+                  ]
+                : [],
+            })),
+          ],
+        },
+      };
+    },
+    async model(): Promise<PreparedAuditModel> {
+      return {
+        local: false,
+        identity: 'fixture-provider',
+        label: 'Fixture hosted model',
+        boundary: {
+          provider: 'fixture',
+          endpoint: 'https://fixture.invalid',
+          dataHandling: 'Hosted fixture',
+        },
+        async complete({ userPrompt }) {
+          requests.push(userPrompt);
+          if (delayProvider) {
+            entered.resolve();
+            await release.promise;
+          }
+          const { cases } = JSON.parse(userPrompt) as { cases: { caseId: string }[] };
+          return { output: { results: cases.map(({ caseId }) => ({ caseId, findings: [] })) } };
+        },
+      };
+    },
+  });
+  const sessionStatus = () => service.command({ action: 'status', ...scope });
+  async function settled(agentId?: string) {
+    const timeout = AbortSignal.timeout(3_000);
+    while ((await service.command({ action: 'status', workspaceId, agentId })).manualRunning) {
+      timeout.throwIfAborted();
+      await Bun.sleep(5);
+    }
+  }
+
+  try {
+    const workspaceConsent = await service.command({ action: 'run', workspaceId });
+    const workspaceGrant = workspaceConsent.approval!.boundary.revision;
+    await service.command({
+      action: 'run',
+      workspaceId,
+      consent: 'remember',
+      boundaryRevision: workspaceGrant,
+    });
+    await settled();
+    const workspaceStatus = await service.command({ action: 'status', workspaceId });
+    expect(workspaceStatus.grant.manual).toBe(true);
+    expect(workspaceStatus.latestReport?.catalog?.scope).toEqual({
+      kind: 'workspace',
+      workspaceId,
+    });
+    requests.length = 0;
+
+    const pending = await service.command({
+      action: 'run',
+      ...scope,
+      consent: 'once',
+      boundaryRevision: workspaceGrant,
+    });
+    expect(pending.manualRunning).toBe(false);
+    expect(pending.grant.manual).toBe(false);
+    expect(pending.continuousAvailable).toBe(false);
+    expect(pending.approval?.boundary.session).toEqual({
+      agentId: scope.agentId,
+      nativeSessionId,
+      checkoutId: workspace.cacheIdentity,
+    });
+    expect(pending.approval?.boundary.revision).not.toBe(workspaceGrant);
+    expect(requests).toEqual([]);
+    await expect(
+      service.command({ action: 'continuous', ...scope, enabled: true }),
+    ).rejects.toThrow('only for a workspace');
+
+    await service.command({ action: 'run', ...scope, consent: 'static' });
+    await settled(scope.agentId);
+    expect(requests).toEqual([]);
+    const current = await sessionStatus();
+    const runId = current.latestReport!.id;
+    const report = await service.report(workspaceId, runId, scope.agentId);
+    expect(report?.catalog?.scope).toEqual({ kind: 'agent', agentId: scope.agentId });
+    expect(report?.catalog?.session).toMatchObject({
+      nativeSessionId,
+      checkoutId: workspace.cacheIdentity,
+    });
+    expect(await service.report(workspaceId, runId)).toBeNull();
+    expect(report?.findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ category: 'contradiction', confidence: 'confirmed' }),
+        expect.objectContaining({ category: 'unavailable-tools', confidence: 'potential' }),
+        expect.objectContaining({ category: 'unavailable-skills', confidence: 'potential' }),
+        expect.objectContaining({ category: 'missing-capability', confidence: 'potential' }),
+        expect.objectContaining({ category: 'missing-capability', confidence: 'confirmed' }),
+        expect.objectContaining({ category: 'unexpected-exposure', confidence: 'confirmed' }),
+      ]),
+    );
+    const finding = report?.findings.find(({ category }) => category === 'contradiction');
+    expect(finding?.sources[0]?.catalogEntryId).toBeDefined();
+    expect(await service.source(workspaceId, finding!.sources[0]!.id, scope.agentId)).toMatchObject(
+      {
+        workspaceId: 'verified-checkout-target',
+        path: path.join(workspace.root, 'AGENTS.md'),
+      },
+    );
+
+    const approval = await service.command({ action: 'run', ...scope });
+    const approvedNative = nativeSessionId;
+    delayProvider = true;
+    await service.command({
+      action: 'run',
+      ...scope,
+      consent: 'remember',
+      boundaryRevision: approval.approval!.boundary.revision,
+    });
+    await entered.promise;
+    expect(requests.join('\n')).toContain('Always run the local check.');
+    expect(requests.join('\n')).not.toContain('private-session-payload-marker');
+    expect(requests.join('\n')).not.toContain(approvedNative);
+    nativeSessionId = 'replacement-runtime-binding-xyz';
+    release.resolve();
+    await settled(scope.agentId);
+    const replaced = await sessionStatus();
+    expect(replaced.grant.manual).toBe(false);
+    expect(replaced.latestReport).toBeNull();
+    expect(await service.report(workspaceId, runId, scope.agentId)).toBeNull();
+    await service.close();
+    expect(requests).toHaveLength(1);
+    expect(await readFile(stateFile, 'utf8')).not.toContain('private-session-payload-marker');
+  } finally {
+    release.resolve();
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

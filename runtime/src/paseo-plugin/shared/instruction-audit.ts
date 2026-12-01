@@ -1,6 +1,7 @@
 import { defineRpc, defineSubscription } from '@getpaseo/plugin';
 import { ModelAliasSchema, ReasoningEffortSchema } from '@ltcook/model-contracts';
 import { z } from 'zod';
+import { catalogSnapshotSchema } from './catalog.js';
 
 export const auditModeSchema = z.enum(['manual', 'continuous']);
 export const auditModelSchema = z.strictObject({
@@ -19,9 +20,32 @@ export const auditCategorySchema = z.enum([
   'verbosity',
   'outdated-guidance',
   'unavailable-tools',
+  'unavailable-skills',
+  'applicability-conflict',
+  'unexpected-exposure',
+  'missing-capability',
   'delivery-failure',
 ]);
-export const auditEvidenceSchema = z.object({ id: z.string(), label: z.string() });
+export const auditEvidenceSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  catalogEntryId: z.string().optional(),
+  locationAvailable: z.literal(false).optional(),
+});
+const scopeId = z.string().min(1).max(256);
+const workspaceId = scopeId;
+export const auditScopeSchema = z.strictObject({ workspaceId, agentId: scopeId.optional() });
+export const auditSessionIdentitySchema = z.strictObject({
+  agentId: scopeId,
+  nativeSessionId: scopeId,
+  checkoutId: scopeId,
+});
+const auditCatalogSchema = catalogSnapshotSchema.pick({
+  id: true,
+  capturedAt: true,
+  scope: true,
+  session: true,
+});
 export const auditFindingSchema = z.object({
   id: z.string(),
   category: auditCategorySchema,
@@ -36,9 +60,8 @@ export const auditProviderBoundarySchema = z.strictObject({
   endpoint: z.string(),
   dataHandling: z.string(),
   sources: z.array(z.string()),
+  session: auditSessionIdentitySchema.optional(),
 });
-const workspaceId = z.string().min(1).max(256);
-const auditScopeSchema = z.strictObject({ workspaceId });
 const auditCoverageSchema = z.object({
   category: z.string(),
   status: z.enum(['assessed', 'partial', 'not-assessed']),
@@ -53,10 +76,13 @@ export const auditReportSchema = z.object({
   model: z.string().nullable(),
   coverage: z.array(auditCoverageSchema),
   findings: z.array(auditFindingSchema),
+  catalog: auditCatalogSchema.optional(),
   detail: z.string().optional(),
 });
+const auditReportLinkSchema = auditReportSchema.pick({ id: true, finishedAt: true, catalog: true });
 export const auditStatusSchema = z.object({
   workspaceId,
+  agentId: scopeId.optional(),
   settings: auditSettingsSchema,
   continuousAvailable: z.boolean(),
   phase: z.enum([
@@ -86,8 +112,8 @@ export const auditStatusSchema = z.object({
       defaultReasoning: ReasoningEffortSchema,
     }),
   ),
-  lastAudit: z.object({ id: z.string(), finishedAt: z.number() }).nullable(),
-  latestReport: z.object({ id: z.string(), finishedAt: z.number() }).nullable(),
+  lastAudit: auditReportLinkSchema.nullable(),
+  latestReport: auditReportLinkSchema.nullable(),
 });
 export const auditCommandSchema = z.discriminatedUnion('action', [
   auditScopeSchema.extend({ action: z.literal('status') }),
@@ -144,3 +170,6 @@ export type AuditCommand = z.infer<typeof auditCommandSchema>;
 export type AuditReport = z.infer<typeof auditReportSchema>;
 export type AuditFinding = z.infer<typeof auditFindingSchema>;
 export type AuditProviderBoundary = z.infer<typeof auditProviderBoundarySchema>;
+
+export type AuditScope = z.infer<typeof auditScopeSchema>;
+export type AuditSessionIdentity = z.infer<typeof auditSessionIdentitySchema>;

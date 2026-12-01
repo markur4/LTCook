@@ -19,6 +19,10 @@ export const instructionCategories = [
   'verbosity',
   'outdated-guidance',
   'unavailable-tools',
+  'unavailable-skills',
+  'applicability-conflict',
+  'unexpected-exposure',
+  'missing-capability',
   'delivery-failure',
 ] as const;
 export type InstructionCategory = (typeof instructionCategories)[number];
@@ -41,6 +45,7 @@ export interface InstructionFinding {
   category: InstructionCategory;
   explanation: string;
   evidence: InstructionFindingEvidence[];
+  catalogEntryIds?: readonly string[];
   confirmed?: true;
 }
 
@@ -95,6 +100,8 @@ export interface InstructionAuditFacts {
     category: VerifiedCategory;
     explanation: string;
     evidence: readonly (InstructionRange & { sourceId: string })[];
+    catalogEntryIds?: readonly string[];
+    confirmed?: true;
   }[];
 }
 
@@ -271,6 +278,7 @@ function addKnownFindings(
   changed: ReadonlySet<string> | undefined,
   findings: Map<string, InstructionFinding>,
   conflictOnly: boolean,
+  evidenceSources: readonly InstructionSource[],
 ): void {
   const opposite = new Map<string, { allow: boolean; evidence: InstructionFindingEvidence }[]>();
   for (const source of sources) {
@@ -344,8 +352,8 @@ function addKnownFindings(
     );
     findings.set(item.id, item);
   }
-  const byId = new Map(sources.map((source) => [source.id, source]));
-  const scopes = new Map(sources.map(({ id, scope }) => [id, scope]));
+  const byId = new Map(evidenceSources.map((source) => [source.id, source]));
+  const scopes = new Map(evidenceSources.map(({ id, scope }) => [id, scope]));
   for (const source of sources) {
     if (changed && !changed.has(source.id)) continue;
     const affected = source.observations.filter(({ intended, loaded }) => intended && !loaded);
@@ -375,7 +383,11 @@ function addKnownFindings(
     });
     if (evidence.length !== supplied.evidence.length || !evidence.length) continue;
     const item = finding(supplied.category, supplied.explanation, evidence, scopes);
-    findings.set(item.id, item);
+    findings.set(item.id, {
+      ...item,
+      ...(supplied.confirmed && { confirmed: true as const }),
+      ...(supplied.catalogEntryIds?.length && { catalogEntryIds: supplied.catalogEntryIds }),
+    });
   }
 }
 
@@ -574,6 +586,7 @@ export async function analyzeInstructions({
   inventory,
   complete,
   changedSourceIds,
+  semanticSourceIds,
   previous = [],
   facts,
   conflictOnly = false,
@@ -585,6 +598,7 @@ export async function analyzeInstructions({
   inventory: InstructionInventory;
   complete?: InstructionCompletion;
   changedSourceIds?: ReadonlySet<string>;
+  semanticSourceIds?: ReadonlySet<string>;
   previous?: readonly InstructionFinding[];
   facts?: InstructionAuditFacts;
   conflictOnly?: boolean;
@@ -596,7 +610,7 @@ export async function analyzeInstructions({
   const sources = inventory.sources.filter(({ applicability }) => applicability !== 'excluded');
   const findings = new Map<string, InstructionFinding>();
   const resolutions = new Set<string>();
-  addKnownFindings(sources, facts, changedSourceIds, findings, conflictOnly);
+  addKnownFindings(sources, facts, changedSourceIds, findings, conflictOnly, inventory.sources);
   const parts: Part[] = [];
   const partsBySource = new Map<string, Part[]>();
   let omitted = false;
@@ -606,6 +620,10 @@ export async function analyzeInstructions({
   if (complete) {
     for (const source of sources) {
       signal.throwIfAborted();
+      if (semanticSourceIds && !semanticSourceIds.has(source.id)) {
+        omitted = true;
+        continue;
+      }
       const available = sourceParts(source);
       omitted ||= !available.complete || parts.length + available.parts.length > partCountLimit;
       const accepted = available.parts.slice(0, Math.max(0, partCountLimit - parts.length));

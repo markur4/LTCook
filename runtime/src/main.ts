@@ -609,7 +609,7 @@ async function run(): Promise<void> {
     };
     api.setRuntime(runtimeController);
     runtimeController.recoverSubagentCleanup();
-    const { catalog, acceptObservation } = createPaseoCatalog({
+    const { catalog, acceptObservation, resolveAuditSession } = createPaseoCatalog({
       api: nativeApi,
       runtime: runtimeController,
       appRoot,
@@ -621,6 +621,8 @@ async function run(): Promise<void> {
     api.setCatalog(catalog, acceptObservation);
     try {
       instructionAudit = new InstructionAuditService({
+        session: resolveAuditSession,
+        captureCatalog: (scope, source) => catalog.auditCapture(scope, source),
         state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
         continuous: continuousAuditLimitsFromEnvironment(process.env),
         foregroundAllowed: () => runtimeController.canStartBackgroundInference(),
