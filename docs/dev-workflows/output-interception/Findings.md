@@ -121,9 +121,12 @@ success and real retrieval frequency require a matched live evaluation.
 On the five eligible cases, deterministic bounding reduced 47,907 bytes to
 4,168 bytes (91.3%) and retained 5 of 15 preidentified diagnostics immediately.
 The other ten lines remained available in the synthetic original. A local
-503 simulated extractor unavailability and returned the same deterministic
-bound in about 1 ms. The five timed-out cases also returned that bound and no
-hosted request was sent. The short and structured text was byte-identical.
+503 simulated a chat request failure after a successful local model preflight
+and returned the same deterministic bound in about 1 ms. The five timed-out
+cases also returned that bound and no hosted request was sent. The comparison
+script stops at preflight when the configured model cannot be identified as a
+local installed artifact. A product candidate would return the deterministic
+result directly in that case. The short and structured text was byte-identical.
 
 A separate 52-line control completed semantic extraction. It selected both
 exact diagnostics. The result was 153 bytes versus 895 native and 359
@@ -138,7 +141,9 @@ The effective global AppRC `@local-tiny` target was
 GGUF with a local blob and no remote model or host. The server had no model
 loaded before the synthetic witness. The same model then appeared as a loaded
 4.58 GB artifact with zero VRAM, and the local Ollama daemon had a
-`llama-server` child. The request produced measured prompt and completion tokens.
+`llama-server` child. The loaded digest was
+`b3bfb5c5eb1533e3165bf56c51513211fd2a71db68815258e1e276a5ef24fcf2`.
+The request produced 34 prompt and 3 completion tokens.
 Cold loading took 3.81 s and the short witness completed in 4.48 s. The
 visible operating-system runner and measured generation establish on-device
 CPU use; the loopback address is additional context. The timing does not
@@ -187,6 +192,14 @@ disposable native sessions and talk to a local scripted provider. The Codex
 fixture requires the exact stock CLI and Python 3 for the local hook. The
 recorded model fixture contains synthetic data only. Resolve the configured
 model and confirm actual local inference before using a local Ollama origin.
+
+For Ollama, check `/api/show` for the installed GGUF blob and the absence of
+`remote_host` and `remote_model`. Compare `/api/ps` before and after a short
+synthetic `/api/chat` request with a brief keep-alive. Require the exact model
+to appear with an installed digest and the response to report generation
+tokens. On a systemd host, identify the Ollama daemon using the service's
+`MainPID` and check its process tree for a local `llama-server` while the model
+is resident. Check `size_vram` to distinguish the observed CPU-only run.
 
 ```bash
 PI_OFFLINE=1 bun evals/output-interception-pi.ts

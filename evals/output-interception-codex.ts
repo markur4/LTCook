@@ -275,7 +275,7 @@ try {
     hookPath,
     `import json, sys\nwith open(${JSON.stringify(hookLog)}, 'a', encoding='utf-8') as f:\n    f.write(json.dumps(json.load(sys.stdin)) + '\\n')\nprint(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'updatedMCPToolOutput': ${JSON.stringify(projection)}}}))\n`,
   );
-  const hookCommand = `python3 ${hookPath}`;
+  const hookCommand = `python3 '${hookPath.replaceAll("'", "'\\''")}'`;
   await writeFile(
     path.join(home, 'hooks.json'),
     JSON.stringify({
