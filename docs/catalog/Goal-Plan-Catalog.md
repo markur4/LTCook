@@ -10,7 +10,7 @@ Deliver one normalized inventory and bounded read-only adapters. Integrate with 
 
 The packaged Chromium acceptance uses the real runtime and Paseo plugin. Start with zero agents, open the independent Catalog and inspect a representative entry. Open a native session, follow Activity to the same entry in its agent scope, and open the correct authorized source range in another Git worktree. Discovery runs with zero model calls. Document which claims each harness can confirm.
 
-[Pass 1 implementation plan](PLAN.md)
+[Pass 1 implementation plan](PLAN.md) · [Merged PR #163](https://github.com/markur4/LTCook/pull/163)
 
 ## Pass 2 — Catalog GUI and Activity
 
@@ -19,6 +19,8 @@ Expand the Pass 1 path into the shared interactive Catalog. The independent side
 The detail view shows original provenance, dependencies, permissions and restrictions, and known loading or registration information. Tools show namespace, transport and parameter schema. Instructions show accessible text, applicability, ordering and precedence. Skills show rendered `SKILL.md`, activation requirements, and supporting files. Revalidate source access, including authorized global files and other Git worktrees.
 
 The Activity panel shows counts qualified by coverage and gives direct links to the selected native session and category. Subagent entries link directly without an intervening conversation open. Exercise navigation and refresh races in the packaged app, including desktop and compact layouts and a return from file navigation.
+
+[Pass 2 implementation plan](gui/PLAN.md)
 
 ## Pass 3 — Instruction Audit and comparison
 

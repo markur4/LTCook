@@ -1,12 +1,15 @@
 import { expect, test } from 'bun:test';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
-import { catalogSnapshotSchema } from '../../../runtime/src/paseo-plugin/shared/catalog.js';
+import {
+  catalogDetailSchema,
+  catalogSnapshotSchema,
+} from '../../../runtime/src/paseo-plugin/shared/catalog.js';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import {
   CatalogPiObservations,
@@ -37,6 +40,13 @@ test('operator routes enforce authentication and disclose no historical source a
   try {
     const file = path.join(root, 'AGENTS.md');
     await writeFile(file, '# Fixture\nRead the fixture instructions.\n');
+    const skill = path.join(root, '.agents', 'skills', 'catalog-fixture');
+    await mkdir(path.join(skill, 'references'), { recursive: true });
+    await writeFile(
+      path.join(skill, 'SKILL.md'),
+      '---\nname: catalog-fixture\n---\n# Fixture skill\n',
+    );
+    await writeFile(path.join(skill, 'references', 'guide.md'), '# Real supporting content\n');
     const workspace = await openRepositoryWorkspace(root);
     const service = new CatalogService({
       resolve: async (scope) =>
@@ -49,6 +59,12 @@ test('operator routes enforce authentication and disclose no historical source a
                 unavailable: [],
               },
               workspaces: new Map([['fixture', 'fixture-workspace']]),
+              scopeOptions: [
+                {
+                  scope: { kind: 'workspace', workspaceId: 'fixture-workspace' },
+                  label: 'Fixture workspace',
+                },
+              ],
             }
           : undefined,
     });
@@ -88,6 +104,27 @@ test('operator routes enforce authentication and disclose no historical source a
     const snapshot = catalogSnapshotSchema.parse(await response.json());
     const item = snapshot.entries.find(({ name }) => name === 'AGENTS.md');
     expect(item).toBeDefined();
+    expect(snapshot.scopeOptions).toEqual([
+      {
+        scope: { kind: 'workspace', workspaceId: 'fixture-workspace' },
+        label: 'Fixture workspace',
+      },
+    ]);
+    const entryId = snapshot.entries.find(({ name }) => name === 'catalog-fixture')!.id;
+    const support = { snapshotId: snapshot.id, entryId, supportingFile: 'references/guide.md' };
+    const skillDetail = await post('detail', support, token);
+    expect(catalogDetailSchema.parse(await skillDetail.json())).toMatchObject({
+      supportingFile: 'references/guide.md',
+      content: '# Real supporting content\n',
+      entry: { supportingFiles: ['references/guide.md'] },
+    });
+    const outside = await post(
+      'detail',
+      { ...support, supportingFile: '../../../AGENTS.md' },
+      token,
+    );
+    expect(await outside.json()).toBeNull();
+    expect((await post('detail', { ...support, nativeAgentId: 'alpha' }, alpha)).status).toBe(403);
     const link = { snapshotId: snapshot.id, entryId: item!.id };
     const detail = await post('detail', link, token);
     expect(await detail.json()).toMatchObject({

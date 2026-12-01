@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
+import { parseFrontmatter } from '@earendil-works/pi-coding-agent';
 import { redact, redactDiagnosticText } from '../../diagnostics/telemetry.js';
 import {
   catalogCoverageSchema,
@@ -9,11 +11,16 @@ import {
   type CatalogEntry,
   type CatalogObservation,
   type CatalogScope,
+  type CatalogScopeOption,
   type CatalogSnapshot,
   type CatalogSource,
 } from '../../paseo-plugin/shared/catalog.js';
-import { parseSkillMarkdown } from '../../paseo-plugin/server/activity-uses.js';
-import { assertRepositoryPathVisible, readBoundedFile } from '../../repository/filesystem.js';
+import {
+  assertRepositoryPathVisible,
+  isRepositoryPathVisible,
+  readBoundedFile,
+  readRepositoryMap,
+} from '../../repository/filesystem.js';
 import {
   captureInstructionAnchor,
   collectInstructionInventory,
@@ -32,6 +39,7 @@ export interface CatalogContext {
   identity: string;
   instructions: ResolvedInstructionSources;
   workspaces: ReadonlyMap<string, string>;
+  scopeOptions?: readonly CatalogScopeOption[];
   nativeAgent?: CatalogPaseoAgent;
   nativeGuidance?: {
     sources: readonly PiCatalogGuidance[];
@@ -74,6 +82,16 @@ interface CapturedFile {
   relative: string;
   hash: string;
   anchor?: InstructionAnchor;
+  isSkillManifest?: boolean;
+  skillSupport?: {
+    files: ReadonlyMap<string, CapturedSupportingFile>;
+    partial: boolean;
+  };
+}
+
+interface CapturedSupportingFile {
+  relative: string;
+  hash: string;
 }
 
 interface CapturedSnapshot {
@@ -87,6 +105,16 @@ const freshnessMs = 5_000;
 const maxSnapshots = 32;
 const maxDocumentBytes = 256 * 1024;
 const instructionCategories = ['instructions', 'skills'] as const;
+const supportingDirectories = new Set(['references', 'scripts', 'assets', 'examples']);
+const sensitiveSupportingName =
+  /(?:^|[_.-])(?:auth(?:entication)?|credentials?|secrets?|tokens?|api[-_]?keys?|passwords?|private[-_]?keys?|keypairs?|cookies?|histories?|sessions?|transcripts?)(?:$|[_.-])/i;
+const supportingText =
+  /\.(?:mdx?|txt|rst|csv|jsonc?|ya?ml|toml|xml|ini|sh|bash|js|mjs|cjs|tsx?|py|rb|go|rs|sql)$/i;
+const supportingBinary = /\.(?:png|jpe?g|gif|webp|ico|pdf)$/i;
+const maxSupportingFilesPerSkill = 24;
+const maxSupportingSkillsPerSnapshot = 120;
+const maxSupportingFilesPerSnapshot = 160;
+const maxSupportingBytesPerSnapshot = 8 * 1024 * 1024;
 
 function scopeKey(scope: CatalogScope) {
   switch (scope.kind) {
@@ -103,6 +131,19 @@ function scopeKey(scope: CatalogScope) {
     case 'agent':
       return JSON.stringify([scope.kind, scope.agentId]);
   }
+}
+
+function scopeOptions(context: CatalogContext): CatalogScopeOption[] | undefined {
+  return (
+    context.scopeOptions && [
+      ...new Map(
+        context.scopeOptions.map(({ scope, label }) => [
+          scopeKey(scope),
+          { scope, label: redactDiagnosticText(label).trim().slice(0, 256) || scope.kind },
+        ]),
+      ).values(),
+    ]
+  );
 }
 
 function rootSource(id: string, kind?: InstructionRoot['kind']): CatalogSource {
@@ -181,6 +222,24 @@ function applicability(source: InstructionSource, scope: CatalogScope, context: 
   if (role && roles?.length && !roles.includes(role)) return 'excluded';
   if ((harnesses?.length && !harness) || (roles?.length && !role)) return 'unknown';
   return source.applicability === 'applies' ? 'confirmed' : 'unknown';
+}
+
+function skillManifest(text: string) {
+  try {
+    const { frontmatter } = parseFrontmatter(text);
+    const { name, description } = frontmatter;
+    if (typeof name !== 'string' || !/^[\w.-]+$/.test(name)) return;
+    return {
+      name,
+      description:
+        typeof description === 'string'
+          ? redactDiagnosticText(description).trim().slice(0, 2048)
+          : undefined,
+      disableModelInvocation: frontmatter['disable-model-invocation'] === true,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 function fileEntry(
@@ -263,16 +322,20 @@ function fileEntry(
     );
   }
   const filename = path.posix.basename(source.path);
-  const name =
-    kind === 'skills' && /^SKILL\.md$/i.test(filename)
-      ? (parseSkillMarkdown(source.text)?.name ??
-        path.posix.basename(path.posix.dirname(source.path)))
-      : filename;
+  const isSkillDocument = kind === 'skills' && /^SKILL\.md$/i.test(filename);
+  const manifest = isSkillDocument ? skillManifest(source.text) : undefined;
+  const name = isSkillDocument
+    ? (manifest?.name ?? path.posix.basename(path.posix.dirname(source.path)))
+    : filename;
   return {
     entry: {
       id: instructionHash(JSON.stringify(registration)),
       category: kind,
       name: redactDiagnosticText(name),
+      description: manifest?.description || undefined,
+      restrictions: manifest?.disableModelInvocation
+        ? ['The skill manifest disables model invocation in Pi.']
+        : undefined,
       source: rootSource(root.id, root.kind),
       scopes: scopesFor(scope, root, context, source),
       provenance: [
@@ -291,6 +354,7 @@ function fileEntry(
       relative: source.path,
       hash: source.hash,
       anchor,
+      isSkillManifest: Boolean(manifest),
     },
   };
 }
@@ -379,6 +443,83 @@ async function collectExactInstructions(root: InstructionRoot, seeds: readonly I
   return { sources, coverage, complete: coverage.length === 0 };
 }
 
+function supportDigest(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function supportRelativeIsVisible(relative: string): boolean {
+  return (
+    relative.length <= 1024 &&
+    isRepositoryPathVisible(relative) &&
+    relative
+      .split('/')
+      .every(
+        (part) =>
+          part &&
+          !part.startsWith('.') &&
+          !sensitiveSupportingName.test(part) &&
+          !/[\u0000-\u001f\u007f\\:]/u.test(part),
+      ) &&
+    redactDiagnosticText(relative) === relative
+  );
+}
+
+/** Record only bounded package files and digests, under the authorized SKILL.md directory. */
+async function captureSkillSupport(
+  root: InstructionRoot,
+  file: CapturedFile,
+  budget: { skills: number; files: number; bytes: number },
+): Promise<CapturedFile['skillSupport']> {
+  const skillDirectory = path.posix.dirname(file.relative);
+  const files = new Map<string, CapturedSupportingFile>();
+  if (budget.skills <= 0 || budget.files <= 0 || budget.bytes <= 0) return { files, partial: true };
+  budget.skills--;
+  const map = await readRepositoryMap(root.workspace, skillDirectory, {
+    maxDepth: 4,
+    maxEntries: 160,
+  });
+  const relativeToSkill = (relative: string) => path.posix.relative(skillDirectory, relative);
+  const nestedSkills = map.value.entries
+    .filter(
+      (entry) =>
+        entry.kind === 'file' &&
+        /^SKILL\.md$/i.test(path.posix.basename(entry.path)) &&
+        entry.path !== file.relative,
+    )
+    .map((entry) => path.posix.dirname(relativeToSkill(entry.path)));
+  let partial = map.partial || map.truncated;
+  for (const candidate of map.value.entries) {
+    if (candidate.kind !== 'file' || candidate.path === file.relative) continue;
+    const relative = relativeToSkill(candidate.path);
+    if (
+      !supportRelativeIsVisible(relative) ||
+      (skillDirectory === '.' && !supportingDirectories.has(relative.split('/')[0] ?? '')) ||
+      nestedSkills.some(
+        (directory) => relative === directory || relative.startsWith(directory + '/'),
+      ) ||
+      !(supportingText.test(relative) || supportingBinary.test(relative))
+    )
+      continue;
+    if (files.size >= maxSupportingFilesPerSkill || budget.files <= 0 || budget.bytes <= 0) {
+      partial = true;
+      break;
+    }
+    budget.files--;
+    const source = await currentFileBytes(
+      root,
+      candidate.path,
+      Math.min(maxDocumentBytes, budget.bytes),
+    );
+    if (!source) {
+      partial = true;
+      continue;
+    }
+    budget.bytes -= source.bytes.length;
+    files.set(relative, { relative: candidate.path, hash: supportDigest(source.bytes) });
+  }
+  return { files, partial };
+}
+
 async function instructionContribution(
   scope: CatalogScope,
   context: CatalogContext,
@@ -387,6 +528,11 @@ async function instructionContribution(
   const { roots, seeds, unavailable, exactRoots } = context.instructions;
   const entries: CatalogEntry[] = [];
   const files = new Map<string, CapturedFile>();
+  const supportBudget = {
+    skills: maxSupportingSkillsPerSnapshot,
+    files: maxSupportingFilesPerSnapshot,
+    bytes: maxSupportingBytesPerSnapshot,
+  };
   const coverage = unavailable
     .filter(({ rootId }) => !roots.some(({ id }) => id === rootId))
     .flatMap((row) => describeUnavailable(row, undefined, 'unknown'));
@@ -434,7 +580,18 @@ async function instructionContribution(
       for (const source of inventory.sources) {
         const { entry, file } = fileEntry(root, source, scope, context, observedAt);
         entries.push(entry);
-        if (!files.has(entry.id) || context.workspaces.has(root.id)) files.set(entry.id, file);
+        const prior = files.get(entry.id);
+        if (!prior || context.workspaces.has(root.id)) {
+          if (file.isSkillManifest) {
+            file.skillSupport =
+              prior?.skillSupport ??
+              (await captureSkillSupport(root, file, supportBudget).catch(() => ({
+                files: new Map(),
+                partial: true,
+              })));
+          }
+          files.set(entry.id, file);
+        }
       }
       coverage.push(
         ...rootCoverage(
@@ -463,17 +620,30 @@ async function instructionContribution(
   return { entries, coverage, files };
 }
 
-async function currentFile(root: InstructionRoot, relative: string): Promise<string | undefined> {
+async function currentFileBytes(root: InstructionRoot, relative: string, limit = maxDocumentBytes) {
   try {
     await root.workspace.assertUnchanged();
     const file = await root.workspace.resolvePath(relative, { kind: 'file' });
     assertRepositoryPathVisible(file.relative);
-    const bytes = await readBoundedFile(file.absolute, maxDocumentBytes);
+    const bytes = await readBoundedFile(file.absolute, limit);
     await root.workspace.assertUnchanged();
-    return bytes && new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (bytes) return { bytes, path: file.absolute };
   } catch {
     return undefined;
   }
+}
+
+function utf8(bytes: Buffer): string | undefined {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+async function currentFile(root: InstructionRoot, relative: string): Promise<string | undefined> {
+  const source = await currentFileBytes(root, relative);
+  return source && utf8(source.bytes);
 }
 
 /** Assemble passive inventory and retain bounded, metadata-only snapshots for inspection. */
@@ -510,6 +680,7 @@ export class CatalogService {
       prior?.identity === context.identity &&
       prior.generation === generation &&
       prior.snapshot.session?.live === context.agentLive &&
+      JSON.stringify(prior.snapshot.scopeOptions) === JSON.stringify(scopeOptions(context)) &&
       this.now() - prior.snapshot.capturedAt < freshnessMs
     )
       return prior.snapshot;
@@ -526,7 +697,11 @@ export class CatalogService {
     }
   }
 
-  async detail(snapshotId: string, entryId: string): Promise<CatalogDetail | null> {
+  async detail(
+    snapshotId: string,
+    entryId: string,
+    supportingFile?: string,
+  ): Promise<CatalogDetail | null> {
     const record = this.snapshots.get(snapshotId);
     const stored = record?.snapshot.entries.find(({ id }) => id === entryId);
     if (!record || !stored) return null;
@@ -544,8 +719,11 @@ export class CatalogService {
           ),
         }
       : stored;
-    const detail = { snapshotId, entry };
+    const detail = { snapshotId, entry, supportingFile };
     const file = record.files.get(entryId);
+    const support =
+      supportingFile === undefined ? undefined : file?.skillSupport?.files.get(supportingFile);
+    if (supportingFile !== undefined && !support) return null;
     if (!file)
       return entry.category === 'tools'
         ? detail
@@ -571,8 +749,21 @@ export class CatalogService {
         reason: 'The current source differs from the captured document.',
       };
     const workspaceId = context.workspaces.get(root.id);
-    const range =
-      workspaceId && file.anchor
+    const supportingSource = support && (await currentFileBytes(root, support.relative));
+    if (support && !supportingSource)
+      return {
+        ...unavailable,
+        reason: 'The historical supporting file is no longer accessible in this scope.',
+      };
+    if (support && supportingSource && supportDigest(supportingSource.bytes) !== support.hash)
+      return {
+        ...detail,
+        contentStatus: 'changed',
+        reason: 'The current supporting file differs from the captured document.',
+      };
+    const range = supportingSource
+      ? { path: supportingSource.path, lineStart: 1 }
+      : workspaceId && file.anchor
         ? await verifyInstructionLocation(root.workspace, file.relative, file.anchor)
         : undefined;
     const latest = await this.options.resolve(record.snapshot.scope);
@@ -583,10 +774,24 @@ export class CatalogService {
       )
     )
       return unavailable;
+    const preview = supportingSource
+      ? supportingText.test(supportingFile ?? '') && !supportingSource.bytes.includes(0)
+        ? utf8(supportingSource.bytes)
+        : undefined
+      : text;
     return {
       ...detail,
-      content: redactDiagnosticText(text),
+      entry: file.skillSupport
+        ? { ...entry, supportingFiles: [...file.skillSupport.files.keys()] }
+        : entry,
+      content: preview === undefined ? undefined : redactDiagnosticText(preview),
       contentStatus: 'available',
+      reason:
+        supportingSource && preview === undefined
+          ? 'This supporting file has no UTF-8 text preview.'
+          : !supportingSource && file.skillSupport?.partial
+            ? 'The supporting file list reached a discovery or size limit, or some files could not be read.'
+            : undefined,
       sourceTarget:
         range && workspaceId && latest.workspaces.get(root.id) === workspaceId
           ? { workspaceId, ...range }
@@ -680,6 +885,7 @@ export class CatalogService {
       id: instructionHash(JSON.stringify([key, context.identity, capturedAt, ++this.sequence])),
       scope,
       capturedAt,
+      scopeOptions: scopeOptions(current),
       session,
       entries: mergeEntries(entries),
       coverage: unique(coverage),

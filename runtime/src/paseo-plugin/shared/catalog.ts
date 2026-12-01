@@ -13,6 +13,11 @@ export const catalogScopeSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('agent'), agentId: id }),
 ]);
 
+const catalogScopeOptionSchema = z.strictObject({
+  scope: catalogScopeSchema,
+  label: z.string().min(1).max(256),
+});
+
 export const catalogCategorySchema = z.enum(['tools', 'instructions', 'skills']);
 export const catalogSourceSchema = z.enum([
   'harness-pi',
@@ -89,6 +94,7 @@ export const catalogSnapshotSchema = z.strictObject({
   id,
   scope: catalogScopeSchema,
   capturedAt: z.number().int().nonnegative(),
+  scopeOptions: z.array(catalogScopeOptionSchema).optional(),
   session: z
     .strictObject({
       agentId: id,
@@ -115,6 +121,7 @@ const catalogSourceTargetSchema = z.strictObject({
 export const catalogDetailSchema = z.strictObject({
   snapshotId: id,
   entry: catalogEntrySchema,
+  supportingFile: z.string().min(1).max(1024).optional(),
   content: z.string().optional(),
   contentStatus: z.enum(['available', 'changed', 'unavailable']).optional(),
   reason: z.string().optional(),
@@ -125,9 +132,14 @@ export const catalogSnapshotRequestSchema = z.strictObject({
   scope: catalogScopeSchema,
   refresh: z.boolean().optional(),
 });
-export const catalogDetailRequestSchema = z.strictObject({ snapshotId: id, entryId: id });
+export const catalogDetailRequestSchema = z.strictObject({
+  snapshotId: id,
+  entryId: id,
+  supportingFile: z.string().min(1).max(1024).optional(),
+});
 
 export type CatalogScope = z.infer<typeof catalogScopeSchema>;
+export type CatalogScopeOption = z.infer<typeof catalogScopeOptionSchema>;
 export type CatalogSource = z.infer<typeof catalogSourceSchema>;
 export type CatalogCategory = z.infer<typeof catalogCategorySchema>;
 export type CatalogClaim = z.infer<typeof catalogClaimSchema>;

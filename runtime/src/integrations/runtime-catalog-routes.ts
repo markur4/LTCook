@@ -56,6 +56,8 @@ export async function handleCatalogRoute(
     response.writeHead(200).end(JSON.stringify(await service.snapshot(scope, refresh)));
     return;
   }
-  const { snapshotId, entryId } = catalogDetailRequestSchema.parse(body);
-  response.writeHead(200).end(JSON.stringify(await service.detail(snapshotId, entryId)));
+  const { snapshotId, entryId, supportingFile } = catalogDetailRequestSchema.parse(body);
+  response
+    .writeHead(200)
+    .end(JSON.stringify(await service.detail(snapshotId, entryId, supportingFile)));
 }

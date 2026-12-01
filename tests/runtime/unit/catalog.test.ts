@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type {
@@ -357,4 +357,116 @@ test('limits passive Codex config-home discovery to the named instructions and s
     ['AGENTS.md', 'user', 'instructions'],
     ['native-skill-name', 'user', 'skills'],
   ]);
+});
+
+test('inspects only bounded authorized skill files and preserves the snapshot digest', async () => {
+  const { directory, context } = await checkout();
+  const skill = path.join(directory, '.agents', 'skills', 'fixture');
+  const references = path.join(skill, 'references');
+  const asset = path.join(skill, 'assets', 'image.png');
+  const outside = path.join(directory, 'elsewhere.txt');
+  await mkdir(references, { recursive: true });
+  await mkdir(path.dirname(asset), { recursive: true });
+  await mkdir(path.join(references, 'nested-skill'), { recursive: true });
+  await writeFile(
+    path.join(skill, 'SKILL.md'),
+    '---\nname: fixture\ndescription: >\n  Inspect bounded skill files.\ndisable-model-invocation: true\n---\n# Fixture skill\n',
+  );
+  await writeFile(path.join(references, 'guide.md'), '# Original\napi_key=remove-this-key\n');
+  await writeFile(path.join(references, 'fixture-credentials.json'), '{"key":"private"}');
+  await writeFile(path.join(references, 'large.txt'), Buffer.alloc(260 * 1024));
+  await writeFile(path.join(references, 'nested-skill', 'SKILL.md'), '# Separate package');
+  await writeFile(path.join(references, 'nested-skill', 'inside.txt'), 'separate text');
+  await writeFile(asset, Buffer.from([137, 80, 78, 71, 0, 0]));
+  await writeFile(outside, 'unrelated text');
+  if (process.platform !== 'win32') await symlink(outside, path.join(references, 'outside.txt'));
+  for (let index = 0; index < 30; index++) {
+    await writeFile(
+      path.join(references, `z-sample-${String(index).padStart(2, '0')}.txt`),
+      'Bounded',
+    );
+  }
+
+  const service = new CatalogService({ resolve: async () => context });
+  const snapshot = await service.snapshot(global);
+  const entry = snapshot.entries.find(
+    ({ name, category }) => name === 'fixture' && category === 'skills',
+  )!;
+  expect(entry.description).toBe('Inspect bounded skill files.');
+  expect(entry.restrictions).toEqual(['The skill manifest disables model invocation in Pi.']);
+  const request = (supportingFile?: string) =>
+    service.detail(snapshot.id, entry.id, supportingFile);
+  const parent = await request();
+  expect(parent?.entry.supportingFiles).toContain('references/guide.md');
+  expect(parent?.entry.supportingFiles).toHaveLength(24);
+  expect(parent?.reason).toContain('limit');
+  for (const relative of [
+    'references/fixture-credentials.json',
+    'references/large.txt',
+    'references/outside.txt',
+    'references/z-sample-29.txt',
+    'references/nested-skill/inside.txt',
+    '../elsewhere.txt',
+    outside,
+    'references/../references/guide.md',
+  ]) {
+    expect(parent?.entry.supportingFiles).not.toContain(relative);
+    expect(await request(relative)).toBeNull();
+  }
+  const canonicalSkill = path.join(
+    context.instructions.roots[0]!.workspace.root,
+    '.agents',
+    'skills',
+    'fixture',
+  );
+  const guide = await request('references/guide.md');
+  expect(guide).toMatchObject({
+    supportingFile: 'references/guide.md',
+    contentStatus: 'available',
+    sourceTarget: {
+      workspaceId: 'paseo-workspace',
+      path: path.join(canonicalSkill, 'references', 'guide.md'),
+      lineStart: 1,
+    },
+  });
+  expect(guide?.content).toContain('# Original');
+  expect(guide?.content).not.toContain('remove-this-key');
+  const image = await request('assets/image.png');
+  expect(image).toMatchObject({
+    supportingFile: 'assets/image.png',
+    contentStatus: 'available',
+    sourceTarget: { path: path.join(canonicalSkill, 'assets', 'image.png'), lineStart: 1 },
+  });
+  expect(image?.content).toBeUndefined();
+
+  await writeFile(path.join(references, 'guide.md'), '# Replacement');
+  const changed = await request('references/guide.md');
+  expect(changed?.contentStatus).toBe('changed');
+  expect(changed?.content).toBeUndefined();
+  expect(changed?.sourceTarget).toBeUndefined();
+  if (process.platform !== 'win32') {
+    await rm(path.join(references, 'guide.md'));
+    await symlink(outside, path.join(references, 'guide.md'));
+    expect((await request('references/guide.md'))?.contentStatus).toBe('unavailable');
+  }
+
+  await writeFile(path.join(skill, 'SKILL.md'), '# New parent');
+  const changedParent = await request('assets/image.png');
+  expect(changedParent?.contentStatus).toBe('changed');
+  expect(changedParent?.sourceTarget).toBeUndefined();
+});
+
+test('presents the current authorized scope labels when the inventory cache sees scope changes', async () => {
+  const { context } = await checkout();
+  let label = 'Fixture workspace';
+  const workspaceScope = { kind: 'workspace', workspaceId: 'paseo-workspace' } as const;
+  const service = new CatalogService({
+    resolve: async () => ({ ...context, scopeOptions: [{ scope: workspaceScope, label }] }),
+  });
+  const first = await service.snapshot(global);
+  expect(first.scopeOptions).toEqual([{ scope: workspaceScope, label }]);
+  label = 'Renamed workspace';
+  const next = await service.snapshot(global);
+  expect(next.id).not.toBe(first.id);
+  expect(next.scopeOptions).toEqual([{ scope: workspaceScope, label }]);
 });
