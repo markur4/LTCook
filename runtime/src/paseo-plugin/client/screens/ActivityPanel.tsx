@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AppState, View, type ScrollView as NativeScrollView } from 'react-native';
 import {
   useAgent,
@@ -37,6 +37,7 @@ import {
   ActivityAgentCard,
   defaultAgentView,
   type ActivityAgentView,
+  type ActivityAgentViewUpdate,
 } from '../components/ActivityAgentCard';
 import { ActivityServices, BugHunterActivity } from '../components/ActivityServices';
 import { WorkspaceServices } from '../components/WorkspaceServices';
@@ -214,6 +215,10 @@ function ObservedActivity(
   const [archiveResult, setArchiveResult] = useState<SubagentLifecycleStatus[]>();
   const context = props.reviewWorktreeContext;
   const selection = context?.agentId === selectedAgentId ? context : undefined;
+  useLayoutEffect(() => {
+    // The previous observer pauses its history searches while unmounting.
+    setAgentViews(workspaceView.agentViews);
+  }, [workspaceView]);
   const stream = useSubscription(
     activitySubscription,
     { agentId: selectedAgentId, reviewWorktree: selection?.worktree },
@@ -312,24 +317,36 @@ function ObservedActivity(
     }
   }
 
+  const changeAgentView = useCallback(
+    (agentId: string, selected: boolean, update: ActivityAgentViewUpdate) => {
+      const current = workspaceView.agentViews.get(agentId) ?? defaultAgentView(selected);
+      const view = update(current);
+      if (view === current) return;
+      workspaceView.agentViews = new Map(workspaceView.agentViews).set(agentId, view);
+      setAgentViews(workspaceView.agentViews);
+    },
+    [workspaceView],
+  );
+
   function agentCardProps(agent: AgentActivity, selected = false) {
     const workspaceId = agent.workspaceId ?? (selected ? selectedWorkspaceId : undefined);
     const nativeAddress = agent.canOpenConversation && workspaceId;
     const view = agentViews.get(agent.id) ?? defaultAgentView(selected);
-    function changeView(next: ActivityAgentView) {
-      workspaceView.agentViews = new Map(workspaceView.agentViews).set(agent.id, next);
-      setAgentViews(workspaceView.agentViews);
-    }
+    const scrollKey = JSON.stringify([agent.id, view.scope]);
     return {
       theme,
       agent,
       selected,
       view,
-      scrollOffset: workspaceView.callScrollByAgent.get(agent.id) ?? 0,
+      historyWorkspaceId:
+        !unavailable && agent.canOpenConversation && agent.tools !== null
+          ? agent.workspaceId
+          : undefined,
+      scrollOffset: workspaceView.callScrollByAgent.get(scrollKey) ?? 0,
       onScrollOffset: (offset: number) => {
-        workspaceView.callScrollByAgent.set(agent.id, Math.max(0, offset));
+        workspaceView.callScrollByAgent.set(scrollKey, Math.max(0, offset));
       },
-      onChangeView: changeView,
+      onChangeAgentView: changeAgentView,
       onShowInChat:
         !unavailable && agent.canOpenConversation && showInChat
           ? (target: ActivityAnchor) => showInChat(agent.id, target)
@@ -354,7 +371,10 @@ function ObservedActivity(
               }
               try {
                 openToolCall(client, host.id, nativeAddress, agent.id, target, call);
-                changeView({ ...view, selectedCall: target });
+                changeAgentView(agent.id, selected, (current) => ({
+                  ...current,
+                  selectedCall: { target, firstPosition: call.firstPosition },
+                }));
               } catch {
                 workspaceView.detailFocus = previous;
                 workspaceView.returnScrollOffset = previousScroll;

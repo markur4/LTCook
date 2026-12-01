@@ -15,6 +15,8 @@ import { EvalRequestSchema, EvalResponseSchema } from './shared/evals';
 import {
   RagIndexActivitySchema,
   activityArchiveSubagentsRpc,
+  activityHistoryPageRpc,
+  activityHistorySearch,
   activitySkillDocumentRpc,
   activitySubscription,
   activityToggleRpc,
@@ -31,6 +33,11 @@ import {
   bugHunterSubscription,
 } from './shared/bughunter';
 import { observeActivity, observedTimestamp } from './server/activity';
+import {
+  activityWorkspaceAvailable,
+  observeActivityHistorySearch,
+  readActivityHistoryPage,
+} from './server/activity-history';
 import { readToolCallDetails } from './server/activity-tool-calls';
 import { readTurnSkills, type RegisteredSkill } from './server/activity-uses';
 import { observeBugHunter } from './server/bughunter';
@@ -631,20 +638,17 @@ export default function contribute(server: PluginServerContext) {
     ),
   );
   server.handle(activityToolCallRpc, async (input, { paseo }) => {
-    const workspace = await paseo.workspaces
-      .ref(input.workspaceId)
-      .refresh()
-      .catch(() => null);
-    if (
-      !workspace ||
-      workspace.id !== input.workspaceId ||
-      workspace.internal ||
-      workspace.archivingAt
-    ) {
+    if (!(await activityWorkspaceAvailable(paseo, input.workspaceId))) {
       return { kind: 'unavailable' as const };
     }
     return readToolCallDetails(paseo.agents.ref(input.agentId), input);
   });
+  server.handle(activityHistoryPageRpc, (input, { paseo }) =>
+    readActivityHistoryPage(paseo, input),
+  );
+  server.handle(activityHistorySearch, (input, { paseo, signal, push }) =>
+    observeActivityHistorySearch(paseo, input, signal, push),
+  );
   server.handle(activitySubscription, ({ agentId, reviewWorktree }, { paseo, signal, push }) =>
     observeActivity(
       paseo,
