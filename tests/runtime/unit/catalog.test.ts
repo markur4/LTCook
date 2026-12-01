@@ -9,6 +9,10 @@ import type {
 } from '../../../runtime/src/paseo-plugin/shared/catalog.js';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import {
+  CatalogPiObservations,
+  createCatalogHarnessAdapter,
+} from '../../../runtime/src/services/catalog/harnesses.js';
+import {
   CatalogService,
   type CatalogContext,
 } from '../../../runtime/src/services/catalog/service.js';
@@ -542,4 +546,69 @@ test('ties Audit file references to the exact captured Catalog entry and digest,
   expect(await service.detail(capture.snapshot.id, capture.files[0]!.entryId)).toMatchObject({
     contentStatus: 'changed',
   });
+});
+
+test('attributes a disabled Codex skill to an authorized user config path rule only', async () => {
+  const codexHome = await tempRoot();
+  const skillHome = path.join(codexHome, 'skills');
+  async function writeSkill(root: string, name: string) {
+    const directory = path.join(root, name);
+    await mkdir(directory, { recursive: true });
+    const file = path.join(directory, 'SKILL.md');
+    await writeFile(file, `---\nname: ${name}\n---\n# ${name}\n`);
+    return file;
+  }
+  const disabled = await writeSkill(skillHome, 'declared-disabled');
+  const reenabled = await writeSkill(skillHome, 'enabled-by-name');
+  const privatePath = await writeSkill(await tempRoot(), 'out-of-scope-private');
+  await writeFile(
+    path.join(codexHome, 'config.toml'),
+    [
+      ...[disabled, reenabled, privatePath].map(
+        (file) => `[[skills.config]]\npath = ${JSON.stringify(file)}\nenabled = false\n`,
+      ),
+      '[[skills.config]]\nname = "enabled-by-name"\nenabled = true\n',
+    ].join('\n'),
+  );
+  const environment = { CODEX_HOME: codexHome, HOME: codexHome };
+  const service = new CatalogService({
+    resolve: async () => ({
+      identity: 'fixture',
+      workspaces: new Map(),
+      instructions: {
+        roots: [
+          {
+            id: 'codex-user-skills',
+            kind: 'global',
+            workspace: await openRepositoryWorkspace(skillHome),
+          },
+        ],
+        seeds: [],
+        unavailable: [],
+      },
+    }),
+    adapters: [
+      createCatalogHarnessAdapter({ environment, observations: new CatalogPiObservations() }),
+    ],
+  });
+  const snapshot = await service.snapshot(global);
+  const entries = snapshot.entries.filter(({ category }) => category === 'skills');
+  expect(entries.map(({ name }) => name).sort()).toEqual(['declared-disabled', 'enabled-by-name']);
+  expect(entries.find(({ name }) => name === 'declared-disabled')?.observations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        claim: 'configured',
+        state: 'excluded',
+        freshness: 'current',
+        provenance: 'Codex user skill configuration',
+      }),
+      ...['exposed', 'loaded', 'invoked'].map((claim) =>
+        expect.objectContaining({ claim, state: 'unknown' }),
+      ),
+    ]),
+  );
+  expect(entries.find(({ name }) => name === 'enabled-by-name')?.observations).not.toContainEqual(
+    expect.objectContaining({ claim: 'configured', state: 'excluded' }),
+  );
+  expect(JSON.stringify(snapshot)).not.toContain(privatePath);
 });
