@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AppState, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { AppState, View, type ScrollView as NativeScrollView } from 'react-native';
 import {
   useAgent,
   useHosts,
@@ -55,6 +55,7 @@ type ActivityWorkspaceView = {
   detailFocus?: { agentId: string; seen: boolean };
   agentViews: ReadonlyMap<string, ActivityAgentView>;
   callScrollByAgent: Map<string, number>;
+  sidebarScrollOffset?: number;
 };
 
 type ViewportObserver = new (
@@ -486,6 +487,27 @@ function ActivityPanel(props: ActivityPanelProps) {
   const [foreground, setForeground] = useState(isForeground);
   const [container, setContainer] = useState<View | null>(null);
   const [inViewport, setInViewport] = useState(false);
+  const { workspaceView } = props;
+  const sidebar = useRef<NativeScrollView | null>(null);
+  const sidebarSize = useRef({ viewport: 0, content: 0 });
+  const pendingSidebarOffset = useRef(0);
+  const trackSidebar = useCallback(
+    (view: NativeScrollView | null) => {
+      sidebar.current = view;
+      if (!view) return;
+      sidebarSize.current = { viewport: 0, content: 0 };
+      pendingSidebarOffset.current = workspaceView.sidebarScrollOffset ?? 0;
+    },
+    [workspaceView],
+  );
+  function restoreSidebarScroll() {
+    const { viewport, content } = sidebarSize.current;
+    const y = pendingSidebarOffset.current;
+    if (y > 0 && viewport > 0 && content - viewport >= y) {
+      pendingSidebarOffset.current = 0;
+      sidebar.current?.scrollTo({ y, animated: false });
+    }
+  }
   const workspaceLabel = useWorkspace(
     props.workspaceId,
     (workspace) => workspace.title ?? workspace.name,
@@ -517,8 +539,23 @@ function ActivityPanel(props: ActivityPanelProps) {
         (!Observer || inViewport) &&
         (hostStatus === 'online' ? (
           <ScrollView
+            ref={trackSidebar}
+            testID="ltcook-activity-sidebar-scroll"
             style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}
             contentContainerStyle={{ padding: 10, gap: 5 }}
+            scrollEventThrottle={32}
+            onLayout={({ nativeEvent }) => {
+              sidebarSize.current.viewport = nativeEvent.layout.height;
+              restoreSidebarScroll();
+            }}
+            onContentSizeChange={(_width, height) => {
+              sidebarSize.current.content = height;
+              restoreSidebarScroll();
+            }}
+            onScroll={({ nativeEvent }) => {
+              const y = Math.max(0, nativeEvent.contentOffset.y);
+              if (!pendingSidebarOffset.current || y > 0) workspaceView.sidebarScrollOffset = y;
+            }}
           >
             <Section theme={props.theme} title="Services" />
             <WorkspaceServices theme={props.theme} />

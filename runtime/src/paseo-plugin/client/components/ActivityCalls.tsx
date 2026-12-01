@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { View, type ScrollView as NativeScrollView } from 'react-native';
-import { Icon, ScrollView, TextInput } from '@getpaseo/plugin/client/ui';
+import { Icon, ScrollView, SettingsSelect, TextInput } from '@getpaseo/plugin/client/ui';
 import type { ActivityAnchor, SkillLoad, ToolCall } from '../../shared/activity';
 import {
   ACTIVITY_CALL_FILTERS,
@@ -109,23 +109,13 @@ export function RecentCallFilters({
           minWidth: 0,
         }}
       />
-      <View
-        accessibilityLabel="Call status filter"
-        style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}
-      >
-        {ACTIVITY_CALL_FILTERS.map(({ value, label }) => (
-          <ActivityButton
-            key={value}
-            theme={theme}
-            label={label}
-            selected={filters.status === value}
-            onPress={() => onChange({ ...filters, status: value })}
-            compact
-          >
-            <ActivityText theme={theme}>{label}</ActivityText>
-          </ActivityButton>
-        ))}
-      </View>
+      <SettingsSelect<ActivityCallFilter>
+        testID="ltcook-activity-status"
+        label="Call status"
+        value={filters.status}
+        options={ACTIVITY_CALL_FILTERS}
+        onValueChange={(status) => onChange({ ...filters, status })}
+      />
     </View>
   );
 }

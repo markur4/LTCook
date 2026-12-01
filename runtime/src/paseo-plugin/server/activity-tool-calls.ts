@@ -278,10 +278,12 @@ function describeToolCall(item: NativeToolCall, target: ActivityAnchor): Availab
       break;
   }
   addValue('Error', item.error);
+  // > Native diff previews can shorten a hunk or omit additional files.
+  const truncatedDiff = /^\.\.\.\[(?:truncated(?: \d+ chars)?|\d+ more files omitted)\]$/m;
   // > Paseo caps stored timeline strings using this marker in addition to typed truncation flags.
   const incomplete =
     ((detail.type === 'search' || detail.type === 'worktree_setup') && detail.truncated) ||
-    (detail.type === 'edit' && /\n\.\.\.\[truncated \d+ chars\]$/.test(detail.unifiedDiff ?? '')) ||
+    (detail.type === 'edit' && truncatedDiff.test(detail.unifiedDiff ?? '')) ||
     sections.some(({ text }) => /…\[truncated(?: \d+(?:\.\d+)? (?:B|KB|MB))?\]/.test(text));
   const exitCode = detail.type === 'shell' ? detail.exitCode : undefined;
   return {

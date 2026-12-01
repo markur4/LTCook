@@ -177,12 +177,15 @@ async function inspectStage(name: string): Promise<void> {
 async function clickButton(name: string): Promise<void> {
   await browser('find', 'role', 'button', 'click', '--name', name, '--exact');
 }
-async function clickActivity(selector: string): Promise<void> {
+async function scrollToActivity(selector: string): Promise<void> {
   await browser('wait', selector);
   await browser(
     'eval',
     `document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'center', inline: 'nearest' })`,
   );
+}
+async function clickActivity(selector: string): Promise<void> {
+  await scrollToActivity(selector);
   await browser('click', selector);
 }
 async function waitForCallInChat(turnId: string, callId: string): Promise<void> {
@@ -1259,7 +1262,8 @@ try {
     '--fn',
     `Boolean(document.querySelector('[aria-label="activity-fixture, observed skill load"]'))`,
   );
-  await clickButton('activity-fixture, observed skill load');
+  if (!(await browser('snapshot')).includes('Close activity-fixture preview'))
+    await clickButton('activity-fixture, observed skill load');
   await openActivityPanel();
   await browser(
     'wait',
@@ -1359,24 +1363,33 @@ try {
   await browser('wait', '--text', 'RAG Index');
 
   stage = 'native-activity-cross-workspace-details';
+  await browser('set', 'viewport', '1440', '740');
   const detailsPanel = '[data-testid="ltcook-tool-call-details"]';
   const crossCard = `[data-testid="ltcook-activity-agent-${crossAgent.id}"]`;
   const crossSearch = `${crossCard} [data-testid="ltcook-activity-search"]`;
-  await browser('click', '[aria-label^="Activity cross-worktree worker,"]');
+  await clickActivity(`${crossCard} [aria-expanded="false"]`);
   await browser('fill', crossSearch, 'sleep');
   await clickActivity(`${crossCard} [aria-label="sleep, 2 calls"]`);
-  await clickActivity(`${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`);
+  const crossDetailsAction = `${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`;
+  const sidebarOffset = `document.querySelector('[data-testid="ltcook-activity-sidebar-scroll"]')?.scrollTop`;
+  await scrollToActivity(crossDetailsAction);
+  const savedSidebarOffset = Number(await browser('eval', sidebarOffset));
+  assert(savedSidebarOffset > 0, 'Scrolled the Leader sidebar to the cross-workspace worker');
+  await browser('click', crossDetailsAction);
   await browser('wait', detailsPanel);
   await browser('wait', '--text', 'sleep 7');
   await browser('click', `${detailsPanel} [aria-label="Show in Chat"]`);
-  await waitForComposer('Activity cross-worktree worker');
+  const crossTitle = (await crossAgent.refresh())?.agent.title;
+  assert(crossTitle);
+  await waitForComposer(crossTitle);
   await clickButton(`Back to ${mobileLeader.agent.title}`);
   await waitForComposer(mobileLeader.agent.title);
   await browser(
     'wait',
     '--fn',
     `document.querySelector(${JSON.stringify(crossSearch)})?.value === 'sleep' &&
-     document.querySelector(${JSON.stringify(`${crossCard} [aria-label^="Open Tool Call, sleep"]`)})`,
+     document.querySelector(${JSON.stringify(crossDetailsAction)}) &&
+     Math.abs((${sidebarOffset}) - ${savedSidebarOffset}) < 3`,
   );
 
   stage = 'native-activity-call-details';
@@ -1400,7 +1413,7 @@ try {
   );
   assert.equal(workerCalls.length, 2);
   const workerCard = `[data-testid="ltcook-activity-agent-${fixtureWorker.id}"]`;
-  await browser('click', '[aria-label^="Recent call fixture worker,"]');
+  await clickActivity(`${workerCard} [aria-expanded="false"]`);
   const workerSearch = `${workerCard} [data-testid="ltcook-activity-search"]`;
   await browser('fill', workerSearch, 'printf');
   await clickActivity(`${workerCard} [aria-label="printf, 2 calls"]`);

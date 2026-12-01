@@ -199,16 +199,27 @@ class AgentTimeline {
         );
       const turn = tail.agent ? tail.agent.activeTurn : activeTurn;
       const startedAt = turn?.startedAt ? timelineTime(turn.startedAt) : 0;
+      const finished = new Set<string>();
+      const noteFinishedCalls = (entries: Timeline['entries']) => {
+        for (const { item, turnId } of entries) {
+          if (item.type === 'tool_call' && item.status !== 'running') {
+            finished.add(JSON.stringify([turnId ?? null, item.callId]));
+          }
+        }
+      };
+      noteFinishedCalls(tail.entries);
       const olderEvents: Timeline['entries'][] = [];
       let page = tail;
       let toolsPartial = tail.gap;
-      while (turn && page.hasOlder) {
+      while (page.hasOlder) {
         const earliest = page.entries[0];
         if (
-          earliest &&
-          startedAt &&
-          earliest.turnId !== turn.turnId &&
-          timelineTime(earliest.timestamp) < startedAt
+          finished.size >= activityHistoryLimit &&
+          (!turn ||
+            (earliest &&
+              startedAt &&
+              earliest.turnId !== turn.turnId &&
+              timelineTime(earliest.timestamp) < startedAt))
         ) {
           break;
         }
@@ -242,6 +253,7 @@ class AgentTimeline {
             ({ item }) => item.type === 'tool_call' || item.type === 'user_message',
           ),
         );
+        noteFinishedCalls(older.entries);
         page = older;
       }
       if (this.epoch && this.epoch !== tail.epoch) this.reset(tail.epoch);
@@ -471,7 +483,7 @@ export async function observeActivity(
       ],
       ...servicesState,
       activityScopeLabel: [selectedActivity, ...items].some(({ events }) => events.toolsPartial)
-        ? 'Recent conversation activity · Some running tools may be missing'
+        ? 'Recent conversation activity · Some tool calls may be missing'
         : 'Recent conversation activity',
     });
   };

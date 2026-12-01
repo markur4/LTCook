@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import type { PaseoAgent, PaseoAgentHandle } from '@getpaseo/client';
+import type { PaseoAgent, PaseoAgentHandle, PaseoApi } from '@getpaseo/client';
+import { observeActivity } from '../../../runtime/src/paseo-plugin/server/activity';
 import {
   readToolCallDetails,
   summarizeToolCall,
@@ -141,4 +142,102 @@ test('rejects replaced, unrecorded, or out-of-scope occurrences', async () => {
   await expect(
     readToolCallDetails(handle({ entries: [entry] }), { ...input, workspaceId: 'other' }),
   ).resolves.toEqual({ kind: 'unavailable' });
+});
+
+test('shows the native incomplete-diff flag while preserving the recorded diff', async () => {
+  const unifiedDiff =
+    'diff --git a/report.json b/report.json\n...[truncated]\n...[2 more files omitted]';
+  const entry = canonicalEntry(
+    {
+      ...command('git diff'),
+      name: 'apply_patch',
+      detail: { type: 'edit', filePath: 'report.json', unifiedDiff },
+    },
+    'earlier',
+    2,
+  );
+  const result = await readToolCallDetails(handle({ entries: [entry] }), {
+    workspaceId: 'workspace',
+    agentId: agent.id,
+    occurrence,
+  });
+  expect(result).toMatchObject({
+    kind: 'available',
+    incomplete: true,
+    sections: [
+      { title: 'File', text: 'report.json' },
+      { title: 'Diff', text: unifiedDiff, language: 'diff' },
+    ],
+  });
+});
+
+test('fills Recent from older canonical pages when an idle tail contains no calls', async () => {
+  const timestamp = new Date(at).toISOString();
+  const nativeAgent = {
+    ...agent,
+    provider: 'pi',
+    labels: {},
+    pendingPermissions: [],
+    status: 'idle',
+    updatedAt: timestamp,
+  } as PaseoAgent;
+  const finished = Array.from({ length: 40 }, (_, index) =>
+    canonicalEntry({ ...command('jq . report.json'), callId: String(index) }, 'earlier', index + 1),
+  );
+  const oldPage = { entries: finished, hasOlder: false };
+  const tail = {
+    entries: [
+      {
+        item: { type: 'user_message', text: 'Later conversation' },
+        seqEnd: 200,
+        timestamp,
+        turnId: 'later',
+      },
+    ],
+    hasOlder: true,
+    startCursor: { epoch: 'initial', seq: 200 },
+  };
+  const ref = {
+    refresh: async () => ({ agent: nativeAgent }),
+    commands: async () => ({ commands: [] }),
+    timeline: {
+      subscribe: () => Object.assign(() => {}, { ready: Promise.resolve() }),
+      refetch: async (options: { direction: string; cursor?: { epoch: string; seq: number } }) => {
+        if (options.direction === 'before') expect(options.cursor).toEqual(tail.startCursor);
+        return {
+          agent: nativeAgent,
+          epoch: 'initial',
+          gap: false,
+          ...(options.direction === 'tail' ? tail : oldPage),
+        };
+      },
+    },
+  };
+  const paseo = {
+    agents: { ref: () => ref, list: async () => ({ entries: [] }) },
+  } as unknown as PaseoApi;
+  const controller = new AbortController();
+  let calls: ToolCall[] | null | undefined;
+  await observeActivity(
+    paseo,
+    nativeAgent.id,
+    controller.signal,
+    async (snapshot) => {
+      calls = snapshot.agent.tools;
+      controller.abort();
+    },
+    async () => ({
+      rag: {
+        worktree: null,
+        provider: 'fixture',
+        indexingEnabled: null,
+        availability: 'unknown',
+        activity: 'unknown',
+      },
+      lastHandoff: null,
+      providerSubagents: [],
+    }),
+    async () => [],
+  );
+  expect(calls?.map(({ id }) => id)).toEqual(finished.slice(8).map(({ item }) => item.callId));
 });
