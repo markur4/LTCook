@@ -1,7 +1,7 @@
 # Pass 2 Plan — Development workflow automation skill
 
-- **Status** — Approved by the user and in execution.
-- **Goal** — [Goal plan](Goal-Plan.md).
+- **Status** — Integrated in [LTCook #170](https://github.com/markur4/LTCook/pull/170) and [dotfiles #22](https://github.com/markur4/dotfiles/pull/22).
+- **Goal** — [Goal plan](../Goal-Plan.md).
 - **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168)
   and [dotfiles issue #21](https://github.com/markur4/dotfiles/issues/21).
 - **Checklist** — [TODO.md](TODO.md).

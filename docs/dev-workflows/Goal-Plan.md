@@ -1,9 +1,9 @@
 # Goal Plan — Token-efficient development workflows and Output Compression
 
-- **Status** — Active. Pass 1 is integrated. Pass 2 is in progress. Production Output Compression awaits a user decision.
+- **Status** — Both implementation Passes are integrated. Output interception has been investigated. A production decision is pending.
 - **Goal** — Reduce tokens, tool calls, repeated operational reasoning, and recovery effort while preserving native execution authority.
 - **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168).
-- **Active Pass** — [Plan](PLAN.md) and [checklist](TODO.md).
+- **Current decision** — [Findings](output-interception/Findings.md), [plan](output-interception/PLAN.md) and [checklist](output-interception/TODO.md).
 
 ## Table of contents
 
@@ -44,9 +44,9 @@ the existing Run file-watcher defect are outside this Goal.
 | Stage | Status | Acceptance and dependency |
 | --- | --- | --- |
 | Pass 1 — RIED development workflow discovery | Integrated | Delivered bounded discovery, evidenced invocations and leads, warm edits, and reuse guidance in [PR #169](https://github.com/markur4/LTCook/pull/169). See the [archived checklist](discovery/TODO.md). |
-| Pass 2 — Development workflow automation skill | In progress | Add `dev-workflows` in the canonical shared skill source. A subsequent agent must discover and reuse a workflow created and validated by a first agent. Report the creation and maintenance cost separately from reuse savings. |
-| Investigation — native output interception | Pending Pass 2 | Produce independent pinned Pi and Codex feasibility verdicts and compare output approaches against recorded fixtures. A stock Codex limitation is a valid verdict. Describe the smallest justified extension if needed. |
-| Decision gate | Pending investigation | Present actual evidence, remaining gaps, candidate costs and maintenance, and the simplest justified outcome. Wait for the user's decision before changing production or an upstream dependency. |
+| Pass 2 — Development workflow automation skill | Integrated | Canonical skill and live handoff were verified. The one matched sample did not demonstrate net savings. See the [archived checklist](workflow-skill/TODO.md). |
+| Investigation — native output interception | Evidence recorded | Pi context edits project text across resume and compaction while preserving native results. Stock Codex hooks observe limited text and have no successful-output replacement seam. The on-device extractor timed out on five eligible cases. See [findings](output-interception/Findings.md). |
+| Decision gate | Pending user decision | Keep native defaults. Consider only an opt-in, deterministic Pi pilot bounded by accessible native retention and a matched live evaluation. Defer extractor and Codex development. |
 | Subsequent integration Passes | Unapproved | Implement and qualify supported paths for Pi and Codex independently where justified. Require matched live-agent results before any default enablement. |
 
 # Architecture and decisions
@@ -176,8 +176,8 @@ the upstream Output Compression patch decision are outside this authorization.
   [PR #169](https://github.com/markur4/LTCook/pull/169) carry the evidence.
 - Pass 1 merged as `15de4c381369911d2fe5a30427abbe70674fe020`. The two
   parents, merged tree, local target and cleanup were verified.
-- Pass 2 has one checkout for the canonical [dotfiles skill](https://github.com/markur4/dotfiles/issues/21)
-  and one for the LTCook evaluation and records. See the [active checklist](TODO.md).
+- Pass 2 used one checkout for the canonical [dotfiles skill](https://github.com/markur4/dotfiles/issues/21)
+  and one for the LTCook evaluation and records. See the [archived checklist](workflow-skill/TODO.md).
 - The canonical skill was merged in [dotfiles PR #22](https://github.com/markur4/dotfiles/pull/22)
   as `7fe73773d55e8480cbb959806856f35646af4f29`.
   Its source validation, targeted apply and fresh Pi and Codex automatic
@@ -185,9 +185,26 @@ the upstream Output Compression patch decision are outside this authorization.
   A fresh Pi session found it through RIED and ran the exact script. Both
   comparison arms passed. Reuse used five tool calls, as did the baseline,
   and added 896 total tokens and 4.65 s in one sample. The sample demonstrates
-  the handoff and leaves productivity savings unproven. See the [Pass 2
-  checklist](TODO.md) and [PR #170](https://github.com/markur4/LTCook/pull/170).
+  the handoff and leaves productivity savings unproven. [PR #170](https://github.com/markur4/LTCook/pull/170)
+  merged as `4fa700d3d54e160c8427cafd58827768ef569a79`. Both Pass checkouts
+  and their merged branches were cleaned up.
 - PR #147 remained draft on `7a1dd634237837cecde20d2db8e268b250d65e69`
   when checked. Its two local evaluation edits are preserved.
-- Remaining work starts with final LTCook integration, then the
-  independent investigation.
+- The separate investigation uses branch `codex/output-interception-investigation`
+  from `4fa700d3d54e160c8427cafd58827768ef569a79` and is recorded in
+  [PR #171](https://github.com/markur4/LTCook/pull/171). It uses disposable
+  local provider fixtures, synthetic recorded text, and the configured local
+  model. There is no production wiring, upstream patch or further Run work.
+- Stock Pi's `turn_end` context edit passed across ordinary provider calls,
+  resume and native manual compaction. Stock Codex rejected successful
+  output replacement in a trusted PostToolUse hook and kept the native
+  approvals and output. Its native terminal item retained more than the hook
+  or model result. The smallest possible Codex body-projection extension is
+  described in the findings for a future decision.
+- Deterministic bounding cut bytes by 91.3% on five eligible synthetic cases
+  and left ten of fifteen diagnostics outside the immediate projection.
+  The on-device CPU extractor fell back after 30 seconds in every long case.
+  Its smaller warm control selected both diagnostics in 8.70 seconds.
+  No live end-to-end Output Compression cost, success or recovery claim is
+  established. The next step is the user's decision on whether to authorize
+  a narrow Pi pilot or retain native output handling.
