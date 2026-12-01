@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- **Breaking:** 💥 Call `ltcook_conversation_history` to search authorized
+  conversation history and reopen original messages. The previous tool name
+  was `session-memory`.
+
 - Tool-selection Behavior Evaluation covers LTCook tools and follows up on a
   missed recommendation to identify guidance and capability gaps.
 
