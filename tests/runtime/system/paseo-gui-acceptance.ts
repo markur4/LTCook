@@ -753,7 +753,7 @@ try {
   await browser('wait', manualModel);
   assert.equal((await browser('get', 'count', automaticModel)).trim(), '0');
   await browser('click', manualSettings);
-  await clickButton('Run Manual Audit');
+  await browser('click', `${group} [aria-label="Run Manual Audit"]`);
   await browser('wait', '--text', 'Allow hosted Manual Audit?');
   assert.equal(
     (await browser('get', 'count', '[aria-label="Allow this audit only"]')).trim(),
@@ -765,7 +765,7 @@ try {
   assert.deepEqual(auditRequests, [], 'Static checks do not dispatch hosted inference');
   assert(!(await browser('snapshot')).includes('No complete conflict baseline yet.'));
 
-  await clickButton('Run Manual Audit');
+  await browser('click', `${group} [aria-label="Run Manual Audit"]`);
   await browser('wait', '--text', 'Allow hosted Manual Audit?');
   await clickButton('Remember for this workspace and source scope');
   await browser('wait', `${group} [aria-label="Open last full audit"]`);
