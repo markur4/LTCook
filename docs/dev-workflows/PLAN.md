@@ -1,91 +1,82 @@
-# Pass 1 Plan — RIED development workflow discovery
+# Pass 2 Plan — Development workflow automation skill
 
-- **Status** — Verified and reviewed. Target integration is pending.
-- **Goal** — [Token-efficient development workflows and Output Compression](Goal-Plan.md).
-- **Tracking** — [Issue #168](https://github.com/markur4/LTCook/issues/168).
+- **Status** — Approved by the user and in execution.
+- **Goal** — [Goal plan](Goal-Plan.md).
+- **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168)
+  and [dotfiles issue #21](https://github.com/markur4/dotfiles/issues/21).
 - **Checklist** — [TODO.md](TODO.md).
 
 ## Outcome and scope
 
-An agent with a workspace file-read grant can ask `ltcook_ried` for development
-workflows in its current checkout. The result reports bounded evidence and
-separates known invocations from leads. An explicit on-demand section keeps
-existing summary and metadata cache behavior stable and makes workflow edits
-visible on the next request.
+An eligible new session can load the shared `dev-workflows` skill and decide
+whether a recurring development procedure merits maintained automation.
+A fresh agent can discover and reuse an artifact previously created and
+validated by an agent. The existing permission, release, and verification
+policies continue to govern both sessions.
 
-Support Just or other statically discoverable task runners, package scripts,
-standalone scripts, development package and workflow conventions, relevant
-documentation, and CI definitions. Reuse existing scoped readers and safe
-inspection. Avoid arbitrary configuration evaluation, recipe execution, and
-startup searches. Preserve existing workspace grants and native permission
-boundaries. Add one concise instruction for repository-defined workflows.
+The skill lives in the chezmoi-managed shared dotfiles skillbook. The LTCook
+changes consist of reversible disposable Agent Eval fixtures and Goal records.
+Use prior RIED discovery from merged Pass 1 at
+`15de4c381369911d2fe5a30427abbe70674fe020`. Preserve the existing Run PR and
+defer all Output Compression work until after this Pass.
 
 ## Expected file changes
 
 ```text
-BACKLOG.md                                        [+12 −0] Track the approved Goal.
-CHANGELOG.md                                      [+2 −0] Record the RIED feature.
-docs/
-├── How-To-User-Guides.md                          [+3 −0] Explain discovery use.
-├── References.md                                 [+12 −2] Document the section and limits.
-└── dev-workflows/
-    ├── Goal-Plan.md                              [+158 −0] Persist decisions and progress.
-    ├── PLAN.md                                    [+90 −0] Record the active Pass.
-    └── TODO.md                                    [+15 −0] Track owned Tasks and evidence.
-evals/tool-selection-fixtures.ts                   [+2 −2] Exercise workflow discovery selection.
-runtime/src/
-├── integrations/paseo.ts                          [+1 −0] Attach short reuse guidance.
-├── repository/
-│   ├── discovery.ts                               [+16 −0] Serve fresh workflow results.
-│   ├── requests.ts                                [+4 −1] Expose the section.
-│   └── providers/workflows.ts                     [+350 −0] Discover bounded workflows.
-└── tools/ried.ts                                  [+3 −1] Describe discovery in tool help.
-tests/runtime/
-├── system/paseo-workspace-mcp.ts                  [+30 −1] Verify both native tool routes.
-└── unit/ried-workflows.test.ts                    [+170 −0] Cover access, evidence and freshness.
-Total: +868 −7 lines.
+markur4/dotfiles/
+└── home/dot_agents/skills/dev-workflows/SKILL.md  [+42 −0] Add the shared workflow skill.
+markur4/LTCook/
+├── docs/dev-workflows/
+│   ├── Goal-Plan.md                             [+12 −8] Record Pass 1 and active Pass 2.
+│   ├── PLAN.md                                  [+76 −0] Record the skill Pass.
+│   ├── TODO.md                                  [+15 −0] Track skill, proof and delivery.
+│   └── discovery/
+│       ├── PLAN.md                              [move only] Archive Pass 1 plan with status and link updates.
+│       └── TODO.md                              [move only] Archive the verified Pass 1 checklist with its merge.
+└── evals/
+    ├── dev-workflows-live.ts                    [+230 −0] Run the author and matched reuse cases.
+    └── dev-workflows-fixtures.ts                [+110 −0] Supply bounded fixtures if separate.
+Total estimated direct additions and deletions excluding archive edits: +485 −8 lines.
 ```
 
-Estimates guide scope. Adjust final file evidence to the implemented consumers
-and record material changes in the checklist.
-
-## Implementation and ownership
+## Tasks and acceptance
 
 | Task | Owner | Acceptance |
 | --- | --- | --- |
-| D0 — Preparation | Root | One Pass checkout from target `796061a08aa5e38206a9d1ca65244e1c362e0c2c`, durable Goal and Pass records, and issue #168. |
-| D1 — Discovery provider | Senior worker | Static, scoped, compact detection across approved evidence sources, reliable origin and invocation fields, and bounded partial coverage where needed. |
-| D2 — RIED route and coverage | Senior worker | Expose the same section through RIED's shared entry points. Cover a non-Just checkout, fresh current-worktree changes, grants and filters. |
-| D3 — Guidance and references | Root | One short preference aligned with the canonical skills and accurate user documentation. |
-| D4 — Verification | Root | Format and types, focused Traditional Tests, full local checks, and native tool availability under eligible sessions. Record any unmet scenario. |
-| D5 — Combined review | Code Reviewer | Review the frozen combined candidate and return the exact verdict and any fixes for coordinator verification. |
-| D6 — Integration | Root | Publish and reconcile the one draft PR for this Pass, verify the integrated target, and clean up only eligible Pass artifacts. |
+| W0 — Preparation | Root | One worktree and branch per repository. Record Pass 1 integration and preserve the original Run checkout. |
+| W1 — Shared skill | Root | Canonical concise skill with reuse criteria, existing placement, `agents/dev/` fallback, Python dependencies, invocation discoverability, and correct permission boundaries. |
+| W2 — Create and reuse Agent Eval | Senior worker | Use the existing native Pi hosted route and disposable execution safeguards. A first session authors and validates a workflow. A fresh session discovers it with RIED and reuses it with independently checked task effects. |
+| W3 — Verification | Root | Verify the skill source and selected deployed target, fresh offline native discovery, live evaluation, and applicable Traditional Tests. Record actual verification and provenance. |
+| W4 — Combined review | Code Reviewer | Review both repositories' exact Pass snapshots and the acceptance evidence. |
+| W5 — Integration | Root | Merge the reviewed draft PRs to their agreed `main` targets, verify both, reconcile the records and remove eligible Pass artifacts. |
 
-D1 owns the new provider. D2 owns the RIED entry points and tests with the provider
-contract as a dependency. Root owns the guidance, existing manifests, docs and
-Git. Implementation owners freeze before combined review. Use the existing
-verification setup. The approved scope includes meaningful regression tests,
-bounded native fixture work, and the affected Tool-selection Behavior Evaluation.
-No new framework, installer change, release or production deployment is needed.
+The create-and-reuse evaluation uses a bounded authoring case and a matched
+reuse task with and without the saved workflow. Keep the same native Pi
+model and reasoning, tools and prompt for the matched reuse arms. Measure
+creation and validation separately. Record calls, tokens, reasoning where
+available, elapsed time, verified task effects and actual RIED adoption.
+One repetition supports descriptive evidence and leaves general savings
+unqualified. Maintenance effort is a separate observed count or an explicitly
+unmeasured longer-term cost. The fixture cannot confer product authority.
 
-## Verification and delivery
+Run the evaluation from the LTCook checkout with its locked dependencies and
+the canonical skill file from the reviewed dotfiles checkout. The hosted run
+requires Linux Bubblewrap, Python 3, and an authorized Codex sign-in.
 
-Verify that known invocations are literal and stay separate from leads, that
-untracked and modified files and removals are observed in a warm checkout, and
-that filter/authorization behavior matches the RIED route. Check bounded
-output, symlink scope, and configuration with executable-looking syntax. The
-compact preview interleaves source paths. The existing text and regex fields
-select workflow names before the preview limit, independently of path scope.
-Run focused RIED checks and the repository's `just check` and `just test`.
-Use the existing offline native Paseo fixture for Pi and Codex exposure, and
-run the updated `workspace-overview` Tool-selection Behavior Evaluation with
-the normal catalog and guidance. The older case prompt measured repository
-orientation and is a separate historical result. Report checks against the
-actual candidate, including any gaps.
+```bash
+bun evals/dev-workflows-live.ts --skill "$dev_workflows_skill_source" --audit
+bun evals/dev-workflows-live.ts --skill "$dev_workflows_skill_source" --live \
+  --output "$dev_workflows_report"
+```
 
-Use branch `codex/dev-workflow-discovery` and target `main`. Use the one
-existing Pass checkout for all Tasks, attempt signed scoped commits, and use
-the reviewed no-fast-forward integration route. The committed
-`RELEASE_REQUIRE_CI` is false. Record local verification and hosted CI
-separately. Preserve the draft branch and checkout if integration cannot
-complete. Eligibility and authority to release software remain independent.
+Set `dev_workflows_skill_source` to the canonical
+`home/dot_agents/skills/dev-workflows/SKILL.md` absolute path. Set
+`dev_workflows_report` to an unused path in an existing private directory.
+
+Use the native offline Pi and Codex skill discovery procedures and the
+applicable existing checks. On LTCook run `just check` and `just test` before
+integration. Use a normal reviewed draft PR per repository. Dotfiles base is
+`8dc28b07cc2c489238c1c7e3a476a1ba9020251e`. Both Pass branches are
+`codex/dev-workflow-skill` in their respective repositories. A successful
+targeted chezmoi preview and apply affects only the assigned skill. No release
+or production deployment is part of this Pass.

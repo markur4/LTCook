@@ -1,30 +1,63 @@
-# Active checklist — RIED development workflow discovery
+# Active checklist — Development workflow automation skill
 
-See the [Pass plan](PLAN.md), [Goal plan](Goal-Plan.md), and
-[issue #168](https://github.com/markur4/LTCook/issues/168). Pass evidence is
-published in [draft PR #169](https://github.com/markur4/LTCook/pull/169).
+See the [Pass plan](PLAN.md), [Goal plan](Goal-Plan.md),
+[LTCook issue #168](https://github.com/markur4/LTCook/issues/168), and
+[dotfiles issue #21](https://github.com/markur4/dotfiles/issues/21).
 
-- [x] D0 — Open the Goal and tracking issue. Create the shared Pass checkout.
-- [x] D1 — Implement the bounded development workflow provider.
-- [x] D2 — Expose the RIED section and add invocation, freshness and scope regressions.
-- [x] D3 — Add the concise reuse guidance, public references and native exchange fixtures.
-- [x] D4 — Verify the candidate and record exact results.
-- [x] D5 — Complete combined review and verify the corrections.
-- [ ] D6 — Integrate the reviewed candidate, reconcile the draft PR, and clean up eligible artifacts.
+- [x] W0 — Prepare the shared Pass checkout in each repository and archive Pass 1 evidence.
+- [x] W1 — Implement the canonical `dev-workflows` skill.
+- [x] W2 — Implement and audit the maintained create-and-reuse evaluation.
+- [x] W3 — Verify the source, native discovery, live evaluation and Traditional Tests.
+- [x] W4 — Review both exact Pass code snapshots and reconcile corrections.
+- [ ] W5 — Integrate both reviewed PRs, deploy only the assigned skill, and verify cleanup.
 
-Pass 1 is in progress. The prior Run PR and checkout are preserved. Pass 2
-follows verified integration of this Pass.
+Pass 1 has integrated. The output interception investigation follows Pass 2
+integration. PR #147 and its local Run work remain preserved.
 
-Exact reviewed and checked implementation `e701d787a618e7e9b45bfae3edc4ac36fa31377f`,
-tree `0ddf91311be601a3ea6d73caeb81bdb957870098`.
+The canonical skill source is published in [dotfiles draft PR #22](https://github.com/markur4/dotfiles/pull/22).
+Source validation, the one-target chezmoi preview and apply, byte parity,
+and 36 maintained Unix tests passed. Fresh Pi found one skill command.
+Codex's offline prompt preview found the skill name and description. The
+model-free audit passed equivalent checks, RIED discovery, and failure
+diagnostic preservation. The first hosted author created and ran a workflow
+that checked both configurations, but changed an existing fixture input. The
+baseline passed and the reuse arm stayed pending. The revised author prompt
+names the read-only fixture files and the grader records changed input paths.
+The second author preserved those files and invoked the saved workflow with
+exit zero. No check receipts remained at session end, and the cause was
+undetermined. The grader now distinguishes success markers from the specific
+workflow invocation from the session's final state, compares the invoked script
+with the saved version, and runs an independent valid and invalid fixture check.
+Those samples and a third attempt in which authoring ended before any tool
+calls or token usage remain in the private evidence directory.
 
-- `just check` passed. `just test` passed with 760 Bun tests, two optional
-  skips, and 309 Python tests across six workers.
-- The offline native Paseo fixture passed in 40.60 seconds and observed
-  workflow evidence and guidance in both Pi and Codex.
-- The workflow tool-selection case selected `ltcook_ried` first with no calls.
-  The selected model was GPT-6 Luna at medium reasoning through native Pi.
-- The Code Reviewer accepted the combined candidate after corrections for
-  source sampling, compound Just attributes, Make comments and CI labels.
-- D6 requires the reviewed no-fast-forward integration, target verification
-  and cleanup. The draft PR holds the exact delivery evidence.
+The unchanged evaluator retry passed the author, baseline and reuse stages.
+The author verified the saved script, and independent valid and invalid
+fixtures confirmed correct effects, failure status and preserved inputs. A
+fresh agent discovered and ran the exact saved script through RIED. Both arms
+passed using five tool calls. The comparison used one matched sample with
+selected GPT-6 Luna high through native Pi and fixture-scoped tools. The
+provider supplied no independently observed response model ID.
+
+| Stage | Elapsed | Tool calls | Total tokens | Reasoning tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Authoring | 39.34 s | 5 | 13,265 | 318 |
+| Baseline | 21.00 s | 5 | 7,256 | 42 |
+| Reuse | 25.65 s | 5 | 8,152 | 364 |
+
+Independent saved-script validation took 0.12 s. Both arms passed the task.
+Reuse required no separately issued checker command. The sample found no net
+tool, token or elapsed-time savings. Uncached input was 1,524 tokens lower
+and cached input was 2,048 tokens higher in the reuse arm. The evaluation
+does not establish cost savings or longer-term maintenance cost.
+
+Combined review accepted the corrected LTCook tree `d45970` and dotfiles
+tree `25c40c`. The maintained audit and hosted retry use the same evaluator
+fingerprint `e66d59d9c85b392db332ba16a04ed01c3c4022ede9fd8208f949b0e1f9fabfa7`.
+
+LTCook `just check` and `just test` passed on the reviewed code. Traditional
+Tests reported 760 Bun passes, two optional skips, and 309 Python passes
+with six workers. The [dotfiles PR](https://github.com/markur4/dotfiles/pull/22)
+merged as `7fe73773d55e8480cbb959806856f35646af4f29`. Its parents and tree
+matched the reviewed scope, the applied skill matched the merged source,
+and the linked dotfiles issue, Pass branch and worktree were reconciled.
