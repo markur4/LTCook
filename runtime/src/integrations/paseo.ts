@@ -38,6 +38,7 @@ import { PASEO_EVAL_READ_ONLY_TOOLS } from '../guidance-api/index.js';
 import { paseoEvaluationEnvironment } from './native-guidance.js';
 import { memoryDispatchId } from './paseo-memory.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
+import type { CatalogPaseoAgent } from '../services/catalog/harnesses.js';
 import { BUG_HUNTER_AGENT_METADATA } from '../paseo-plugin/shared/bughunter.js';
 import { WorkspacePreparationCache, type WorkspacePreparation } from './workspace-preparation.js';
 import {
@@ -46,6 +47,40 @@ import {
   type IdleRestartReservation,
 } from './paseo-idle-restart.js';
 import { seedWorkspaceLabels, type WorkspaceNativeMutations } from './paseo-workspace-services.js';
+
+/** Read the host's current or retained agent snapshot without opening a native session. */
+export async function catalogPaseoAgent(
+  api: Pick<PaseoApi, 'agents'>,
+  id: string,
+): Promise<CatalogPaseoAgent | undefined> {
+  const result = await api.agents.ref(id).refresh();
+  const agent = result?.agent;
+  if (!agent || agent.id !== id || agent.internal) return;
+  const provider = agent.runtimeInfo?.provider ?? agent.provider;
+  const family = provider.split('/')[0];
+  const harness = family === 'ltcook' ? 'pi' : family;
+  if (harness !== 'pi' && harness !== 'codex') return;
+  return {
+    id,
+    cwd: agent.cwd,
+    workspaceId: agent.workspaceId,
+    harness,
+    provider,
+    runtimeSessionId: agent.runtimeInfo?.sessionId ?? undefined,
+    storedSessionId: agent.persistence?.sessionId,
+    sessionId: agent.labels['ltcook.session'] ?? (agent.provider === 'ltcook' ? id : undefined),
+    teamId: agent.labels['ltcook.team'],
+    role: agent.labels['ltcook.member'] ?? (agent.provider === 'ltcook' ? 'leader' : undefined),
+    // > The pinned Paseo host retains runtimeInfo and the last status after a session unloads.
+    live:
+      agent.capabilities.supportsStreaming &&
+      !agent.providerUnavailable &&
+      !agent.archivedAt &&
+      agent.runtimeInfo?.sessionId != null &&
+      (agent.status === 'idle' || agent.status === 'running'),
+    model: agent.runtimeInfo?.model ?? agent.model ?? undefined,
+  };
+}
 
 const exec = promisify(execFile);
 const exactStatNumber = z.string().regex(/^-?\d{1,24}$/);

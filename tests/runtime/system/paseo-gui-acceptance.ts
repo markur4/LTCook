@@ -9,6 +9,7 @@ import { readDaemonInstance } from '@getpaseo/server/daemon-control';
 import { Telemetry } from '../../../runtime/src/diagnostics/telemetry.js';
 import { InstructionAuditService } from '../../../runtime/src/services/instruction-audit/service.js';
 import { InstructionAuditState } from '../../../runtime/src/services/instruction-audit/state.js';
+import { CatalogService } from '../../../runtime/src/services/catalog/service.js';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import { EvalRunService } from '../../../runtime/src/evals/service.js';
 import path from 'node:path';
@@ -41,6 +42,10 @@ const workspace = path.join(directory, 'workspace');
 const deployment = path.join(directory, 'deployment');
 const piHome = path.join(directory, 'pi');
 const authHome = path.join(directory, 'auth');
+const gitWorkspace = path.join(directory, 'activity-parent');
+const workerWorkspace = path.join(directory, 'activity-worktree');
+const catalogSourceText = 'Catalog source from authorized worktree.\n';
+const run = promisify(execFile);
 const fixtureSkill = path.join(directory, 'guidance', 'skills', 'activity-fixture', 'SKILL.md');
 await mkdir(path.dirname(fixtureSkill), { recursive: true });
 await writeFile(
@@ -49,6 +54,27 @@ await writeFile(
 );
 for (const entry of [workspace, deployment, piHome, authHome])
   await mkdir(entry, { recursive: true });
+await mkdir(gitWorkspace);
+await writeFile(path.join(gitWorkspace, 'AGENTS.md'), 'Catalog source from parent checkout.\n');
+await run('git', ['init', gitWorkspace]);
+await run('git', ['add', 'AGENTS.md'], { cwd: gitWorkspace });
+await run(
+  'git',
+  [
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.test',
+    'commit',
+    '--no-gpg-sign',
+    '-m',
+    'Fixture',
+  ],
+  { cwd: gitWorkspace },
+);
+await run('git', ['worktree', 'add', '--detach', workerWorkspace], { cwd: gitWorkspace });
+await writeFile(path.join(workerWorkspace, 'AGENTS.md'), catalogSourceText);
+const catalogRoot = await openRepositoryWorkspace(workerWorkspace);
 async function freePort(): Promise<number> {
   const socket = createServer();
   await new Promise<void>((resolve) => socket.listen(0, '127.0.0.1', resolve));
@@ -64,7 +90,6 @@ const node = process.env.LTCOOK_TEST_NODE ?? 'node';
 const teams = await TeamRegistry.load(root);
 const team = teams.resolve('default-minimal');
 const browserSession = `ltcook-gui-${randomUUID()}`;
-const run = promisify(execFile);
 let stage = 'setup';
 async function browser(...args: string[]): Promise<string> {
   const result = await run(
@@ -390,6 +415,37 @@ const api = new RuntimeApi(undefined, secret, listen, activation, environment, t
   activity: { colgrep, preferences },
   worktrees,
 });
+let catalogWorkspaceId: string | undefined;
+const catalog = new CatalogService({
+  async resolve(scope) {
+    if (!catalogWorkspaceId) return undefined;
+    const session = scope.kind === 'agent' ? runtime?.snapshot(scope.agentId) : undefined;
+    if (scope.kind === 'agent' && !session) return undefined;
+    return {
+      identity:
+        scope.kind === 'agent'
+          ? JSON.stringify([scope.agentId, session!.session.id, catalogRoot.cacheIdentity])
+          : JSON.stringify(['global', catalogRoot.cacheIdentity]),
+      instructions: {
+        roots: [{ id: 'workspace-fixture', kind: 'workspace', workspace: catalogRoot }],
+        seeds: [],
+        unavailable: [],
+      },
+      workspaces: new Map([['workspace-fixture', catalogWorkspaceId]]),
+      ...(scope.kind === 'agent'
+        ? {
+            agentId: scope.agentId,
+            nativeSessionId: session!.session.id,
+            teamId: session!.session.teamId,
+            role: 'leader',
+            harness: 'pi' as const,
+            agentLive: true,
+          }
+        : {}),
+    };
+  },
+});
+api.setCatalog(catalog);
 const evals = new EvalRunService(path.join(directory, 'eval-state'), async (request) => {
   if (request.preset === 'paseo-comparison') {
     assert.equal(request.setup, 'synthetic');
@@ -458,6 +514,28 @@ try {
   });
 
   assert(host.workspaceNaming, 'The staged daemon exposes first-prompt naming');
+  const catalogWorkspace = await host.api.workspaces.open(workerWorkspace);
+  catalogWorkspaceId = catalogWorkspace.id;
+  const agentsBeforeCatalog = await host.api.agents.list();
+  assert.equal(
+    agentsBeforeCatalog.entries.length,
+    0,
+    'Global Catalog starts with zero agent sessions',
+  );
+  const modelCallsBeforeCatalog = modelCalls;
+  const globalCatalog = await catalog.snapshot({ kind: 'global' });
+  const globalCatalogEntry = globalCatalog.entries.find(
+    (entry) => entry.name === 'AGENTS.md' && entry.category === 'instructions',
+  );
+  assert(globalCatalogEntry, 'Global Catalog discovers the authorized repository instruction');
+  assert.equal(globalCatalogEntry.source, 'repository');
+  const globalCatalogDetail = await catalog.detail(globalCatalog.id, globalCatalogEntry.id);
+  const globalSourceTarget = globalCatalogDetail?.sourceTarget;
+  assert(globalSourceTarget, 'Catalog detail verifies an authorized source range');
+  assert.equal(globalSourceTarget.workspaceId, catalogWorkspace.id);
+  assert.equal(globalSourceTarget.path, path.join(workerWorkspace, 'AGENTS.md'));
+  assert.equal(globalSourceTarget.lineStart, 1);
+  assert.equal(globalSourceTarget.lineEnd, 1);
   services = new PaseoWorkspaceServices({
     api: host.api,
     mutations: host.workspaceMutations,
@@ -630,6 +708,31 @@ try {
   await browser('open', `http://${host.listen}`);
   await browser('wait', '--text', 'New workspace');
   await inspectStage('native-desktop-entry');
+  await browser('wait', '[aria-label="Catalog"]');
+  await clickButton('Catalog');
+  await browser('wait', '--text', 'Global');
+  await clickButton('Instructions · 1');
+  await clickButton('AGENTS.md · repository');
+  await browser('wait', '--text', `ID · ${globalCatalogEntry.id}`);
+  await browser('wait', '--text', catalogSourceText.trim());
+  await clickButton('Open source · AGENTS.md:1–1');
+  await browser(
+    'wait',
+    '--fn',
+    `Array.from(document.querySelectorAll('[data-testid="file-source-editor"] .cm-line'))
+      .some(line => line.textContent === ${JSON.stringify(catalogSourceText.trim())})`,
+  );
+  assert.equal(
+    modelCalls,
+    modelCallsBeforeCatalog,
+    'Global Catalog discovery does not call a model',
+  );
+  assert.equal(
+    (await host.api.agents.list()).entries.length,
+    0,
+    'Global Catalog browsing does not start an agent session',
+  );
+  await clickButton('workspace');
   await clickButton('New workspace');
   await waitForComposer();
   await inspectStage('new-workspace-desktop');
@@ -1055,26 +1158,6 @@ try {
   await clickButton(`Back to ${mobileLeader.agent.title}`);
   await waitForComposer(mobileLeader.agent.title);
 
-  const gitWorkspace = path.join(directory, 'activity-parent');
-  const workerWorkspace = path.join(directory, 'activity-worktree');
-  await mkdir(gitWorkspace);
-  await run('git', ['init', gitWorkspace]);
-  await run(
-    'git',
-    [
-      '-c',
-      'user.name=Fixture',
-      '-c',
-      'user.email=fixture@example.test',
-      'commit',
-      '--allow-empty',
-      '--no-gpg-sign',
-      '-m',
-      'Fixture',
-    ],
-    { cwd: gitWorkspace },
-  );
-  await run('git', ['worktree', 'add', '--detach', workerWorkspace], { cwd: gitWorkspace });
   const differentWorkspace = await host.api.workspaces.open(workerWorkspace);
   const crossAgent = await differentWorkspace.agents.create({
     parent: mobileSession.id,
@@ -1086,6 +1169,47 @@ try {
   assert.equal((await crossAgent.refresh())?.agent.workspaceId, differentWorkspace.id);
   await openActivityPanel();
   await browser('wait', '--text', 'Recent conversation activity');
+  const agentCatalog = await catalog.snapshot({ kind: 'agent', agentId: mobileSession.id });
+  const agentCatalogEntry = agentCatalog.entries.find(
+    (entry) => entry.name === 'AGENTS.md' && entry.category === 'instructions',
+  );
+  assert(agentCatalogEntry, 'The selected native session has its own Catalog snapshot');
+  assert.equal(
+    agentCatalogEntry.id,
+    globalCatalogEntry.id,
+    'Registration identity is stable across scopes',
+  );
+  assert.equal(agentCatalog.session?.agentId, mobileSession.id);
+  assert.equal(agentCatalog.session?.nativeSessionId, mobileSession.id);
+  const agentCatalogDetail = await catalog.detail(agentCatalog.id, agentCatalogEntry.id);
+  const agentSourceTarget = agentCatalogDetail?.sourceTarget;
+  assert(agentSourceTarget, 'Agent Catalog verifies the same authorized source range');
+  assert.equal(agentSourceTarget.workspaceId, catalogWorkspace.id);
+  assert.equal(agentSourceTarget.path, path.join(workerWorkspace, 'AGENTS.md'));
+  assert.equal(agentSourceTarget.lineStart, 1);
+  assert.equal(agentSourceTarget.lineEnd, 1);
+  const modelCallsBeforeActivityCatalog = modelCalls;
+  await browser('wait', `[aria-label="Open Catalog for agent ${mobileSession.id}"]`);
+  await clickButton(`Open Catalog for agent ${mobileSession.id}`);
+  await browser('wait', '--text', `Agent · ${mobileSession.id}`);
+  await clickButton('Instructions · 1');
+  await clickButton('AGENTS.md · repository');
+  await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
+  await browser('wait', '--text', catalogSourceText.trim());
+  await clickButton('Open source · AGENTS.md:1–1');
+  await browser(
+    'wait',
+    '--fn',
+    `Array.from(document.querySelectorAll('[data-testid="file-source-editor"] .cm-line'))
+      .some(line => line.textContent === ${JSON.stringify(catalogSourceText.trim())})`,
+  );
+  assert.equal(
+    modelCalls,
+    modelCallsBeforeActivityCatalog,
+    'Agent Catalog discovery does not call a model',
+  );
+  await clickButton(mobileLeader.agent.title);
+  await waitForComposer(mobileLeader.agent.title);
   assert(
     (await browser('snapshot')).includes('Close Explorer sidebar'),
     'Activity opens in Explorer',

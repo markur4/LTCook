@@ -13,10 +13,7 @@ import { DELIVER_TOOL_NAME, isDeliverEnabled } from './tools/deliver.js';
 import { managedDeliverTool } from './integrations/deliver-runtime.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
-import {
-  nativePiIncludesCoreGuidance,
-  readInspectGuidance,
-} from './integrations/native-guidance.js';
+import { readInspectGuidance } from './integrations/native-guidance.js';
 import { INSPECT_TOOL_NAME } from './tools/workspace-tools.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
 import { verifyDeployedBuild } from './integrations/deployed-build.js';
@@ -31,8 +28,20 @@ import {
   instructionHash,
   type InstructionRoot,
   type InstructionCoverage,
-  type InstructionSeed,
 } from './services/instruction-audit/inventory.js';
+import {
+  resolveAuditWorkspaceSources,
+  resolveInstructionSources,
+} from './services/instruction-audit/sources.js';
+import { CatalogService, type CatalogContext } from './services/catalog/service.js';
+import {
+  CatalogPiObservations,
+  createCatalogHarnessAdapter,
+  piCatalogObservationSchema,
+} from './services/catalog/harnesses.js';
+import { catalogPaseoAgent } from './integrations/paseo.js';
+import type { CatalogScope } from './paseo-plugin/shared/catalog.js';
+import type { PaseoWorkspace } from '@getpaseo/client';
 import {
   repositoryIndexDiagnosticEvent,
   type RepositoryIndexService,
@@ -616,6 +625,265 @@ async function run(): Promise<void> {
     };
     api.setRuntime(runtimeController);
     runtimeController.recoverSubagentCleanup();
+    const piCatalog = new CatalogPiObservations();
+    const availableWorkspace = (workspace: PaseoWorkspace) =>
+      !workspace.internal && !workspace.archivingAt;
+    const catalogWorkspaceDirectory = (workspace: PaseoWorkspace) =>
+      workspace.workspaceDirectory ?? workspace.projectRootPath;
+    async function catalogWorkspaces() {
+      const entries: PaseoWorkspace[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await nativeApi.workspaces
+          .list({
+            filter: { includeBackground: true },
+            page: { limit: 200, cursor },
+          })
+          .catch(() => undefined);
+        if (!page) return { entries, complete: false };
+        entries.push(...page.entries.filter(availableWorkspace));
+        cursor = page.pageInfo.nextCursor ?? undefined;
+        if (cursor && seen.has(cursor)) return { entries, complete: false };
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+      return { entries, complete: true };
+    }
+    async function catalogAgent(agentId: string) {
+      const agent = await catalogPaseoAgent(nativeApi, agentId);
+      if (!agent) return;
+      const sessionId = runtimeController.managedSessionForAgent(agent.id);
+      const bound = Boolean(sessionId && runtimeController.isAgentBound(sessionId, agent.id));
+      const cwd = agent.cwd
+        ? await openRepositoryWorkspace(agent.cwd).catch(() => undefined)
+        : undefined;
+      let targetId: string | undefined;
+      if (cwd) {
+        const { entries } = await catalogWorkspaces();
+        const match = entries.find(
+          (workspace) => catalogWorkspaceDirectory(workspace) === cwd.root,
+        );
+        const observer = entries.find((workspace) => workspace.id === agent.workspaceId);
+        targetId = match?.id;
+        if (!targetId && observer && sessionId && bound) {
+          const checkout = await runtimeController.resolvePassWorktree(sessionId, agent.id);
+          if (checkout.kind === 'assigned' || checkout.kind === 'original') {
+            const authorized = await fs.realpath(checkout.path).catch(() => undefined);
+            if (authorized === cwd.root) targetId = observer.id;
+          }
+        }
+      }
+      return { agent, sessionId, bound, cwd, targetId };
+    }
+    const resolveCatalog = async (scope: CatalogScope): Promise<CatalogContext | undefined> => {
+      const roots: InstructionRoot[] = [];
+      const unavailable: InstructionCoverage[] = [];
+      const workspaces = new Map<string, string>();
+      const omitWorkspace = (rootId: string, reason: string) =>
+        unavailable.push({
+          rootId,
+          path: '.',
+          reason,
+          state: 'inaccessible',
+          applicability: 'unknown',
+          observedLoaded: false,
+        });
+      async function addWorkspaceRoot(id: string, directory: string) {
+        const workspace = await openRepositoryWorkspace(directory).catch(() => undefined);
+        const root = workspace && {
+          id: `paseo-workspace-${id}`,
+          kind: 'workspace' as const,
+          workspace,
+        };
+        if (root) {
+          roots.push(root);
+          workspaces.set(root.id, id);
+        } else {
+          omitWorkspace(`paseo-workspace-${id}`, 'The registered workspace could not be opened.');
+        }
+        return root;
+      }
+      const fields: Pick<
+        CatalogContext,
+        | 'nativeAgent'
+        | 'nativeSessionId'
+        | 'agentId'
+        | 'checkoutId'
+        | 'harness'
+        | 'teamId'
+        | 'role'
+        | 'model'
+        | 'agentLive'
+      > = {};
+      let navigationWorkspaceId: string | undefined;
+      if (scope.kind === 'global') {
+        const { entries, complete } = await catalogWorkspaces();
+        if (!complete)
+          omitWorkspace('paseo-workspaces', 'The Paseo workspace inventory is incomplete.');
+        for (const workspace of entries) {
+          const directory = catalogWorkspaceDirectory(workspace);
+          if (directory) {
+            const root = await addWorkspaceRoot(workspace.id, directory);
+            if (root && !navigationWorkspaceId) navigationWorkspaceId = workspace.id;
+          }
+        }
+      } else if (scope.kind === 'workspace') {
+        const workspace = await nativeApi.workspaces.ref(scope.workspaceId).refresh();
+        if (!workspace || !availableWorkspace(workspace)) return;
+        const directory = catalogWorkspaceDirectory(workspace);
+        const root = directory && (await addWorkspaceRoot(workspace.id, directory));
+        if (root) {
+          navigationWorkspaceId = workspace.id;
+          fields.checkoutId = root.workspace.cacheIdentity;
+        }
+      } else if (scope.kind === 'agent') {
+        const active = await catalogAgent(scope.agentId);
+        if (!active) return;
+        const { agent, sessionId, bound, cwd, targetId } = active;
+        fields.nativeAgent = agent;
+        fields.agentId = agent.id;
+        fields.nativeSessionId = agent.runtimeSessionId ?? agent.storedSessionId;
+        fields.agentLive = agent.live;
+        fields.harness = agent.harness;
+        fields.model = agent.model;
+        if (sessionId && bound) {
+          const session = runtimeController.snapshot(sessionId);
+          fields.teamId = session.session.teamId;
+          fields.role =
+            session.members.find(({ binding }) => binding?.nativeAgentId === agent.id)?.member
+              .key ??
+            session.assignments.find(({ nativeAgentId }) => nativeAgentId === agent.id)?.memberKey;
+        }
+        if (cwd && targetId) {
+          const id = `paseo-workspace-${targetId}`;
+          roots.push({ id, kind: 'workspace', workspace: cwd });
+          workspaces.set(id, targetId);
+          navigationWorkspaceId = targetId;
+          fields.checkoutId = cwd.cacheIdentity;
+        }
+        if (!fields.checkoutId)
+          omitWorkspace('agent-checkout', 'The native session checkout could not be verified.');
+      } else if (scope.kind === 'harness') {
+        fields.harness = scope.harness;
+      } else {
+        const selected = teams.catalog().find(({ teamId }) => teamId === scope.teamId);
+        if (!selected || selected.status !== 'installed') return;
+        fields.teamId = selected.teamId;
+        if (scope.kind === 'role') {
+          if (
+            !teams
+              .resolve(selected.selection)
+              .definition.members.some(({ key }) => key === scope.role)
+          )
+            return;
+          fields.role = scope.role;
+        }
+      }
+      const instructions = await resolveInstructionSources({
+        appRoot,
+        environment: process.env,
+        teams,
+        roots,
+        includeCatalogSources: true,
+        selectTeam: (entry) => {
+          if (fields.teamId) return entry.teamId === fields.teamId;
+          if (scope.kind === 'workspace' && roots[0]) {
+            const ids = runtimeController
+              .listSessions(roots[0].workspace.root)
+              .map(({ teamId }) => teamId);
+            return ids.length
+              ? ids.includes(entry.teamId)
+              : entry.selection === (teamSelection || 'default-minimal');
+          }
+          return scope.kind === 'global' || fields.harness === 'pi';
+        },
+      });
+      if (navigationWorkspaceId)
+        for (const root of instructions.roots)
+          if (root.kind !== 'workspace') workspaces.set(root.id, navigationWorkspaceId);
+      const evidence =
+        fields.nativeAgent && fields.checkoutId
+          ? piCatalog.get(fields.nativeAgent, fields.checkoutId)
+          : undefined;
+      const nativeGuidance = evidence?.observation.guidance && {
+        sources: evidence.observation.guidance,
+        observedAt: evidence.observation.observedAt,
+        freshness: evidence.freshness,
+        nativeSessionId: evidence.observation.nativeSessionId,
+      };
+      return {
+        ...fields,
+        nativeGuidance,
+        identity: instructionHash(
+          JSON.stringify([scope, fields.nativeSessionId, fields.checkoutId]),
+        ),
+        workspaces,
+        instructions: {
+          ...instructions,
+          unavailable: [...instructions.unavailable, ...unavailable],
+        },
+      };
+    };
+    const runtimeCatalogRegisteredAt = Date.now();
+    const catalog = new CatalogService({
+      resolve: resolveCatalog,
+      adapters: [
+        {
+          unavailable: [
+            {
+              source: 'ltcook',
+              category: 'tools',
+              claim: 'registered',
+              domain: 'LTCook tool registry',
+              state: 'unknown',
+              reason: 'The LTCook tool registry is unavailable.',
+            },
+          ],
+          collect: () => ({
+            entries: tools.definitions.map(({ name, description, inputSchema }) => ({
+              id: `ltcook:tool:${name}`,
+              category: 'tools',
+              name,
+              description,
+              source: 'ltcook',
+              scopes: [{ kind: 'global' }],
+              parameters: { ...inputSchema },
+              provenance: [{ origin: 'LTCook tool registry', mechanism: 'Runtime registration' }],
+              observations: [
+                {
+                  claim: 'registered',
+                  state: 'confirmed',
+                  freshness: 'current',
+                  observedAt: runtimeCatalogRegisteredAt,
+                  provenance: 'LTCook tool registry',
+                },
+              ],
+            })),
+            coverage: [
+              {
+                source: 'ltcook',
+                category: 'tools',
+                claim: 'registered',
+                domain: 'LTCook tool registry',
+                state: 'complete',
+              },
+            ],
+          }),
+        },
+        createCatalogHarnessAdapter({ observations: piCatalog, environment: process.env }),
+      ],
+    });
+    api.setCatalog(catalog, async (sessionId, agentId, value) => {
+      if (!runtimeController.isAgentBound(sessionId, agentId)) return false;
+      const observation = piCatalogObservationSchema.safeParse(value);
+      if (!observation.success) return false;
+      const active = await catalogAgent(agentId);
+      if (!active?.cwd || !active.targetId || active.sessionId !== sessionId || !active.bound)
+        return false;
+      const accepted = piCatalog.record(active.agent, active.cwd.cacheIdentity, observation.data);
+      if (accepted) catalog.invalidate({ kind: 'agent', agentId });
+      return accepted;
+    });
     try {
       instructionAudit = new InstructionAuditService({
         state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
@@ -634,136 +902,27 @@ async function run(): Promise<void> {
           const native = await nativeApi.workspaces.ref(id).refresh();
           const directory = native?.workspaceDirectory ?? native?.projectRootPath;
           if (!directory || native?.internal || native?.archivingAt) return;
-          const checkout = await openRepositoryWorkspace(directory);
-          const roots: InstructionRoot[] = [
-            { id: 'workspace', kind: 'workspace', workspace: checkout },
-          ];
-          const seeds: InstructionSeed[] = [];
-          const unavailable: InstructionCoverage[] = [];
-          function omit(rootId: string, path: string, reason: string) {
-            unavailable.push({
-              rootId,
-              path,
-              reason,
-              state: 'inaccessible',
-              applicability: 'unknown',
-              observedLoaded: false,
-            });
-          }
-          async function sourceRoot(id: string, kind: InstructionRoot['kind'], directory?: string) {
-            if (!directory) return;
-            if (!path.isAbsolute(directory)) {
-              omit(id, '.', 'The configured source root is not an absolute directory.');
-              return;
-            }
-            try {
-              const root = await openRepositoryWorkspace(directory);
-              roots.push({ id, kind, workspace: root });
-              return root;
-            } catch {
-              omit(id, '.', 'The configured source root could not be opened.');
-            }
-          }
-          const core = await sourceRoot(
-            'core-guidance',
-            'core',
-            path.join(appRoot, 'runtime', 'resources'),
-          );
-          if (core) {
-            try {
-              const catalogPath = await core.resolvePath('catalog.json', { kind: 'file' });
-              const catalog = z
-                .array(z.object({ path: z.string(), kind: z.enum(['rule', 'skill']) }))
-                .parse(JSON.parse(await fs.readFile(catalogPath.absolute, 'utf8')));
-              for (const resource of catalog)
-                seeds.push({
-                  rootId: 'core-guidance',
-                  path: resource.path,
-                  kind: resource.kind,
-                  scope: {
-                    authority: 'LTCook Core',
-                    harnesses: ['pi'],
-                    precedence: { subjectTo: ['Platform policy', 'Authorized user instructions'] },
-                  },
-                  applicability:
-                    resource.kind === 'rule' && nativePiIncludesCoreGuidance(resource.path)
-                      ? 'applies'
-                      : 'unknown',
-                });
-            } catch {
-              omit(
-                'core-guidance',
-                'catalog.json',
-                'The authoritative Core catalog was not available.',
-              );
-            }
-          }
-          await sourceRoot('global-guidance', 'global', process.env.LTCOOK_GUIDANCE_DIR);
-          await sourceRoot('shared-skills', 'global', process.env.LTCOOK_SHARED_SKILLS_DIR);
-          const piDirectory = process.env.LTCOOK_PI_AUTH_DIR;
-          if (
-            piDirectory &&
-            (await fs.stat(path.join(piDirectory, 'skills')).catch(() => undefined))?.isDirectory()
-          )
-            await sourceRoot('native-pi-skills', 'harness', path.join(piDirectory, 'skills'));
-          const teamIds = new Set(
-            runtimeController.listSessions(checkout.root).map(({ teamId }) => teamId),
-          );
-          const installed = teams
-            .catalog()
-            .filter(
-              ({ status, teamId, selection }) =>
-                status === 'installed' &&
-                (teamIds.size
-                  ? teamIds.has(teamId)
-                  : selection === (teamSelection || 'default-minimal')),
-            );
-          for (const entry of installed) {
-            const id = `team-${entry.selection}`;
-            const teamRoot = await sourceRoot(
-              id,
-              'team',
-              path.join(appRoot, 'teams', entry.selection, 'resources'),
-            );
-            if (!teamRoot) continue;
-            const definition = teams.resolve(entry.selection).definition;
-            for (const resource of definition.resources) {
-              if (!resource.url.startsWith('file:')) continue;
-              const absolute = fileURLToPath(resource.url);
-              if (!isWithin(teamRoot.root, absolute)) continue;
-              const members = definition.members.filter(
-                ({ rules, skills }) =>
-                  rules.includes(resource.path) || skills.includes(resource.path),
-              );
-              seeds.push({
-                rootId: id,
-                path: path.relative(teamRoot.root, absolute).split(path.sep).join('/'),
-                kind: resource.kind,
-                applicability: members.length && resource.kind === 'rule' ? 'applies' : 'unknown',
-                scope: {
-                  authority: 'Installed Team',
-                  actors: members.map(({ key }) => key),
-                  harnesses: ['pi'],
-                },
-              });
-            }
-          }
-          return {
+          return resolveAuditWorkspaceSources({
             id,
-            identity: instructionHash(JSON.stringify([id, checkout.root, checkout.cacheIdentity])),
-            roots,
-            seeds,
-            unavailable,
-          };
+            directory,
+            appRoot,
+            environment: process.env,
+            teams,
+            listTeamIds: (root) =>
+              new Set(runtimeController.listSessions(root).map(({ teamId }) => teamId)),
+            teamSelection,
+          });
         },
       });
       api.setInstructionAudit(instructionAudit);
       instructionAudit.start();
       const auditEvents = new AbortController();
-      const detachAgents = backend.subscribeLifecycle?.(() =>
-        instructionAudit?.foregroundChanged(),
-      );
+      const detachAgents = backend.subscribeLifecycle?.((agentId) => {
+        catalog.invalidate({ kind: 'agent', agentId });
+        instructionAudit?.foregroundChanged();
+      });
       const detachWorkspaces = nativeApi.workspaces.subscribe((event) => {
+        catalog.invalidate();
         if (event?.kind === 'upsert') instructionAudit?.workspaceChanged(event.workspace.id);
         else instructionAudit?.workspaceChanged();
       });

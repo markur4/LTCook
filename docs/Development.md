@@ -18,6 +18,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Documentation authoring](#documentation-authoring)
 - [Verify and release](#verify-and-release)
   - [Verification](#verification)
+  - [Catalog discovery and qualification](#catalog-discovery-and-qualification)
   - [Operational diagnostics](#operational-diagnostics)
   - [Local Ollama and Agent Evals](#local-ollama-and-agent-evals)
     - [Tool-selection Behavior Evaluation](#tool-selection-behavior-evaluation)
@@ -491,6 +492,27 @@ and the available synthetic evaluation allowance. It uses the runtime service
 to establish a baseline, detect a contradiction between edited and unchanged
 files, verify the source ranges, and resolve the finding after correction.
 Keep these runs separate from Traditional Tests.
+
+## Catalog discovery and qualification
+
+Catalog runs inside the existing runtime and Paseo plugin. It uses the LTCook
+tool registry, installed Team declarations, authorized file discovery shared
+with Instruction Audit, and already available native session metadata.
+
+| Source | Claims Catalog can verify | Coverage limits |
+|---|---|---|
+| LTCook, Teams, authorized files | Registration or declared content in the named domain, source identity, and verified file ranges | A declaration alone leaves session exposure and loading unknown. |
+| Managed Pi | Registered tools, model exposure and authorized file-backed guidance from a matching native observation | Execution authorization is decided per call. Provider rewrites, composed prompts and skill invocation can remain unknown. |
+| Codex | Passive local configuration and recognized instruction and skill sources, with native identity from the pinned Paseo snapshot | The pinned host does not export the effective prompt or native tool exposure list. Catalog avoids the command-list operation because it can wake or reconnect a session. |
+| MCP | Recognized declarations and tool metadata already materialized in a native registry | Global discovery and refresh make no new connection. A configured server can have unknown contents. |
+
+Build the bundled web app and runtime with `bun run build:paseo-web` and
+`bun run build`. Run the Linux Chromium acceptance in
+`tests/python/system/test_paseo_gui_acceptance.py`. The Catalog case checks
+Global with zero agents, an Activity shortcut in a real native session, and
+opening the verified source range in a second authorized Git worktree. The
+Catalog actions require zero model requests. Run the existing local Traditional
+Tests before merge. See the [Catalog Goal plan](catalog/Goal-Plan-Catalog.md).
 
 ## Local Ollama and Agent Evals
 
