@@ -6,6 +6,7 @@
 - [x] Bind Audit runs to captured Catalog evidence.
 - [x] Verify manual native-session scope, provider authorization and report links.
 - [x] Compare agent snapshots and qualify claim-specific uncertainty.
-- [ ] Exercise the final packaged runtime with real Pi and Codex sessions.
-- [ ] Complete local Traditional Tests, relevant Agent Evals and independent review.
-- [ ] Merge to `main`, verify the integrated build and close issue #159.
+- [x] Exercise the final packaged runtime with real Pi and Codex sessions.
+- [x] Complete local Traditional Tests, relevant Agent Evals and independent review.
+
+Merge, verification on `main`, and issue closure are recorded in [PR #166](https://github.com/markur4/LTCook/pull/166).
