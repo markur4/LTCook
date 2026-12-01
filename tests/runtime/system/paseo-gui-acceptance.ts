@@ -879,7 +879,18 @@ try {
   await openExplorerPanel('Activity');
   await browser('wait', '--text', 'Recent conversation activity');
   stage = 'instruction-audit-in-activity';
+  const activityAuditCard = `${explorer} [aria-label^="Instruction Audit, Workspace instruction conflicts,"]`;
   const activityAuditRun = `${explorer} [aria-label="Run Manual Audit"]`;
+  const activityContinuous = `${explorer} [aria-label="Continuous Audit"]`;
+  await browser('wait', activityAuditCard);
+  assert.equal((await browser('get', 'count', activityAuditRun)).trim(), '0');
+  assert.equal((await browser('get', 'count', activityContinuous)).trim(), '0');
+  await browser('click', activityAuditCard);
+  await browser('wait', activityAuditRun);
+  await browser('click', activityAuditCard);
+  assert.equal((await browser('get', 'count', activityAuditRun)).trim(), '0');
+  assert.equal((await browser('get', 'count', activityContinuous)).trim(), '0');
+  await browser('click', activityAuditCard);
   await browser('wait', activityAuditRun);
   assert.equal(
     (await browser('get', 'count', `${explorer} [aria-label^="Audit workspace:"]`)).trim(),
@@ -887,9 +898,7 @@ try {
     'Activity audits its current workspace directly',
   );
   assert.equal(
-    (
-      await browser('get', 'attr', `${explorer} [aria-label="Continuous Audit"]`, 'aria-checked')
-    ).trim(),
+    (await browser('get', 'attr', activityContinuous, 'aria-checked')).trim(),
     'false',
     'Activity shows the current workspace’s disabled Continuous Audit',
   );
