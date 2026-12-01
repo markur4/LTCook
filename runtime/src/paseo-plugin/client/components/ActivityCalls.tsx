@@ -5,6 +5,7 @@ import type { ActivityAnchor, SkillLoad, ToolCall } from '../../shared/activity'
 import {
   ACTIVITY_CALL_FILTERS,
   groupActivityCalls,
+  sameToolOccurrence,
   type ActivityCallFilter,
   type ToolOccurrence,
 } from '../activity-call-groups';
@@ -150,11 +151,7 @@ function CallRow({
   const target = call.target;
   const toolTarget = target?.kind === 'tool' ? { ...target, kind: target.kind } : undefined;
   const selected = Boolean(
-    toolTarget &&
-    selectedCall?.epoch === toolTarget.epoch &&
-    selectedCall.position === toolTarget.position &&
-    selectedCall.id === toolTarget.id &&
-    selectedCall.turnId === toolTarget.turnId,
+    toolTarget && selectedCall && sameToolOccurrence(selectedCall, toolTarget),
   );
   const skill =
     call.skillId && call.skillDocumentAvailable && target

@@ -273,6 +273,7 @@ const toolCallDetails = z.discriminatedUnion('kind', [
     cwd: z.string().optional(),
     exitCode: z.number().int().optional(),
     incomplete: z.boolean().optional(),
+    outputUnavailable: z.boolean().optional(),
     sections: z.array(
       z.object({
         title: id,

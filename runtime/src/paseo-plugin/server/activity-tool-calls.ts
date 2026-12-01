@@ -203,6 +203,7 @@ function outputLanguage(text: string): 'json' | 'text' {
 
 function describeToolCall(item: NativeToolCall, target: ActivityAnchor): AvailableDetails {
   const { detail } = item;
+  let outputUnavailable = false;
   const sections: AvailableDetails['sections'] = [];
   const add = (
     title: string,
@@ -223,16 +224,17 @@ function describeToolCall(item: NativeToolCall, target: ActivityAnchor): Availab
   switch (detail.type) {
     case 'shell':
       if (detail.command) add('Command', detail.command, 'bash');
-      if (detail.output === undefined) {
-        add('Output', 'Output was not recorded.');
-      } else {
-        add('Output', detail.output, outputLanguage(detail.output));
-      }
+      if (detail.output === undefined) outputUnavailable = true;
+      else add('Output', detail.output, outputLanguage(detail.output));
       break;
-    case 'read':
     case 'write':
       add('File', detail.filePath);
       add('Content', detail.content);
+      break;
+    case 'read':
+      add('File', detail.filePath);
+      add('Content', detail.content);
+      outputUnavailable = detail.content === undefined;
       break;
     case 'edit':
       add('File', detail.filePath);
@@ -241,6 +243,7 @@ function describeToolCall(item: NativeToolCall, target: ActivityAnchor): Availab
       } else {
         add('Before', detail.oldString);
         add('After', detail.newString);
+        outputUnavailable = detail.oldString === undefined && detail.newString === undefined;
       }
       break;
     case 'search':
@@ -249,11 +252,17 @@ function describeToolCall(item: NativeToolCall, target: ActivityAnchor): Availab
       add('Files', detail.filePaths?.join('\n'));
       addValue('Web results', detail.webResults);
       add('Annotations', detail.annotations?.join('\n'));
+      outputUnavailable =
+        detail.content === undefined &&
+        detail.filePaths === undefined &&
+        detail.webResults === undefined &&
+        detail.numMatches === undefined;
       break;
     case 'fetch':
       add('URL', detail.url);
       add('Prompt', detail.prompt);
       add('Result', detail.result);
+      outputUnavailable = detail.result === undefined;
       break;
     case 'worktree_setup':
       add('Worktree', detail.worktreePath);
@@ -275,6 +284,7 @@ function describeToolCall(item: NativeToolCall, target: ActivityAnchor): Availab
     case 'unknown':
       addValue('Input', detail.input);
       addValue('Output', detail.output);
+      outputUnavailable = detail.output === undefined;
       break;
   }
   addValue('Error', item.error);
@@ -294,6 +304,7 @@ function describeToolCall(item: NativeToolCall, target: ActivityAnchor): Availab
     ...(detail.type === 'shell' && detail.cwd !== undefined ? { cwd: detail.cwd } : {}),
     ...(typeof exitCode === 'number' && Number.isInteger(exitCode) ? { exitCode } : {}),
     ...(incomplete ? { incomplete: true } : {}),
+    ...(outputUnavailable ? { outputUnavailable: true } : {}),
     sections,
   };
 }

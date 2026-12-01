@@ -823,6 +823,15 @@ diff --git a/packages/app/src/panels/diff-panel.tsx b/packages/app/src/panels/di
 diff --git a/packages/app/src/plugins/workspace-panels/panel.tsx b/packages/app/src/plugins/workspace-panels/panel.tsx
 --- a/packages/app/src/plugins/workspace-panels/panel.tsx
 +++ b/packages/app/src/plugins/workspace-panels/panel.tsx
+@@ -7,7 +7,7 @@
+ import type { PluginTheme } from "@getpaseo/plugin";
+ import { PluginClientStateProvider } from "@getpaseo/plugin/client/host";
+ import { CircleAlert } from "lucide-react-native";
+-import { useMemo, useState } from "react";
++import { useEffect, useMemo, useRef, useState } from "react";
+ import { Text, View } from "react-native";
+ import { StyleSheet, withUnistyles } from "react-native-unistyles";
+ import invariant from "tiny-invariant";
 @@ -16,7 +16,7 @@
  import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
  import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
@@ -843,7 +852,7 @@ diff --git a/packages/app/src/plugins/workspace-panels/panel.tsx b/packages/app/
  import { resolvePluginPlatform } from "../platform";
  
  const pluginThemeMapping = (theme: Theme) => ({
-@@ -50,6 +54,26 @@
+@@ -50,6 +54,35 @@
    );
    invariant(target.kind === "plugin", "PluginPanel requires plugin target");
    const plugin = useInstalledPlugin(serverId, target.pluginId);
@@ -857,7 +866,16 @@ diff --git a/packages/app/src/plugins/workspace-panels/panel.tsx b/packages/app/
 +    const tab = collectAllTabs(layout.root).find(({ tabId }) => tabId === pane?.focusedTabId);
 +    return tab?.target.kind === "agent" ? tab.target.agentId : null;
 +  });
-+  const agentId = useFocusedWorktreeAgent(serverId, workspaceId);
++  const lastActivityChat = useRef<{ workspaceKey: string; agentId: string } | null>(null);
++  useEffect(() => {
++    if (workspaceKey && focusedChatAgentId) {
++      lastActivityChat.current = { workspaceKey, agentId: focusedChatAgentId };
++    }
++  }, [workspaceKey, focusedChatAgentId]);
++  const worktreeAgentId = useFocusedWorktreeAgent(serverId, workspaceId);
++  const retainedAgentId = lastActivityChat.current?.workspaceKey === workspaceKey
++    ? lastActivityChat.current.agentId : null;
++  const agentId = focusedChatAgentId ?? retainedAgentId ?? worktreeAgentId;
 +  const cwd = useWorkspaceDirectory(serverId, workspaceId);
 +  const review = useSessionWorktree(serverId, workspaceId, cwd, agentId, retained && observeWorktree);
 +  const reviewWorktreeContext = observeWorktree && agentId ? {
@@ -870,7 +888,7 @@ diff --git a/packages/app/src/plugins/workspace-panels/panel.tsx b/packages/app/
    const contribution = resolvePluginWorkspacePanel(plugin, target);
    const workspaceExists = useWorkspaceExists(serverId, workspaceId);
    const agentExists = useSessionStore((state) => {
-@@ -94,7 +118,9 @@
+@@ -94,7 +127,9 @@
      };
      const Component = contribution.Component;
      Surface = Component;

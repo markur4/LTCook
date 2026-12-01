@@ -201,11 +201,15 @@ function SelectedToolCall({
       {details.incomplete && (
         <Text style={{ color: theme.colors.statusWarning }}>Some call details are incomplete.</Text>
       )}
-      {details.sections.length === 0 && (
+      {details.sections.length === 0 && !details.outputUnavailable && (
         <Text style={{ color: theme.colors.foregroundMuted }}>No recorded details.</Text>
       )}
       {details.sections.map(({ title, text, language }) => (
-        <View key={title} style={{ gap: 5, minWidth: 0 }}>
+        <View
+          key={title}
+          testID={title === 'Output' ? 'ltcook-tool-call-output' : undefined}
+          style={{ gap: 5, minWidth: 0 }}
+        >
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             <Text
               accessibilityRole="header"
@@ -230,6 +234,9 @@ function SelectedToolCall({
           <Markdown>{fencedSection(text, language)}</Markdown>
         </View>
       ))}
+      {details.outputUnavailable && (
+        <Text style={{ color: theme.colors.foregroundMuted }}>Output was not recorded.</Text>
+      )}
     </>
   );
 }

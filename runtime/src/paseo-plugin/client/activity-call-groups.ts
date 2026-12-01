@@ -2,6 +2,13 @@ import type { ToolCall } from '../shared/activity';
 
 export type ToolOccurrence = NonNullable<ToolCall['target']> & { kind: 'tool' };
 
+export function sameToolOccurrence(left: ToolOccurrence, right: ToolOccurrence): boolean {
+  if (left.epoch !== right.epoch || left.id !== right.id) return false;
+  return left.turnId && right.turnId
+    ? left.turnId === right.turnId
+    : left.position === right.position;
+}
+
 export type ActivityCallFilter = ToolCall['status'] | 'all';
 
 export const ACTIVITY_CALL_FILTERS = [

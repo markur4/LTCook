@@ -9,7 +9,10 @@ import type {
   Timeline,
   TimelineItem,
 } from '../../../runtime/src/paseo-plugin/server/activity-uses';
-import { groupActivityCalls } from '../../../runtime/src/paseo-plugin/client/activity-call-groups';
+import {
+  groupActivityCalls,
+  sameToolOccurrence,
+} from '../../../runtime/src/paseo-plugin/client/activity-call-groups';
 import type { ActivityAnchor, ToolCall } from '../../../runtime/src/paseo-plugin/shared/activity';
 
 type NativeToolCall = Extract<TimelineItem, { type: 'tool_call' }>;
@@ -142,6 +145,19 @@ test('rejects replaced, unrecorded, or out-of-scope occurrences', async () => {
   await expect(
     readToolCallDetails(handle({ entries: [entry] }), { ...input, workspaceId: 'other' }),
   ).resolves.toEqual({ kind: 'unavailable' });
+  await expect(readToolCallDetails(handle({ entries: [entry] }), input)).resolves.toMatchObject({
+    kind: 'available',
+    outputUnavailable: true,
+    sections: [{ title: 'Command' }],
+  });
+});
+
+test('keeps selection across completion and excludes a reused call ID from a later turn', () => {
+  expect(sameToolOccurrence(occurrence, { ...occurrence, position: 11 })).toBe(true);
+  expect(sameToolOccurrence(occurrence, { ...occurrence, turnId: 'later', position: 12 })).toBe(
+    false,
+  );
+  expect(sameToolOccurrence(occurrence, { ...occurrence, epoch: 'rewind' })).toBe(false);
 });
 
 test('shows the native incomplete-diff flag while preserving the recorded diff', async () => {

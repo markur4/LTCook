@@ -127,7 +127,9 @@ const provider = createHttpServer(async (request, response) => {
       : exerciseDetails
         ? ['alpha', 'beta'].map((job) => ({
             name: 'bash',
-            args: { command: `printf '%s\\n' '{"job":"${job}","ready":true}'` },
+            args: {
+              command: `awk 'BEGIN { print ${JSON.stringify(JSON.stringify({ job, ready: true }))}; exit ${job === 'beta' ? 2 : 0} }'`,
+            },
           }))
         : Array.from({ length: exerciseRetention ? 34 : 8 }, () => ({
             name: 'read',
@@ -1367,7 +1369,7 @@ try {
   const detailsPanel = '[data-testid="ltcook-tool-call-details"]';
   const crossCard = `[data-testid="ltcook-activity-agent-${crossAgent.id}"]`;
   const crossSearch = `${crossCard} [data-testid="ltcook-activity-search"]`;
-  await clickActivity(`${crossCard} [aria-expanded="false"]`);
+  await clickActivity(`${crossCard} [aria-label*=" recent,"]`);
   await browser('fill', crossSearch, 'sleep');
   await clickActivity(`${crossCard} [aria-label="sleep, 2 calls"]`);
   const crossDetailsAction = `${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`;
@@ -1413,33 +1415,37 @@ try {
   );
   assert.equal(workerCalls.length, 2);
   const workerCard = `[data-testid="ltcook-activity-agent-${fixtureWorker.id}"]`;
-  await clickActivity(`${workerCard} [aria-expanded="false"]`);
+  await clickActivity(`${workerCard} [aria-label*=" recent,"]`);
   const workerSearch = `${workerCard} [data-testid="ltcook-activity-search"]`;
-  await browser('fill', workerSearch, 'printf');
-  await clickActivity(`${workerCard} [aria-label="printf, 2 calls"]`);
+  await browser('fill', workerSearch, 'awk');
+  await clickActivity(`${workerCard} [aria-label="awk, 2 calls, 1 failed"]`);
   const workerRows = `${workerCard} [data-testid="ltcook-activity-call"]`;
-  await clickActivity(`${workerRows} [aria-label^="Open Tool Call, printf 1 at"]`);
+  const recordedOutput = `${detailsPanel} [data-testid="ltcook-tool-call-output"]`;
+  await clickActivity(
+    `${workerRows}:has([aria-label^="bash call, Success,"]) [aria-label^="Open Tool Call, awk"]`,
+  );
   await browser('wait', detailsPanel);
   await browser(
     'wait',
     '--fn',
-    `document.querySelector(${JSON.stringify(detailsPanel)})?.textContent.includes('"job"') &&
-     document.querySelector(${JSON.stringify(workerSearch)})?.value === 'printf'`,
+    `document.querySelector(${JSON.stringify(recordedOutput)})?.textContent.includes('alpha') &&
+     document.querySelector(${JSON.stringify(workerSearch)})?.value === 'awk'`,
   );
-  const firstDetails = await browser('get', 'text', detailsPanel);
-  const chosenJob = firstDetails.includes('alpha') ? 'beta' : 'alpha';
-  await clickActivity(`${workerRows} [aria-label^="Open Tool Call, printf 2 at"]`);
+  await clickActivity(
+    `${workerRows}:has([aria-label^="bash call, Failed,"]) [aria-label^="Open Tool Call, awk"]`,
+  );
   const chosen = workerCalls.find(
     ({ item }) =>
       item.type === 'tool_call' &&
       item.detail.type === 'shell' &&
-      item.detail.command.includes(chosenJob),
+      item.detail.command.includes('beta'),
   );
   assert(chosen?.turnId && chosen.item.type === 'tool_call' && chosen.item.detail.type === 'shell');
+  assert.equal(chosen.item.status, 'failed');
   await browser(
     'wait',
     '--fn',
-    `document.querySelector(${JSON.stringify(detailsPanel)})?.textContent.includes(${JSON.stringify(chosenJob)})`,
+    `document.querySelector(${JSON.stringify(recordedOutput)})?.textContent.includes('beta')`,
   );
   assert.equal(
     (await browser('get', 'count', '[aria-label="Tool Call"][aria-selected]')).trim(),
@@ -1448,18 +1454,20 @@ try {
   );
 
   stage = 'native-activity-aged-call-details';
+  await browser('fill', workerSearch, '');
   await fixtureWorker.send('Age out the selected Activity call');
   await fixtureWorker.waitForFinish(30_000);
   await browser(
     'wait',
     '--fn',
-    `!document.querySelector(${JSON.stringify(`${workerCard} [aria-label="printf, 2 calls"]`)})`,
+    `document.querySelector(${JSON.stringify(`${workerCard} [aria-label="read, 32 calls"]`)}) &&
+     !document.querySelector(${JSON.stringify(`${workerCard} [aria-label^="awk,"]`)})`,
   );
   await browser('reload');
   await browser(
     'wait',
     '--fn',
-    `document.querySelector(${JSON.stringify(detailsPanel)})?.textContent.includes(${JSON.stringify(chosenJob)})`,
+    `document.querySelector(${JSON.stringify(recordedOutput)})?.textContent.includes('beta')`,
   );
   await browser('click', `${detailsPanel} [aria-label="Show in Chat"]`);
   await waitForCallInChat(chosen.turnId, chosen.item.callId);
