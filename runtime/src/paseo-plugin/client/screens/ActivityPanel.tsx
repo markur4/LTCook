@@ -9,7 +9,7 @@ import {
   type PluginWorkspacePanelProps,
   type PluginClientContext,
 } from '@getpaseo/plugin/client';
-import { ScrollView, useToast } from '@getpaseo/plugin/client/ui';
+import { Icon, ScrollView, useToast } from '@getpaseo/plugin/client/ui';
 import {
   activityArchiveSubagentsRpc,
   activitySubscription,
@@ -20,8 +20,19 @@ import {
   type SubagentLifecycleStatus,
   type ToolCall,
 } from '../../shared/activity';
+import {
+  catalogCategorySchema,
+  catalogSnapshotRpc,
+  type CatalogCategory,
+  type CatalogSnapshot,
+} from '../../shared/catalog';
 import type { ReviewWorktree } from '../../shared/session-worktrees';
-import { ActivityButton, ActivityStatus, ActivityText } from '../components/ActivityCard';
+import {
+  ActivityButton,
+  ActivityStatus,
+  ActivityText,
+  statusLabel,
+} from '../components/ActivityCard';
 import {
   ActivityAgentCard,
   defaultAgentView,
@@ -39,7 +50,7 @@ import { openRepositoryQuery } from './RepositoryQuery';
 import { openToolCall, timelineReveal } from './ToolCallDetails';
 import type { ToolOccurrence } from '../activity-call-groups';
 import { BUG_HUNTER_PANEL_ID } from './BugHunter';
-import { CATALOG_SCREEN } from './Catalog';
+import { CATALOG_SCREEN, catalogCategorySummary } from './Catalog';
 
 type ActivityPanelProps = PluginWorkspacePanelProps & {
   client: Pick<PluginClientContext, 'composers' | 'openPanel' | 'openScreen'>;
@@ -96,6 +107,92 @@ function Section({
   );
 }
 
+function AgentCatalogSummary({
+  agentId,
+  theme,
+  onOpen,
+}: {
+  agentId: string;
+  theme: Theme;
+  onOpen: (agentId: string, category?: CatalogCategory) => void;
+}) {
+  const request = useRpc(catalogSnapshotRpc);
+  const [snapshot, setSnapshot] = useState<CatalogSnapshot | null>();
+
+  useEffect(() => {
+    let active = true;
+    setSnapshot(undefined);
+    void request({ scope: { kind: 'agent', agentId } }).then(
+      (next) => {
+        if (!active) return;
+        const matches =
+          next.scope.kind === 'agent' &&
+          next.scope.agentId === agentId &&
+          (!next.session || next.session.agentId === agentId);
+        setSnapshot(matches ? next : null);
+      },
+      () => {
+        if (active) setSnapshot(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [agentId, request]);
+
+  const summaries = catalogCategorySchema.options.map((category) => ({
+    category,
+    label: statusLabel(category),
+    summary: snapshot ? catalogCategorySummary(snapshot, category) : undefined,
+  }));
+  const incomplete = snapshot && summaries.some(({ summary }) => summary?.status !== 'Complete');
+  return (
+    <>
+      <Section
+        theme={theme}
+        title="Agent Catalog"
+        trailing={
+          <ActivityButton
+            theme={theme}
+            label={`Open Catalog for agent ${agentId}`}
+            onPress={() => onOpen(agentId)}
+            compact
+          >
+            <Icon name="Library" size={12} color={theme.colors.foregroundMuted} />
+            <ActivityText theme={theme}>Open Catalog</ActivityText>
+          </ActivityButton>
+        }
+      />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+        {summaries.map(({ category, label, summary }) => (
+          <ActivityButton
+            key={category}
+            theme={theme}
+            label={`Open ${label} Catalog for agent ${agentId}.${summary ? ` ${summary.count} discovered. ${summary.status} coverage.` : ''}`}
+            onPress={() => onOpen(agentId, category)}
+            compact
+          >
+            <ActivityText theme={theme}>{label}</ActivityText>
+            <ActivityText theme={theme} tone="muted">
+              {summary
+                ? `${summary.count} · ${summary.status}`
+                : snapshot === null
+                  ? 'Unknown'
+                  : '…'}
+            </ActivityText>
+          </ActivityButton>
+        ))}
+      </View>
+      {snapshot === null && (
+        <ActivityStatus theme={theme} label="Catalog counts unavailable" tone="warning" />
+      )}
+      {incomplete && (
+        <ActivityStatus theme={theme} label="Catalog discovery incomplete" tone="warning" />
+      )}
+    </>
+  );
+}
+
 function ObservedActivity(
   props: ActivityPanelProps & {
     selectedAgentId: string;
@@ -107,6 +204,9 @@ function ObservedActivity(
     props;
   const { workspaceView } = props;
   const toast = useToast();
+  const catalogSelection = useAgent(selectedAgentId, ({ cwd, model, currentModeId, status }) =>
+    JSON.stringify([cwd, model, currentModeId, status]),
+  );
   const [agentViews, setAgentViews] = useState(workspaceView.agentViews);
   const [snapshot, setSnapshot] = useState<ActivitySnapshot>();
   const archiveSubagents = useRpc(activityArchiveSubagentsRpc);
@@ -194,6 +294,20 @@ function ObservedActivity(
         );
       }
     : undefined;
+
+  function openCatalog(agentId: string, category?: CatalogCategory) {
+    try {
+      client.openScreen({
+        screenId: CATALOG_SCREEN,
+        params: {
+          scope: JSON.stringify({ kind: 'agent', agentId }),
+          ...(category ? { category } : {}),
+        },
+      });
+    } catch {
+      toast.error('Could not open Catalog.');
+    }
+  }
 
   function openSkill(agentId: string, workspaceId: string, skill: SkillLoad) {
     try {
@@ -298,6 +412,12 @@ function ObservedActivity(
         scan={unavailable ? undefined : snapshot?.bugScan}
         onOpen={openBugHunter}
       />
+      <AgentCatalogSummary
+        key={catalogSelection}
+        agentId={selectedAgentId}
+        theme={theme}
+        onOpen={openCatalog}
+      />
       {!snapshot ? (
         <ActivityText theme={theme} tone={unavailable ? 'warning' : 'muted'}>
           {unavailable ? 'Activity is unavailable.' : 'Loading activity…'}
@@ -326,24 +446,6 @@ function ObservedActivity(
                 : undefined
             }
           />
-          <Section theme={theme} title="Agent Catalog" />
-          <View style={{ alignSelf: 'flex-start' }}>
-            <ActivityButton
-              theme={theme}
-              label={`Open Catalog for agent ${selectedAgentId}`}
-              onPress={() =>
-                client.openScreen({
-                  screenId: CATALOG_SCREEN,
-                  params: {
-                    scope: JSON.stringify({ kind: 'agent', agentId: selectedAgentId }),
-                  },
-                })
-              }
-              compact
-            >
-              <ActivityText theme={theme}>Tools · Instructions · Skills</ActivityText>
-            </ActivityButton>
-          </View>
           <View testID="ltcook-activity-recent" style={{ gap: 5 }}>
             <Section theme={theme} title="Recent" />
             <Section theme={theme} title="Agent" />
@@ -386,19 +488,40 @@ function ObservedActivity(
             {subagents?.map((agent) => {
               const managed = agent.canOpenConversation ? lifecycle.get(agent.id) : undefined;
               return (
-                <ActivityAgentCard
+                <View
                   key={agent.id}
-                  {...agentCardProps(agent)}
-                  lifecycle={managed}
-                  onArchive={
-                    managed?.canArchive && !archiving && !unavailable
-                      ? () => void archive(agent.id)
-                      : undefined
-                  }
-                  onOpenConversation={!unavailable ? openConversation : undefined}
-                />
+                  style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 4 }}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <ActivityAgentCard
+                      {...agentCardProps(agent)}
+                      lifecycle={managed}
+                      onArchive={
+                        managed?.canArchive && !archiving && !unavailable
+                          ? () => void archive(agent.id)
+                          : undefined
+                      }
+                      onOpenConversation={!unavailable ? openConversation : undefined}
+                    />
+                  </View>
+                  {agent.canOpenConversation && !unavailable && (
+                    <ActivityButton
+                      theme={theme}
+                      label={`Open Catalog for subagent ${agent.id}`}
+                      onPress={() => openCatalog(agent.id)}
+                      compact
+                    >
+                      <Icon name="Library" size={14} color={theme.colors.foregroundMuted} />
+                    </ActivityButton>
+                  )}
+                </View>
               );
             })}
+            {subagents?.some((agent) => !agent.canOpenConversation) && (
+              <ActivityText theme={theme} tone="muted">
+                Catalog is available for subagents with a Paseo agent session.
+              </ActivityText>
+            )}
             {unavailableMembers.map((member) => (
               <View key={member.agentId} style={{ gap: 4 }}>
                 {member.blocker && (
@@ -496,7 +619,13 @@ function FocusedActivity(props: ActivityPanelProps) {
   return (
     <ObservedActivity
       {...props}
-      key={JSON.stringify([props.host.id, selectedAgentId, worktree?.identity, worktree?.path])}
+      key={JSON.stringify([
+        props.host.id,
+        props.workspaceId,
+        selectedAgentId,
+        worktree?.identity,
+        worktree?.path,
+      ])}
       selectedAgentId={selectedAgentId}
       selectedWorkspaceId={props.workspaceId}
       openBugHunter={openBugHunter}

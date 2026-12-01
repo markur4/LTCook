@@ -40,8 +40,10 @@ All notable changes to `ltcook` will be documented in this file.
   loaded counts, and cancellable, resumable history search.
 
 - Catalog in Paseo opens a read-only inventory of tools, instructions, and
-  skills globally or from Activity. Discovery reports gaps in the available
-  evidence and opens verified source ranges in authorized Git worktrees.
+  skills globally or from Activity. Search and filter by scope, source, and
+  availability, inspect claim coverage and supporting skill files, or open a
+  subagent's Catalog directly. Source links navigate to verified ranges in
+  authorized Git worktrees.
 
 - Tool-selection Behavior Evaluation covers LTCook tools and follows up on a
   missed recommendation to identify guidance and capability gaps.

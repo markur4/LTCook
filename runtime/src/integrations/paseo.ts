@@ -1,4 +1,4 @@
-import type { Telemetry } from '../diagnostics/telemetry.js';
+import { redactDiagnosticText, type Telemetry } from '../diagnostics/telemetry.js';
 import { paseoDiagnosticEvent } from '../diagnostics/paseo.js';
 import {
   observePaseoTimeline,
@@ -59,7 +59,7 @@ import {
 } from '../services/instruction-audit/inventory.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
 import type { ToolCatalog } from '../tools/catalog.js';
-import type { CatalogScope } from '../paseo-plugin/shared/catalog.js';
+import type { CatalogScope, CatalogScopeOption } from '../paseo-plugin/shared/catalog.js';
 import type { AcceptCatalogObservation } from './runtime-catalog-routes.js';
 import type { TeamRegistry } from './team-loader.js';
 import { BUG_HUNTER_AGENT_METADATA } from '../paseo-plugin/shared/bughunter.js';
@@ -71,6 +71,12 @@ import {
 } from './paseo-idle-restart.js';
 import { seedWorkspaceLabels, type WorkspaceNativeMutations } from './paseo-workspace-services.js';
 
+function catalogHarness(provider: string) {
+  const family = provider.split('/')[0];
+  if (family === 'ltcook' || family === 'pi') return 'pi';
+  if (family === 'codex') return 'codex';
+}
+
 /** Read the host's current or retained agent snapshot without opening a native session. */
 export async function catalogPaseoAgent(
   api: Pick<PaseoApi, 'agents'>,
@@ -80,9 +86,8 @@ export async function catalogPaseoAgent(
   const agent = result?.agent;
   if (!agent || agent.id !== id || agent.internal) return;
   const provider = agent.runtimeInfo?.provider ?? agent.provider;
-  const family = provider.split('/')[0];
-  const harness = family === 'ltcook' ? 'pi' : family;
-  if (harness !== 'pi' && harness !== 'codex') return;
+  const harness = catalogHarness(provider);
+  if (!harness) return;
   return {
     id,
     cwd: agent.cwd,
@@ -149,6 +154,66 @@ export function createPaseoCatalog({
       if (cursor) seen.add(cursor);
     } while (cursor);
     return { entries, complete: true };
+  }
+  async function catalogScopeOptions(
+    workspaces: readonly PaseoWorkspace[],
+  ): Promise<CatalogScopeOption[]> {
+    const options: CatalogScopeOption[] = [
+      { scope: { kind: 'global' }, label: 'Global' },
+      { scope: { kind: 'harness', harness: 'pi' }, label: 'Harness · Pi' },
+      { scope: { kind: 'harness', harness: 'codex' }, label: 'Harness · Codex' },
+    ];
+    const redactLabel = (label: string) => redactDiagnosticText(label, environment);
+    const workspaceLabels = new Map(
+      workspaces.map(({ id, title, name }) => [id, redactLabel(title ?? name)]),
+    );
+    for (const [workspaceId, label] of workspaceLabels) {
+      options.push({ scope: { kind: 'workspace', workspaceId }, label: `Workspace · ${label}` });
+    }
+    for (const { status, teamId, name, selection } of teams.catalog()) {
+      if (status !== 'installed') continue;
+      const label = redactLabel(name);
+      options.push({ scope: { kind: 'team', teamId }, label: `Team · ${label}` });
+      for (const member of teams.resolve(selection).definition.members) {
+        options.push({
+          scope: { kind: 'role', teamId, role: member.key },
+          label: `Role · ${label} · ${redactLabel(member.name)}`,
+        });
+      }
+    }
+    const pages = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await nativeApi.agents
+        .list({
+          filter: { includeArchived: false, includeBackground: true },
+          page: { limit: 200, cursor },
+        })
+        .catch(() => undefined);
+      if (!page) break;
+      for (const { agent } of page.entries) {
+        if (agent.internal || !catalogHarness(agent.runtimeInfo?.provider ?? agent.provider))
+          continue;
+        const workspace = agent.workspaceId && workspaceLabels.get(agent.workspaceId);
+        options.push({
+          scope: { kind: 'agent', agentId: agent.id },
+          label: `Agent · ${redactLabel(agent.title ?? agent.id)}${workspace ? ` · ${workspace}` : ''}`,
+        });
+      }
+      cursor = page.pageInfo.nextCursor ?? undefined;
+      if (cursor && pages.has(cursor)) break;
+      if (cursor) pages.add(cursor);
+    } while (cursor);
+    return [
+      ...options.slice(0, 3),
+      ...options
+        .slice(3)
+        .sort(
+          (a, b) =>
+            a.label.localeCompare(b.label) ||
+            JSON.stringify(a.scope).localeCompare(JSON.stringify(b.scope)),
+        ),
+    ];
   }
   async function catalogAgent(agentId: string) {
     const agent = await catalogPaseoAgent(nativeApi, agentId);
@@ -226,8 +291,10 @@ export function createPaseoCatalog({
       | 'agentLive'
     > = {};
     let navigationWorkspaceId: string | undefined;
+    let scopeOptions: CatalogContext['scopeOptions'];
     if (scope.kind === 'global') {
       const { entries, complete } = await catalogWorkspaces();
+      scopeOptions = await catalogScopeOptions(entries);
       if (!complete)
         omitWorkspace('paseo-workspaces', 'The Paseo workspace inventory is incomplete.');
       for (const workspace of entries) {
@@ -320,6 +387,7 @@ export function createPaseoCatalog({
     };
     return {
       ...fields,
+      scopeOptions,
       nativeGuidance,
       identity: instructionHash(JSON.stringify([scope, fields.nativeSessionId, fields.checkoutId])),
       workspaces,

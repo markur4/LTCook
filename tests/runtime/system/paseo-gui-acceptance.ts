@@ -47,11 +47,15 @@ const workerWorkspace = path.join(directory, 'activity-worktree');
 const catalogSourceText = 'Catalog source from authorized worktree.\n';
 const run = promisify(execFile);
 const fixtureSkill = path.join(directory, 'guidance', 'skills', 'activity-fixture', 'SKILL.md');
+const catalogSkillSupport = 'examples/checklist.md';
+const catalogSupportText = '# Check the supplied fixture';
 await mkdir(path.dirname(fixtureSkill), { recursive: true });
 await writeFile(
   fixtureSkill,
   '---\nname: activity-fixture\ndescription: Browser activity fixture\n---\nRead the fixture.\n',
 );
+const supportPath = path.join(path.dirname(fixtureSkill), catalogSkillSupport);
+await mkdir(path.dirname(supportPath), { recursive: true });
 for (const entry of [workspace, deployment, piHome, authHome])
   await mkdir(entry, { recursive: true });
 await mkdir(gitWorkspace);
@@ -115,7 +119,13 @@ const baselineExplanation = 'Publishing the brief is required both before and af
 const auditRequests: string[] = [];
 let modelCalls = 0;
 let providerError: unknown;
+let catalogMediaRequests = 0;
 const provider = createHttpServer(async (request, response) => {
+  if (request.url === '/catalog-preview-image.png') {
+    catalogMediaRequests++;
+    response.writeHead(204).end();
+    return;
+  }
   try {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -196,6 +206,10 @@ const provider = createHttpServer(async (request, response) => {
 await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
 const providerAddress = provider.address();
 assert(providerAddress && typeof providerAddress !== 'string');
+await writeFile(
+  supportPath,
+  `${catalogSupportText}\n\n!<a href="http://127.0.0.1:${providerAddress.port}/catalog-preview-image.png">External image</a>\n`,
+);
 async function inspectStage(name: string): Promise<void> {
   stage = name;
   console.log(JSON.stringify({ stage, snapshot: await browser('snapshot') }));
@@ -249,6 +263,13 @@ async function openExplorerPanel(name: string): Promise<void> {
   await selectNewTabItem(`${explorer} [aria-label="New tab"]`, name);
 }
 async function openActivityPanel(): Promise<void> {
+  const snapshot = await browser('snapshot');
+  if (snapshot.includes('Recent conversation activity')) return;
+  if (snapshot.includes('button "Close menu"')) await clickButton('Close menu');
+  if (snapshot.includes('button "Activity"')) {
+    await clickButton('Activity');
+    return;
+  }
   await browser('press', 'Control+k');
   await browser(
     'find',
@@ -597,6 +618,23 @@ try {
     teamSelection: 'default-minimal',
     environment,
   });
+  let delayedGlobalRefresh:
+    | {
+        started: ReturnType<typeof Promise.withResolvers<string>>;
+        release: ReturnType<typeof Promise.withResolvers<void>>;
+      }
+    | undefined;
+  const realCatalogSnapshot = catalog.snapshot.bind(catalog);
+  catalog.snapshot = async (scope, refresh) => {
+    const gate = scope.kind === 'global' && refresh ? delayedGlobalRefresh : undefined;
+    if (gate) delayedGlobalRefresh = undefined;
+    const snapshot = await realCatalogSnapshot(scope, refresh);
+    if (gate) {
+      gate.started.resolve(snapshot.id);
+      await gate.release.promise;
+    }
+    return snapshot;
+  };
   api.setCatalog(catalog, acceptObservation);
   const agentsBeforeCatalog = await host.api.agents.list();
   assert.equal(
@@ -606,9 +644,19 @@ try {
   );
   const modelCallsBeforeCatalog = modelCalls;
   const globalCatalog = await catalog.snapshot({ kind: 'global' });
-  const globalInstructionCount = globalCatalog.entries.filter(
-    (entry) => entry.category === 'instructions',
-  ).length;
+  const globalWorktreeScope = globalCatalog.scopeOptions?.find(
+    ({ scope }) => scope.kind === 'workspace' && scope.workspaceId === catalogWorkspace.id,
+  );
+  assert(
+    globalWorktreeScope,
+    'Global Catalog lists the registered worktree as an independent scope',
+  );
+  const globalSkill = globalCatalog.entries.find(
+    (entry) => entry.category === 'skills' && entry.name === 'activity-fixture',
+  );
+  assert(globalSkill, 'Catalog discovers the registered skill document');
+  const skillDetail = await catalog.detail(globalCatalog.id, globalSkill.id);
+  assert(skillDetail?.entry.supportingFiles?.includes(catalogSkillSupport));
   const globalCatalogEntry = globalCatalog.entries.find(
     (entry) =>
       entry.name === 'AGENTS.md' &&
@@ -734,26 +782,170 @@ try {
   });
   api.setInstructionAudit(instructionAudit);
   await browser('set', 'viewport', '1440', '1000');
-  await browser('open', `http://${host.listen}`);
+  const catalogRaceObserver = path.join(directory, 'catalog-race-observer.js');
+  await writeFile(
+    catalogRaceObserver,
+    `
+    window.WebSocket = class extends window.WebSocket {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', ({ data }) => {
+          const expected = window.ltcookCatalogExpectedSnapshot;
+          if (!expected || typeof data !== 'string' || !data.includes('"plugin.rpc.invoke.response"')) return;
+          if (data.includes(JSON.stringify(expected)))
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              window.ltcookCatalogReceivedSnapshot = expected;
+            }));
+        });
+      }
+    };
+  `,
+  );
+  await browser('--init-script', catalogRaceObserver, 'open', `http://${host.listen}`);
   await browser('wait', '--text', 'New workspace');
   await inspectStage('native-desktop-entry');
   await browser('wait', '[aria-label="Catalog"]');
   await clickButton('Catalog');
   await browser('wait', '--text', 'Global');
-  await clickButton(`Instructions · ${globalInstructionCount}`);
+  const visibleCatalog = async (selector: string) => {
+    const marker = randomUUID();
+    await browser(
+      'wait',
+      '--fn',
+      `Array.from(document.querySelectorAll(${JSON.stringify('[data-testid="ltcook-catalog"] ' + selector)}))
+        .some(node => {
+          if (node.closest('[aria-hidden="true"],[inert]')) return false;
+          if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+          const root = node.closest('[data-testid="ltcook-catalog"]');
+          const bounds = root.getBoundingClientRect();
+          if (bounds.right <= 0 || bounds.left >= innerWidth || bounds.bottom <= 0 || bounds.top >= innerHeight) return false;
+          node.scrollIntoView({ block: 'center', inline: 'nearest' });
+          node.setAttribute('data-ltcook-test-active', ${JSON.stringify(marker)});
+          return true;
+        })`,
+    );
+    return `[data-ltcook-test-active="${marker}"]`;
+  };
+  const catalogSearch = () => visibleCatalog('[data-testid="ltcook-catalog-search"]');
+  await catalogSearch();
+  const chooseCatalogOption = async (control: string, label: string) => {
+    const trigger = {
+      scope: 'Catalog scope:',
+      'source-filter': 'Source:',
+      'claim-filter': 'Evidence claim:',
+    }[control];
+    assert(trigger);
+    await browser('find', 'role', 'button', 'click', '--name', trigger);
+    await browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact');
+  };
+  const refreshGate = {
+    started: Promise.withResolvers<string>(),
+    release: Promise.withResolvers<void>(),
+  };
+  delayedGlobalRefresh = refreshGate;
+  try {
+    await clickButton('Refresh Catalog');
+    const previousSnapshotId = await Promise.race([
+      refreshGate.started.promise,
+      Bun.sleep(6_000).then(() => {
+        throw new Error('Global refresh did not start');
+      }),
+    ]);
+    await chooseCatalogOption('scope', globalWorktreeScope.label);
+    await browser('wait', '--text', `Workspace · ${catalogWorkspace.id}`);
+    const worktreeSnapshot = await catalog.snapshot({
+      kind: 'workspace',
+      workspaceId: catalogWorkspace.id,
+    });
+    await browser('wait', '--text', `Snapshot ${worktreeSnapshot.id}`);
+    await browser(
+      'eval',
+      `window.ltcookCatalogExpectedSnapshot = ${JSON.stringify(previousSnapshotId)}`,
+    );
+    refreshGate.release.resolve();
+    await browser(
+      'wait',
+      '--fn',
+      `window.ltcookCatalogReceivedSnapshot === ${JSON.stringify(previousSnapshotId)}`,
+    );
+    await browser('wait', '--text', `Snapshot ${worktreeSnapshot.id}`);
+    assert(
+      !(await browser('snapshot')).includes(`Snapshot ${previousSnapshotId}`),
+      'A delayed Global response cannot replace the selected worktree inventory',
+    );
+  } finally {
+    refreshGate.release.resolve();
+  }
+  await chooseCatalogOption('scope', 'Global');
+  const returnedGlobalSnapshot = await catalog.snapshot({ kind: 'global' });
+  await browser('wait', '--text', `Snapshot ${returnedGlobalSnapshot.id}`);
+  const chooseCatalogCategory = (category: 'tools' | 'instructions' | 'skills') =>
+    browser(
+      'find',
+      'role',
+      'button',
+      'click',
+      '--name',
+      `${category[0].toUpperCase()}${category.slice(1)} ·`,
+    );
+  const openCatalogRow = async (id: string, source: string) => {
+    const show = await browser('snapshot');
+    const sourceLabel = source === 'repository' ? 'Repository' : source === 'user' ? 'User' : null;
+    if (sourceLabel && show.includes(`Show ${sourceLabel} ·`))
+      await browser('find', 'role', 'button', 'click', '--name', `Show ${sourceLabel} ·`);
+    await browser(
+      'click',
+      await visibleCatalog(`[data-testid="ltcook-catalog-entry-${id}"] [role="button"]`),
+    );
+  };
+  await chooseCatalogCategory('skills');
+  await browser('fill', await catalogSearch(), 'activity-fixture');
+  await openCatalogRow(globalSkill.id, globalSkill.source);
+  await browser('wait', '--text', 'Read the fixture.');
   await browser(
     'click',
-    `[data-testid="ltcook-catalog-entry-${globalCatalogEntry.id}"] [role="button"]`,
+    await visibleCatalog(
+      `[data-testid="ltcook-catalog-supporting-file-${catalogSkillSupport}"] [role="button"]`,
+    ),
   );
+  await browser('wait', '--text', catalogSupportText.replace(/^# /, ''));
+  await browser('wait', '--text', 'Plain-text preview for a source with HTML or image markup.');
+  assert.equal(catalogMediaRequests, 0, 'Catalog preview does not load embedded media');
+  await browser('set', 'viewport', '390', '844');
+  await browser('wait', '--fn', 'window.innerWidth === 390');
+  await browser('wait', await visibleCatalog('[data-testid="ltcook-catalog-detail-back"]'));
+  await browser(
+    'click',
+    await visibleCatalog('[data-testid="ltcook-catalog-detail-back"] [role="button"]'),
+  );
+  assert.equal((await browser('get', 'value', await catalogSearch())).trim(), 'activity-fixture');
+  await browser('set', 'viewport', '1440', '1000');
+  await chooseCatalogCategory('instructions');
+  await browser('fill', await catalogSearch(), 'AGENTS.md');
+  await chooseCatalogOption('source-filter', 'Repository');
+  await chooseCatalogOption('claim-filter', 'Registered');
+  await browser('wait', '--text', 'No entries match these filters.');
+  await chooseCatalogOption('claim-filter', 'All claims');
+  await browser('wait', await visibleCatalog('[data-testid="ltcook-catalog-source-repository"]'));
+  await browser(
+    'click',
+    await visibleCatalog('[data-testid="ltcook-catalog-coverage-breakdown"] [role="button"]'),
+  );
+  await browser('wait', '--text', 'Missing coverage remains unknown.');
+  await openCatalogRow(globalCatalogEntry.id, globalCatalogEntry.source);
+  assert.equal((await browser('get', 'value', await catalogSearch())).trim(), 'AGENTS.md');
   await browser('wait', '--text', `ID · ${globalCatalogEntry.id}`);
   await browser('wait', '--text', catalogSourceText.trim());
-  await clickButton('Open source · AGENTS.md:1–1');
+  await clickButton('Open source · AGENTS.md:1');
   await browser(
     'wait',
     '--fn',
     `Array.from(document.querySelectorAll('[data-testid="file-source-editor"] .cm-line'))
       .some(line => line.textContent === ${JSON.stringify(catalogSourceText.trim())})`,
   );
+  await clickButton('Catalog');
+  await browser('wait', '--text', `ID · ${globalCatalogEntry.id}`);
+  assert.equal((await browser('get', 'value', await catalogSearch())).trim(), 'AGENTS.md');
   assert.equal(
     modelCalls,
     modelCallsBeforeCatalog,
@@ -1219,6 +1411,15 @@ try {
   assert.equal((await crossAgent.refresh())?.agent.workspaceId, differentWorkspace.id);
   await openActivityPanel();
   await browser('wait', '--text', 'Recent conversation activity');
+  const beforeSubagentCatalog = (await browser('get', 'url')).trim();
+  await browser('wait', `[aria-label="Open Catalog for subagent ${crossAgent.id}"]`);
+  await clickActivity(`[aria-label="Open Catalog for subagent ${crossAgent.id}"]`);
+  await browser('wait', '--text', `Agent · ${crossAgent.id}`);
+  await inspectStage('native-subagent-catalog');
+  await browser('open', beforeSubagentCatalog);
+  await waitForComposer(mobileLeader.agent.title);
+  await openActivityPanel();
+  await browser('wait', '--text', 'Recent conversation activity');
   assert(
     (await browser('snapshot')).includes('Close Explorer sidebar'),
     'Activity opens in Explorer',
@@ -1479,16 +1680,20 @@ try {
   assert.equal(agentSourceTarget.lineStart, 1);
   assert.equal(agentSourceTarget.lineEnd, 1);
   await browser('wait', `[aria-label="Open Catalog for agent ${crossAgent.id}"]`);
-  await clickActivity(`[aria-label="Open Catalog for agent ${crossAgent.id}"]`);
-  await browser('wait', '--text', `Agent · ${crossAgent.id}`);
-  await clickButton(`Instructions · ${agentInstructionCount}`);
-  await browser(
-    'click',
-    `[data-testid="ltcook-catalog-entry-${agentCatalogEntry.id}"] [role="button"]`,
+  const instructionCountAction = `[aria-label^="Open Instructions Catalog for agent ${crossAgent.id}."][aria-label*=" ${agentInstructionCount} discovered."]`;
+  await browser('wait', instructionCountAction);
+  assert(
+    (await browser('get', 'text', instructionCountAction)).includes(String(agentInstructionCount)),
+    'Activity displays the matching scoped instruction count',
   );
+  await clickActivity(instructionCountAction);
+  await browser('wait', '--text', `Agent · ${crossAgent.id}`);
+  await browser('wait', '--text', `Instructions · ${agentInstructionCount}`);
+  await browser('fill', await catalogSearch(), 'AGENTS.md');
+  await openCatalogRow(agentCatalogEntry.id, agentCatalogEntry.source);
   await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
   await browser('wait', '--text', catalogSourceText.trim());
-  await clickButton('Open source · AGENTS.md:1–1');
+  await clickButton('Open source · AGENTS.md:1');
   await browser(
     'wait',
     '--fn',
@@ -1973,11 +2178,16 @@ try {
       (error: unknown) => error,
     );
   try {
-    await clickButton('Services');
+    const openServices = async () => {
+      const current = await browser('snapshot');
+      if (!current.includes('button "Services"')) await clickButton('Open menu');
+      await clickButton('Services');
+    };
+    await openServices();
     const installationBugHunter = '[aria-label="Installation BugHunter controls"]';
     await browser('wait', `${group} ${installationBugHunter}`);
-    await clickButton('Services');
-    await clickButton('Activity');
+    await openServices();
+    await openActivityPanel();
     const workspaceBugHunter = '[aria-label="Open BugHunter"]';
     await browser('wait', `${explorer} ${workspaceBugHunter}`);
     assert.equal(
