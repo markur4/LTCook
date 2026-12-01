@@ -433,6 +433,7 @@ export function ActivityPanel(props: ActivityPanelProps) {
               theme={props.theme}
               workspaceId={props.workspaceId}
               workspaceLabel={workspaceLabel || 'this workspace'}
+              collapsible
               openFile={auditSourceNavigation(props)}
               openScreen={(input) => props.client.openScreen(input)}
             />

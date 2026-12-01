@@ -451,7 +451,8 @@ All notable changes to `ltcook` will be documented in this file.
   shows the evidence and separate investigation and repair blockers.
 
 - Instruction Audit appears under Activity → Services and uses the current
-  Paseo workspace. [#150](https://github.com/markur4/LTCook/issues/150)
+  Paseo workspace. The card starts collapsed.
+  [#150](https://github.com/markur4/LTCook/issues/150), [#160](https://github.com/markur4/LTCook/issues/160)
 
 - **Follow Worktree** tracks the focused agent's checkout through managed Pass
   preparation, reconnects, and runtime restarts. The chat diff count uses the

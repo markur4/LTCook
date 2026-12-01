@@ -450,8 +450,8 @@ or to diagnose a runner crash. To undo this setup, remove only
 
 ## Audit written instructions in Paseo
 
-In the Explorer, open **Activity → Services → Instruction Audit** and select
-**Run** to audit the current Paseo workspace. In the main sidebar, the audit
+In the Explorer, expand **Instruction Audit** under **Activity → Services**,
+then select **Run** to audit the current Paseo workspace. In the main sidebar, the audit
 card under **Services** lets you choose a Paseo workspace. Manual Audit examines
 authorized file-backed instructions. It starts
 with `@mid` at high reasoning. Expand either model setting to choose an available

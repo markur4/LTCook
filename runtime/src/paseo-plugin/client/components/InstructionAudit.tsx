@@ -14,7 +14,7 @@ import {
   type AuditStatus,
 } from '../../shared/instruction-audit';
 import { auditSourceNavigation, type AuditFileLocation } from '../audit-source-navigation';
-import { ActivityButton, ActivityStatus, ActivityText } from './ActivityCard';
+import { ActivityButton, ActivityCard, ActivityStatus, ActivityText } from './ActivityCard';
 import type { Theme } from './PanelChrome';
 
 export const INSTRUCTION_AUDIT_REPORT_SCREEN = 'instruction-audit-report';
@@ -251,16 +251,19 @@ export function WorkspaceInstructionAudit({
   workspaceSelector,
   openScreen,
   openFile,
+  collapsible = false,
 }: {
   theme: Theme;
   workspaceId: string;
   workspaceLabel: string;
   workspaceSelector?: ReactNode;
+  collapsible?: boolean;
   openScreen: PluginSidebarItemProps['openScreen'];
   openFile?: (target: AuditFileLocation) => void;
 }) {
   const command = useRpc(instructionAuditRpc);
   const [status, setStatus] = useState<AuditStatus>();
+  const [expanded, setExpanded] = useState(false);
   const [requestedApproval, setRequestedApproval] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -308,15 +311,40 @@ export function WorkspaceInstructionAudit({
   }
 
   const disconnected = stream.status === 'error' || stream.status === 'closed';
-  if (!status) {
+
+  function renderCard(controls: ReactNode) {
+    if (collapsible) {
+      return (
+        <ActivityCard
+          theme={theme}
+          title="Instruction Audit"
+          icon="ClipboardCheck"
+          summary={null}
+          summaryLabel="Workspace instruction conflicts"
+          status={disconnected ? 'Unavailable' : status ? phaseLabel[status.phase] : 'Loading'}
+          open={expanded}
+          onToggle={() => setExpanded((open) => !open)}
+        >
+          {controls}
+        </ActivityCard>
+      );
+    }
     return (
       <View style={auditCardStyle(theme)}>
-        <AuditHeading theme={theme} />
+        <AuditHeading theme={theme} phase={status?.phase} />
+        {controls}
+      </View>
+    );
+  }
+
+  if (!status) {
+    return renderCard(
+      <>
         {workspaceSelector}
         <ActivityText theme={theme} tone={disconnected ? 'warning' : 'muted'}>
           {disconnected ? 'Could not load Instruction Audit.' : 'Loading Instruction Audit…'}
         </ActivityText>
-      </View>
+      </>,
     );
   }
   const approval = status.approval;
@@ -327,9 +355,8 @@ export function WorkspaceInstructionAudit({
   const manualDisabled = disabled || manualApproval !== undefined;
   const count = status.conflictCount === null ? 'unknown' : String(status.conflictCount);
 
-  return (
-    <View style={auditCardStyle(theme)}>
-      <AuditHeading theme={theme} phase={status.phase} />
+  return renderCard(
+    <>
       {workspaceSelector}
       {disconnected && (
         <ActivityText theme={theme} tone="warning">
@@ -542,7 +569,7 @@ export function WorkspaceInstructionAudit({
           openScreen={openScreen}
         />
       )}
-    </View>
+    </>,
   );
 }
 
