@@ -129,7 +129,13 @@ const provider = createHttpServer(async (request, response) => {
     const exerciseBugHunter = prompt.includes(bugHunterPrompt);
     if (exerciseBugHunter) await bugHunterReply.promise;
     const exerciseParallel = prompt.includes('Exercise Activity parallel tools');
-    const exerciseActivity = exerciseParallel || prompt.includes('Exercise Activity tools');
+    const exerciseDetails = prompt.includes('Exercise Recent call details');
+    const exerciseRetention = prompt.includes('Age out the selected Activity call');
+    const exerciseActivity =
+      exerciseParallel ||
+      exerciseDetails ||
+      exerciseRetention ||
+      prompt.includes('Exercise Activity tools');
     const needsTools =
       exerciseActivity && !input.messages?.slice(lastUser + 1).some(({ role }) => role === 'tool');
     const reply = exerciseBugHunter
@@ -142,7 +148,17 @@ const provider = createHttpServer(async (request, response) => {
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const toolRequests = exerciseParallel
       ? Array.from({ length: 2 }, () => ({ name: 'bash', args: { command: 'sleep 7' } }))
-      : Array.from({ length: 8 }, () => ({ name: 'read', args: { path: fixtureSkill } }));
+      : exerciseDetails
+        ? ['alpha', 'beta'].map((job) => ({
+            name: 'bash',
+            args: {
+              command: `awk 'BEGIN { print ${JSON.stringify(JSON.stringify({ job, ready: true }))}; exit ${job === 'beta' ? 2 : 0} }'`,
+            },
+          }))
+        : Array.from({ length: exerciseRetention ? 34 : 8 }, () => ({
+            name: 'read',
+            args: { path: fixtureSkill },
+          }));
     const tools = needsTools
       ? toolRequests.map(({ name, args }, index) => ({
           index,
@@ -186,6 +202,31 @@ async function inspectStage(name: string): Promise<void> {
 }
 async function clickButton(name: string): Promise<void> {
   await browser('find', 'role', 'button', 'click', '--name', name, '--exact');
+}
+async function scrollToActivity(selector: string): Promise<void> {
+  await browser('wait', selector);
+  await browser(
+    'eval',
+    `document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'center', inline: 'nearest' })`,
+  );
+}
+async function clickActivity(selector: string): Promise<void> {
+  await scrollToActivity(selector);
+  await browser('click', selector);
+}
+async function waitForCallInChat(turnId: string, callId: string): Promise<void> {
+  const nativeId = `agent_tool_turn:${encodeURIComponent(turnId)}/${encodeURIComponent(callId)}`;
+  await browser(
+    'wait',
+    '--fn',
+    `(() => {
+      const row = [...document.querySelectorAll('[data-message-id]')]
+        .find(node => node.getAttribute('data-message-id') === ${JSON.stringify(nativeId)});
+      if (!row) return false;
+      const bounds = row.getBoundingClientRect();
+      return bounds.height > 0 && bounds.bottom > 0 && bounds.top < window.innerHeight;
+    })()`,
+  );
 }
 const explorer = '[data-testid="workspace-explorer-sidebar"]';
 async function selectNewTabItem(addTab: string, name: string): Promise<void> {
@@ -615,9 +656,9 @@ try {
   const audited = await host.api.workspaces.open(workspace);
   const checkout = await openRepositoryWorkspace(workspace);
   instructionAudit = new InstructionAuditService({
-    state: new InstructionAuditState(path.join(directory, 'instruction-audit.json')),
-    // > The browser exercises enrollment and the initial baseline. The integration suite owns real file events.
+    // > The browser exercises audit controls. Filesystem monitoring has its own integration coverage.
     observeFiles: false,
+    state: new InstructionAuditState(path.join(directory, 'instruction-audit.json')),
     environment: {
       LTCOOK_MODEL_MEDIUM: 'openai-codex/gpt-6.1-terra',
       LTCOOK_MODEL_SMOL: 'openai-codex/gpt-6-luna',
@@ -1190,13 +1231,13 @@ try {
       (button) => button.getAttribute('aria-label').includes('Persistent')
     )`,
   );
-  await browser('click', '[aria-label^="Adjutant,"][aria-label*="Persistent"]');
+  await clickActivity('[aria-label^="Adjutant,"][aria-label*="Persistent"]');
   assert.equal(
     (await browser('get', 'count', '[aria-label="Archive Adjutant"]')).trim(),
     '0',
     'Activity cannot archive the managed persistent Adjutant',
   );
-  await browser('click', '[aria-label^="Adjutant,"][aria-label*="Persistent"]');
+  await clickActivity('[aria-label^="Adjutant,"][aria-label*="Persistent"]');
   assert.equal(
     (await browser('get', 'count', '[aria-label="Archive eligible subagents"]')).trim(),
     '0',
@@ -1210,7 +1251,7 @@ try {
     '--fn',
     `Boolean(document.querySelector('[aria-label="activity-fixture, observed skill load"]'))`,
   );
-  await clickButton('activity-fixture, observed skill load');
+  await clickActivity('[aria-label="activity-fixture, observed skill load"]');
   await browser(
     'wait',
     '--fn',
@@ -1223,7 +1264,7 @@ try {
     await browser('get', 'text', '[aria-label="Open skill in new tab"]'),
     /Open skill in new tab/,
   );
-  await clickButton('Open skill in new tab');
+  await clickActivity('[aria-label="Open skill in new tab"]');
   await browser('wait', skillDocument);
   await browser(
     'wait',
@@ -1250,14 +1291,20 @@ try {
     '--fn',
     `document.querySelectorAll('[aria-label="read, 8 calls"]').length === 1`,
   );
-  await clickButton('read, 8 calls');
+  await clickActivity('[aria-label="read, 8 calls"]');
+  await browser(
+    'wait',
+    '--fn',
+    `document.querySelectorAll('[aria-label^="read call, Success,"]').length === 6`,
+  );
+  await clickActivity('[aria-label="Show more read calls"]');
   await browser(
     'wait',
     '--fn',
     `document.querySelectorAll('[aria-label^="read call, Success,"]').length === 8`,
   );
   stage = 'native-activity-tool-skill-document';
-  await clickButton('Open skill in new tab');
+  await clickActivity('[aria-label="Open skill in new tab"]');
   await browser('wait', skillDocument);
   await browser(
     'wait',
@@ -1266,8 +1313,10 @@ try {
   );
   await clickButton(mobileLeader.agent.title);
   await waitForComposer(mobileLeader.agent.title);
-  if (!(await browser('snapshot')).includes('Close read preview'))
-    await clickButton('read, 8 calls');
+  if (!(await browser('snapshot')).includes('Show in Chat, read 1 of 8 at')) {
+    await clickActivity('[aria-label="read, 8 calls"]');
+    await clickActivity('[aria-label="Show more read calls"]');
+  }
 
   stage = 'native-activity-show-in-chat';
   await browser('wait', '[aria-label^="Show in Chat, read 1 of 8 at"]');
@@ -1287,27 +1336,17 @@ try {
   assert.equal(calls.length, 8);
   for (const index of [0, 7]) {
     const call = calls[index]!;
-    const nativeId = `agent_tool_turn:${encodeURIComponent(call.turnId)}/${encodeURIComponent(call.id)}`;
-    await browser('click', `[aria-label^="Show in Chat, read ${index + 1} of 8 at"]`);
-    await browser(
-      'wait',
-      '--fn',
-      `(() => {
-        const row = [...document.querySelectorAll('[data-message-id]')]
-          .find(node => node.getAttribute('data-message-id') === ${JSON.stringify(nativeId)});
-        if (!row) return false;
-        const bounds = row.getBoundingClientRect();
-        return bounds.height > 0 && bounds.bottom > 0 && bounds.top < window.innerHeight;
-      })()`,
-    );
+    await clickActivity(`[aria-label^="Show in Chat, read ${index + 1} of 8 at"]`);
+    await waitForCallInChat(call.turnId, call.id);
   }
-  await clickButton('Close read preview');
+  await clickActivity('[aria-label="read, 8 calls"]');
   await browser(
     'wait',
     '--fn',
     `Boolean(document.querySelector('[aria-label="activity-fixture, observed skill load"]'))`,
   );
-  await clickButton('activity-fixture, observed skill load');
+  if (!(await browser('snapshot')).includes('Close activity-fixture preview'))
+    await clickActivity('[aria-label="activity-fixture, observed skill load"]');
   await openActivityPanel();
   await browser(
     'wait',
@@ -1367,7 +1406,7 @@ try {
     (await browser('get', 'text', '[aria-label="Open Adjutant conversation"]')).trim(),
     'Open',
   );
-  await clickButton('Open Adjutant conversation');
+  await clickActivity('[aria-label="Open Adjutant conversation"]');
   await waitForComposer('Adjutant');
   await browser('set', 'viewport', '1440', '1000');
   await browser(
@@ -1388,7 +1427,7 @@ try {
   await clickButton(`Back to ${mobileLeader.agent.title}`);
   await waitForComposer(mobileLeader.agent.title);
   await browser('wait', '--text', 'RAG Index');
-  await clickButton('Open Activity cross-worktree worker conversation');
+  await clickActivity('[aria-label="Open Activity cross-worktree worker conversation"]');
   await waitForComposer('Activity cross-worktree worker');
   await browser('wait', '--text', workerWorkspace);
   await inspectStage('native-activity-cross-worktree');
@@ -1396,7 +1435,7 @@ try {
   await browser(
     'wait',
     '--fn',
-    `document.querySelectorAll('[aria-label="bash, 2 calls, 2 running"]').length === 1`,
+    `document.querySelectorAll('[aria-label="sleep, 2 calls, 2 running"]').length === 1`,
   );
   const busyRestart = await reserveIdleRestart();
   assert(busyRestart.status === 'busy' && busyRestart.activeTurns > 0);
@@ -1440,7 +1479,7 @@ try {
   assert.equal(agentSourceTarget.lineStart, 1);
   assert.equal(agentSourceTarget.lineEnd, 1);
   await browser('wait', `[aria-label="Open Catalog for agent ${crossAgent.id}"]`);
-  await clickButton(`Open Catalog for agent ${crossAgent.id}`);
+  await clickActivity(`[aria-label="Open Catalog for agent ${crossAgent.id}"]`);
   await browser('wait', '--text', `Agent · ${crossAgent.id}`);
   await clickButton(`Instructions · ${agentInstructionCount}`);
   await browser(
@@ -1466,6 +1505,131 @@ try {
   await clickButton(`Back to ${mobileLeader.agent.title}`);
   await waitForComposer(mobileLeader.agent.title);
   await browser('wait', '--text', 'RAG Index');
+
+  stage = 'native-activity-cross-workspace-details';
+  await browser('set', 'viewport', '1440', '740');
+  const detailsPanel = '[data-testid="ltcook-tool-call-details"]';
+  const crossCard = `[data-testid="ltcook-activity-agent-${crossAgent.id}"]`;
+  const crossSearch = `${crossCard} [data-testid="ltcook-activity-search"]`;
+  await clickActivity(`${crossCard} [aria-label*=" recent,"]`);
+  await browser('fill', crossSearch, 'sleep');
+  await clickActivity(`${crossCard} [aria-label="sleep, 2 calls"]`);
+  const crossDetailsAction = `${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`;
+  const sidebar = `document.querySelector('[data-testid="ltcook-activity-sidebar-scroll"]')`;
+  const sidebarOffset = `${sidebar}?.scrollTop`;
+  await scrollToActivity(crossDetailsAction);
+  const savedSidebarOffset = Number(await browser('eval', sidebarOffset));
+  assert(savedSidebarOffset > 0, 'Scrolled the Leader sidebar to the cross-workspace worker');
+  await browser('click', crossDetailsAction);
+  await browser('wait', '--text', 'sleep 7');
+  await clickButton('Show in Chat');
+  const crossTitle = (await crossAgent.refresh())?.agent.title;
+  assert(crossTitle);
+  await waitForComposer(crossTitle);
+  await clickButton(`Back to ${mobileLeader.agent.title}`);
+  await waitForComposer(mobileLeader.agent.title);
+  try {
+    await browser(
+      'wait',
+      '--fn',
+      `(() => {
+        const sidebar = ${sidebar};
+        return document.querySelector(${JSON.stringify(crossSearch)})?.value === 'sleep' &&
+          document.querySelector(${JSON.stringify(crossDetailsAction)}) && sidebar &&
+          Math.abs(sidebar.scrollTop - Math.min(${savedSidebarOffset}, sidebar.scrollHeight - sidebar.clientHeight)) < 3;
+      })()`,
+    );
+  } catch (error) {
+    const actual = await browser(
+      'eval',
+      `(() => { const sidebar = ${sidebar}; return sidebar && { offset: sidebar.scrollTop, extent: sidebar.scrollHeight - sidebar.clientHeight }; })()`,
+    );
+    throw new Error(`Could not restore Activity sidebar offset ${savedSidebarOffset}: ${actual}`, {
+      cause: error,
+    });
+  }
+
+  stage = 'native-activity-call-details';
+  const leaderWorkspaceId = mobileLeader.agent.workspaceId;
+  assert(leaderWorkspaceId);
+  const fixtureWorker = await host.api.workspaces.ref(leaderWorkspaceId).agents.create({
+    parent: mobileSession.id,
+    title: 'Recent call fixture worker',
+    config: { provider: 'pi/fixture/test' },
+    env: environment,
+  });
+  await fixtureWorker.send('Exercise Recent call details');
+  await fixtureWorker.waitForFinish(30_000);
+  const workerTimeline = await fixtureWorker.timeline.refetch({
+    direction: 'tail',
+    projection: 'canonical',
+    limit: 32,
+  });
+  const workerCalls = workerTimeline.entries.filter(
+    ({ item }) => item.type === 'tool_call' && item.detail.type === 'shell',
+  );
+  assert.equal(workerCalls.length, 2);
+  const workerCard = `[data-testid="ltcook-activity-agent-${fixtureWorker.id}"]`;
+  await clickActivity(`${workerCard} [aria-label*=" recent,"]`);
+  const workerSearch = `${workerCard} [data-testid="ltcook-activity-search"]`;
+  await browser('fill', workerSearch, 'awk');
+  await clickActivity(`${workerCard} [aria-label="awk, 2 calls, 1 failed"]`);
+  const workerRows = `${workerCard} [data-testid="ltcook-activity-call"]`;
+  const recordedOutput = `${detailsPanel} [data-testid="ltcook-tool-call-output"]`;
+  const visibleOutputIncludes = (value: string) =>
+    `Array.from(document.querySelectorAll(${JSON.stringify(recordedOutput)})).some(output =>
+      output.getClientRects().length && !output.closest('[aria-hidden="true"]') &&
+      output.textContent.includes(${JSON.stringify(value)}))`;
+  await clickActivity(
+    `${workerRows}:has([aria-label^="bash call, Success,"]) [aria-label^="Open Tool Call, awk"]`,
+  );
+  await browser(
+    'wait',
+    '--fn',
+    `${visibleOutputIncludes('alpha')} &&
+     document.querySelector(${JSON.stringify(workerSearch)})?.value === 'awk'`,
+  );
+  const visibleToolCallTabs = `Array.from(document.querySelectorAll('[aria-label="Tool Call"][aria-selected]'))
+    .filter(tab => tab.getClientRects().length && !tab.closest('[aria-hidden="true"]')).length`;
+  assert.equal(Number(await browser('eval', visibleToolCallTabs)), 1);
+  await clickActivity(
+    `${workerRows}:has([aria-label^="bash call, Failed,"]) [aria-label^="Open Tool Call, awk"]`,
+  );
+  const chosen = workerCalls.find(
+    ({ item }) =>
+      item.type === 'tool_call' &&
+      item.detail.type === 'shell' &&
+      item.detail.command.includes('beta'),
+  );
+  assert(chosen?.turnId && chosen.item.type === 'tool_call' && chosen.item.detail.type === 'shell');
+  assert.equal(chosen.item.status, 'failed');
+  await browser('wait', '--fn', visibleOutputIncludes('beta'));
+  assert.equal(
+    Number(await browser('eval', visibleToolCallTabs)),
+    1,
+    'Both invocations reuse the same agent-scoped Tool Call tab',
+  );
+
+  stage = 'native-activity-aged-call-details';
+  await clickActivity(workerSearch);
+  await browser('press', 'Control+a');
+  await browser('press', 'Backspace');
+  await fixtureWorker.send('Age out the selected Activity call');
+  await fixtureWorker.waitForFinish(30_000);
+  await browser(
+    'wait',
+    '--fn',
+    `document.querySelector(${JSON.stringify(`${workerCard} [aria-label="read, 32 calls"]`)}) &&
+     !document.querySelector(${JSON.stringify(`${workerCard} [aria-label^="awk,"]`)})`,
+  );
+  await browser('reload');
+  await browser('wait', '--fn', visibleOutputIncludes('beta'));
+  await clickButton('Show in Chat');
+  await waitForCallInChat(chosen.turnId, chosen.item.callId);
+  await clickButton(mobileLeader.agent.title);
+  await waitForComposer(mobileLeader.agent.title);
+  await browser('wait', '--text', 'RAG Index');
+  await browser('set', 'viewport', '1440', '1000');
 
   memory = new ConversationRecords({
     databasePath: path.join(directory, 'activity-conversation.sqlite'),
@@ -1497,21 +1661,21 @@ try {
   await browser('wait', '--text', 'Recent conversation activity');
   assert(activityRequests > requestsWhileHidden, 'Reopening Activity resumes observation');
   stage = 'native-activity-switches';
-  await browser('click', '[aria-label^="RAG Index,"]');
+  await clickActivity('[aria-label^="RAG Index,"]');
   const indexingSwitch = '[role="switch"][aria-label="Index updates"]';
-  await browser('click', indexingSwitch);
+  await clickActivity(indexingSwitch);
   await browser('wait', '[aria-label^="RAG Index,"][aria-label*="Paused"]');
   assert.equal(colgrep.isIndexingEnabled(), false);
-  await browser('click', indexingSwitch);
+  await clickActivity(indexingSwitch);
   await browser(
     'wait',
     '--fn',
     `document.querySelector(${JSON.stringify(indexingSwitch)})?.checked === true`,
   );
   assert.equal(colgrep.isIndexingEnabled(), true);
-  await browser('click', '[aria-label^="Last checked,"]');
+  await clickActivity('[aria-label^="Last checked,"]');
   await browser('wait', '--text', 'A check can finish without publishing a new index.');
-  await browser('click', '[aria-label^="Last queried,"]');
+  await clickActivity('[aria-label^="Last queried,"]');
   await browser('wait', '--text', 'including queries with zero matches.');
   stage = 'native-repository-query';
   await writeFile(
@@ -1578,7 +1742,7 @@ try {
       return Boolean(key && value && getComputedStyle(key).color !== getComputedStyle(value).color);
     })()`,
   );
-  await browser('click', '[aria-label^="RAG Index,"]');
+  await clickActivity('[aria-label^="RAG Index,"]');
   await clickButton(mobileLeader.agent.title);
   await waitForComposer(mobileLeader.agent.title);
   stage = 'native-repository-query-launcher';
@@ -1650,13 +1814,13 @@ try {
   await waitForComposer('Adjutant');
   await inspectStage('panel-direct-child-conversation');
   stage = 'native-activity-delegation-handoff';
-  await openActivityPanel();
+  await clickButton('Activity');
   await browser('wait', '[aria-label^="Last delegation handoff,"]');
-  await browser('click', '[aria-label^="Last delegation handoff,"]');
+  await clickActivity('[aria-label^="Last delegation handoff,"]');
   await browser('wait', '--text', 'Action batches represented');
   const handoff = await browser('snapshot');
   assert(handoff.includes(mobileLeader.agent.title), 'Activity names the sending Leader');
-  await browser('click', '[aria-label^="Last delegation handoff,"]');
+  await clickActivity('[aria-label^="Last delegation handoff,"]');
   await openExplorerPanel('Tasks');
   await browser('wait', '--text', 'Task Board');
   await inspectStage('contextual-task-board');
@@ -1776,7 +1940,7 @@ try {
     const installationBugHunter = '[aria-label="Installation BugHunter controls"]';
     await browser('wait', `${group} ${installationBugHunter}`);
     await clickButton('Services');
-    await openActivityPanel();
+    await clickButton('Activity');
     const workspaceBugHunter = '[aria-label="Open BugHunter"]';
     await browser('wait', `${explorer} ${workspaceBugHunter}`);
     assert.equal(
@@ -1790,7 +1954,7 @@ try {
       '1',
       'Activity displays only one BugHunter row',
     );
-    await clickButton('Open BugHunter');
+    await clickActivity('[aria-label="Open BugHunter"]');
     await browser('wait', '--text', 'Fixture lease remains held after a refresh error.');
     assert((await browser('snapshot')).includes('repository-index'));
     await browser('wait', '--text', bugHunterPrompt);
