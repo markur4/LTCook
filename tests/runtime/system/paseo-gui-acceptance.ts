@@ -177,6 +177,14 @@ async function inspectStage(name: string): Promise<void> {
 async function clickButton(name: string): Promise<void> {
   await browser('find', 'role', 'button', 'click', '--name', name, '--exact');
 }
+async function clickActivity(selector: string): Promise<void> {
+  await browser('wait', selector);
+  await browser(
+    'eval',
+    `document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'center', inline: 'nearest' })`,
+  );
+  await browser('click', selector);
+}
 async function waitForCallInChat(turnId: string, callId: string): Promise<void> {
   const nativeId = `agent_tool_turn:${encodeURIComponent(turnId)}/${encodeURIComponent(callId)}`;
   await browser(
@@ -579,6 +587,8 @@ try {
   const audited = await host.api.workspaces.open(workspace);
   const checkout = await openRepositoryWorkspace(workspace);
   instructionAudit = new InstructionAuditService({
+    // > The browser exercises audit controls. Filesystem monitoring has its own integration coverage.
+    observeFiles: false,
     state: new InstructionAuditState(path.join(directory, 'instruction-audit.json')),
     environment: {
       LTCOOK_MODEL_MEDIUM: 'openai-codex/gpt-6.1-terra',
@@ -1201,14 +1211,14 @@ try {
     '--fn',
     `document.querySelectorAll('[aria-label^="read call, Success,"]').length === 6`,
   );
-  await clickButton('Show more read calls');
+  await clickActivity('[aria-label="Show more read calls"]');
   await browser(
     'wait',
     '--fn',
     `document.querySelectorAll('[aria-label^="read call, Success,"]').length === 8`,
   );
   stage = 'native-activity-tool-skill-document';
-  await clickButton('Open skill in new tab');
+  await clickActivity('[aria-label="Open skill in new tab"]');
   await browser('wait', skillDocument);
   await browser(
     'wait',
@@ -1219,7 +1229,7 @@ try {
   await waitForComposer(mobileLeader.agent.title);
   if (!(await browser('snapshot')).includes('Show in Chat, read 1 of 8 at')) {
     await clickButton('read, 8 calls');
-    await clickButton('Show more read calls');
+    await clickActivity('[aria-label="Show more read calls"]');
   }
 
   stage = 'native-activity-show-in-chat';
@@ -1240,7 +1250,7 @@ try {
   assert.equal(calls.length, 8);
   for (const index of [0, 7]) {
     const call = calls[index]!;
-    await browser('click', `[aria-label^="Show in Chat, read ${index + 1} of 8 at"]`);
+    await clickActivity(`[aria-label^="Show in Chat, read ${index + 1} of 8 at"]`);
     await waitForCallInChat(call.turnId, call.id);
   }
   await clickButton('read, 8 calls');
@@ -1354,8 +1364,8 @@ try {
   const crossSearch = `${crossCard} [data-testid="ltcook-activity-search"]`;
   await browser('click', '[aria-label^="Activity cross-worktree worker,"]');
   await browser('fill', crossSearch, 'sleep');
-  await browser('click', `${crossCard} [aria-label="sleep, 2 calls"]`);
-  await browser('click', `${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`);
+  await clickActivity(`${crossCard} [aria-label="sleep, 2 calls"]`);
+  await clickActivity(`${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`);
   await browser('wait', detailsPanel);
   await browser('wait', '--text', 'sleep 7');
   await browser('click', `${detailsPanel} [aria-label="Show in Chat"]`);
@@ -1393,9 +1403,9 @@ try {
   await browser('click', '[aria-label^="Recent call fixture worker,"]');
   const workerSearch = `${workerCard} [data-testid="ltcook-activity-search"]`;
   await browser('fill', workerSearch, 'printf');
-  await browser('click', `${workerCard} [aria-label="printf, 2 calls"]`);
+  await clickActivity(`${workerCard} [aria-label="printf, 2 calls"]`);
   const workerRows = `${workerCard} [data-testid="ltcook-activity-call"]`;
-  await browser('click', `${workerRows} [aria-label^="Open Tool Call, printf 1 at"]`);
+  await clickActivity(`${workerRows} [aria-label^="Open Tool Call, printf 1 at"]`);
   await browser('wait', detailsPanel);
   await browser(
     'wait',
@@ -1405,7 +1415,7 @@ try {
   );
   const firstDetails = await browser('get', 'text', detailsPanel);
   const chosenJob = firstDetails.includes('alpha') ? 'beta' : 'alpha';
-  await browser('click', `${workerRows} [aria-label^="Open Tool Call, printf 2 at"]`);
+  await clickActivity(`${workerRows} [aria-label^="Open Tool Call, printf 2 at"]`);
   const chosen = workerCalls.find(
     ({ item }) =>
       item.type === 'tool_call' &&
