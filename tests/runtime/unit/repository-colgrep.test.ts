@@ -13,8 +13,11 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Telemetry } from '../../../runtime/src/diagnostics/telemetry.js';
 import { createColgrepProvider } from '../../../runtime/src/repository/providers/colgrep.js';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
+import { startBugScan } from '../../../runtime/src/services/bugscan-integration.js';
+import { repositoryIndexDiagnosticEvent } from '../../../runtime/src/services/repository-index.js';
 import { createRepoSearchTool } from '../../../runtime/src/tools/repo-search.js';
 import { createRepoLocateTool } from '../../../runtime/src/tools/repo-locate.js';
 
@@ -475,3 +478,56 @@ if (process.argv[2] === 'init') {
       }
     }),
 );
+
+test('a real ColGREP validator rejection becomes an installation finding during foreground work', () =>
+  fixture(async (root, source) => {
+    const logPath = path.join(root, 'runtime.jsonl');
+    const build = 'a'.repeat(40);
+    const buildIdentity = `source:${build}`;
+    const telemetry = new Telemetry(logPath, path.join(root, 'trace.json'));
+    telemetry.setBuildIdentity(buildIdentity, build);
+    const written = Promise.withResolvers<void>();
+    const provider = createColgrepProvider({
+      deploymentDirectory: path.join(root, 'missing-assets'),
+      cacheDirectory: path.join(root, 'cache'),
+      async onIndexDiagnostic(diagnostic) {
+        try {
+          await telemetry.record(repositoryIndexDiagnosticEvent(diagnostic));
+          written.resolve();
+        } catch (error) {
+          written.reject(error);
+        }
+      },
+    });
+    const { service, scope } = await startBugScan({
+      runtime: {
+        bugScanRecords: () => ({ load: () => undefined, save: () => {} }),
+        async investigateBugScan() {
+          throw new Error('Foreground work should prevent hunt admission.');
+        },
+      },
+      stateDirectory: root,
+      logPath,
+      currentBuildIdentity: buildIdentity,
+      canStartAutomatic: () => true,
+      canStartHunt: () => false,
+    });
+    const release = provider.indexService.activate(await openRepositoryWorkspace(source));
+    try {
+      await written.promise;
+      await service.ingest();
+      expect(service.list()).toEqual([]);
+      expect(service.diagnostics(scope).findings).toEqual([
+        expect.objectContaining({
+          code: 'repository-index.assets-invalid',
+          count: 1,
+          scope: 'installation',
+          status: 'open',
+        }),
+      ]);
+    } finally {
+      release();
+      await provider.indexService.close();
+      await service.close();
+    }
+  }));

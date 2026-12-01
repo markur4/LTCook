@@ -139,8 +139,10 @@ test('Paseo producers forward observations and qualify only distinct connected t
     expect(first).toMatchObject({ status: 'open', count: 1 });
     expect(first?.recovery).toMatch(/unverified/i);
 
-    daemon.instructionBudget(budget);
+    const nativeThread = '10000000-0000-0000-0000-000000000001';
+    daemon.instructionBudget(budget, nativeThread);
     afterBudget = await waitForRows(observedCount + 2);
+    expect(afterBudget.at(-1).context.nativeThreadId).toBe(nativeThread);
     expect(JSON.stringify(afterBudget)).not.toContain('private-thread');
     expect(JSON.stringify(afterBudget)).not.toContain(budget);
     const repeated = scanner

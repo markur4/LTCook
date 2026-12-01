@@ -3,6 +3,7 @@ import { open } from 'node:fs/promises';
 import { z } from 'zod';
 import { sanitizeEvaluationText } from '../evals/diagnostics.js';
 import {
+  hasRecentTimelineWindow,
   recordFinding,
   recordTimelineWindow,
   recoverFinding,
@@ -60,7 +61,6 @@ const eventSchema = z.object({
       assetCheck: z.literal('current').optional(),
       reportedBytes: z.number().int().positive().max(100_000_000).optional(),
       limitBytes: z.number().int().nonnegative().max(100_000_000).optional(),
-      nativeThreadId: z.uuid().optional(),
       paseoWorkspaceId: z.string().min(1).max(128).optional(),
       producerId: z.uuid().optional(),
       windowStartedAt: z.number().int().nonnegative().optional(),
@@ -442,7 +442,8 @@ export class BugScanService {
   }
 
   diagnostics(scope: string, { hostOnly = false }: { hostOnly?: boolean } = {}) {
-    const since = this.now() - thresholdWindowMs;
+    const now = this.now();
+    const since = now - thresholdWindowMs;
     const hunts = this.state.hunts.filter((hunt) => hunt.scope === scope);
     const observations: ScopedEvidence[] = (this.state.observations ?? []).filter(
       (item) => item.scope === scope,
@@ -528,24 +529,35 @@ export class BugScanService {
       intakeError: this.intakeError,
       paseoLastObservedAt: this.state.paseoLastObservedAt,
       blocker: hostOnly ? undefined : blocker,
-      findings: Object.values(this.state.diagnosticFindings ?? {})
+      findings: Object.entries(this.state.diagnosticFindings ?? {})
         .filter(
-          (finding) =>
+          ([, finding]) =>
             finding.ownerScope === scope && (!hostOnly || finding.scope === 'installation'),
         )
         .sort(
-          (left, right) =>
+          ([, left], [, right]) =>
             Number(right.status === 'open') - Number(left.status === 'open') ||
             right.lastAt - left.lastAt,
         )
         .map(
-          ({
-            samples: _samples,
-            recoveredAt: _recoveredAt,
-            ownerScope: _ownerScope,
-            affectedWorkspaceIds: _affectedWorkspaceIds,
-            ...finding
-          }) => finding,
+          ([
+            key,
+            {
+              samples: _samples,
+              recoveredAt: _recoveredAt,
+              ownerScope: _ownerScope,
+              affectedWorkspaceIds: _affectedWorkspaceIds,
+              ...finding
+            },
+          ]) => ({
+            ...finding,
+            coverage:
+              finding.status === 'open' &&
+              finding.coverage === 'complete' &&
+              !hasRecentTimelineWindow(key, this.state.timelineWindows, now)
+                ? ('incomplete' as const)
+                : finding.coverage,
+          }),
         ),
       aggregates: hostOnly
         ? []

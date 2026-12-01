@@ -100,6 +100,18 @@ export function recoverFinding(
   findings[key] = { ...prior, status: 'recovered', recoveredAt: at, recovery };
 }
 
+export function hasRecentTimelineWindow(
+  findingKey: string,
+  windows: Record<string, TimelineWindow> | undefined,
+  now: number,
+): boolean {
+  return Object.entries(windows ?? {}).some(([streamKey, window]) => {
+    if (now >= window.windowStartedAt + 2 * windowMs) return false;
+    const [, , ownerScope, scopeKey] = JSON.parse(streamKey) as unknown[];
+    return JSON.stringify(['paseo.activity.timeline-latency', ownerScope, scopeKey]) === findingKey;
+  });
+}
+
 export function recordTimelineWindow(
   findings: Record<string, DiagnosticFinding>,
   windows: Record<string, TimelineWindow>,

@@ -856,6 +856,15 @@ test('Activity latency requires two adjacent complete measured windows to open o
       expect(service.diagnostics(first, { hostOnly: true }).findings).toEqual(
         service.diagnostics(first).findings,
       );
+      expect(service.diagnostics(first).findings[0]).toMatchObject({
+        status: 'open',
+        coverage: 'complete',
+      });
+      time += windowMs;
+      expect(service.diagnostics(first).findings[0]).toMatchObject({
+        status: 'open',
+        coverage: 'incomplete',
+      });
       await sample(3, 0, false);
       expect(service.diagnostics(first).findings[0]).toMatchObject({
         status: 'open',

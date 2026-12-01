@@ -950,6 +950,10 @@ async function run(): Promise<void> {
             .verifyAssets(signal)
             .then(async (valid) => {
               if (stopping || !preferences.enabled('bughunter')) return;
+              if (valid) {
+                nextAssetCheckAt = Date.now() + 5 * 60_000;
+                colgrep.indexService.assetsVerified();
+              }
               await telemetry.record({
                 component: 'repository-index',
                 source: 'ltcook',
@@ -961,10 +965,6 @@ async function run(): Promise<void> {
                 operation: 'repository-index.assets',
                 context: { assetCheck: 'current' },
               });
-              if (valid) {
-                nextAssetCheckAt = Date.now() + 5 * 60_000;
-                colgrep.indexService.assetsVerified();
-              }
               urgentPending = true;
               poll();
             })
