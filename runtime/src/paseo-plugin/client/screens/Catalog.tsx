@@ -1,24 +1,82 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View } from 'react-native';
-import { useRpc, type PluginScreenProps } from '@getpaseo/plugin/client';
+import {
+  useAgent,
+  useAgents,
+  useRpc,
+  useWorkspace,
+  useWorkspaces,
+  type PluginOpenScreenInput,
+  type PluginScreenProps,
+} from '@getpaseo/plugin/client';
+import { SettingsSelect, TextInput } from '@getpaseo/plugin/client/ui';
 import {
   catalogCategorySchema,
   catalogDetailRpc,
   catalogScopeSchema,
   catalogSnapshotRpc,
   type CatalogCategory,
+  type CatalogClaim,
   type CatalogDetail,
   type CatalogEntry,
   type CatalogScope,
+  type CatalogScopeOption,
   type CatalogSnapshot,
+  type CatalogSource,
+  type CatalogCoverage,
 } from '../../shared/catalog';
 import { Action, Card, Label } from '../components/PanelChrome';
 import type { Theme } from '../components/PanelChrome';
+import { CatalogEntryDetails } from '../components/CatalogEntryDetails';
 import { auditSourceNavigation } from '../audit-source-navigation';
 
 export const CATALOG_SCREEN = 'catalog';
 
 const categories: CatalogCategory[] = ['tools', 'instructions', 'skills'];
+const claims: CatalogClaim[] = [
+  'discovered',
+  'registered',
+  'configured',
+  'applicable',
+  'active',
+  'exposed',
+  'executable',
+  'loaded',
+  'selected',
+  'invoked',
+];
+const sources: CatalogSource[] = [
+  'harness-pi',
+  'harness-codex',
+  'model-provider',
+  'ltcook',
+  'ltcook-team',
+  'paseo',
+  'user',
+  'repository',
+  'third-party',
+  'session',
+];
+
+type CoverageStatus = 'Complete' | 'Partial' | 'Unknown';
+type AvailabilityFilter = 'all' | 'confirmed' | 'excluded' | 'unknown';
+type CatalogViewState = {
+  scope: CatalogScope;
+  category: CatalogCategory;
+  search: string;
+  sourceFilter: 'all' | CatalogSource;
+  scopeFilter: 'all' | string;
+  claimFilter: 'all' | CatalogClaim;
+  availabilityFilter: AvailabilityFilter;
+  expandedCoverage: boolean;
+  collapsedSources: string[];
+  selectedEntryId?: string;
+  supportingFile?: string;
+};
+
+// Store only navigation and filter choices. Inventory content stays in the server cache.
+const viewStateByHost = new Map<string, CatalogViewState>();
+const scopeOptionsByHost = new Map<string, CatalogScopeOption[]>();
 
 function parseScope(value: string | undefined): CatalogScope | undefined {
   if (!value) return { kind: 'global' };
@@ -28,6 +86,11 @@ function parseScope(value: string | undefined): CatalogScope | undefined {
   } catch {
     return undefined;
   }
+}
+
+function parseCategory(value: string | undefined): CatalogCategory | undefined {
+  const result = catalogCategorySchema.safeParse(value);
+  return result.success ? result.data : undefined;
 }
 
 function scopeLabel(scope: CatalogScope): string {
@@ -51,226 +114,647 @@ function categoryLabel(category: CatalogCategory): string {
   return category[0]!.toLocaleUpperCase() + category.slice(1);
 }
 
+function sourceLabel(source: CatalogSource): string {
+  switch (source) {
+    case 'harness-pi':
+      return 'Harness · Pi';
+    case 'harness-codex':
+      return 'Harness · Codex';
+    case 'model-provider':
+      return 'Model provider';
+    case 'ltcook':
+      return 'LTCook';
+    case 'ltcook-team':
+      return 'LTCook Team';
+    case 'paseo':
+      return 'Paseo';
+    case 'user':
+      return 'User';
+    case 'repository':
+      return 'Repository';
+    case 'third-party':
+      return 'Third-party';
+    case 'session':
+      return 'Session';
+  }
+}
+
+function claimLabel(claim: CatalogClaim): string {
+  return claim[0]!.toLocaleUpperCase() + claim.slice(1);
+}
+
 function coverageFor(snapshot: CatalogSnapshot, category: CatalogCategory) {
   const coverage = snapshot.coverage.filter((item) => item.category === category);
-  if (!coverage.length) return { status: 'Unknown', detail: 'No adapter reported coverage.' };
-  const state = coverage.some((item) => item.state === 'partial')
-    ? 'Partial'
-    : coverage.every((item) => item.state === 'complete')
-      ? 'Complete'
-      : 'Unknown';
-  const detail = coverage
-    .map((item) => `${item.source} · ${item.claim} · ${item.domain}: ${item.reason ?? item.state}`)
-    .join('\n');
-  return { status: state, detail };
+  const status: CoverageStatus = !coverage.length
+    ? 'Unknown'
+    : coverage.some((item) => item.state === 'partial')
+      ? 'Partial'
+      : coverage.every((item) => item.state === 'complete')
+        ? 'Complete'
+        : 'Unknown';
+  const detail = coverage.length
+    ? coverage
+        .map(
+          (item) =>
+            `${sourceLabel(item.source)} · ${claimLabel(item.claim)} · ${item.domain} · ${item.state}${item.reason ? ` · ${item.reason}` : ''}`,
+        )
+        .join('\n')
+    : 'No adapter reported coverage for this category.';
+  return { status, detail, coverage };
 }
 
-function observationLabel(entry: CatalogEntry): string[] {
-  return entry.observations.map(
-    ({ claim, state, freshness, reason }) =>
-      `${claim}: ${state} · ${freshness}${reason ? ` · ${reason}` : ''}`,
+/** Shared category counts and coverage semantics for Catalog entry points. */
+export function catalogCategorySummary(
+  snapshot: CatalogSnapshot,
+  category: CatalogCategory,
+): { count: number; status: CoverageStatus } {
+  return {
+    count: snapshot.entries.filter((entry) => entry.category === category).length,
+    status: coverageFor(snapshot, category).status,
+  };
+}
+
+function entryEvidence(entry: CatalogEntry): string {
+  if (!entry.observations.length) return 'Evidence · Unknown · no observation';
+  return entry.observations
+    .map(({ claim, state, freshness }) => `${claimLabel(claim)} · ${state} · ${freshness}`)
+    .join('  |  ');
+}
+
+function statusMatches(
+  entry: CatalogEntry,
+  claim: 'all' | CatalogClaim,
+  status: AvailabilityFilter,
+): boolean {
+  if (status === 'all') return true;
+  const matching = entry.observations.filter((observation) =>
+    claim === 'all' ? true : observation.claim === claim,
   );
+  const states = matching.length
+    ? matching.map((observation) => observation.state)
+    : ['unknown' as const];
+  return states.includes(status);
 }
 
-function CatalogEntryDetails({
-  theme,
-  detail,
-  loading,
-  onOpenSource,
-}: {
-  theme: Theme;
-  detail?: CatalogDetail;
-  loading: boolean;
-  onOpenSource: () => void;
-}) {
-  if (loading) {
-    return (
-      <Card theme={theme}>
-        <Label theme={theme}>Loading entry details…</Label>
-      </Card>
-    );
+function entrySearchText(entry: CatalogEntry): string {
+  return [
+    entry.name,
+    entry.description,
+    sourceLabel(entry.source),
+    entry.source,
+    ...entry.scopes.map(scopeLabel),
+    ...entry.provenance.flatMap(({ origin, path, mechanism }) => [origin, path, mechanism]),
+    ...(entry.supportingFiles ?? []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLocaleLowerCase();
+}
+
+function matchesScope(entry: CatalogEntry, scope: CatalogScope): boolean {
+  const key = JSON.stringify(scope);
+  return entry.scopes.some((candidate) => JSON.stringify(candidate) === key);
+}
+
+function rememberView(hostId: string, value: CatalogViewState): void {
+  viewStateByHost.delete(hostId);
+  viewStateByHost.set(hostId, value);
+  while (viewStateByHost.size > 24) {
+    const first = viewStateByHost.keys().next().value;
+    if (first === undefined) break;
+    viewStateByHost.delete(first);
   }
-  if (!detail) return null;
-
-  const { entry } = detail;
-  const sourcePath =
-    detail.sourceTarget &&
-    (entry.provenance.find(({ path }) => path)?.path ??
-      detail.sourceTarget.path.split(/[\\/]/).pop());
-  return (
-    <Card theme={theme}>
-      <Label theme={theme} heading>
-        {entry.name}
-      </Label>
-      <Label theme={theme} muted>
-        ID · {entry.id}
-      </Label>
-      {entry.description && <Label theme={theme}>{entry.description}</Label>}
-      <Label theme={theme} muted>
-        {entry.source} · {entry.category}
-      </Label>
-      {entry.provenance.map((source, index) => (
-        <Label key={`${source.origin}-${index}`} theme={theme} muted>
-          {source.origin}
-          {source.path ? ` · ${source.path}` : ''}
-          {source.mechanism ? ` · ${source.mechanism}` : ''}
-        </Label>
-      ))}
-      {observationLabel(entry).map((observation, index) => (
-        <Label key={`${entry.id}-observation-${index}`} theme={theme} muted>
-          {observation}
-        </Label>
-      ))}
-      {entry.restrictions?.map((restriction, index) => (
-        <Label key={`${entry.id}-restriction-${index}`} theme={theme} muted>
-          Restriction · {restriction}
-        </Label>
-      ))}
-      {detail.contentStatus && (
-        <Label theme={theme} muted>
-          Source content · {detail.contentStatus}
-          {detail.reason ? ` · ${detail.reason}` : ''}
-        </Label>
-      )}
-      {detail.content && <Label theme={theme}>{detail.content}</Label>}
-      {detail.sourceTarget && (
-        <Action
-          theme={theme}
-          title={`Open source · ${sourcePath ?? 'source'}:${detail.sourceTarget.lineStart}–${detail.sourceTarget.lineEnd ?? detail.sourceTarget.lineStart}`}
-          onPress={onOpenSource}
-        />
-      )}
-    </Card>
-  );
 }
 
-export function Catalog(props: PluginScreenProps) {
+function storeScopeOptions(hostId: string, options: CatalogScopeOption[]): void {
+  const byScope = new Map(options.map((option) => [JSON.stringify(option.scope), option]));
+  const global: CatalogScopeOption = { scope: { kind: 'global' }, label: 'Global' };
+  byScope.set(JSON.stringify(global.scope), global);
+  scopeOptionsByHost.delete(hostId);
+  scopeOptionsByHost.set(hostId, [...byScope.values()]);
+}
+
+function isAvailabilityFilter(value: string): value is AvailabilityFilter {
+  return value === 'all' || value === 'confirmed' || value === 'excluded' || value === 'unknown';
+}
+
+function selectedScopeOptions(
+  options: readonly CatalogScopeOption[],
+  scope: CatalogScope,
+): CatalogScopeOption[] {
+  const result = new Map(options.map((option) => [JSON.stringify(option.scope), option]));
+  result.set(JSON.stringify(scope), {
+    scope,
+    label: result.get(JSON.stringify(scope))?.label ?? scopeLabel(scope),
+  });
+  if (!result.has(JSON.stringify({ kind: 'global' }))) {
+    result.set(JSON.stringify({ kind: 'global' }), {
+      scope: { kind: 'global' },
+      label: 'Global',
+    });
+  }
+  return [...result.values()].sort((left, right) => left.label.localeCompare(right.label));
+}
+
+export function Catalog(
+  props: PluginScreenProps & { openCatalogScreen?: (input: PluginOpenScreenInput) => void },
+) {
   const snapshotRequest = useRpc(catalogSnapshotRpc);
   const detailRequest = useRpc(catalogDetailRpc);
-  const scopeParam = props.params.scope;
-  const scope = useMemo(() => parseScope(scopeParam), [scopeParam]);
-  const [snapshot, setSnapshot] = useState<CatalogSnapshot>();
-  const [category, setCategory] = useState<CatalogCategory>('tools');
-  const [detail, setDetail] = useState<CatalogDetail>();
+  const requestedScope = parseScope(props.params.scope);
+  const saved = viewStateByHost.get(props.host.id);
+  const [scope, setScope] = useState<CatalogScope>(
+    () => requestedScope ?? saved?.scope ?? { kind: 'global' },
+  );
+  const [category, setCategory] = useState<CatalogCategory>(
+    () => parseCategory(props.params.category) ?? saved?.category ?? 'tools',
+  );
+  const [search, setSearch] = useState(() => saved?.search ?? '');
+  const [sourceFilter, setSourceFilter] = useState<'all' | CatalogSource>(
+    () => saved?.sourceFilter ?? 'all',
+  );
+  const [scopeFilter, setScopeFilter] = useState<'all' | string>(() => saved?.scopeFilter ?? 'all');
+  const [claimFilter, setClaimFilter] = useState<'all' | CatalogClaim>(
+    () => saved?.claimFilter ?? 'all',
+  );
+  const [availabilityFilter, setAvailabilityFilter] = useState<AvailabilityFilter>(
+    () => saved?.availabilityFilter ?? 'all',
+  );
+  const [expandedCoverage, setExpandedCoverage] = useState(() => saved?.expandedCoverage ?? false);
+  const [collapsedSources, setCollapsedSources] = useState<string[]>(
+    () => saved?.collapsedSources ?? [],
+  );
+  const [selectedEntryId, setSelectedEntryId] = useState<string | undefined>(
+    () => saved?.selectedEntryId,
+  );
+  const [supportingFile, setSupportingFile] = useState<string | undefined>(
+    () => saved?.supportingFile,
+  );
+  const [snapshotState, setSnapshotState] = useState<
+    { key: string; snapshot: CatalogSnapshot } | undefined
+  >();
+  const [scopeOptionsRevision, setScopeOptionsRevision] = useState(0);
   const [loadingSnapshot, setLoadingSnapshot] = useState(true);
+  const [snapshotError, setSnapshotError] = useState<string>();
+  const [detailState, setDetailState] = useState<
+    { key: string; detail: CatalogDetail } | undefined
+  >();
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [expandedCoverage, setExpandedCoverage] = useState<CatalogCategory>();
-  const [error, setError] = useState<string>();
+  const [detailError, setDetailError] = useState<string>();
   const snapshotSequence = useRef(0);
   const detailSequence = useRef(0);
+  const scopeOptionsRequest = useRef(false);
+  const lastRoute = useRef({ scope: props.params.scope, category: props.params.category });
+  const scopeKey = JSON.stringify(scope);
+  const currentSnapshot = snapshotState?.key === scopeKey ? snapshotState.snapshot : undefined;
+  const currentDetailKey = currentSnapshot
+    ? `${currentSnapshot.id}:${selectedEntryId ?? ''}:${supportingFile ?? ''}`
+    : '';
+  const detail = detailState?.key === currentDetailKey ? detailState.detail : undefined;
+
+  const agentRefs = useAgents();
+  const workspaceRefs = useWorkspaces();
+  const selectedAgent = useAgent(scope.kind === 'agent' ? scope.agentId : '');
+  const selectedWorkspace = useWorkspace(scope.kind === 'workspace' ? scope.workspaceId : '');
+  const lifecycleSignature = useMemo(
+    () =>
+      JSON.stringify({
+        agents: agentRefs
+          .filter((agent) => agent.hostId === props.host.id)
+          .map(({ id }) => id)
+          .sort(),
+        workspaces: workspaceRefs
+          .filter((workspace) => workspace.hostId === props.host.id)
+          .map(({ id }) => id)
+          .sort(),
+        selectedAgent: selectedAgent
+          ? [
+              selectedAgent.id,
+              selectedAgent.status,
+              selectedAgent.cwd,
+              selectedAgent.workspaceId,
+              selectedAgent.provider,
+              selectedAgent.model,
+              selectedAgent.updatedAt,
+              selectedAgent.labels,
+            ]
+          : null,
+        selectedWorkspace: selectedWorkspace
+          ? [
+              selectedWorkspace.id,
+              selectedWorkspace.directory,
+              selectedWorkspace.title,
+              selectedWorkspace.status,
+              selectedWorkspace.archivingAt,
+            ]
+          : null,
+      }),
+    [agentRefs, props.host.id, selectedAgent, selectedWorkspace, workspaceRefs],
+  );
 
   const loadSnapshot = useCallback(
     async (refresh = false) => {
-      if (!scope) {
-        setSnapshot(undefined);
-        setError('The selected Catalog scope is invalid.');
-        setLoadingSnapshot(false);
-        return;
-      }
+      const requestScope = scope;
+      const requestKey = JSON.stringify(requestScope);
       const sequence = ++snapshotSequence.current;
       setLoadingSnapshot(true);
-      setError(undefined);
+      setSnapshotError(undefined);
       try {
-        const next = await snapshotRequest({ scope, refresh });
+        const next = await snapshotRequest({ scope: requestScope, refresh });
         if (sequence !== snapshotSequence.current) return;
-        setSnapshot(next);
-        setDetail(undefined);
-        setLoadingDetail(false);
-        detailSequence.current++;
+        setSnapshotState({ key: requestKey, snapshot: next });
+        if (next.scopeOptions?.length) {
+          storeScopeOptions(props.host.id, next.scopeOptions);
+          setScopeOptionsRevision((revision) => revision + 1);
+        }
       } catch (value) {
         if (sequence !== snapshotSequence.current) return;
-        setError(value instanceof Error ? value.message : String(value));
+        setSnapshotError(value instanceof Error ? value.message : String(value));
       } finally {
         if (sequence === snapshotSequence.current) setLoadingSnapshot(false);
       }
     },
-    [scope, snapshotRequest],
+    [props.host.id, scope, snapshotRequest],
   );
 
   useEffect(() => {
-    setSnapshot(undefined);
-    setDetail(undefined);
+    const nextRoute = { scope: props.params.scope, category: props.params.category };
+    const previous = lastRoute.current;
+    const routeScopeChanged = nextRoute.scope !== previous.scope;
+    const routeCategoryChanged = nextRoute.category !== previous.category;
+    lastRoute.current = nextRoute;
+    if (routeScopeChanged) {
+      const nextScope = parseScope(nextRoute.scope);
+      if (nextScope) {
+        setScope(nextScope);
+        setSelectedEntryId(undefined);
+        setSupportingFile(undefined);
+      }
+    }
+    if (routeCategoryChanged) {
+      const nextCategory = parseCategory(nextRoute.category);
+      if (nextCategory) {
+        setCategory(nextCategory);
+        setSelectedEntryId(undefined);
+        setSupportingFile(undefined);
+      }
+    }
+  }, [props.params.category, props.params.scope]);
+
+  useEffect(() => {
+    setSnapshotState(undefined);
+    setDetailState(undefined);
     setLoadingDetail(false);
-    setCategory('tools');
-    setExpandedCoverage(undefined);
+    setDetailError(undefined);
+    setSelectedEntryId(undefined);
+    setSupportingFile(undefined);
+    setSnapshotError(undefined);
+    setLoadingSnapshot(true);
     detailSequence.current++;
     void loadSnapshot();
     return () => {
       snapshotSequence.current++;
       detailSequence.current++;
     };
-  }, [scopeParam, loadSnapshot]);
+  }, [scopeKey, loadSnapshot]);
 
   useEffect(() => {
-    const requestedCategory = catalogCategorySchema.safeParse(props.params.category);
-    if (requestedCategory.success) setCategory(requestedCategory.data);
-  }, [props.params.category]);
+    const cachedOptions = scopeOptionsByHost.get(props.host.id);
+    if (cachedOptions?.length || scope.kind === 'global' || scopeOptionsRequest.current) return;
+    scopeOptionsRequest.current = true;
+    let active = true;
+    void snapshotRequest({ scope: { kind: 'global' } })
+      .then(
+        (globalSnapshot) => {
+          if (!active || !globalSnapshot.scopeOptions?.length) return;
+          storeScopeOptions(props.host.id, globalSnapshot.scopeOptions);
+          setScopeOptionsRevision((revision) => revision + 1);
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        scopeOptionsRequest.current = false;
+      });
+    return () => {
+      active = false;
+    };
+  }, [props.host.id, scope.kind, snapshotRequest]);
 
-  async function openEntry(entryId: string) {
-    if (!snapshot) return;
-    const sequence = ++detailSequence.current;
-    setDetail(undefined);
-    setLoadingDetail(true);
-    setError(undefined);
-    try {
-      const next = await detailRequest({ snapshotId: snapshot.id, entryId });
-      if (sequence !== detailSequence.current) return;
-      if (next) setDetail(next);
-      else
-        setError(
-          'This captured entry is no longer available. Refresh Catalog and select it again.',
-        );
-    } catch (value) {
-      if (sequence === detailSequence.current)
-        setError(value instanceof Error ? value.message : String(value));
-    } finally {
-      if (sequence === detailSequence.current) setLoadingDetail(false);
+  const lastLifecycle = useRef({ scopeKey, signature: lifecycleSignature });
+  useEffect(() => {
+    const previous = lastLifecycle.current;
+    lastLifecycle.current = { scopeKey, signature: lifecycleSignature };
+    if (previous.scopeKey !== scopeKey || previous.signature === lifecycleSignature) return;
+    scopeOptionsByHost.delete(props.host.id);
+    setScopeOptionsRevision((revision) => revision + 1);
+    void loadSnapshot(true);
+  }, [lifecycleSignature, loadSnapshot, props.host.id, scopeKey]);
+
+  useEffect(() => {
+    rememberView(props.host.id, {
+      scope,
+      category,
+      search,
+      sourceFilter,
+      scopeFilter,
+      claimFilter,
+      availabilityFilter,
+      expandedCoverage,
+      collapsedSources,
+      selectedEntryId,
+      supportingFile,
+    });
+  }, [
+    availabilityFilter,
+    category,
+    claimFilter,
+    collapsedSources,
+    expandedCoverage,
+    props.host.id,
+    scope,
+    scopeFilter,
+    search,
+    selectedEntryId,
+    sourceFilter,
+    supportingFile,
+  ]);
+
+  useEffect(() => {
+    if (!currentSnapshot || !selectedEntryId) {
+      setDetailState(undefined);
+      setLoadingDetail(false);
+      setDetailError(undefined);
+      return;
     }
+    const selected = currentSnapshot.entries.find((entry) => entry.id === selectedEntryId);
+    if (!selected) {
+      setDetailState(undefined);
+      setLoadingDetail(false);
+      setDetailError(
+        'This entry is not present in the selected snapshot. Refresh Catalog to inspect current results.',
+      );
+      return;
+    }
+    if (supportingFile && !selected.supportingFiles?.includes(supportingFile)) {
+      setSupportingFile(undefined);
+      return;
+    }
+    const sequence = ++detailSequence.current;
+    const key = `${currentSnapshot.id}:${selectedEntryId}:${supportingFile ?? ''}`;
+    setDetailState(undefined);
+    setLoadingDetail(true);
+    setDetailError(undefined);
+    void detailRequest({
+      snapshotId: currentSnapshot.id,
+      entryId: selectedEntryId,
+      ...(supportingFile ? { supportingFile } : {}),
+    })
+      .then(
+        (next) => {
+          if (sequence !== detailSequence.current) return;
+          if (next) setDetailState({ key, detail: next });
+          else
+            setDetailError(
+              'This captured entry is no longer available. Refresh Catalog and select it again.',
+            );
+        },
+        (value) => {
+          if (sequence === detailSequence.current) {
+            setDetailError(value instanceof Error ? value.message : String(value));
+          }
+        },
+      )
+      .finally(() => {
+        if (sequence === detailSequence.current) setLoadingDetail(false);
+      });
+    return () => {
+      detailSequence.current++;
+    };
+  }, [currentSnapshot, detailRequest, selectedEntryId, supportingFile]);
+
+  const scopeOptions = useMemo(
+    () =>
+      selectedScopeOptions(
+        [
+          ...(scopeOptionsByHost.get(props.host.id) ?? []),
+          ...(currentSnapshot?.scopeOptions ?? []),
+        ],
+        scope,
+      ),
+    [currentSnapshot?.scopeOptions, props.host.id, scope, scopeOptionsRevision],
+  );
+
+  const visibleEntries = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase();
+    return (currentSnapshot?.entries ?? [])
+      .filter((entry) => entry.category === category)
+      .filter((entry) => sourceFilter === 'all' || entry.source === sourceFilter)
+      .filter(
+        (entry) =>
+          scopeFilter === 'all' || matchesScope(entry, JSON.parse(scopeFilter) as CatalogScope),
+      )
+      .filter((entry) => statusMatches(entry, claimFilter, availabilityFilter))
+      .filter((entry) => !query || entrySearchText(entry).includes(query))
+      .sort(
+        (left, right) =>
+          left.source.localeCompare(right.source) || left.name.localeCompare(right.name),
+      );
+  }, [
+    availabilityFilter,
+    category,
+    claimFilter,
+    currentSnapshot,
+    scopeFilter,
+    search,
+    sourceFilter,
+  ]);
+
+  const groupedEntries = useMemo(() => {
+    const groups = new Map<CatalogSource, CatalogEntry[]>();
+    for (const entry of visibleEntries) {
+      const group = groups.get(entry.source) ?? [];
+      group.push(entry);
+      groups.set(entry.source, group);
+    }
+    return [...groups.entries()].sort(([left], [right]) =>
+      sourceLabel(left).localeCompare(sourceLabel(right)),
+    );
+  }, [visibleEntries]);
+
+  const optionScope = (value: string): CatalogScope | undefined => {
+    try {
+      const result = catalogScopeSchema.safeParse(JSON.parse(value));
+      return result.success ? result.data : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  function navigateToCatalog(nextScope: CatalogScope, nextCategory = category) {
+    props.openCatalogScreen?.({
+      screenId: CATALOG_SCREEN,
+      params: { scope: JSON.stringify(nextScope), category: nextCategory },
+    });
+  }
+
+  function chooseScope(value: string) {
+    const next = optionScope(value);
+    if (!next || JSON.stringify(next) === scopeKey) return;
+    setScope(next);
+    setSelectedEntryId(undefined);
+    setSupportingFile(undefined);
+    setScopeFilter('all');
+    navigateToCatalog(next);
+  }
+
+  function chooseCategory(next: CatalogCategory) {
+    if (next === category) return;
+    setCategory(next);
+    setSelectedEntryId(undefined);
+    setSupportingFile(undefined);
+    navigateToCatalog(scope, next);
   }
 
   function openSource() {
     if (!detail?.sourceTarget) return;
-    const openFile = auditSourceNavigation(props);
-    openFile?.(detail.sourceTarget);
+    auditSourceNavigation(props)?.(detail.sourceTarget);
   }
 
-  const entryCount = snapshot?.entries.filter((entry) => entry.category === category).length ?? 0;
-  const openFile = auditSourceNavigation(props);
+  function toggleSource(source: string) {
+    setCollapsedSources((current) =>
+      current.includes(source) ? current.filter((value) => value !== source) : [...current, source],
+    );
+  }
 
-  return (
+  const sourceNavigationAvailable = Boolean(auditSourceNavigation(props));
+  const categorySummary = currentSnapshot
+    ? catalogCategorySummary(currentSnapshot, category)
+    : undefined;
+  const coverage = currentSnapshot ? coverageFor(currentSnapshot, category) : undefined;
+
+  const browser = (
     <ScrollView
-      testID="ltcook-catalog"
+      testID="ltcook-catalog-browser-sidebar"
       style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}
       contentContainerStyle={{ padding: 14, gap: 8 }}
     >
       <Label theme={props.theme} heading>
         Catalog
       </Label>
+      <SettingsSelect
+        testID="ltcook-catalog-scope"
+        label="Catalog scope"
+        value={scopeKey}
+        options={scopeOptions.map(({ scope: optionScopeValue, label }) => ({
+          value: JSON.stringify(optionScopeValue),
+          label,
+        }))}
+        onValueChange={chooseScope}
+      />
       <Label theme={props.theme} muted>
-        {scope ? scopeLabel(scope) : 'Invalid scope'}
-        {snapshot
-          ? ` · Snapshot ${snapshot.id} · ${new Date(snapshot.capturedAt).toLocaleString()}`
+        {scopeLabel(scope)}
+        {currentSnapshot
+          ? ` · Snapshot ${currentSnapshot.id} · ${new Date(currentSnapshot.capturedAt).toLocaleString()}`
           : ''}
+        {currentSnapshot?.session?.agentId ? ` · Agent · ${currentSnapshot.session.agentId}` : ''}
       </Label>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         {categories.map((candidate) => {
-          const count =
-            snapshot?.entries.filter((entry) => entry.category === candidate).length ?? 0;
+          const summary = currentSnapshot
+            ? catalogCategorySummary(currentSnapshot, candidate)
+            : { count: 0, status: 'Unknown' as const };
           return (
-            <Action
-              key={candidate}
-              theme={props.theme}
-              title={`${categoryLabel(candidate)} · ${count}`}
-              selected={category === candidate}
-              onPress={() => setCategory(candidate)}
-            />
+            <View key={candidate} testID={`ltcook-catalog-category-${candidate}`}>
+              <Action
+                theme={props.theme}
+                title={`${categoryLabel(candidate)} · ${summary.count} · ${summary.status}`}
+                selected={category === candidate}
+                onPress={() => chooseCategory(candidate)}
+              />
+            </View>
           );
         })}
-        <Action
-          theme={props.theme}
-          title="Refresh Catalog"
-          disabled={loadingSnapshot}
-          onPress={() => void loadSnapshot(true)}
+        <View testID="ltcook-catalog-refresh">
+          <Action
+            theme={props.theme}
+            title="Refresh Catalog"
+            disabled={loadingSnapshot}
+            onPress={() => void loadSnapshot(true)}
+          />
+        </View>
+      </View>
+      <TextInput
+        testID="ltcook-catalog-search"
+        accessibilityLabel="Search Catalog"
+        placeholder="Search names, descriptions, sources, and paths"
+        placeholderTextColor={props.theme.colors.foregroundMuted}
+        value={search}
+        onChangeText={setSearch}
+        autoCapitalize="none"
+        style={{
+          color: props.theme.colors.foreground,
+          borderWidth: 1,
+          borderColor: props.theme.colors.border,
+          borderRadius: 6,
+          padding: 10,
+          backgroundColor: props.theme.colors.surface1,
+        }}
+      />
+      <View style={{ gap: 6 }}>
+        <SettingsSelect
+          testID="ltcook-catalog-source-filter"
+          label="Source"
+          value={sourceFilter}
+          options={[
+            { value: 'all', label: 'All sources' },
+            ...sources.map((source) => ({ value: source, label: sourceLabel(source) })),
+          ]}
+          onValueChange={(value) => {
+            if (value === 'all' || sources.includes(value as CatalogSource)) {
+              setSourceFilter(value as 'all' | CatalogSource);
+            }
+          }}
+        />
+        <SettingsSelect
+          testID="ltcook-catalog-scope-filter"
+          label="Entry scope"
+          value={scopeFilter}
+          options={[
+            { value: 'all', label: 'All entry scopes' },
+            ...scopeOptions.map(({ scope: option, label }) => ({
+              value: JSON.stringify(option),
+              label,
+            })),
+          ]}
+          onValueChange={(value) => setScopeFilter(value)}
+        />
+        <SettingsSelect
+          testID="ltcook-catalog-claim-filter"
+          label="Evidence claim"
+          value={claimFilter}
+          options={[
+            { value: 'all', label: 'All claims' },
+            ...claims.map((claim) => ({ value: claim, label: claimLabel(claim) })),
+          ]}
+          onValueChange={(value) => {
+            if (value === 'all' || claims.includes(value as CatalogClaim)) {
+              setClaimFilter(value as 'all' | CatalogClaim);
+            }
+          }}
+        />
+        <SettingsSelect
+          testID="ltcook-catalog-evidence-filter"
+          label="Availability evidence"
+          value={availabilityFilter}
+          options={[
+            { value: 'all', label: 'All evidence states' },
+            { value: 'confirmed', label: 'Confirmed' },
+            { value: 'excluded', label: 'Excluded' },
+            { value: 'unknown', label: 'Unknown' },
+          ]}
+          onValueChange={(value) => {
+            if (isAvailabilityFilter(value)) setAvailabilityFilter(value);
+          }}
         />
       </View>
       {loadingSnapshot && (
@@ -278,56 +762,153 @@ export function Catalog(props: PluginScreenProps) {
           Loading Catalog…
         </Label>
       )}
-      {error && <Label theme={props.theme}>{error}</Label>}
-      {snapshot && (
+      {snapshotError && <Label theme={props.theme}>{snapshotError}</Label>}
+      {currentSnapshot && (
         <>
           <Card theme={props.theme}>
-            <Label theme={props.theme} heading>
-              {categoryLabel(category)} · {entryCount}
-            </Label>
-            <Action
-              theme={props.theme}
-              title={`${coverageFor(snapshot, category).status} coverage · Explain`}
-              onPress={() =>
-                setExpandedCoverage((current) => (current === category ? undefined : category))
-              }
-            />
-            {expandedCoverage === category && (
-              <Label theme={props.theme} muted>
-                {coverageFor(snapshot, category).detail}
-              </Label>
+            <View testID="ltcook-catalog-coverage-breakdown">
+              <Action
+                theme={props.theme}
+                title={`${categorySummary?.count ?? 0} discovered · ${coverage?.status ?? 'Unknown'} coverage · ${expandedCoverage ? 'Hide' : 'Explain'}`}
+                onPress={() => setExpandedCoverage((value) => !value)}
+              />
+            </View>
+            {expandedCoverage && (
+              <View style={{ gap: 4 }}>
+                {coverage?.coverage.length ? (
+                  coverage.coverage.map((item, index) => (
+                    <CoverageLine
+                      key={`${item.source}-${item.claim}-${item.domain}-${index}`}
+                      item={item}
+                      theme={props.theme}
+                    />
+                  ))
+                ) : (
+                  <Label theme={props.theme} muted>
+                    {coverage?.detail}
+                  </Label>
+                )}
+                <Label theme={props.theme} muted>
+                  Complete applies only to each listed source, scope, category, claim, and discovery
+                  domain. Missing coverage remains unknown.
+                </Label>
+              </View>
             )}
-            {snapshot.entries
-              .filter((entry) => entry.category === category)
-              .map((entry) => (
-                <View key={entry.id} testID={`ltcook-catalog-entry-${entry.id}`}>
+          </Card>
+          <Card theme={props.theme}>
+            <Label theme={props.theme} heading>
+              {categoryLabel(category)} · {visibleEntries.length}
+            </Label>
+            {groupedEntries.map(([source, entries]) => {
+              const collapsed = collapsedSources.includes(source);
+              return (
+                <View key={source} testID={`ltcook-catalog-source-${source}`} style={{ gap: 6 }}>
                   <Action
                     theme={props.theme}
-                    title={`${entry.name} · ${entry.source}`}
-                    selected={detail?.entry.id === entry.id}
-                    onPress={() => void openEntry(entry.id)}
+                    title={`${collapsed ? 'Show' : 'Hide'} ${sourceLabel(source)} · ${entries.length}`}
+                    selected={!collapsed}
+                    onPress={() => toggleSource(source)}
                   />
+                  {!collapsed &&
+                    entries.map((entry) => (
+                      <View key={entry.id} testID={`ltcook-catalog-entry-${entry.id}`}>
+                        <Action
+                          theme={props.theme}
+                          title={`${entry.name} · ${entryEvidence(entry)}`}
+                          selected={selectedEntryId === entry.id}
+                          onPress={() => {
+                            setSelectedEntryId(entry.id);
+                            setSupportingFile(undefined);
+                          }}
+                        />
+                        {entry.description && (
+                          <Label theme={props.theme} muted>
+                            {entry.description}
+                          </Label>
+                        )}
+                      </View>
+                    ))}
                 </View>
-              ))}
-            {!entryCount && (
+              );
+            })}
+            {!visibleEntries.length && (
               <Label theme={props.theme} muted>
-                No entries were discovered in this scope.
+                No entries match these filters. Discovered count: {categorySummary?.count ?? 0}.
               </Label>
             )}
           </Card>
-          <CatalogEntryDetails
-            theme={props.theme}
-            detail={detail}
-            loading={loadingDetail}
-            onOpenSource={openSource}
-          />
-          {detail?.sourceTarget && !openFile && (
-            <Label theme={props.theme} muted>
-              Source navigation is unavailable on this Paseo client.
-            </Label>
-          )}
         </>
       )}
     </ScrollView>
+  );
+  const inspection = (
+    <ScrollView
+      testID="ltcook-catalog-main-pane"
+      style={{ flex: 1 }}
+      contentContainerStyle={{ padding: 14 }}
+    >
+      {selectedEntryId ? (
+        <CatalogEntryDetails
+          theme={props.theme}
+          detail={detail}
+          loading={loadingDetail}
+          error={detailError}
+          scopeOptions={scopeOptions}
+          sourceNavigationAvailable={sourceNavigationAvailable}
+          onBack={() => {
+            setSelectedEntryId(undefined);
+            setSupportingFile(undefined);
+          }}
+          onOpenSource={openSource}
+          onSelectSupportingFile={setSupportingFile}
+        />
+      ) : (
+        <Label theme={props.theme} muted>
+          Select a Catalog entry to inspect its evidence.
+        </Label>
+      )}
+    </ScrollView>
+  );
+  return (
+    <View
+      testID="ltcook-catalog"
+      style={{
+        flex: 1,
+        flexDirection: props.layout.compact ? 'column' : 'row',
+        backgroundColor: props.theme.colors.surface0,
+      }}
+    >
+      {props.layout.compact ? (
+        selectedEntryId ? (
+          inspection
+        ) : (
+          browser
+        )
+      ) : (
+        <>
+          <View
+            style={{
+              width: '42%',
+              minWidth: 280,
+              maxWidth: 440,
+              borderRightWidth: 1,
+              borderRightColor: props.theme.colors.border,
+            }}
+          >
+            {browser}
+          </View>
+          {inspection}
+        </>
+      )}
+    </View>
+  );
+}
+
+function CoverageLine({ item, theme }: { item: CatalogCoverage; theme: Theme }) {
+  return (
+    <Label theme={theme} muted>
+      {sourceLabel(item.source)} · {claimLabel(item.claim)} · {item.domain} · {item.state}
+      {item.reason ? ` · ${item.reason}` : ''}
+    </Label>
   );
 }

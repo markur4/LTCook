@@ -77,7 +77,13 @@ function ServicesSidebar(props: PluginSidebarItemProps) {
 export default function contribute(client: PluginClientContext) {
   const ActivityDefault = createActivityDefault(client);
   const cleanup = [
-    client.addScreen({ id: CATALOG_SCREEN, title: 'Catalog', Component: Catalog }),
+    client.addScreen({
+      id: CATALOG_SCREEN,
+      title: 'Catalog',
+      Component: (props) => (
+        <Catalog {...props} openCatalogScreen={(input) => client.openScreen(input)} />
+      ),
+    }),
     client.addSidebarHeaderItem({
       id: 'catalog',
       title: 'Catalog',

@@ -47,11 +47,16 @@ const workerWorkspace = path.join(directory, 'activity-worktree');
 const catalogSourceText = 'Catalog source from authorized worktree.\n';
 const run = promisify(execFile);
 const fixtureSkill = path.join(directory, 'guidance', 'skills', 'activity-fixture', 'SKILL.md');
+const catalogSkillSupport = 'examples/checklist.md';
+const catalogSupportText = '# Check the supplied fixture';
 await mkdir(path.dirname(fixtureSkill), { recursive: true });
 await writeFile(
   fixtureSkill,
   '---\nname: activity-fixture\ndescription: Browser activity fixture\n---\nRead the fixture.\n',
 );
+const supportPath = path.join(path.dirname(fixtureSkill), catalogSkillSupport);
+await mkdir(path.dirname(supportPath), { recursive: true });
+await writeFile(supportPath, `${catalogSupportText}\n`);
 for (const entry of [workspace, deployment, piHome, authHome])
   await mkdir(entry, { recursive: true });
 await mkdir(gitWorkspace);
@@ -565,9 +570,19 @@ try {
   );
   const modelCallsBeforeCatalog = modelCalls;
   const globalCatalog = await catalog.snapshot({ kind: 'global' });
-  const globalInstructionCount = globalCatalog.entries.filter(
-    (entry) => entry.category === 'instructions',
-  ).length;
+  const globalWorktreeScope = globalCatalog.scopeOptions?.find(
+    ({ scope }) => scope.kind === 'workspace' && scope.workspaceId === catalogWorkspace.id,
+  );
+  assert(
+    globalWorktreeScope,
+    'Global Catalog lists the registered worktree as an independent scope',
+  );
+  const globalSkill = globalCatalog.entries.find(
+    (entry) => entry.category === 'skills' && entry.name === 'activity-fixture',
+  );
+  assert(globalSkill, 'Catalog discovers the registered skill document');
+  const skillDetail = await catalog.detail(globalCatalog.id, globalSkill.id);
+  assert(skillDetail?.entry.supportingFiles?.includes(catalogSkillSupport));
   const globalCatalogEntry = globalCatalog.entries.find(
     (entry) =>
       entry.name === 'AGENTS.md' &&
@@ -699,14 +714,57 @@ try {
   await browser('wait', '[aria-label="Catalog"]');
   await clickButton('Catalog');
   await browser('wait', '--text', 'Global');
-  await clickButton(`Instructions · ${globalInstructionCount}`);
+  const catalogSearch = '[data-testid="ltcook-catalog-search"]';
+  await browser('wait', catalogSearch);
+  const chooseCatalogOption = async (control: string, label: string) => {
+    await browser('click', `[data-testid="ltcook-catalog-${control}"] [role="button"]`);
+    await browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact');
+  };
+  await chooseCatalogOption('scope', globalWorktreeScope.label);
+  await browser('wait', '--text', `Workspace · ${catalogWorkspace.id}`);
+  await chooseCatalogOption('scope', 'Global');
+  await browser('wait', '[aria-label="Catalog scope: Global"]');
+  const chooseCatalogCategory = (category: 'tools' | 'instructions' | 'skills') =>
+    browser('click', `[data-testid="ltcook-catalog-category-${category}"] [role="button"]`);
+  const catalogRow = (id: string) => `[data-testid="ltcook-catalog-entry-${id}"] [role="button"]`;
+  const openCatalogRow = async (id: string, source: string) => {
+    const row = catalogRow(id);
+    if (Number((await browser('get', 'count', row)).trim()) === 0)
+      await browser('click', `[data-testid="ltcook-catalog-source-${source}"] > [role="button"]`);
+    await browser('wait', row);
+    await browser('click', row);
+  };
+  await chooseCatalogCategory('skills');
+  await browser('fill', catalogSearch, 'activity-fixture');
+  await openCatalogRow(globalSkill.id, globalSkill.source);
+  await browser('wait', '--text', 'Read the fixture.');
   await browser(
     'click',
-    `[data-testid="ltcook-catalog-entry-${globalCatalogEntry.id}"] [role="button"]`,
+    `[data-testid="ltcook-catalog-supporting-file-${catalogSkillSupport}"] [role="button"]`,
   );
+  await browser('wait', '--text', catalogSupportText.replace(/^# /, ''));
+  await browser('set', 'viewport', '390', '844');
+  await browser('wait', '--fn', 'window.innerWidth === 390');
+  await browser('wait', '[data-testid="ltcook-catalog-detail-back"]');
+  await browser('click', '[data-testid="ltcook-catalog-detail-back"] [role="button"]');
+  assert.equal((await browser('get', 'value', catalogSearch)).trim(), 'activity-fixture');
+  await browser('set', 'viewport', '1440', '1000');
+  await chooseCatalogCategory('instructions');
+  await browser('fill', catalogSearch, 'AGENTS.md');
+  await chooseCatalogOption('source-filter', 'Repository');
+  await browser('wait', '[data-testid="ltcook-catalog-source-repository"]');
+  assert.equal(
+    (await browser('get', 'count', '[data-testid="ltcook-catalog-source-repository"]')).trim(),
+    '1',
+    'Catalog exposes the selected repository source group',
+  );
+  await browser('click', '[data-testid="ltcook-catalog-coverage-breakdown"] [role="button"]');
+  await browser('wait', '--text', 'Missing coverage remains unknown.');
+  await openCatalogRow(globalCatalogEntry.id, globalCatalogEntry.source);
+  assert.equal((await browser('get', 'value', catalogSearch)).trim(), 'AGENTS.md');
   await browser('wait', '--text', `ID · ${globalCatalogEntry.id}`);
   await browser('wait', '--text', catalogSourceText.trim());
-  await clickButton('Open source · AGENTS.md:1–1');
+  await clickButton('Open source · AGENTS.md:1');
   await browser(
     'wait',
     '--fn',
@@ -1178,6 +1236,14 @@ try {
   assert.equal((await crossAgent.refresh())?.agent.workspaceId, differentWorkspace.id);
   await openActivityPanel();
   await browser('wait', '--text', 'Recent conversation activity');
+  const beforeSubagentCatalog = (await browser('get', 'url')).trim();
+  await browser('wait', `[aria-label="Open Catalog for subagent ${crossAgent.id}"]`);
+  await clickButton(`Open Catalog for subagent ${crossAgent.id}`);
+  await browser('wait', '--text', `Agent · ${crossAgent.id}`);
+  await browser('open', beforeSubagentCatalog);
+  await waitForComposer(mobileLeader.agent.title);
+  await openActivityPanel();
+  await browser('wait', '--text', 'Recent conversation activity');
   assert(
     (await browser('snapshot')).includes('Close Explorer sidebar'),
     'Activity opens in Explorer',
@@ -1440,16 +1506,20 @@ try {
   assert.equal(agentSourceTarget.lineStart, 1);
   assert.equal(agentSourceTarget.lineEnd, 1);
   await browser('wait', `[aria-label="Open Catalog for agent ${crossAgent.id}"]`);
-  await clickButton(`Open Catalog for agent ${crossAgent.id}`);
-  await browser('wait', '--text', `Agent · ${crossAgent.id}`);
-  await clickButton(`Instructions · ${agentInstructionCount}`);
-  await browser(
-    'click',
-    `[data-testid="ltcook-catalog-entry-${agentCatalogEntry.id}"] [role="button"]`,
+  const instructionCountAction = `[aria-label^="Open Instructions Catalog for agent ${crossAgent.id}."]`;
+  await browser('wait', instructionCountAction);
+  assert(
+    (await browser('get', 'text', instructionCountAction)).includes(String(agentInstructionCount)),
+    'Activity displays the matching scoped instruction count',
   );
+  await browser('click', instructionCountAction);
+  await browser('wait', '--text', `Agent · ${crossAgent.id}`);
+  await browser('wait', '--text', `Instructions · ${agentInstructionCount}`);
+  await browser('fill', catalogSearch, 'AGENTS.md');
+  await openCatalogRow(agentCatalogEntry.id, agentCatalogEntry.source);
   await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
   await browser('wait', '--text', catalogSourceText.trim());
-  await clickButton('Open source · AGENTS.md:1–1');
+  await clickButton('Open source · AGENTS.md:1');
   await browser(
     'wait',
     '--fn',
