@@ -208,7 +208,7 @@ const providerAddress = provider.address();
 assert(providerAddress && typeof providerAddress !== 'string');
 await writeFile(
   supportPath,
-  `${catalogSupportText}\n\n![External image](http://127.0.0.1:${providerAddress.port}/catalog-preview-image.png)\n`,
+  `${catalogSupportText}\n\n!<a href="http://127.0.0.1:${providerAddress.port}/catalog-preview-image.png">External image</a>\n`,
 );
 async function inspectStage(name: string): Promise<void> {
   stage = name;
@@ -782,7 +782,26 @@ try {
   });
   api.setInstructionAudit(instructionAudit);
   await browser('set', 'viewport', '1440', '1000');
-  await browser('open', `http://${host.listen}`);
+  const catalogRaceObserver = path.join(directory, 'catalog-race-observer.js');
+  await writeFile(
+    catalogRaceObserver,
+    `
+    window.WebSocket = class extends window.WebSocket {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', ({ data }) => {
+          const expected = window.ltcookCatalogExpectedSnapshot;
+          if (!expected || typeof data !== 'string' || !data.includes('"plugin.rpc.invoke.response"')) return;
+          if (data.includes(JSON.stringify(expected)))
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              window.ltcookCatalogReceivedSnapshot = expected;
+            }));
+        });
+      }
+    };
+  `,
+  );
+  await browser('--init-script', catalogRaceObserver, 'open', `http://${host.listen}`);
   await browser('wait', '--text', 'New workspace');
   await inspectStage('native-desktop-entry');
   await browser('wait', '[aria-label="Catalog"]');
@@ -795,10 +814,12 @@ try {
       '--fn',
       `Array.from(document.querySelectorAll(${JSON.stringify('[data-testid="ltcook-catalog"] ' + selector)}))
         .some(node => {
+          if (node.closest('[aria-hidden="true"],[inert]')) return false;
           if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
           const root = node.closest('[data-testid="ltcook-catalog"]');
           const bounds = root.getBoundingClientRect();
           if (bounds.right <= 0 || bounds.left >= innerWidth || bounds.bottom <= 0 || bounds.top >= innerHeight) return false;
+          node.scrollIntoView({ block: 'center', inline: 'nearest' });
           node.setAttribute('data-ltcook-test-active', ${JSON.stringify(marker)});
           return true;
         })`,
@@ -837,7 +858,16 @@ try {
       workspaceId: catalogWorkspace.id,
     });
     await browser('wait', '--text', `Snapshot ${worktreeSnapshot.id}`);
+    await browser(
+      'eval',
+      `window.ltcookCatalogExpectedSnapshot = ${JSON.stringify(previousSnapshotId)}`,
+    );
     refreshGate.release.resolve();
+    await browser(
+      'wait',
+      '--fn',
+      `window.ltcookCatalogReceivedSnapshot === ${JSON.stringify(previousSnapshotId)}`,
+    );
     await browser('wait', '--text', `Snapshot ${worktreeSnapshot.id}`);
     assert(
       !(await browser('snapshot')).includes(`Snapshot ${previousSnapshotId}`),
@@ -879,7 +909,7 @@ try {
     ),
   );
   await browser('wait', '--text', catalogSupportText.replace(/^# /, ''));
-  await browser('wait', '--text', 'Plain-text preview for a source containing embedded media.');
+  await browser('wait', '--text', 'Plain-text preview for a source with HTML or image markup.');
   assert.equal(catalogMediaRequests, 0, 'Catalog preview does not load embedded media');
   await browser('set', 'viewport', '390', '844');
   await browser('wait', '--fn', 'window.innerWidth === 390');
@@ -2148,11 +2178,16 @@ try {
       (error: unknown) => error,
     );
   try {
-    await clickButton('Services');
+    const openServices = async () => {
+      const current = await browser('snapshot');
+      if (!current.includes('button "Services"')) await clickButton('Open menu');
+      await clickButton('Services');
+    };
+    await openServices();
     const installationBugHunter = '[aria-label="Installation BugHunter controls"]';
     await browser('wait', `${group} ${installationBugHunter}`);
-    await clickButton('Services');
-    await clickButton('Activity');
+    await openServices();
+    await openActivityPanel();
     const workspaceBugHunter = '[aria-label="Open BugHunter"]';
     await browser('wait', `${explorer} ${workspaceBugHunter}`);
     assert.equal(

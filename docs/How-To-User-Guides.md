@@ -482,7 +482,7 @@ evidence. A configured server can appear with unknown tools.
 
 The main detail view shows provenance and known restrictions. Open a skill to
 read its Markdown and select an available supporting file. A preview containing
-embedded media opens as plain text. Use **Open source** to navigate to the
+HTML or image markup opens as plain text. Use **Open source** to navigate to the
 verified file and line in the correct Paseo workspace and Git worktree. If the
 source changed after capture, the detail shows its availability.
 

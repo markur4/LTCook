@@ -1,4 +1,4 @@
-import { View } from 'react-native';
+import { Text, View } from 'react-native';
 import { Markdown } from '@getpaseo/plugin/client/ui';
 import type {
   CatalogCategory,
@@ -10,7 +10,8 @@ import { Action, Card, Label } from './PanelChrome';
 import type { Theme } from './PanelChrome';
 
 type SourceTarget = NonNullable<CatalogDetail['sourceTarget']>;
-const embeddedMedia = /!\s*\[|<\s*(?:img|picture|source|video|audio|iframe|object|embed|svg)\b/i;
+// The pinned renderer rewrites HTML before resolving Markdown images.
+const activeMarkdown = /!\s*\[|</;
 
 function scopeLabel(scope: CatalogScope): string {
   switch (scope.kind) {
@@ -166,7 +167,9 @@ export function CatalogEntryDetails({
           <Label theme={theme} heading>
             Parameter schema
           </Label>
-          <Markdown>{`\`\`\`json\n${parameters}\n\`\`\``}</Markdown>
+          <Text selectable style={{ color: theme.colors.foreground, fontFamily: 'monospace' }}>
+            {parameters}
+          </Text>
         </Card>
       )}
 
@@ -180,10 +183,10 @@ export function CatalogEntryDetails({
                 : 'Instruction content'}
           </Label>
           <View testID="ltcook-catalog-markdown">
-            {embeddedMedia.test(detail.content) ? (
+            {activeMarkdown.test(detail.content) ? (
               <>
                 <Label theme={theme} muted>
-                  Plain-text preview for a source containing embedded media.
+                  Plain-text preview for a source with HTML or image markup.
                 </Label>
                 <Label theme={theme}>{detail.content}</Label>
               </>
