@@ -1,0 +1,144 @@
+import { expect, test } from 'bun:test';
+import type { PaseoAgent, PaseoAgentHandle } from '@getpaseo/client';
+import {
+  readToolCallDetails,
+  summarizeToolCall,
+} from '../../../runtime/src/paseo-plugin/server/activity-tool-calls';
+import type {
+  Timeline,
+  TimelineItem,
+} from '../../../runtime/src/paseo-plugin/server/activity-uses';
+import { groupActivityCalls } from '../../../runtime/src/paseo-plugin/client/activity-call-groups';
+import type { ActivityAnchor, ToolCall } from '../../../runtime/src/paseo-plugin/shared/activity';
+
+type NativeToolCall = Extract<TimelineItem, { type: 'tool_call' }>;
+const at = Date.parse('2026-01-01T00:00:00.000Z');
+const agent = { id: 'agent', workspaceId: 'workspace' } as PaseoAgent;
+const occurrence = {
+  kind: 'tool',
+  id: 'reused',
+  turnId: 'earlier',
+  epoch: 'initial',
+  position: 2,
+  at,
+} satisfies ActivityAnchor;
+
+function command(command: string, output?: string): NativeToolCall {
+  return {
+    type: 'tool_call',
+    name: 'shell',
+    callId: 'reused',
+    status: 'completed',
+    error: null,
+    detail: { type: 'shell', command, output, cwd: '/fixture', exitCode: 0 },
+  };
+}
+
+function canonicalEntry(item: NativeToolCall, turnId: string, seqEnd: number, startSeq = seqEnd) {
+  return {
+    item,
+    turnId,
+    seqEnd,
+    seqStart: startSeq,
+    sourceSeqRanges: [
+      { startSeq, endSeq: startSeq },
+      { startSeq: seqEnd, endSeq: seqEnd },
+    ],
+    timestamp: new Date(at).toISOString(),
+  };
+}
+
+function handle(page: Partial<Timeline>, snapshot = agent) {
+  return {
+    refresh: async () => ({ agent: snapshot }),
+    timeline: {
+      refetch: async (options: Parameters<PaseoAgentHandle['timeline']['refetch']>[0]) => {
+        expect(options?.cursor).toEqual({ epoch: 'initial', seq: 1 });
+        expect(options?.direction).toBe('after');
+        return { agent: snapshot, epoch: 'initial', entries: [], ...page };
+      },
+    },
+  } as unknown as PaseoAgentHandle;
+}
+
+test('projects shell groups from the native call and keeps bodies out of Activity previews', () => {
+  const tool = command('/usr/bin/jq -r .status results.json', 'private shell output');
+  const summary = summarizeToolCall(tool);
+  expect(summary).toMatchObject({ kind: 'shell', executable: 'jq' });
+  expect(JSON.stringify(summary)).not.toContain('private shell output');
+  expect(JSON.stringify(summary)).not.toContain('/usr/bin/jq -r .status results.json');
+  expect(summarizeToolCall(command('jq -r .status results.json')).executable).toBe('jq');
+  expect(summarizeToolCall(command("bash -lc 'jq . results.json'")).executable).toBe('jq');
+  expect(summarizeToolCall(command('rg status results.json | jq .')).executable).toBe('rg | jq');
+  expect(summarizeToolCall(command('jq . one.json && rm -f one.json')).executable).toBeUndefined();
+  const read = summarizeToolCall({
+    ...tool,
+    name: 'read',
+    detail: { type: 'read', filePath: '/private/report.json', content: 'private file contents' },
+  });
+  expect(read.kind).toBe('tool');
+  expect(JSON.stringify(read)).not.toContain('private file contents');
+});
+
+test('Recent groups remain exclusive and filters search the recorded summaries', () => {
+  const calls = [
+    {
+      kind: 'shell',
+      name: 'shell',
+      executable: 'jq',
+      preview: 'jq … results.json',
+      status: 'success',
+    },
+    { kind: 'shell', name: 'shell', executable: 'jq', preview: 'jq … old.json', status: 'failed' },
+    { kind: 'tool', name: 'jq', status: 'success' },
+  ].map((call, index) => ({ id: String(index), startedAt: at + index, ...call })) as ToolCall[];
+  const grouped = groupActivityCalls(calls);
+  expect(grouped.find(({ kind }) => kind === 'shell')?.groups).toMatchObject([
+    { name: 'jq', count: 2, failedCount: 1, calls: [{ id: '1' }, { id: '0' }] },
+  ]);
+  expect(grouped.find(({ kind }) => kind === 'tool')?.groups).toMatchObject([
+    { name: 'jq', count: 1, failedCount: 0, calls: [{ id: '2' }] },
+  ]);
+  expect(
+    groupActivityCalls(calls, { search: 'OLD.JSON', status: 'failed' })
+      .find(({ kind }) => kind === 'shell')
+      ?.groups[0]?.calls.map(({ id }) => id),
+  ).toEqual(['1']);
+});
+
+test('resolves an older exact shell occurrence with a repeated native call ID in another turn', async () => {
+  const output = JSON.stringify({ rows: 'x'.repeat(80_000) });
+  const archivedCall = canonicalEntry(command('jq . earlier.json', output), 'earlier', 45, 2);
+  const duplicate = canonicalEntry(command('jq . later.json', 'incorrect result'), 'later', 46);
+  const result = await readToolCallDetails(handle({ entries: [archivedCall, duplicate] }), {
+    workspaceId: 'workspace',
+    agentId: agent.id,
+    occurrence,
+  });
+  expect(result.kind).toBe('available');
+  if (result.kind !== 'available') return;
+  expect(result.target).toMatchObject({ epoch: 'initial', turnId: 'earlier', position: 45 });
+  expect(result.cwd).toBe('/fixture');
+  expect(result.exitCode).toBe(0);
+  expect(result.sections).toContainEqual({
+    title: 'Command',
+    text: 'jq . earlier.json',
+    language: 'bash',
+  });
+  expect(result.sections).toContainEqual({ title: 'Output', text: output, language: 'json' });
+  expect(result.sections.some(({ title }) => title === 'stderr')).toBe(false);
+});
+
+test('rejects replaced, unrecorded, or out-of-scope occurrences', async () => {
+  const entry = canonicalEntry(command('jq . earlier.json'), 'earlier', 2);
+  const input = { workspaceId: 'workspace', agentId: agent.id, occurrence };
+  await expect(
+    readToolCallDetails(handle({ epoch: 'replacement', entries: [entry] }), input),
+  ).resolves.toEqual({ kind: 'unavailable' });
+  await expect(
+    readToolCallDetails(handle({ entries: [{ ...entry, turnId: 'later' }] }), input),
+  ).resolves.toEqual({ kind: 'unavailable' });
+  await expect(
+    readToolCallDetails(handle({ entries: [entry] }), { ...input, workspaceId: 'other' }),
+  ).resolves.toEqual({ kind: 'unavailable' });
+});

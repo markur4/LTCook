@@ -18,10 +18,15 @@ import {
   type AgentActivity,
   type SkillLoad,
   type SubagentLifecycleStatus,
+  type ToolCall,
 } from '../../shared/activity';
 import type { ReviewWorktree } from '../../shared/session-worktrees';
 import { ActivityButton, ActivityStatus, ActivityText } from '../components/ActivityCard';
-import { ActivityAgentCard } from '../components/ActivityAgentCard';
+import {
+  ActivityAgentCard,
+  defaultAgentView,
+  type ActivityAgentView,
+} from '../components/ActivityAgentCard';
 import { ActivityServices, BugHunterActivity } from '../components/ActivityServices';
 import { WorkspaceServices } from '../components/WorkspaceServices';
 import { WorkspaceInstructionAudit } from '../components/InstructionAudit';
@@ -30,10 +35,14 @@ import type { Theme } from '../components/PanelChrome';
 import { useFocusedAgent } from '../explorer-panels';
 import { openSkillDocument } from './SkillDocument';
 import { openRepositoryQuery } from './RepositoryQuery';
+import { openToolCall, timelineReveal } from './ToolCallDetails';
+import type { ToolOccurrence } from '../activity-call-groups';
 import { BUG_HUNTER_PANEL_ID } from './BugHunter';
 
 type ActivityPanelProps = PluginWorkspacePanelProps & {
   client: Pick<PluginClientContext, 'composers' | 'openPanel' | 'openScreen'>;
+  focusedChatAgentId?: string | null;
+  workspaceView: ActivityWorkspaceView;
   reviewWorktreeContext?: {
     agentId: string;
     worktree?: ReviewWorktree;
@@ -41,12 +50,11 @@ type ActivityPanelProps = PluginWorkspacePanelProps & {
   };
 };
 
-type ActivityNavigation = NonNullable<PluginWorkspacePanelProps['navigation']> & {
-  revealTimelineItem?: (input: {
-    serverId: string;
-    agentId: string;
-    target: ActivityAnchor;
-  }) => Promise<void>;
+type ActivityWorkspaceView = {
+  selectedAgentId?: string;
+  detailFocus?: { agentId: string; seen: boolean };
+  agentViews: ReadonlyMap<string, ActivityAgentView>;
+  callScrollByAgent: Map<string, number>;
 };
 
 type ViewportObserver = new (
@@ -93,7 +101,9 @@ function ObservedActivity(
 ) {
   const { selectedAgentId, selectedWorkspaceId, theme, navigation, host, client, openBugHunter } =
     props;
+  const { workspaceView } = props;
   const toast = useToast();
+  const [agentViews, setAgentViews] = useState(workspaceView.agentViews);
   const [snapshot, setSnapshot] = useState<ActivitySnapshot>();
   const archiveSubagents = useRpc(activityArchiveSubagentsRpc);
   const archivePending = useRef(false);
@@ -161,25 +171,76 @@ function ObservedActivity(
   }
 
   const openConversation = navigation
-    ? (agentId: string) => navigation.openAgent({ agentId, serverId: host.id })
+    ? (agentId: string) => {
+        workspaceView.detailFocus = undefined;
+        navigation.openAgent({ agentId, serverId: host.id });
+      }
     : undefined;
 
-  const revealTimelineItem = (navigation as ActivityNavigation | undefined)?.revealTimelineItem;
+  const revealTimelineItem = timelineReveal(navigation);
   const showInChat = revealTimelineItem
     ? (agentId: string, target: ActivityAnchor) => {
+        workspaceView.detailFocus = undefined;
         void revealTimelineItem({ serverId: host.id, agentId, target }).catch(() =>
           toast.error('This occurrence could not be found in chat.'),
         );
       }
     : undefined;
 
-  function openSkill(agent: AgentActivity, workspaceId: string | undefined, skill: SkillLoad) {
+  function openSkill(agentId: string, workspaceId: string, skill: SkillLoad) {
     try {
-      if (!workspaceId) throw new Error('Workspace unavailable');
-      openSkillDocument(client, host.id, workspaceId, agent.id, skill);
+      openSkillDocument(client, host.id, workspaceId, agentId, skill);
     } catch {
       toast.error('Could not open the skill document.');
     }
+  }
+
+  function agentCardProps(agent: AgentActivity, selected = false) {
+    const workspaceId = agent.workspaceId ?? (selected ? selectedWorkspaceId : undefined);
+    const nativeAddress = agent.canOpenConversation && workspaceId;
+    const view = agentViews.get(agent.id) ?? defaultAgentView(selected);
+    function changeView(next: ActivityAgentView) {
+      workspaceView.agentViews = new Map(workspaceView.agentViews).set(agent.id, next);
+      setAgentViews(workspaceView.agentViews);
+    }
+    return {
+      theme,
+      agent,
+      selected,
+      view,
+      scrollOffset: workspaceView.callScrollByAgent.get(agent.id) ?? 0,
+      onScrollOffset: (offset: number) => {
+        workspaceView.callScrollByAgent.set(agent.id, Math.max(0, offset));
+      },
+      onChangeView: changeView,
+      onShowInChat:
+        !unavailable && agent.canOpenConversation && showInChat
+          ? (target: ActivityAnchor) => showInChat(agent.id, target)
+          : undefined,
+      onOpenSkill:
+        !unavailable && nativeAddress
+          ? (skill: SkillLoad) => openSkill(agent.id, nativeAddress, skill)
+          : undefined,
+      onOpenToolCall:
+        !unavailable && nativeAddress
+          ? (call: ToolCall, target: ToolOccurrence) => {
+              const previous = workspaceView.detailFocus;
+              if (props.focusedChatAgentId === undefined && workspaceId === selectedWorkspaceId) {
+                workspaceView.detailFocus = {
+                  agentId: agent.id,
+                  seen: agent.id === selectedAgentId,
+                };
+              }
+              try {
+                openToolCall(client, host.id, nativeAddress, agent.id, target, call);
+                changeView({ ...view, selectedCall: target });
+              } catch {
+                workspaceView.detailFocus = previous;
+                toast.error('Could not open the Tool Call tab.');
+              }
+            }
+          : undefined,
+    };
   }
 
   function queryRepository(worktree: NonNullable<ActivitySnapshot['rag']['worktree']>) {
@@ -237,98 +298,88 @@ function ObservedActivity(
                 : undefined
             }
           />
-          <Section theme={theme} title="Agent" />
-          <ActivityAgentCard
-            theme={theme}
-            agent={snapshot.agent}
-            selected
-            onShowInChat={showInChat && ((target) => showInChat(snapshot.agent.id, target))}
-            onOpenSkill={(skill) => openSkill(snapshot.agent, selectedWorkspaceId, skill)}
-          />
-          <Section
-            theme={theme}
-            title={subagents ? `Subagents ${subagents.length}` : 'Subagents'}
-            trailing={
-              subagents?.length ? (
-                <ActivityStatus
-                  theme={theme}
-                  label={`${runningCount} running`}
-                  tone={runningCount ? 'running' : 'muted'}
-                />
-              ) : undefined
-            }
-          />
-          {eligible && !archiving && !unavailable && (
-            <View style={{ alignSelf: 'flex-start' }}>
-              <ActivityButton
-                theme={theme}
-                label="Archive eligible subagents"
-                onPress={() => void archive()}
-                compact
-              >
-                <ActivityText theme={theme}>Archive eligible</ActivityText>
-              </ActivityButton>
-            </View>
-          )}
-          {archiving && (
-            <ActivityText theme={theme} tone="muted">
-              Archiving…
-            </ActivityText>
-          )}
-          {archiveResult && (
-            <ActivityText theme={theme} tone="muted">
-              {archiveMessage}
-            </ActivityText>
-          )}
-          {subagents?.map((agent) => {
-            const managed = agent.canOpenConversation ? lifecycle.get(agent.id) : undefined;
-            return (
-              <ActivityAgentCard
-                key={agent.id}
-                theme={theme}
-                agent={agent}
-                lifecycle={managed}
-                onArchive={
-                  managed?.canArchive && !archiving && !unavailable
-                    ? () => void archive(agent.id)
-                    : undefined
-                }
-                onOpenConversation={openConversation}
-                onShowInChat={showInChat && ((target) => showInChat(agent.id, target))}
-                onOpenSkill={
-                  agent.canOpenConversation
-                    ? (skill) => openSkill(agent, agent.worktree?.id, skill)
-                    : undefined
-                }
-              />
-            );
-          })}
-          {unavailableMembers.map((member) => (
-            <View key={member.agentId} style={{ gap: 4 }}>
-              {member.blocker && (
-                <ActivityText theme={theme} tone="warning">
-                  {member.name ?? member.agentId}. {member.blocker}
-                </ActivityText>
-              )}
-              {member.canArchive && !archiving && !unavailable && (
-                <View style={{ alignSelf: 'flex-start' }}>
-                  <ActivityButton
+          <View testID="ltcook-activity-recent" style={{ gap: 5 }}>
+            <Section theme={theme} title="Recent" />
+            <Section theme={theme} title="Agent" />
+            <ActivityAgentCard {...agentCardProps(snapshot.agent, true)} />
+            <Section
+              theme={theme}
+              title={subagents ? `Subagents ${subagents.length}` : 'Subagents'}
+              trailing={
+                subagents?.length ? (
+                  <ActivityStatus
                     theme={theme}
-                    label={`Retry archive ${member.name ?? member.agentId}`}
-                    onPress={() => void archive(member.agentId)}
-                    compact
-                  >
-                    <ActivityText theme={theme}>Retry archive</ActivityText>
-                  </ActivityButton>
-                </View>
-              )}
-            </View>
-          ))}
-          {!subagents?.length && (
-            <ActivityText theme={theme} tone="muted">
-              {subagents ? 'No direct subagents.' : 'Subagent telemetry unavailable.'}
-            </ActivityText>
-          )}
+                    label={`${runningCount} running`}
+                    tone={runningCount ? 'running' : 'muted'}
+                  />
+                ) : undefined
+              }
+            />
+            {eligible && !archiving && !unavailable && (
+              <View style={{ alignSelf: 'flex-start' }}>
+                <ActivityButton
+                  theme={theme}
+                  label="Archive eligible subagents"
+                  onPress={() => void archive()}
+                  compact
+                >
+                  <ActivityText theme={theme}>Archive eligible</ActivityText>
+                </ActivityButton>
+              </View>
+            )}
+            {archiving && (
+              <ActivityText theme={theme} tone="muted">
+                Archiving…
+              </ActivityText>
+            )}
+            {archiveResult && (
+              <ActivityText theme={theme} tone="muted">
+                {archiveMessage}
+              </ActivityText>
+            )}
+            {subagents?.map((agent) => {
+              const managed = agent.canOpenConversation ? lifecycle.get(agent.id) : undefined;
+              return (
+                <ActivityAgentCard
+                  key={agent.id}
+                  {...agentCardProps(agent)}
+                  lifecycle={managed}
+                  onArchive={
+                    managed?.canArchive && !archiving && !unavailable
+                      ? () => void archive(agent.id)
+                      : undefined
+                  }
+                  onOpenConversation={!unavailable ? openConversation : undefined}
+                />
+              );
+            })}
+            {unavailableMembers.map((member) => (
+              <View key={member.agentId} style={{ gap: 4 }}>
+                {member.blocker && (
+                  <ActivityText theme={theme} tone="warning">
+                    {member.name ?? member.agentId}. {member.blocker}
+                  </ActivityText>
+                )}
+                {member.canArchive && !archiving && !unavailable && (
+                  <View style={{ alignSelf: 'flex-start' }}>
+                    <ActivityButton
+                      theme={theme}
+                      label={`Retry archive ${member.name ?? member.agentId}`}
+                      onPress={() => void archive(member.agentId)}
+                      compact
+                    >
+                      <ActivityText theme={theme}>Retry archive</ActivityText>
+                    </ActivityButton>
+                  </View>
+                )}
+              </View>
+            ))}
+            {!subagents?.length && (
+              <ActivityText theme={theme} tone="muted">
+                {subagents ? 'No direct subagents.' : 'Subagent telemetry unavailable.'}
+              </ActivityText>
+            )}
+          </View>
           <View
             style={{
               borderTopWidth: 1,
@@ -349,8 +400,30 @@ function ObservedActivity(
 
 function FocusedActivity(props: ActivityPanelProps) {
   const toast = useToast();
-  const focused = useFocusedAgent(props.client, props.host.id);
-  const workspaceId = useAgent(focused ?? '', (agent) => agent.workspaceId);
+  const { workspaceView } = props;
+  // -- The pinned native composer selector treats an agent plugin panel as the associated chat.
+  const fallbackAgent = useFocusedAgent(props.client, props.host.id);
+  const fallbackWorkspaceId = useAgent(fallbackAgent ?? '', (agent) => agent.workspaceId);
+  const fallbackId = fallbackWorkspaceId === props.workspaceId ? fallbackAgent?.id : undefined;
+  const detailFocus = workspaceView.detailFocus;
+  const nativeChatId =
+    props.focusedChatAgentId === undefined
+      ? fallbackId === detailFocus?.agentId
+        ? undefined
+        : fallbackId
+      : (props.focusedChatAgentId ?? undefined);
+  const selectedAgentId = nativeChatId ?? workspaceView.selectedAgentId;
+
+  useEffect(() => {
+    if (detailFocus && fallbackId) {
+      if (fallbackId === detailFocus.agentId) detailFocus.seen = true;
+      else if (detailFocus.seen || fallbackId !== workspaceView.selectedAgentId) {
+        workspaceView.detailFocus = undefined;
+      }
+    }
+    if (nativeChatId) workspaceView.selectedAgentId = nativeChatId;
+  }, [detailFocus, fallbackId, nativeChatId, workspaceView]);
+
   function openBugHunter() {
     try {
       props.client.openPanel(BUG_HUNTER_PANEL_ID, {
@@ -362,7 +435,7 @@ function FocusedActivity(props: ActivityPanelProps) {
     }
   }
 
-  if (!focused || workspaceId !== props.workspaceId) {
+  if (!selectedAgentId) {
     return (
       <>
         <BugHunterActivity theme={props.theme} onOpen={openBugHunter} />
@@ -372,23 +445,44 @@ function FocusedActivity(props: ActivityPanelProps) {
       </>
     );
   }
+  const review = props.reviewWorktreeContext;
+  const worktree = review?.agentId === selectedAgentId ? review.worktree : undefined;
   return (
     <ObservedActivity
       {...props}
-      key={JSON.stringify([
-        props.host.id,
-        focused.id,
-        props.reviewWorktreeContext?.worktree?.identity,
-        props.reviewWorktreeContext?.worktree?.path,
-      ])}
-      selectedAgentId={focused.id}
-      selectedWorkspaceId={workspaceId}
+      key={JSON.stringify([props.host.id, selectedAgentId, worktree?.identity, worktree?.path])}
+      selectedAgentId={selectedAgentId}
+      selectedWorkspaceId={props.workspaceId}
       openBugHunter={openBugHunter}
     />
   );
 }
 
-export function ActivityPanel(props: ActivityPanelProps) {
+export function createActivityPanel(client: ActivityPanelProps['client']) {
+  const workspaces = new Map<string, ActivityWorkspaceView>();
+
+  function WorkspaceActivityPanel(props: Omit<ActivityPanelProps, 'client' | 'workspaceView'>) {
+    const key = JSON.stringify([props.host.id, props.workspaceId]);
+    return <CachedActivityPanel key={key} {...props} cacheKey={key} />;
+  }
+
+  function CachedActivityPanel({
+    cacheKey,
+    ...props
+  }: Omit<ActivityPanelProps, 'client' | 'workspaceView'> & { cacheKey: string }) {
+    const [workspaceView] = useState<ActivityWorkspaceView>(
+      () => workspaces.get(cacheKey) ?? { agentViews: new Map(), callScrollByAgent: new Map() },
+    );
+    useEffect(() => {
+      workspaces.set(cacheKey, workspaceView);
+    }, [cacheKey, workspaceView]);
+    return <ActivityPanel {...props} client={client} workspaceView={workspaceView} />;
+  }
+
+  return WorkspaceActivityPanel;
+}
+
+function ActivityPanel(props: ActivityPanelProps) {
   const [foreground, setForeground] = useState(isForeground);
   const [container, setContainer] = useState<View | null>(null);
   const [inViewport, setInViewport] = useState(false);

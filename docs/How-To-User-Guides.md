@@ -205,14 +205,22 @@ an agent conversation in a workspace. Paseo remembers your layout after that.
 Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
 **Team**, or **Tasks** whenever you need them.
 
-- **Activity** follows the focused agent. Expand the agent or a direct subagent
-  to inspect running and recent tools, observed skill loads, and model context
-  usage when available. Repeated calls share one entry per tool. Select a tool
-  or skill to see its observed occurrences. **Show in Chat** jumps to the exact
-  occurrence in LTCook's bundled Paseo web app. The details header offers
-  **Open skill in new tab** when the skill document is available. Skills loaded
-  during a turn also appear in the chat. Select a skill
-  for an inline preview or use **Open in new tab** to read the full document.
+- **Activity** follows the focused agent conversation. Expand the agent or a
+  direct subagent to browse **Recent** calls. Each feed shows observed running
+  calls and up to 32 finished calls. **Tool Calls** groups by tool name and
+  **Shell Calls** groups by executable. Search and filter by status within the
+  agent's feed. Expand a group and use **Show more** to see additional Recent
+  calls.
+
+  **Open Details** opens or updates the agent's **Tool Call** tab with the
+  recorded input and output, syntax highlighting for code, and copy controls.
+  The selected call stays open as new calls arrive. **Show in Chat** jumps to
+  the exact occurrence in LTCook's bundled Paseo web app when available.
+
+  Activity also shows observed skill loads and model context usage when
+  available. Skills loaded during a turn also appear in the chat. Select a
+  skill for an inline preview or use **Open in new tab** to read the full
+  document.
   The conversation button opens a subagent's native chat.
   In a managed Leader's Activity panel, verified Team members show their
   lifetime. Open a temporary member's card to archive that member. Use

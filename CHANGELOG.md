@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Paseo Activity separates Recent tool and shell calls, groups shell calls by
+  executable, and opens the recorded command and output in a reusable Tool Call tab.
+
 - Tool-selection Behavior Evaluation covers LTCook tools and follows up on a
   missed recommendation to identify guidance and capability gaps.
 

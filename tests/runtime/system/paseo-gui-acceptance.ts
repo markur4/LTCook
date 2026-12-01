@@ -105,7 +105,13 @@ const provider = createHttpServer(async (request, response) => {
     const exerciseBugHunter = prompt.includes(bugHunterPrompt);
     if (exerciseBugHunter) await bugHunterReply.promise;
     const exerciseParallel = prompt.includes('Exercise Activity parallel tools');
-    const exerciseActivity = exerciseParallel || prompt.includes('Exercise Activity tools');
+    const exerciseDetails = prompt.includes('Exercise Recent call details');
+    const exerciseRetention = prompt.includes('Age out the selected Activity call');
+    const exerciseActivity =
+      exerciseParallel ||
+      exerciseDetails ||
+      exerciseRetention ||
+      prompt.includes('Exercise Activity tools');
     const needsTools =
       exerciseActivity && !input.messages?.slice(lastUser + 1).some(({ role }) => role === 'tool');
     const reply = exerciseBugHunter
@@ -118,7 +124,15 @@ const provider = createHttpServer(async (request, response) => {
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const toolRequests = exerciseParallel
       ? Array.from({ length: 2 }, () => ({ name: 'bash', args: { command: 'sleep 7' } }))
-      : Array.from({ length: 8 }, () => ({ name: 'read', args: { path: fixtureSkill } }));
+      : exerciseDetails
+        ? ['alpha', 'beta'].map((job) => ({
+            name: 'bash',
+            args: { command: `printf '%s\\n' '{"job":"${job}","ready":true}'` },
+          }))
+        : Array.from({ length: exerciseRetention ? 34 : 8 }, () => ({
+            name: 'read',
+            args: { path: fixtureSkill },
+          }));
     const tools = needsTools
       ? toolRequests.map(({ name, args }, index) => ({
           index,
@@ -162,6 +176,20 @@ async function inspectStage(name: string): Promise<void> {
 }
 async function clickButton(name: string): Promise<void> {
   await browser('find', 'role', 'button', 'click', '--name', name, '--exact');
+}
+async function waitForCallInChat(turnId: string, callId: string): Promise<void> {
+  const nativeId = `agent_tool_turn:${encodeURIComponent(turnId)}/${encodeURIComponent(callId)}`;
+  await browser(
+    'wait',
+    '--fn',
+    `(() => {
+      const row = [...document.querySelectorAll('[data-message-id]')]
+        .find(node => node.getAttribute('data-message-id') === ${JSON.stringify(nativeId)});
+      if (!row) return false;
+      const bounds = row.getBoundingClientRect();
+      return bounds.height > 0 && bounds.bottom > 0 && bounds.top < window.innerHeight;
+    })()`,
+  );
 }
 const explorer = '[data-testid="workspace-explorer-sidebar"]';
 async function selectNewTabItem(addTab: string, name: string): Promise<void> {
@@ -1162,6 +1190,12 @@ try {
   await browser(
     'wait',
     '--fn',
+    `document.querySelectorAll('[aria-label^="read call, Success,"]').length === 6`,
+  );
+  await clickButton('Show more read calls');
+  await browser(
+    'wait',
+    '--fn',
     `document.querySelectorAll('[aria-label^="read call, Success,"]').length === 8`,
   );
   stage = 'native-activity-tool-skill-document';
@@ -1174,8 +1208,10 @@ try {
   );
   await clickButton(mobileLeader.agent.title);
   await waitForComposer(mobileLeader.agent.title);
-  if (!(await browser('snapshot')).includes('Close read preview'))
+  if (!(await browser('snapshot')).includes('Show in Chat, read 1 of 8 at')) {
     await clickButton('read, 8 calls');
+    await clickButton('Show more read calls');
+  }
 
   stage = 'native-activity-show-in-chat';
   await browser('wait', '[aria-label^="Show in Chat, read 1 of 8 at"]');
@@ -1195,21 +1231,10 @@ try {
   assert.equal(calls.length, 8);
   for (const index of [0, 7]) {
     const call = calls[index]!;
-    const nativeId = `agent_tool_turn:${encodeURIComponent(call.turnId)}/${encodeURIComponent(call.id)}`;
     await browser('click', `[aria-label^="Show in Chat, read ${index + 1} of 8 at"]`);
-    await browser(
-      'wait',
-      '--fn',
-      `(() => {
-        const row = [...document.querySelectorAll('[data-message-id]')]
-          .find(node => node.getAttribute('data-message-id') === ${JSON.stringify(nativeId)});
-        if (!row) return false;
-        const bounds = row.getBoundingClientRect();
-        return bounds.height > 0 && bounds.bottom > 0 && bounds.top < window.innerHeight;
-      })()`,
-    );
+    await waitForCallInChat(call.turnId, call.id);
   }
-  await clickButton('Close read preview');
+  await clickButton('read, 8 calls');
   await browser(
     'wait',
     '--fn',
@@ -1304,13 +1329,109 @@ try {
   await browser(
     'wait',
     '--fn',
-    `document.querySelectorAll('[aria-label="bash, 2 calls, 2 running"]').length === 1`,
+    `document.querySelectorAll('[aria-label="sleep, 2 calls, 2 running"]').length === 1`,
   );
   const busyRestart = await reserveIdleRestart();
   assert(busyRestart.status === 'busy' && busyRestart.activeTurns > 0);
   await inspectStage('native-activity-parallel-tools');
   await browser('wait', '--text', 'Activity parallel fixture done.');
   await clickButton(`Back to ${mobileLeader.agent.title}`);
+  await waitForComposer(mobileLeader.agent.title);
+  await browser('wait', '--text', 'RAG Index');
+
+  stage = 'native-activity-cross-workspace-details';
+  const detailsPanel = '[data-testid="ltcook-tool-call-details"]';
+  const crossCard = `[data-testid="ltcook-activity-agent-${crossAgent.id}"]`;
+  const crossSearch = `${crossCard} [data-testid="ltcook-activity-search"]`;
+  await browser('click', '[aria-label^="Activity cross-worktree worker,"]');
+  await browser('fill', crossSearch, 'sleep');
+  await browser('click', `${crossCard} [aria-label="sleep, 2 calls"]`);
+  await browser('click', `${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`);
+  await browser('wait', detailsPanel);
+  await browser('wait', '--text', 'sleep 7');
+  await browser('click', `${detailsPanel} [aria-label="Show in Chat"]`);
+  await waitForComposer('Activity cross-worktree worker');
+  await clickButton(`Back to ${mobileLeader.agent.title}`);
+  await waitForComposer(mobileLeader.agent.title);
+  await browser(
+    'wait',
+    '--fn',
+    `document.querySelector(${JSON.stringify(crossSearch)})?.value === 'sleep' &&
+     document.querySelector(${JSON.stringify(`${crossCard} [aria-label^="Open Tool Call, sleep"]`)})`,
+  );
+
+  stage = 'native-activity-call-details';
+  const leaderWorkspaceId = mobileLeader.agent.workspaceId;
+  assert(leaderWorkspaceId);
+  const fixtureWorker = await host.api.workspaces.ref(leaderWorkspaceId).agents.create({
+    parent: mobileSession.id,
+    title: 'Recent call fixture worker',
+    config: { provider: 'pi/fixture/test' },
+    env: environment,
+  });
+  await fixtureWorker.send('Exercise Recent call details');
+  await fixtureWorker.waitForFinish(30_000);
+  const workerTimeline = await fixtureWorker.timeline.refetch({
+    direction: 'tail',
+    projection: 'canonical',
+    limit: 32,
+  });
+  const workerCalls = workerTimeline.entries.filter(
+    ({ item }) => item.type === 'tool_call' && item.detail.type === 'shell',
+  );
+  assert.equal(workerCalls.length, 2);
+  const workerCard = `[data-testid="ltcook-activity-agent-${fixtureWorker.id}"]`;
+  await browser('click', '[aria-label^="Recent call fixture worker,"]');
+  const workerSearch = `${workerCard} [data-testid="ltcook-activity-search"]`;
+  await browser('fill', workerSearch, 'printf');
+  await browser('click', `${workerCard} [aria-label="printf, 2 calls"]`);
+  const workerRows = `${workerCard} [data-testid="ltcook-activity-call"]`;
+  await browser('click', `${workerRows} [aria-label^="Open Tool Call, printf 1 at"]`);
+  await browser('wait', detailsPanel);
+  await browser(
+    'wait',
+    '--fn',
+    `document.querySelector(${JSON.stringify(detailsPanel)})?.textContent.includes('"job"') &&
+     document.querySelector(${JSON.stringify(workerSearch)})?.value === 'printf'`,
+  );
+  const firstDetails = await browser('get', 'text', detailsPanel);
+  const chosenJob = firstDetails.includes('alpha') ? 'beta' : 'alpha';
+  await browser('click', `${workerRows} [aria-label^="Open Tool Call, printf 2 at"]`);
+  const chosen = workerCalls.find(
+    ({ item }) =>
+      item.type === 'tool_call' &&
+      item.detail.type === 'shell' &&
+      item.detail.command.includes(chosenJob),
+  );
+  assert(chosen?.turnId && chosen.item.type === 'tool_call' && chosen.item.detail.type === 'shell');
+  await browser(
+    'wait',
+    '--fn',
+    `document.querySelector(${JSON.stringify(detailsPanel)})?.textContent.includes(${JSON.stringify(chosenJob)})`,
+  );
+  assert.equal(
+    (await browser('get', 'count', '[aria-label="Tool Call"][aria-selected]')).trim(),
+    '1',
+    'Both invocations reuse the same agent-scoped Tool Call tab',
+  );
+
+  stage = 'native-activity-aged-call-details';
+  await fixtureWorker.send('Age out the selected Activity call');
+  await fixtureWorker.waitForFinish(30_000);
+  await browser(
+    'wait',
+    '--fn',
+    `!document.querySelector(${JSON.stringify(`${workerCard} [aria-label="printf, 2 calls"]`)})`,
+  );
+  await browser('reload');
+  await browser(
+    'wait',
+    '--fn',
+    `document.querySelector(${JSON.stringify(detailsPanel)})?.textContent.includes(${JSON.stringify(chosenJob)})`,
+  );
+  await browser('click', `${detailsPanel} [aria-label="Show in Chat"]`);
+  await waitForCallInChat(chosen.turnId, chosen.item.callId);
+  await clickButton(mobileLeader.agent.title);
   await waitForComposer(mobileLeader.agent.title);
   await browser('wait', '--text', 'RAG Index');
 
