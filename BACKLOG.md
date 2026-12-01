@@ -33,25 +33,23 @@ entry to its issue.
    4. [Native Deliver and Run](#native-deliver-and-run)
    5. [Catalog](#catalog)
       1. [P2 / E1 \[Feature\] - *Add Catalog for tools, instructions, and skills*](#issue-159)
-2. [Planned Pass — Retained tool-call history](#planned-pass--retained-tool-call-history)
-   1. [P2 / E2 \[Feature\] - *Browse and search retained agent tool-call history*](#issue-157)
-3. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
+2. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
    1. [P2 / E1 \[Code smell\] - *Give managed tool classification and bound-member lookup explicit owners*](#issue-96)
-4. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
+3. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
    1. [P3 / E1 \[Code smell\] - *Separate runtime composition, transport and coordination*](#issue-97)
    2. [P3 / E2 \[Code smell\] - *Give LTCook Services and container deployment distinct homes*](#issue-95)
-5. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
+4. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
    1. [P3 / E3 \[Code smell\] - *Clarify model contract and documentation ownership*](#issue-100)
-6. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
+5. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
-7. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
+6. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
    1. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#issue-103)
    2. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
-8. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
+7. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
    1. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
-9. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+8. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
-10. [Deferred](#deferred)
+9. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
 
 <br>
@@ -90,25 +88,6 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 - **Why not fixed now:** The approved work uses three consecutive Passes.
 - **Evidence:** Existing registrations and instruction inventory give authoritative but different kinds of evidence across harnesses.
 - **Suggested next step:** Follow the [Catalog Goal plan](docs/catalog/Goal-Plan-Catalog.md).
-
-<br>
-
----
-
-<br>
-
-# Planned Pass — Retained tool-call history
-
-<a id="issue-157"></a>
-
-## P2 / E2 [Feature] - *Browse and search retained agent tool-call history*
-- **Issue:** https://github.com/markur4/LTCook/issues/157
-- **Area:** `runtime/src/paseo-plugin` and Paseo timeline paging.
-- **Observed while:** Designing Activity for sessions with thousands of invocations.
-- **Why not fixed now:** The Recent browser and verified call identity land first.
-- **Evidence:** Paseo’s chat search skips tool calls. Canonical timeline pages expose recorded tool calls.
-- **Context:** The Session History view needs older pages and cancellable search over a fixed timeline range.
-- **Suggested next step:** Measure the existing API with a deep match and no match, then implement the least costly route within the measured budget.
 
 <br>
 

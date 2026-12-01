@@ -212,6 +212,14 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   agent's feed. Expand a group and use **Show more** to see additional Recent
   calls.
 
+  Switch an agent to **Session History** to browse the calls retained by Paseo.
+  **Load older calls** retrieves another page and **Show more** expands a group
+  using calls already loaded. The sidebar counts loaded calls. Use **Search
+  history** to search recorded tool names, executables, commands and arguments.
+  You can cancel a search and continue from its last page. Activity labels
+  incomplete results and asks you to start a new search if Paseo replaces the
+  timeline.
+
   **Open Details** opens or updates the agent's **Tool Call** tab with the
   recorded input and output, syntax highlighting for code, and copy controls.
   The selected call stays open as new calls arrive. **Show in Chat** jumps to

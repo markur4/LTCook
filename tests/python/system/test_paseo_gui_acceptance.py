@@ -40,6 +40,16 @@ def test_native_paseo_instruction_source_navigation(
     _run_native_acceptance(tmp_path, "paseo-instruction-audit-acceptance.ts")
 
 
+@pytest.mark.system
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Paseo process acceptance")
+def test_native_paseo_activity_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Page and search large native histories in the packaged plugin and browser."""
+    _configure_browser(monkeypatch)
+    _run_native_acceptance(tmp_path, "paseo-activity-history-acceptance.ts")
+
+
 def _configure_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     configured = os.environ.get("AGENT_BROWSER_EXECUTABLE_PATH")
     browsers = sorted(
