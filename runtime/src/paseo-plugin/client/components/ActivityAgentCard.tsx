@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useCallback, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { Icon } from '@getpaseo/plugin/client/ui';
 import type {
@@ -27,7 +27,14 @@ import {
   type ActivityCallExpansion,
   type ActivityCallFilters,
 } from './ActivityCalls';
-import type { ToolOccurrence } from '../activity-call-groups';
+import type { ActivityCallIdentity, ToolOccurrence } from '../activity-call-groups';
+import {
+  defaultActivityHistory,
+  pauseActivitySearch,
+  type ActivityHistoryState,
+  type ActivityScope,
+} from '../activity-history-state';
+import { ActivityHistory } from './ActivityHistory';
 import type { Theme } from './PanelChrome';
 
 const RECENT_LIMIT = 5;
@@ -183,7 +190,10 @@ export type ActivityAgentView = {
   open: boolean;
   moreSkills: boolean;
   skillId: string | null;
-  selectedCall: ToolOccurrence | null;
+  selectedCall: ActivityCallIdentity | null;
+  scope: ActivityScope;
+  history: ActivityHistoryState;
+  historyExpansion: ActivityCallExpansion;
   calls: ActivityCallExpansion;
   filters: ActivityCallFilters;
 };
@@ -194,17 +204,23 @@ export function defaultAgentView(selected: boolean): ActivityAgentView {
     moreSkills: false,
     skillId: null,
     selectedCall: null,
+    scope: 'recent',
+    history: defaultActivityHistory,
+    historyExpansion: defaultCallExpansion,
     calls: defaultCallExpansion,
     filters: { search: '', status: 'all' },
   };
 }
+
+export type ActivityAgentViewUpdate = (view: ActivityAgentView) => ActivityAgentView;
 
 export function ActivityAgentCard({
   theme,
   agent,
   selected = false,
   view,
-  onChangeView,
+  onChangeAgentView,
+  historyWorkspaceId,
   scrollOffset,
   onScrollOffset,
   onOpenToolCall,
@@ -218,7 +234,8 @@ export function ActivityAgentCard({
   agent: AgentActivity;
   selected?: boolean;
   view: ActivityAgentView;
-  onChangeView: (view: ActivityAgentView) => void;
+  onChangeAgentView: (agentId: string, selected: boolean, update: ActivityAgentViewUpdate) => void;
+  historyWorkspaceId?: string;
   scrollOffset: number;
   onScrollOffset: (offset: number) => void;
   onOpenToolCall?: (call: ToolCall, target: ToolOccurrence) => void;
@@ -228,6 +245,37 @@ export function ActivityAgentCard({
   onShowInChat?: (target: ActivityAnchor) => void;
   onOpenSkill?: (skill: SkillLoad) => void;
 }) {
+  const changeView = useCallback(
+    (update: ActivityAgentViewUpdate) => onChangeAgentView(agent.id, selected, update),
+    [agent.id, selected, onChangeAgentView],
+  );
+  const changeHistory = useCallback(
+    (update: (history: ActivityHistoryState) => ActivityHistoryState) => {
+      changeView((current) => {
+        if (!current.open || current.scope !== 'history') return current;
+        const history = update(current.history);
+        return history === current.history ? current : { ...current, history };
+      });
+    },
+    [changeView],
+  );
+  function changeScope(scope: ActivityScope) {
+    changeView((current) => {
+      if (current.scope === scope) return current;
+      const history = pauseActivitySearch(current.history);
+      if (scope === 'history' && agent.tools && agent.timelineEpoch && !history.browse.epoch) {
+        return {
+          ...current,
+          scope,
+          history: {
+            ...history,
+            browse: { ...history.browse, epoch: agent.timelineEpoch, calls: agent.tools },
+          },
+        };
+      }
+      return { ...current, scope, history };
+    });
+  }
   const { open, moreSkills, skillId } = view;
   const skills = orderSkills(agent.skills ?? []);
   const skill = skills
@@ -261,7 +309,13 @@ export function ActivityAgentCard({
         contextLabel="Agent context"
         selected={selected}
         open={open}
-        onToggle={() => onChangeView({ ...view, open: !open })}
+        onToggle={() =>
+          changeView((current) => ({
+            ...current,
+            open: !current.open,
+            history: current.open ? pauseActivitySearch(current.history) : current.history,
+          }))
+        }
         onOpenConversation={
           !selected && agent.canOpenConversation && onOpenConversation
             ? () => onOpenConversation(agent.id)
@@ -323,32 +377,94 @@ export function ActivityAgentCard({
             {agent.task}
           </ActivityText>
         )}
-        {agent.tools && (
-          <RecentCallFilters
+        <View
+          testID="ltcook-activity-scope"
+          accessibilityLabel="Activity scope"
+          style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}
+        >
+          <ActivityButton
             theme={theme}
-            filters={view.filters}
-            onChange={(filters) => onChangeView({ ...view, filters })}
-          />
+            label="Recent"
+            selected={view.scope === 'recent'}
+            onPress={() => changeScope('recent')}
+            compact
+          >
+            <ActivityText theme={theme}>Recent</ActivityText>
+          </ActivityButton>
+          <ActivityButton
+            theme={theme}
+            label="Session History"
+            selected={view.scope === 'history'}
+            disabled={!historyWorkspaceId}
+            onPress={() => changeScope('history')}
+            compact
+          >
+            <ActivityText theme={theme}>Session History</ActivityText>
+          </ActivityButton>
+        </View>
+        {view.scope === 'history' ? (
+          historyWorkspaceId && agent.tools ? (
+            <ActivityHistory
+              key={historyWorkspaceId}
+              theme={theme}
+              workspaceId={historyWorkspaceId}
+              agentId={agent.id}
+              epoch={agent.timelineEpoch}
+              recent={agent.tools}
+              state={view.history}
+              onChange={changeHistory}
+              expansion={view.historyExpansion}
+              onExpansion={(historyExpansion) =>
+                changeView((current) => ({ ...current, historyExpansion }))
+              }
+              selectedCall={view.selectedCall}
+              scrollOffset={scrollOffset}
+              onScrollOffset={onScrollOffset}
+              onOpenToolCall={onOpenToolCall}
+              onShowInChat={onShowInChat}
+              onOpenSkill={onOpenSkill}
+            />
+          ) : (
+            <ActivityText theme={theme} tone="muted">
+              Session History unavailable.
+            </ActivityText>
+          )
+        ) : (
+          <>
+            {agent.tools && (
+              <RecentCallFilters
+                theme={theme}
+                filters={view.filters}
+                onChange={(filters) => changeView((current) => ({ ...current, filters }))}
+              />
+            )}
+            <ActivityCalls
+              theme={theme}
+              calls={agent.tools}
+              filters={view.filters}
+              expansion={view.calls}
+              selectedCall={view.selectedCall}
+              onExpansion={(calls) => changeView((current) => ({ ...current, calls }))}
+              initialScrollOffset={scrollOffset}
+              onScrollOffset={onScrollOffset}
+              onOpenToolCall={onOpenToolCall}
+              onShowInChat={onShowInChat}
+              onOpenSkill={onOpenSkill}
+            />
+          </>
         )}
-        <ActivityCalls
-          theme={theme}
-          calls={agent.tools}
-          filters={view.filters}
-          expansion={view.calls}
-          selectedCall={view.selectedCall}
-          onExpansion={(calls) => onChangeView({ ...view, calls })}
-          initialScrollOffset={scrollOffset}
-          onScrollOffset={onScrollOffset}
-          onOpenToolCall={onOpenToolCall}
-          onShowInChat={onShowInChat}
-          onOpenSkill={onOpenSkill}
-        />
         <ActivityChips
           theme={theme}
           label="Skills"
           items={agent.skills === null ? null : skills}
           expanded={moreSkills}
-          onToggle={() => onChangeView({ ...view, moreSkills: !moreSkills, skillId: null })}
+          onToggle={() =>
+            changeView((current) => ({
+              ...current,
+              moreSkills: !current.moreSkills,
+              skillId: null,
+            }))
+          }
           empty="No observed skill loads"
           renderItem={(item) => (
             <ActivityButton
@@ -358,7 +474,10 @@ export function ActivityAgentCard({
               expanded={skill === item}
               selected={skill === item}
               onPress={() =>
-                onChangeView({ ...view, skillId: skillId === item.id ? null : item.id })
+                changeView((current) => ({
+                  ...current,
+                  skillId: current.skillId === item.id ? null : item.id,
+                }))
               }
             >
               <Icon name="BookOpen" size={10} color={theme.colors.foregroundMuted} />
@@ -380,7 +499,7 @@ export function ActivityAgentCard({
                 <OpenSkillButton theme={theme} skill={skill} onOpenSkill={onOpenSkill} />
               )
             }
-            onClose={() => onChangeView({ ...view, skillId: null })}
+            onClose={() => changeView((current) => ({ ...current, skillId: null }))}
           >
             {skill.occurrences.length === 0 && (
               <ActivityText theme={theme} tone="muted">

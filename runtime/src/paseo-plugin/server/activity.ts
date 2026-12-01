@@ -71,7 +71,8 @@ export function nativeActivity(agent: PaseoAgent, events?: AgentEvents): AgentAc
     status: status(agent),
     updatedAt,
     context,
-    tools: events?.tools ?? null,
+    tools: agent.capabilities?.supportsToolInvocations === false ? null : (events?.tools ?? null),
+    ...(events?.epoch ? { timelineEpoch: events.epoch } : {}),
     skills: events?.skills ?? null,
     canOpenConversation: true,
   };
@@ -266,6 +267,7 @@ class AgentTimeline {
             entry.timestamp,
             entry.turnId,
             entry.sourceSeqRanges,
+            entry.seqStart,
           );
         }
       }
@@ -306,6 +308,7 @@ class AgentTimeline {
     value: string,
     turnId?: string,
     sourceRanges?: Timeline['entries'][number]['sourceSeqRanges'],
+    seqStart = sourceRanges?.[0]?.startSeq ?? seq,
   ): void {
     const at = timelineTime(value);
     const target = timelineAnchor(item, this.epoch, seq, at, turnId);
@@ -337,15 +340,24 @@ class AgentTimeline {
         ));
     if (sameCall) this.calls.delete(unscopedKey);
     const prior = this.calls.get(key) ?? (sameCall ? unscoped : undefined);
+    const firstPosition = Math.min(
+      seqStart,
+      prior?.call.firstPosition ?? seqStart,
+      (sameCall ? unscoped?.call.firstPosition : undefined) ?? seqStart,
+    );
     if (prior && prior.seq > seq) {
-      if (item.status === 'running' && at < prior.call.startedAt) {
+      const earlierStart = item.status === 'running' && at < prior.call.startedAt;
+      if (earlierStart || firstPosition !== prior.call.firstPosition) {
         const { finishedAt } = prior.call;
         this.calls.set(key, {
           ...prior,
           call: {
             ...prior.call,
-            startedAt: at,
-            ...(finishedAt === undefined ? {} : { durationMs: Math.max(0, finishedAt - at) }),
+            firstPosition,
+            ...(earlierStart ? { startedAt: at } : {}),
+            ...(earlierStart && finishedAt !== undefined
+              ? { durationMs: Math.max(0, finishedAt - at) }
+              : {}),
           },
         });
       }
@@ -367,6 +379,7 @@ class AgentTimeline {
         id: item.callId,
         name: item.name,
         ...summarizeToolCall(item),
+        firstPosition,
         startedAt,
         status: state,
         ...(target ? { target } : {}),

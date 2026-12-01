@@ -1622,6 +1622,43 @@ try {
     `document.querySelector(${JSON.stringify(`${workerCard} [aria-label="read, 32 calls"]`)}) &&
      !document.querySelector(${JSON.stringify(`${workerCard} [aria-label^="awk,"]`)})`,
   );
+  stage = 'native-activity-session-history';
+  const historyScope = `${workerCard} [data-testid="ltcook-activity-scope"]`;
+  const history = `${workerCard} [data-testid="ltcook-activity-history"]`;
+  await clickActivity(`${historyScope} [aria-label="Session History"]`);
+  await browser('wait', '--text', '32 loaded calls');
+  const loadStarted = performance.now();
+  await clickActivity(`${history} [aria-label="Load older calls"]`);
+  await browser('wait', '--text', '36 loaded calls');
+  await browser('wait', `${workerCard} [aria-label="awk, 2 calls, 1 failed"]`);
+  const historyPageUiMs = Math.round(performance.now() - loadStarted);
+
+  const searchHistory = async (value: string) => {
+    const search = `${history} [data-testid="ltcook-activity-history-search"]`;
+    await scrollToActivity(search);
+    await browser('fill', search, value);
+    await clickActivity(`${history} [aria-label="Search history"]`);
+  };
+  await searchHistory('Command exited with code 2');
+  await browser('wait', '--text', 'No matches in retained history.');
+  const searchStarted = performance.now();
+  await searchHistory('beta');
+  await browser('wait', '--text', '1 match · 36 scanned calls');
+  await browser('wait', '--text', 'Search complete.');
+  const historySearchUiMs = Math.round(performance.now() - searchStarted);
+  const historyDetails = `${workerCard} [aria-label^="Open Tool Call, awk"]`;
+  const retainedGroup = `${workerCard} [aria-label="awk, 1 call, 1 failed"]`;
+  await browser('wait', retainedGroup);
+  if (Number(await browser('get', 'count', historyDetails)) === 0) {
+    await clickActivity(retainedGroup);
+  }
+  await clickActivity(historyDetails);
+  await browser('wait', '--fn', visibleOutputIncludes('beta'));
+  await browser('wait', '--text', 'Search complete.');
+  assert.equal(Number(await browser('eval', visibleToolCallTabs)), 1);
+  console.log(JSON.stringify({ stage, historyPageUiMs, historySearchUiMs }));
+
+  stage = 'native-activity-aged-call-details';
   await browser('reload');
   await browser('wait', '--fn', visibleOutputIncludes('beta'));
   await clickButton('Show in Chat');
