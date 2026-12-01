@@ -502,7 +502,7 @@ with Instruction Audit, and already available native session metadata.
 | Source | Claims Catalog can verify | Coverage limits |
 |---|---|---|
 | LTCook, Teams, authorized files | Registration or declared content in the named domain, source identity, and verified file ranges | A declaration alone leaves session exposure and loading unknown. |
-| Managed Pi | Registered tools, model exposure and authorized file-backed guidance from a matching native observation | Execution authorization is decided per call. Provider rewrites, composed prompts and skill invocation can remain unknown. |
+| Managed Pi | Registered and active tools plus authorized guidance file selections from a matching native observation | A prepared model request can filter active registrations. Execution authorization is decided per call. Selected file paths leave the loaded bytes, composed prompts, and skill invocation unknown. |
 | Codex | Passive local configuration and recognized instruction and skill sources, with native identity from the pinned Paseo snapshot | The pinned host does not export the effective prompt or native tool exposure list. Catalog avoids the command-list operation because it can wake or reconnect a session. |
 | MCP | Recognized declarations and tool metadata already materialized in a native registry | Global discovery and refresh make no new connection. A configured server can have unknown contents. |
 

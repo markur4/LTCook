@@ -23,7 +23,6 @@ import { ResolvedModelSchema } from '../models/aliases.js';
 import { piThinking } from '../models/adapters.js';
 import { useCodexOpenAiAuth } from './codex-auth.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
-import { declaredMcpServer } from '../services/catalog/harnesses.js';
 import { WORKSPACE_MCP_SERVER } from '../paseo-plugin/shared/workspace-tools.js';
 import { isInspectEnabled, REPO_SEARCH_TIMEOUT_MS } from '../tools/workspace-tools.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
@@ -427,10 +426,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                     if (managed) {
                       await activate(pi, () => guidance!.inspection, {
                         nativeSessionId: sessionManager.getSessionId(),
-                        servers: mcpServers.flatMap(({ name, config }) => {
-                          const declared = declaredMcpServer(name, config);
-                          return declared ? [declared] : [];
-                        }),
+                        servers: mcpServers,
                       });
                     } else if (!injectedWorkspaceTools) {
                       const sessionId = sessionManager.getSessionId();

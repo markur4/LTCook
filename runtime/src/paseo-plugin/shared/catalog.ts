@@ -31,9 +31,11 @@ export const catalogClaimSchema = z.enum([
   'registered',
   'configured',
   'applicable',
+  'active',
   'exposed',
   'executable',
   'loaded',
+  'selected',
   'invoked',
 ]);
 

@@ -49,6 +49,7 @@ async function checkout() {
 
 test('retains the document registration across global and agent scopes and verifies its opening scope', async () => {
   const { file, context } = await checkout();
+  let selected = false;
   const service = new CatalogService({
     resolve: async (scope) =>
       scope.kind === 'agent'
@@ -64,7 +65,7 @@ test('retains the document registration across global and agent scopes and verif
             agentLive: true,
             nativeGuidance: {
               sources: [
-                { path: file, kind: 'rule', applicable: true, loaded: false },
+                { path: file, kind: 'rule', applicable: true, loaded: selected },
                 {
                   path: path.join(path.dirname(file), 'different', 'AGENTS.md'),
                   kind: 'rule',
@@ -107,6 +108,14 @@ test('retains the document registration across global and agent scopes and verif
       state: 'confirmed',
       observedAt: 34,
     }),
+  );
+  selected = true;
+  const updated = await service.snapshot({ kind: 'agent', agentId: 'agent-a' }, true);
+  expect(updated.entries[0]!.observations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ claim: 'selected', state: 'confirmed', observedAt: 34 }),
+      expect.objectContaining({ claim: 'loaded', state: 'unknown', observedAt: 34 }),
+    ]),
   );
   expect(a.entries[0]).toMatchObject({
     name: 'AGENTS.md',

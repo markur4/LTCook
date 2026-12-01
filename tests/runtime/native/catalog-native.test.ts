@@ -90,7 +90,7 @@ test('reads registered and active Pi SDK tool metadata without invoking a tool',
     expect(
       live.entries.flatMap((entry) => (entry.name === 'read' ? entry.observations : [])),
     ).toContainEqual(
-      expect.objectContaining({ claim: 'exposed', state: 'confirmed', freshness: 'current' }),
+      expect.objectContaining({ claim: 'active', state: 'confirmed', freshness: 'current' }),
     );
     expect(
       live.entries.flatMap((entry) => (entry.name === 'bash' ? entry.observations : [])),
@@ -161,7 +161,7 @@ test('reads Codex identity and MCP declarations without opening the provider or 
       observations: expect.arrayContaining([
         expect.objectContaining({ claim: 'configured', state: 'confirmed' }),
         expect.objectContaining({ claim: 'exposed', state: 'unknown' }),
-        expect.objectContaining({ claim: 'executable', state: 'excluded' }),
+        expect.objectContaining({ claim: 'executable', state: 'unknown' }),
       ]),
     });
     const selected = await adapter.collect(

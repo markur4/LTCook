@@ -131,7 +131,7 @@ function rootCoverage(
     source: rootSource(rootId, kind),
     category,
     claim: 'discovered',
-    domain: `Authorized instruction files in ${redactDiagnosticText(rootId)}`,
+    domain: `Recognized guidance files and references in ${redactDiagnosticText(rootId)}`,
     state,
     reason: reason && redactDiagnosticText(reason),
   }));
@@ -249,8 +249,16 @@ function fileEntry(
       },
       {
         ...evidence,
-        claim: 'loaded',
+        claim: 'selected',
         state: loaded.loaded ? 'confirmed' : 'excluded',
+      },
+      {
+        ...evidence,
+        claim: 'loaded',
+        state: loaded.loaded ? 'unknown' : 'excluded',
+        reason: loaded.loaded
+          ? 'The native result identifies the selected file but provides no digest of its loaded content.'
+          : undefined,
       },
     );
   }

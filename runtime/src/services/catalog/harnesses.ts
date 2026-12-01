@@ -414,9 +414,9 @@ const opaqueCoverage: readonly CatalogCoverage[] = [
 ];
 
 function piCoverage(evidence: ReturnType<CatalogPiObservations['get']>): CatalogCoverage[] {
-  return (['registered', 'exposed', 'executable'] as const).map((claim) => {
+  return (['registered', 'active', 'exposed', 'executable'] as const).map((claim) => {
     const state =
-      claim === 'executable' || evidence?.freshness !== 'current'
+      claim === 'exposed' || claim === 'executable' || evidence?.freshness !== 'current'
         ? 'unknown'
         : evidence.observation.limited
           ? 'partial'
@@ -428,15 +428,17 @@ function piCoverage(evidence: ReturnType<CatalogPiObservations['get']>): Catalog
       domain: 'Managed Pi native registry',
       state,
       reason:
-        claim === 'executable'
-          ? 'Runtime policies and approvals are checked for each request.'
-          : state === 'complete'
-            ? undefined
-            : !evidence
-              ? 'No matching native Pi observation is available.'
-              : evidence.freshness === 'current'
-                ? 'The native observation exceeded the collection bounds.'
-                : 'Only an older native Pi observation is available.',
+        claim === 'exposed'
+          ? 'Pi can filter active registrations when preparing each model request.'
+          : claim === 'executable'
+            ? 'Runtime policies and approvals are checked for each request.'
+            : state === 'complete'
+              ? undefined
+              : !evidence
+                ? 'No matching native Pi observation is available.'
+                : evidence.freshness === 'current'
+                  ? 'The native observation exceeded the collection bounds.'
+                  : 'Only an older native Pi observation is available.',
     };
   });
 }
@@ -484,7 +486,13 @@ function piToolEntry(
     provenance: [provenance],
     observations: [
       { ...common, claim: 'registered', state: 'confirmed' },
-      { ...common, claim: 'exposed', state: tool.active ? 'confirmed' : 'excluded' },
+      { ...common, claim: 'active', state: tool.active ? 'confirmed' : 'excluded' },
+      {
+        ...common,
+        claim: 'exposed',
+        state: 'unknown',
+        reason: 'The prepared model request can filter active registrations.',
+      },
       {
         ...common,
         claim: 'executable',
@@ -577,6 +585,8 @@ function mcpEntry({
     scopes,
     provenance: [{ origin, path: relative, mechanism: 'MCP configuration' }],
     transport: declaration.transport ? `mcp/${declaration.transport}` : 'mcp',
+    restrictions:
+      declaration.enabled === false ? ['Disabled in this configuration layer.'] : undefined,
     observations: [
       { ...observation, provenance: origin, claim: 'configured', state: 'confirmed' },
       {
@@ -597,10 +607,10 @@ function mcpEntry({
         ...observation,
         provenance: origin,
         claim: 'executable',
-        state: declaration.enabled === false ? 'excluded' : 'unknown',
+        state: 'unknown',
         reason:
           declaration.enabled === false
-            ? 'This declaration disables the server.'
+            ? 'This declaration is disabled. Effective layered permissions are unverified.'
             : 'The server was not contacted by Catalog.',
       },
     ],

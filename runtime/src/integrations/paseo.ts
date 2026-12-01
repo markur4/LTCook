@@ -8,7 +8,12 @@ import type { PlanningDialogEvent } from './planning-dialogs.js';
 import { createHostClient } from '@getpaseo/client/node';
 import { getParentAddressFromLabels, PARENT_AGENT_ID_LABEL } from '@getpaseo/protocol/agent-labels';
 import type { ProviderSubagentDescriptorPayload } from '@getpaseo/protocol/messages';
-import { createPaseoApi, type PaseoAgent, type PaseoApi } from '@getpaseo/client';
+import {
+  createPaseoApi,
+  type PaseoAgent,
+  type PaseoApi,
+  type PaseoWorkspace,
+} from '@getpaseo/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -21,6 +26,7 @@ import type {
   CreateAgentOptions,
   NativeAgent,
   NativeLifecycleObservation,
+  RuntimeController,
   TeamMember,
 } from '../workflow-api/index.js';
 import { resolveModel, type ResolvedModel } from '../models/aliases.js';
@@ -38,7 +44,24 @@ import { PASEO_EVAL_READ_ONLY_TOOLS } from '../guidance-api/index.js';
 import { paseoEvaluationEnvironment } from './native-guidance.js';
 import { memoryDispatchId } from './paseo-memory.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
-import type { CatalogPaseoAgent } from '../services/catalog/harnesses.js';
+import {
+  CatalogPiObservations,
+  createCatalogHarnessAdapter,
+  piCatalogObservationSchema,
+  type CatalogPaseoAgent,
+} from '../services/catalog/harnesses.js';
+import { CatalogService, type CatalogContext } from '../services/catalog/service.js';
+import { resolveInstructionSources } from '../services/instruction-audit/sources.js';
+import {
+  instructionHash,
+  type InstructionRoot,
+  type InstructionCoverage,
+} from '../services/instruction-audit/inventory.js';
+import { openRepositoryWorkspace } from '../repository/workspace.js';
+import type { ToolCatalog } from '../tools/catalog.js';
+import type { CatalogScope } from '../paseo-plugin/shared/catalog.js';
+import type { AcceptCatalogObservation } from './runtime-catalog-routes.js';
+import type { TeamRegistry } from './team-loader.js';
 import { BUG_HUNTER_AGENT_METADATA } from '../paseo-plugin/shared/bughunter.js';
 import { WorkspacePreparationCache, type WorkspacePreparation } from './workspace-preparation.js';
 import {
@@ -80,6 +103,293 @@ export async function catalogPaseoAgent(
       (agent.status === 'idle' || agent.status === 'running'),
     model: agent.runtimeInfo?.model ?? agent.model ?? undefined,
   };
+}
+
+/** Compose Catalog from already authorized host, runtime, registry and local source owners. */
+export function createPaseoCatalog({
+  api: nativeApi,
+  runtime,
+  appRoot,
+  teams,
+  tools,
+  teamSelection,
+  environment,
+}: {
+  api: Pick<PaseoApi, 'agents' | 'workspaces'>;
+  runtime: Pick<
+    RuntimeController,
+    'managedSessionForAgent' | 'isAgentBound' | 'snapshot' | 'resolvePassWorktree' | 'listSessions'
+  >;
+  appRoot: string;
+  teams: Pick<TeamRegistry, 'catalog' | 'resolve'>;
+  tools: ToolCatalog;
+  teamSelection?: string;
+  environment: NodeJS.ProcessEnv;
+}) {
+  const piCatalog = new CatalogPiObservations();
+  const availableWorkspace = (workspace: PaseoWorkspace) =>
+    !workspace.internal && !workspace.archivingAt;
+  const catalogWorkspaceDirectory = (workspace: PaseoWorkspace) =>
+    workspace.workspaceDirectory ?? workspace.projectRootPath;
+  async function catalogWorkspaces() {
+    const entries: PaseoWorkspace[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await nativeApi.workspaces
+        .list({
+          filter: { includeBackground: true },
+          page: { limit: 200, cursor },
+        })
+        .catch(() => undefined);
+      if (!page) return { entries, complete: false };
+      entries.push(...page.entries.filter(availableWorkspace));
+      cursor = page.pageInfo.nextCursor ?? undefined;
+      if (cursor && seen.has(cursor)) return { entries, complete: false };
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return { entries, complete: true };
+  }
+  async function catalogAgent(agentId: string) {
+    const agent = await catalogPaseoAgent(nativeApi, agentId);
+    if (!agent) return;
+    const sessionId = runtime.managedSessionForAgent(agent.id);
+    const bound = Boolean(sessionId && runtime.isAgentBound(sessionId, agent.id));
+    const cwd = agent.cwd
+      ? await openRepositoryWorkspace(agent.cwd).catch(() => undefined)
+      : undefined;
+    let targetId: string | undefined;
+    if (cwd) {
+      const { entries } = await catalogWorkspaces();
+      const match = entries.find((workspace) => catalogWorkspaceDirectory(workspace) === cwd.root);
+      const observer = entries.find((workspace) => workspace.id === agent.workspaceId);
+      targetId = match?.id;
+      const observedDirectory = observer && catalogWorkspaceDirectory(observer);
+      if (!targetId && observer && observedDirectory) {
+        const authorized = await realpath(observedDirectory).catch(() => undefined);
+        if (authorized === cwd.root) targetId = observer.id;
+      }
+      if (!targetId && observer && sessionId && bound) {
+        const checkout = await runtime.resolvePassWorktree(sessionId, agent.id);
+        if (checkout.kind === 'assigned' || checkout.kind === 'original') {
+          const authorized = await realpath(checkout.path).catch(() => undefined);
+          if (authorized === cwd.root) targetId = observer.id;
+        }
+      }
+    }
+    return {
+      agent: bound && sessionId ? { ...agent, sessionId } : agent,
+      sessionId,
+      bound,
+      cwd,
+      targetId,
+    };
+  }
+  const resolveCatalog = async (scope: CatalogScope): Promise<CatalogContext | undefined> => {
+    const roots: InstructionRoot[] = [];
+    const unavailable: InstructionCoverage[] = [];
+    const workspaces = new Map<string, string>();
+    const omitWorkspace = (rootId: string, reason: string) =>
+      unavailable.push({
+        rootId,
+        path: '.',
+        reason,
+        state: 'inaccessible',
+        applicability: 'unknown',
+        observedLoaded: false,
+      });
+    async function addWorkspaceRoot(id: string, directory: string) {
+      const workspace = await openRepositoryWorkspace(directory).catch(() => undefined);
+      const root = workspace && {
+        id: `paseo-workspace-${id}`,
+        kind: 'workspace' as const,
+        workspace,
+      };
+      if (root) {
+        roots.push(root);
+        workspaces.set(root.id, id);
+      } else {
+        omitWorkspace(`paseo-workspace-${id}`, 'The registered workspace could not be opened.');
+      }
+      return root;
+    }
+    const fields: Pick<
+      CatalogContext,
+      | 'nativeAgent'
+      | 'nativeSessionId'
+      | 'agentId'
+      | 'checkoutId'
+      | 'harness'
+      | 'teamId'
+      | 'role'
+      | 'model'
+      | 'agentLive'
+    > = {};
+    let navigationWorkspaceId: string | undefined;
+    if (scope.kind === 'global') {
+      const { entries, complete } = await catalogWorkspaces();
+      if (!complete)
+        omitWorkspace('paseo-workspaces', 'The Paseo workspace inventory is incomplete.');
+      for (const workspace of entries) {
+        const directory = catalogWorkspaceDirectory(workspace);
+        if (directory) {
+          const root = await addWorkspaceRoot(workspace.id, directory);
+          if (root && !navigationWorkspaceId) navigationWorkspaceId = workspace.id;
+        }
+      }
+    } else if (scope.kind === 'workspace') {
+      const workspace = await nativeApi.workspaces.ref(scope.workspaceId).refresh();
+      if (!workspace || !availableWorkspace(workspace)) return;
+      const directory = catalogWorkspaceDirectory(workspace);
+      const root = directory && (await addWorkspaceRoot(workspace.id, directory));
+      if (root) {
+        navigationWorkspaceId = workspace.id;
+        fields.checkoutId = root.workspace.cacheIdentity;
+      }
+    } else if (scope.kind === 'agent') {
+      const active = await catalogAgent(scope.agentId);
+      if (!active) return;
+      const { agent, sessionId, bound, cwd, targetId } = active;
+      fields.nativeAgent = agent;
+      fields.agentId = agent.id;
+      fields.nativeSessionId = agent.runtimeSessionId ?? agent.storedSessionId;
+      fields.agentLive = agent.live;
+      fields.harness = agent.harness;
+      fields.model = agent.model;
+      if (sessionId && bound) {
+        const session = runtime.snapshot(sessionId);
+        fields.teamId = session.session.teamId;
+        fields.role =
+          session.members.find(({ binding }) => binding?.nativeAgentId === agent.id)?.member.key ??
+          session.assignments.find(({ nativeAgentId }) => nativeAgentId === agent.id)?.memberKey;
+      }
+      if (cwd && targetId) {
+        const id = `paseo-workspace-${targetId}`;
+        roots.push({ id, kind: 'workspace', workspace: cwd });
+        workspaces.set(id, targetId);
+        navigationWorkspaceId = targetId;
+        fields.checkoutId = cwd.cacheIdentity;
+      }
+      if (!fields.checkoutId)
+        omitWorkspace('agent-checkout', 'The native session checkout could not be verified.');
+    } else if (scope.kind === 'harness') {
+      fields.harness = scope.harness;
+    } else {
+      const selected = teams.catalog().find(({ teamId }) => teamId === scope.teamId);
+      if (!selected || selected.status !== 'installed') return;
+      fields.teamId = selected.teamId;
+      if (scope.kind === 'role') {
+        if (
+          !teams
+            .resolve(selected.selection)
+            .definition.members.some(({ key }) => key === scope.role)
+        )
+          return;
+        fields.role = scope.role;
+      }
+    }
+    const instructions = await resolveInstructionSources({
+      appRoot,
+      environment: environment,
+      teams,
+      roots,
+      includeCatalogSources: true,
+      selectTeam: (entry) => {
+        if (fields.teamId) return entry.teamId === fields.teamId;
+        if (scope.kind === 'workspace' && roots[0]) {
+          const ids = runtime.listSessions(roots[0].workspace.root).map(({ teamId }) => teamId);
+          return ids.length
+            ? ids.includes(entry.teamId)
+            : entry.selection === (teamSelection || 'default-minimal');
+        }
+        return scope.kind === 'global' || fields.harness === 'pi';
+      },
+    });
+    if (navigationWorkspaceId)
+      for (const root of instructions.roots)
+        if (root.kind !== 'workspace') workspaces.set(root.id, navigationWorkspaceId);
+    const evidence =
+      fields.nativeAgent && fields.checkoutId
+        ? piCatalog.get(fields.nativeAgent, fields.checkoutId)
+        : undefined;
+    const nativeGuidance = evidence?.observation.guidance && {
+      sources: evidence.observation.guidance,
+      observedAt: evidence.observation.observedAt,
+      freshness: evidence.freshness,
+      nativeSessionId: evidence.observation.nativeSessionId,
+    };
+    return {
+      ...fields,
+      nativeGuidance,
+      identity: instructionHash(JSON.stringify([scope, fields.nativeSessionId, fields.checkoutId])),
+      workspaces,
+      instructions: {
+        ...instructions,
+        unavailable: [...instructions.unavailable, ...unavailable],
+      },
+    };
+  };
+  const runtimeCatalogRegisteredAt = Date.now();
+  const catalog = new CatalogService({
+    resolve: resolveCatalog,
+    adapters: [
+      {
+        unavailable: [
+          {
+            source: 'ltcook',
+            category: 'tools',
+            claim: 'registered',
+            domain: 'LTCook tool registry',
+            state: 'unknown',
+            reason: 'The LTCook tool registry is unavailable.',
+          },
+        ],
+        collect: () => ({
+          entries: tools.definitions.map(({ name, description, inputSchema }) => ({
+            id: `ltcook:tool:${name}`,
+            category: 'tools',
+            name,
+            description,
+            source: 'ltcook',
+            scopes: [{ kind: 'global' }],
+            parameters: { ...inputSchema },
+            provenance: [{ origin: 'LTCook tool registry', mechanism: 'Runtime registration' }],
+            observations: [
+              {
+                claim: 'registered',
+                state: 'confirmed',
+                freshness: 'current',
+                observedAt: runtimeCatalogRegisteredAt,
+                provenance: 'LTCook tool registry',
+              },
+            ],
+          })),
+          coverage: [
+            {
+              source: 'ltcook',
+              category: 'tools',
+              claim: 'registered',
+              domain: 'LTCook tool registry',
+              state: 'complete',
+            },
+          ],
+        }),
+      },
+      createCatalogHarnessAdapter({ observations: piCatalog, environment: environment }),
+    ],
+  });
+  const acceptObservation: AcceptCatalogObservation = async (sessionId, agentId, value) => {
+    if (!runtime.isAgentBound(sessionId, agentId)) return false;
+    const observation = piCatalogObservationSchema.safeParse(value);
+    if (!observation.success) return false;
+    const active = await catalogAgent(agentId);
+    if (!active?.cwd || !active.targetId || active.sessionId !== sessionId || !active.bound)
+      return false;
+    const accepted = piCatalog.record(active.agent, active.cwd.cacheIdentity, observation.data);
+    if (accepted) catalog.invalidate({ kind: 'agent', agentId });
+    return accepted;
+  };
+  return { catalog, acceptObservation };
 }
 
 const exec = promisify(execFile);

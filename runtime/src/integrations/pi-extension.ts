@@ -14,11 +14,7 @@ import { createColgrepProvider } from '../repository/providers/colgrep.js';
 import { redactDiagnosticText, Telemetry } from '../diagnostics/telemetry.js';
 import { repositoryIndexDiagnosticEvent } from '../services/repository-index.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
-import {
-  collectPiCatalogObservation,
-  declaredMcpServer,
-  type CatalogMcpDeclaration,
-} from '../services/catalog/harnesses.js';
+import { collectPiCatalogObservation, declaredMcpServer } from '../services/catalog/harnesses.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
 import type { RiedRequest } from '../repository/requests.js';
 import { createInspectTool } from '../tools/inspect.js';
@@ -70,7 +66,7 @@ async function activateOptionalBrowser(pi: ExtensionAPI): Promise<void> {
 export default async function activate(
   pi: ExtensionAPI,
   inspection?: () => GuidanceInspection,
-  catalog?: { nativeSessionId: string; servers: readonly CatalogMcpDeclaration[] },
+  catalog?: { nativeSessionId: string; servers: readonly { name: string; config: unknown }[] },
 ): Promise<void> {
   const nativeAgentId = process.env.LTCOOK_NATIVE_AGENT_ID;
   const sessionId = process.env.LTCOOK_SESSION_ID;
@@ -711,8 +707,8 @@ export default async function activate(
     function publishCatalog(attempts = 1) {
       if (!catalog) return;
       try {
-        const servers = new Map(catalog.servers.map((server) => [server.name, server]));
-        for (const { name, config } of pi.getMcpServers()) {
+        const servers = new Map<string, NonNullable<ReturnType<typeof declaredMcpServer>>>();
+        for (const { name, config } of [...catalog.servers, ...pi.getMcpServers()]) {
           const declared = declaredMcpServer(name, config);
           if (declared && !servers.has(name)) servers.set(name, declared);
         }

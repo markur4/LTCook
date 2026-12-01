@@ -175,6 +175,7 @@ export function Catalog(props: PluginScreenProps) {
         if (sequence !== snapshotSequence.current) return;
         setSnapshot(next);
         setDetail(undefined);
+        setLoadingDetail(false);
         detailSequence.current++;
       } catch (value) {
         if (sequence !== snapshotSequence.current) return;
@@ -189,6 +190,7 @@ export function Catalog(props: PluginScreenProps) {
   useEffect(() => {
     setSnapshot(undefined);
     setDetail(undefined);
+    setLoadingDetail(false);
     setCategory('tools');
     setExpandedCoverage(undefined);
     detailSequence.current++;
@@ -212,7 +214,12 @@ export function Catalog(props: PluginScreenProps) {
     setError(undefined);
     try {
       const next = await detailRequest({ snapshotId: snapshot.id, entryId });
-      if (sequence === detailSequence.current) setDetail(next ?? undefined);
+      if (sequence !== detailSequence.current) return;
+      if (next) setDetail(next);
+      else
+        setError(
+          'This captured entry is no longer available. Refresh Catalog and select it again.',
+        );
     } catch (value) {
       if (sequence === detailSequence.current)
         setError(value instanceof Error ? value.message : String(value));
@@ -293,13 +300,14 @@ export function Catalog(props: PluginScreenProps) {
             {snapshot.entries
               .filter((entry) => entry.category === category)
               .map((entry) => (
-                <Action
-                  key={entry.id}
-                  theme={props.theme}
-                  title={`${entry.name} · ${entry.source}`}
-                  selected={detail?.entry.id === entry.id}
-                  onPress={() => void openEntry(entry.id)}
-                />
+                <View key={entry.id} testID={`ltcook-catalog-entry-${entry.id}`}>
+                  <Action
+                    theme={props.theme}
+                    title={`${entry.name} · ${entry.source}`}
+                    selected={detail?.entry.id === entry.id}
+                    onPress={() => void openEntry(entry.id)}
+                  />
+                </View>
               ))}
             {!entryCount && (
               <Label theme={props.theme} muted>
