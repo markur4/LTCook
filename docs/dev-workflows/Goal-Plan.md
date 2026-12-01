@@ -1,6 +1,6 @@
 # Goal Plan — Token-efficient development workflows and Output Compression
 
-- **Status** — Active. Pass 1 is verified and reviewed. Production Output Compression awaits a user decision.
+- **Status** — Active. Pass 1 is integrated. Pass 2 is in progress. Production Output Compression awaits a user decision.
 - **Goal** — Reduce tokens, tool calls, repeated operational reasoning, and recovery effort while preserving native execution authority.
 - **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168).
 - **Active Pass** — [Plan](PLAN.md) and [checklist](TODO.md).
@@ -43,8 +43,8 @@ the existing Run file-watcher defect are outside this Goal.
 
 | Stage | Status | Acceptance and dependency |
 | --- | --- | --- |
-| Pass 1 — RIED development workflow discovery | Verified and reviewed, integration pending | Deliver bounded, read-only discovery, a distinction between evidenced invocations and leads, and a concise reuse instruction. Verify warm creation, modification, and deletion. Integrate into LTCook `main`. |
-| Pass 2 — Development workflow automation skill | Pending Pass 1 integration | Add `dev-workflows` in the canonical shared skill source. A subsequent agent must discover and reuse a workflow created and validated by a first agent. Report the creation and maintenance cost separately from reuse savings. |
+| Pass 1 — RIED development workflow discovery | Integrated | Delivered bounded discovery, evidenced invocations and leads, warm edits, and reuse guidance in [PR #169](https://github.com/markur4/LTCook/pull/169). See the [archived checklist](discovery/TODO.md). |
+| Pass 2 — Development workflow automation skill | In progress | Add `dev-workflows` in the canonical shared skill source. A subsequent agent must discover and reuse a workflow created and validated by a first agent. Report the creation and maintenance cost separately from reuse savings. |
 | Investigation — native output interception | Pending Pass 2 | Produce independent pinned Pi and Codex feasibility verdicts and compare output approaches against recorded fixtures. A stock Codex limitation is a valid verdict. Describe the smallest justified extension if needed. |
 | Decision gate | Pending investigation | Present actual evidence, remaining gaps, candidate costs and maintenance, and the simplest justified outcome. Wait for the user's decision before changing production or an upstream dependency. |
 | Subsequent integration Passes | Unapproved | Implement and qualify supported paths for Pi and Codex independently where justified. Require matched live-agent results before any default enablement. |
@@ -172,9 +172,16 @@ the upstream Output Compression patch decision are outside this authorization.
   `just check`, `just test` (760 Bun, two optional skips, 309 Python),
   the offline Paseo Pi and Codex fixture, and the workflow tool-selection
   case. Combined review accepted the corrected preview sampling and Make,
-  Just and CI evidence handling. The [checklist](TODO.md) and
+  Just and CI evidence handling. The [archived checklist](discovery/TODO.md) and
   [PR #169](https://github.com/markur4/LTCook/pull/169) carry the evidence.
+- Pass 1 merged as `15de4c381369911d2fe5a30427abbe70674fe020`. The two
+  parents, merged tree, local target and cleanup were verified.
+- Pass 2 has one checkout for the canonical [dotfiles skill](https://github.com/markur4/dotfiles/issues/21)
+  and one for the LTCook evaluation and records. See the [active checklist](TODO.md).
+- The canonical skill is in [dotfiles draft PR #22](https://github.com/markur4/dotfiles/pull/22).
+  Its source validation, targeted apply and fresh Pi and Codex automatic
+  discovery passed. Matched create-and-reuse evidence is pending.
 - PR #147 remained draft on `7a1dd634237837cecde20d2db8e268b250d65e69`
   when checked. Its two local evaluation edits are preserved.
-- Remaining work starts with verified Pass 1 target integration, then
-  Pass 2 and the investigation in the approved order.
+- Remaining work starts with Pass 2 skill discovery and reuse evidence,
+  combined review and integration, then the independent investigation.

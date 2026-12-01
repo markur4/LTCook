@@ -1,30 +1,22 @@
-# Active checklist — RIED development workflow discovery
+# Active checklist — Development workflow automation skill
 
-See the [Pass plan](PLAN.md), [Goal plan](Goal-Plan.md), and
-[issue #168](https://github.com/markur4/LTCook/issues/168). Pass evidence is
-published in [draft PR #169](https://github.com/markur4/LTCook/pull/169).
+See the [Pass plan](PLAN.md), [Goal plan](Goal-Plan.md),
+[LTCook issue #168](https://github.com/markur4/LTCook/issues/168), and
+[dotfiles issue #21](https://github.com/markur4/dotfiles/issues/21).
 
-- [x] D0 — Open the Goal and tracking issue. Create the shared Pass checkout.
-- [x] D1 — Implement the bounded development workflow provider.
-- [x] D2 — Expose the RIED section and add invocation, freshness and scope regressions.
-- [x] D3 — Add the concise reuse guidance, public references and native exchange fixtures.
-- [x] D4 — Verify the candidate and record exact results.
-- [x] D5 — Complete combined review and verify the corrections.
-- [ ] D6 — Integrate the reviewed candidate, reconcile the draft PR, and clean up eligible artifacts.
+- [x] W0 — Prepare the shared Pass checkout in each repository and archive Pass 1 evidence.
+- [x] W1 — Implement the canonical `dev-workflows` skill.
+- [x] W2 — Implement and audit the maintained create-and-reuse evaluation.
+- [ ] W3 — Verify the source, native discovery, live evaluation and Traditional Tests.
+- [ ] W4 — Review both exact Pass snapshots and reconcile corrections.
+- [ ] W5 — Integrate both reviewed PRs, deploy only the assigned skill, and verify cleanup.
 
-Pass 1 is in progress. The prior Run PR and checkout are preserved. Pass 2
-follows verified integration of this Pass.
+Pass 1 has integrated. The output interception investigation follows Pass 2
+integration. PR #147 and its local Run work remain preserved.
 
-Exact reviewed and checked implementation `e701d787a618e7e9b45bfae3edc4ac36fa31377f`,
-tree `0ddf91311be601a3ea6d73caeb81bdb957870098`.
-
-- `just check` passed. `just test` passed with 760 Bun tests, two optional
-  skips, and 309 Python tests across six workers.
-- The offline native Paseo fixture passed in 40.60 seconds and observed
-  workflow evidence and guidance in both Pi and Codex.
-- The workflow tool-selection case selected `ltcook_ried` first with no calls.
-  The selected model was GPT-6 Luna at medium reasoning through native Pi.
-- The Code Reviewer accepted the combined candidate after corrections for
-  source sampling, compound Just attributes, Make comments and CI labels.
-- D6 requires the reviewed no-fast-forward integration, target verification
-  and cleanup. The draft PR holds the exact delivery evidence.
+The canonical skill source is published in [dotfiles draft PR #22](https://github.com/markur4/dotfiles/pull/22).
+Source validation, the one-target chezmoi preview and apply, byte parity,
+and 36 maintained Unix tests passed. Fresh Pi found one skill command.
+Codex's offline prompt preview found the skill name and description. The
+model-free audit passed equivalent checks, RIED discovery, and failure
+diagnostic preservation. The hosted create-and-reuse run is in progress.
