@@ -303,7 +303,7 @@ describe('native runtime boundary', () => {
           diagnostics: {
             intake: 'waiting',
             aggregates: [],
-            repairBlocker: 'No repair checkout configured.',
+            repairBlocker: 'Source repair requires a registered editable LTCook checkout.',
           },
         });
       }

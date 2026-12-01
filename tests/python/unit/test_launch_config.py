@@ -193,6 +193,8 @@ def test_native_preparation_attests_the_second_configuration_resolution(
     [
         ("unregistered", {}, {}, "user", "false"),
         ("managed", {}, {}, "user", "false"),
+        ("managed", {}, {"MODE": "dev"}, "dev", "true"),
+        ("stale-editable", {}, {}, "user", "false"),
         ("editable", {}, {}, "dev", "true"),
         ("editable", {"MODE": "user"}, {}, "user", "false"),
         ("editable", {}, {"MODE": "user"}, "user", "false"),
@@ -203,7 +205,7 @@ def test_native_preparation_attests_the_second_configuration_resolution(
         ("unregistered", {"ENABLED": "true"}, {}, "user", "true"),
     ],
 )
-def test_launch_resolves_bughunter_mode_and_enabled(
+def test_launch_resolves_bughunter_from_installation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     installation_kind: str,
@@ -223,6 +225,7 @@ def test_launch_resolves_bughunter_mode_and_enabled(
         "XDG_DATA_HOME": str(tmp_path / "data"),
         "XDG_CACHE_HOME": str(tmp_path / "cache"),
         "XDG_STATE_HOME": str(tmp_path / "state"),
+        "LTCOOK_INTERNAL_EDITABLE_CHECKOUT": str(tmp_path / "inherited"),
         **{f"LTCOOK_BUGHUNTER_{key}": value for key, value in shell_settings.items()},
     }
     user_config = APP_RC.paths(environment=environment).require("config")
@@ -240,6 +243,8 @@ def test_launch_resolves_bughunter_mode_and_enabled(
         "LTCOOK_BUGHUNTER_MODE=user\nLTCOOK_BUGHUNTER_ENABLED=false\n",
         encoding="utf-8",
     )
+    checkout = tmp_path / "registered-checkout"
+    checkout.mkdir()
     if installation_kind != "unregistered":
         snapshot = launch.resolve_global_config(environment=environment)
         revision = "fixture-revision"
@@ -252,8 +257,8 @@ def test_launch_resolves_bughunter_mode_and_enabled(
             ),
         )
         active_runtime = (
-            EditableCheckout(project, project / ".venv")
-            if installation_kind == "editable"
+            EditableCheckout(checkout, checkout / ".venv")
+            if installation_kind in {"editable", "stale-editable"}
             else RuntimeSlot(
                 uuid4(),
                 ProjectSnapshot("1" * 64, "2" * 64, "3" * 40),
@@ -262,7 +267,7 @@ def test_launch_resolves_bughunter_mode_and_enabled(
         )
         inspection = SimpleNamespace(
             status="ready",
-            revision=revision,
+            revision="outdated" if installation_kind == "stale-editable" else revision,
             record=SimpleNamespace(active_runtime=active_runtime),
         )
         monkeypatch.setattr(launch, "resolve_global_config", lambda **_: installed)
@@ -278,6 +283,9 @@ def test_launch_resolves_bughunter_mode_and_enabled(
 
     assert result.environment["LTCOOK_BUGHUNTER_MODE"] == mode
     assert result.environment["LTCOOK_BUGHUNTER_ENABLED"] == enabled
+    assert result.environment.get("LTCOOK_INTERNAL_EDITABLE_CHECKOUT") == (
+        str(checkout) if installation_kind == "editable" else None
+    )
 
 
 def test_markerless_launch_uses_global_app_rc_without_creating_selection_files(
@@ -543,7 +551,9 @@ def test_workspace_launch_uses_shell_provenance_before_resolving(monkeypatch, tm
 
     class Resolved:
         workspace = tmp_path
-        paths = SimpleNamespace(require=lambda _kind: tmp_path / "appdata")
+        paths = SimpleNamespace(
+            source="default", require=lambda _kind: tmp_path / "appdata"
+        )
 
         def build(self, bundle):
             return config
@@ -627,7 +637,9 @@ def test_production_javascript_root_defaults_under_deployment(monkeypatch, tmp_p
 
     class Resolved:
         workspace = None
-        paths = SimpleNamespace(require=lambda _kind: tmp_path / "appdata")
+        paths = SimpleNamespace(
+            source="default", require=lambda _kind: tmp_path / "appdata"
+        )
 
         def build(self, bundle):
             return config
