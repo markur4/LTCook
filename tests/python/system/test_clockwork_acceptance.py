@@ -82,7 +82,8 @@ def _run_native_acceptance(tmp_path: Path, entry: str, *arguments: str) -> None:
     environment = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("LTCOOK_", "PASEO_", "PI_", "OPENAI_", "ANTHROPIC_"))
+        if key != "CODEX_HOME"
+        and not key.startswith(("LTCOOK_", "PASEO_", "PI_", "OPENAI_", "ANTHROPIC_"))
     }
     environment.update(
         HOME=str(tmp_path),

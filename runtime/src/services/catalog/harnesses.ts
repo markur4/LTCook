@@ -11,6 +11,7 @@ import {
   createPowerShellToolDefinition,
   createReadToolDefinition,
   createWriteToolDefinition,
+  parseFrontmatter,
 } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
 import { redactDiagnosticText } from '../../paseo-plugin/shared/diagnostic-redaction.js';
@@ -24,6 +25,7 @@ import type {
 import { readBoundedFile } from '../../repository/filesystem.js';
 import { parseInspectDocuments, type InspectNode } from '../../repository/inspect/adapters.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../../repository/workspace.js';
+import { managedPiRegistryDomain } from '../../paseo-plugin/shared/catalog.js';
 import type { CatalogAdapter, CatalogContext } from './service.js';
 
 const piOrigin = 'Pi native tool registry';
@@ -425,7 +427,7 @@ function piCoverage(evidence: ReturnType<CatalogPiObservations['get']>): Catalog
       source: 'harness-pi',
       category: 'tools',
       claim,
-      domain: 'Managed Pi native registry',
+      domain: managedPiRegistryDomain,
       state,
       reason:
         claim === 'exposed'
@@ -541,8 +543,10 @@ function inspectField(node: InspectNode | undefined, key: string): InspectNode |
     : undefined;
 }
 
-function configDeclarations(content: string, harness: CatalogPaseoAgent['harness']) {
-  const [document] = parseInspectDocuments(content, harness === 'pi' ? 'json' : 'toml');
+function configDeclarations(
+  document: InspectNode | undefined,
+  harness: CatalogPaseoAgent['harness'],
+) {
   const table = inspectField(document, harness === 'pi' ? 'mcpServers' : 'mcp_servers');
   if (table === undefined) return [];
   if (table.kind !== 'object') throw new Error('Invalid MCP declaration table.');
@@ -553,6 +557,77 @@ function configDeclarations(content: string, harness: CatalogPaseoAgent['harness
     });
     return declaredMcpServer(key, Object.fromEntries(fields));
   });
+}
+
+/** Report file-backed user-layer declarations. Session flags can still override the result. */
+async function codexDisabledSkills(
+  document: InspectNode | undefined,
+  workspace: RepositoryWorkspace,
+  environment: NodeJS.ProcessEnv,
+): Promise<CatalogEntry[]> {
+  const config = inspectField(inspectField(document, 'skills'), 'config');
+  if (config?.kind !== 'array') return [];
+  const rules = config.items.flatMap<{ path?: string; name?: string; enabled: boolean }>((item) => {
+    const file = inspectField(item, 'path');
+    const name = inspectField(item, 'name');
+    const enabled = inspectField(item, 'enabled');
+    if (enabled?.kind !== 'boolean') return [];
+    if (!name && file?.kind === 'string' && path.isAbsolute(file.value))
+      return [{ path: path.normalize(file.value), enabled: enabled.value }];
+    if (!file && name?.kind === 'string' && name.value.trim())
+      return [{ name: name.value.trim(), enabled: enabled.value }];
+    return [];
+  });
+  const entries: CatalogEntry[] = [];
+  const origin = 'Codex user skill configuration';
+  const observedAt = Date.now();
+  const paths = new Set(rules.flatMap((rule) => (rule.path && !rule.enabled ? [rule.path] : [])));
+  for (const selector of [...paths].slice(0, 128)) {
+    const relative = path.relative(workspace.root, selector).split(path.sep).join('/');
+    if (path.posix.basename(relative) !== 'SKILL.md' || relative.startsWith('../')) continue;
+    try {
+      await workspace.assertUnchanged();
+      const file = await workspace.resolvePath(relative, { kind: 'file' });
+      const content = await readBoundedFile(file.absolute, maxConfigBytes);
+      if (!content) continue;
+      const { name } = parseFrontmatter(content.toString('utf8')).frontmatter;
+      if (typeof name !== 'string' || !/^[\w.-]+$/.test(name)) continue;
+      const rule = rules.findLast(
+        (candidate) => candidate.path === selector || candidate.name === name,
+      );
+      if (rule?.enabled !== false) continue;
+      await workspace.assertUnchanged();
+      const evidence = { observedAt, freshness: 'current' as const, provenance: origin };
+      entries.push({
+        id: entryId(workspace.root, workspace.cacheIdentity, file.relative),
+        name: redactDiagnosticText(name, environment),
+        category: 'skills',
+        source: 'user',
+        scopes: [{ kind: 'global' }, { kind: 'harness', harness: 'codex' }],
+        provenance: [{ origin, mechanism: 'config.toml [[skills.config]] path rule' }],
+        restrictions: [
+          'The Codex user configuration declares this skill disabled. Session flags may override it.',
+        ],
+        observations: [
+          {
+            ...evidence,
+            claim: 'configured',
+            state: 'excluded',
+            reason: 'The Codex user configuration declares this skill disabled.',
+          },
+          ...(['exposed', 'loaded', 'invoked'] as const).map((claim) => ({
+            ...evidence,
+            claim,
+            state: 'unknown' as const,
+            reason: 'This declaration does not establish effective native session behavior.',
+          })),
+        ],
+      });
+    } catch {
+      // > Do not expose declarations for paths that Catalog cannot verify or read.
+    }
+  }
+  return entries;
 }
 
 function mcpEntry({
@@ -625,7 +700,11 @@ interface McpConfigTarget {
   origin: string;
 }
 
-async function inspectMcpConfig(target: McpConfigTarget, environment: NodeJS.ProcessEnv) {
+async function inspectMcpConfig(
+  target: McpConfigTarget,
+  environment: NodeJS.ProcessEnv,
+  codexUserSkills?: RepositoryWorkspace,
+) {
   const { workspace, relative, harness, scope, origin } = target;
   const domain = `MCP declarations in ${origin}`;
   const coverage: CatalogCoverage = {
@@ -653,22 +732,36 @@ async function inspectMcpConfig(target: McpConfigTarget, environment: NodeJS.Pro
     const file = await workspace.resolvePath(relative, { kind: 'file' });
     const buffer = await readBoundedFile(file.absolute, maxConfigBytes);
     if (!buffer) throw new Error('MCP configuration exceeds the read limit.');
-    const declarations = configDeclarations(buffer.toString('utf8'), harness);
+    const [document] = parseInspectDocuments(
+      buffer.toString('utf8'),
+      harness === 'pi' ? 'json' : 'toml',
+    );
+    const declarations = configDeclarations(document, harness);
+    const disabledSkills =
+      harness === 'codex' &&
+      scope.kind === 'global' &&
+      relative === 'config.toml' &&
+      codexUserSkills?.root === path.join(workspace.root, 'skills')
+        ? await codexDisabledSkills(document, codexUserSkills, environment)
+        : [];
     await workspace.assertUnchanged();
     return {
-      entries: declarations
-        .filter((value) => value !== undefined)
-        .map((declaration) =>
-          mcpEntry({
-            declaration,
-            scopes: [{ kind: 'harness', harness }, scope],
-            sourceIdentity: `${workspace.root}/${relative}`,
-            origin,
-            relative,
-            observation: { observedAt: Date.now(), freshness: 'current' },
-            environment,
-          }),
-        ),
+      entries: [
+        ...disabledSkills,
+        ...declarations
+          .filter((value) => value !== undefined)
+          .map((declaration) =>
+            mcpEntry({
+              declaration,
+              scopes: [{ kind: 'harness', harness }, scope],
+              sourceIdentity: `${workspace.root}/${relative}`,
+              origin,
+              relative,
+              observation: { observedAt: Date.now(), freshness: 'current' },
+              environment,
+            }),
+          ),
+      ],
       coverage: declarations.every((value) => value !== undefined)
         ? coverage
         : {
@@ -716,6 +809,17 @@ export function createCatalogHarnessAdapter({
           !(harness === 'pi' && source === 'harness-codex') &&
           !(harness === 'codex' && source === 'harness-pi'),
       );
+      if (harness !== 'pi') {
+        coverage.push({
+          source: 'user',
+          category: 'skills',
+          claim: 'configured',
+          domain: 'Codex user skill path rules',
+          state: 'partial',
+          reason:
+            'Catalog verifies disabled declarations for authorized skill files. Other selectors and session-layer overrides remain unknown.',
+        });
+      }
       const agent = context.nativeAgent;
       const checkoutId = context.checkoutId;
       if (harness !== 'codex') {
@@ -748,12 +852,13 @@ export function createCatalogHarnessAdapter({
         }
       }
       const targets: McpConfigTarget[] = [];
+      const home = environment.HOME || homedir();
       for (const candidate of ['pi', 'codex'] as const) {
         if (harness && candidate !== harness) continue;
         const directory =
           candidate === 'pi'
-            ? environment.PI_CODING_AGENT_DIR || path.join(homedir(), '.pi', 'agent')
-            : environment.CODEX_HOME || path.join(homedir(), '.codex');
+            ? environment.PI_CODING_AGENT_DIR || path.join(home, '.pi', 'agent')
+            : environment.CODEX_HOME || path.join(home, '.codex');
         if (path.isAbsolute(directory)) {
           try {
             targets.push({
@@ -789,8 +894,11 @@ export function createCatalogHarnessAdapter({
           });
         }
       }
+      const codexUserSkills = context.instructions.roots.find(
+        ({ id }) => id === 'codex-user-skills',
+      )?.workspace;
       for (const result of await Promise.all(
-        targets.map((target) => inspectMcpConfig(target, environment)),
+        targets.map((target) => inspectMcpConfig(target, environment, codexUserSkills)),
       )) {
         entries.push(...result.entries);
         coverage.push(result.coverage);

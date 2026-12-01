@@ -45,6 +45,12 @@ const authHome = path.join(directory, 'auth');
 const gitWorkspace = path.join(directory, 'activity-parent');
 const workerWorkspace = path.join(directory, 'activity-worktree');
 const catalogSourceText = 'Catalog source from authorized worktree.\n';
+const catalogCodexTitle = 'Catalog native Codex comparison';
+const catalogCodexPrompt = 'Reply to the Catalog comparison witness.';
+const catalogRuntimeInstruction = 'Opaque runtime instruction for the Catalog qualification.';
+const catalogCodexReply = 'The native Codex comparison witness is ready.';
+const catalogMcpServer = 'catalog_disabled_fixture';
+const catalogDisabledSkill = 'catalog-disabled-skill';
 const run = promisify(execFile);
 const fixtureSkill = path.join(directory, 'guidance', 'skills', 'activity-fixture', 'SKILL.md');
 const catalogSkillSupport = 'examples/checklist.md';
@@ -120,15 +126,57 @@ const auditRequests: string[] = [];
 let modelCalls = 0;
 let providerError: unknown;
 let catalogMediaRequests = 0;
+let catalogMcpContacts = 0;
+let catalogCodexCalls = 0;
 const provider = createHttpServer(async (request, response) => {
   if (request.url === '/catalog-preview-image.png') {
     catalogMediaRequests++;
     response.writeHead(204).end();
     return;
   }
+  if (request.url === '/catalog-mcp-witness') {
+    catalogMcpContacts++;
+    response.writeHead(503).end();
+    return;
+  }
   try {
     let body = '';
     for await (const chunk of request) body += chunk;
+    if (request.url?.endsWith('/responses')) {
+      assert(
+        body.includes(catalogCodexPrompt),
+        'The native Responses request carries the fixture prompt',
+      );
+      assert(
+        body.includes(catalogRuntimeInstruction),
+        'The actual native Codex request includes injected guidance that Catalog cannot inspect',
+      );
+      catalogCodexCalls++;
+      const id = 'response_catalog_comparison';
+      const item = {
+        type: 'message',
+        id: 'msg_catalog_comparison',
+        role: 'assistant',
+        status: 'completed',
+        content: [{ type: 'output_text', text: catalogCodexReply, annotations: [] }],
+      };
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const send = (type: string, fields: object) =>
+        response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+      send('response.created', { response: { id, output: [], status: 'in_progress' } });
+      send('response.output_item.added', { output_index: 0, item });
+      send('response.output_item.done', { output_index: 0, item });
+      send('response.completed', {
+        response: {
+          id,
+          output: [item],
+          status: 'completed',
+          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        },
+      });
+      response.end();
+      return;
+    }
     const input = JSON.parse(body) as {
       model: string;
       messages?: Array<{ role?: string; content?: unknown }>;
@@ -206,6 +254,36 @@ const provider = createHttpServer(async (request, response) => {
 await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
 const providerAddress = provider.address();
 assert(providerAddress && typeof providerAddress !== 'string');
+const fixtureNativeCodexDirectory = path.join(directory, '.codex');
+const disabledSkillDocument = path.join(
+  fixtureNativeCodexDirectory,
+  'skills',
+  catalogDisabledSkill,
+  'SKILL.md',
+);
+await mkdir(path.dirname(disabledSkillDocument), { recursive: true });
+await writeFile(
+  disabledSkillDocument,
+  `---\nname: ${catalogDisabledSkill}\ndescription: A disabled fixture skill\n---\nCatalog must not activate this skill.\n`,
+);
+await writeFile(
+  path.join(fixtureNativeCodexDirectory, 'config.toml'),
+  [
+    'model_provider = "ltcook_fixture"',
+    '[model_providers.ltcook_fixture]',
+    'name = "Offline Catalog fixture"',
+    `base_url = "http://127.0.0.1:${providerAddress.port}/v1"`,
+    'env_key = "LTCOOK_TEST_MODEL_KEY"',
+    'wire_api = "responses"',
+    'requires_openai_auth = false',
+    `[mcp_servers.${catalogMcpServer}]`,
+    `url = "http://127.0.0.1:${providerAddress.port}/catalog-mcp-witness"`,
+    'enabled = false',
+    '[[skills.config]]',
+    `path = ${JSON.stringify(disabledSkillDocument)}`,
+    'enabled = false',
+  ].join('\n') + '\n',
+);
 await writeFile(
   supportPath,
   `${catalogSupportText}\n\n!<a href="http://127.0.0.1:${providerAddress.port}/catalog-preview-image.png">External image</a>\n`,
@@ -263,22 +341,25 @@ async function openExplorerPanel(name: string): Promise<void> {
   await selectNewTabItem(`${explorer} [aria-label="New tab"]`, name);
 }
 async function openActivityPanel(): Promise<void> {
-  const snapshot = await browser('snapshot');
-  if (snapshot.includes('Recent conversation activity')) return;
-  if (snapshot.includes('button "Close menu"')) await clickButton('Close menu');
-  if (snapshot.includes('button "Activity"')) {
-    await clickButton('Activity');
-    return;
-  }
-  await browser('press', 'Control+k');
+  const toolbar = '[aria-label="Open Explorer sidebar"], [aria-label="Close Explorer sidebar"]';
   await browser(
-    'find',
-    'placeholder',
-    'Search commands, files, workspaces, and agents...',
-    'fill',
-    'Open Activity panel',
+    'wait',
+    '--fn',
+    `Array.from(document.querySelectorAll(${JSON.stringify(toolbar)})).some(
+      node => !node.closest('[aria-hidden="true"],[inert]') && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+    )`,
   );
-  await clickButton('Open Activity panel');
+  let current = await browser('snapshot');
+  if (current.includes('Recent conversation activity')) return;
+  if (current.includes('button "Close menu"')) await clickButton('Close menu');
+  if (current.includes('button "Open Explorer sidebar"')) {
+    await clickButton('Open Explorer sidebar');
+    await browser('wait', explorer);
+    current = await browser('snapshot');
+  }
+  if (current.includes('Recent conversation activity')) return;
+  if (current.includes('button "Activity"')) await clickButton('Activity');
+  else await openExplorerPanel('Activity');
 }
 async function tapNativeChoice(name: string): Promise<void> {
   const target = `native-touch-${randomUUID()}`;
@@ -451,6 +532,7 @@ const environment = {
   PI_CODING_AGENT_DIR: piHome,
   PASEO_WEB_UI_DIST_DIR: path.join(root, 'runtime/dist/paseo-web'),
   LTCOOK_PI_AUTH_DIR: authHome,
+  LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
   PI_OFFLINE: '1',
   LTCOOK_MODEL_MEDIUM: 'fixture/test',
   LTCOOK_MODEL_SMART: 'fixture/test',
@@ -609,7 +691,7 @@ try {
   const tools = new ToolCatalog([repoSearch, createRepoLocateTool(repoSearch)]);
   api.setWorkspaceTools(tools);
   api.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
-  const { catalog, acceptObservation } = createPaseoCatalog({
+  const { catalog, acceptObservation, resolveAuditSession } = createPaseoCatalog({
     api: host.api,
     runtime,
     appRoot: root,
@@ -706,6 +788,8 @@ try {
   instructionAudit = new InstructionAuditService({
     // > The browser exercises audit controls. Filesystem monitoring has its own integration coverage.
     observeFiles: false,
+    session: resolveAuditSession,
+    captureCatalog: (scope, source) => catalog.auditCapture(scope, source),
     state: new InstructionAuditState(path.join(directory, 'instruction-audit.json')),
     environment: {
       LTCOOK_MODEL_MEDIUM: 'openai-codex/gpt-6.1-terra',
@@ -713,16 +797,18 @@ try {
     },
     async workspace(id) {
       const selected = await host?.api.workspaces.ref(id).refresh();
-      if (
-        id !== audited.id &&
-        selected?.projectRootPath !== workspace &&
-        selected?.workspaceDirectory !== workspace
-      )
-        return;
+      const selectedDirectory = selected?.workspaceDirectory ?? selected?.projectRootPath;
+      const authorized =
+        id === audited.id || selectedDirectory === workspace
+          ? checkout
+          : selectedDirectory === workerWorkspace
+            ? await openRepositoryWorkspace(workerWorkspace)
+            : undefined;
+      if (!authorized) return;
       return {
         id,
-        identity: checkout.cacheIdentity,
-        roots: [{ id: 'workspace', kind: 'workspace', workspace: checkout }],
+        identity: authorized.cacheIdentity,
+        roots: [{ id: 'workspace', kind: 'workspace', workspace: authorized }],
       };
     },
     async model({ model }) {
@@ -1707,9 +1793,61 @@ try {
   );
   await clickButton(crossAgentTitle);
   await waitForComposer(crossAgentTitle);
+  const crossAgentActivityUrl = (await browser('get', 'url')).trim();
   await clickButton(`Back to ${mobileLeader.agent.title}`);
   await waitForComposer(mobileLeader.agent.title);
   await browser('wait', '--text', 'RAG Index');
+
+  stage = 'native-codex-catalog-identity';
+  const nativeCodex = await differentWorkspace.agents.create({
+    title: catalogCodexTitle,
+    config: { provider: 'codex/gpt-5.4', systemPrompt: catalogRuntimeInstruction },
+    env: environment,
+  });
+  const codexTurn = await nativeCodex.run(catalogCodexPrompt, { timeoutMs: 35_000 });
+  if (providerError) throw providerError;
+  assert.equal(codexTurn.status, 'idle', codexTurn.error ?? 'The Codex fixture did not finish.');
+  assert.equal(catalogCodexCalls, 1, 'The packaged app completed a real Codex App Server turn');
+  assert.equal(catalogMcpContacts, 0, 'Catalog and the disabled server never connect');
+  const codexInventory = await catalog.snapshot({ kind: 'agent', agentId: nativeCodex.id }, true);
+  assert.equal(codexInventory.session?.harness, 'codex');
+  assert(
+    codexInventory.session?.nativeSessionId,
+    'Codex Catalog uses the App Server session identity',
+  );
+  assert.equal(codexInventory.session?.workspaceId, differentWorkspace.id);
+  assert.equal(codexInventory.session?.checkoutId, agentCatalog.session?.checkoutId);
+  assert(
+    codexInventory.coverage.some(
+      ({ source, category, claim, state }) =>
+        source === 'harness-codex' &&
+        category === 'instructions' &&
+        claim === 'loaded' &&
+        state === 'unknown',
+    ),
+    'Catalog exposes the limitation for the opaque effective Codex prompt',
+  );
+  assert(!JSON.stringify(codexInventory).includes(catalogRuntimeInstruction));
+  assert(
+    codexInventory.entries.some(
+      ({ name, category, restrictions, observations }) =>
+        name === catalogMcpServer &&
+        category === 'tools' &&
+        restrictions?.includes('Disabled in this configuration layer.') &&
+        observations.some(({ claim, state }) => claim === 'exposed' && state === 'unknown'),
+    ),
+    'Catalog distinguishes a disabled MCP declaration from unverified effective exposure',
+  );
+  assert(
+    codexInventory.entries.some(
+      ({ name, category, restrictions }) =>
+        name === catalogDisabledSkill &&
+        category === 'skills' &&
+        restrictions?.some((restriction) => restriction.toLowerCase().includes('disabled')),
+    ),
+    'Catalog exposes the disabled Codex skill declaration without activating it',
+  );
+  await inspectStage('native-codex-catalog-identity');
 
   stage = 'native-activity-cross-workspace-details';
   await browser('set', 'viewport', '1440', '740');
@@ -2219,6 +2357,136 @@ try {
     environment.LTCOOK_MODEL_MEDIUM = 'fixture/test';
   }
 
+  stage = 'native-catalog-comparison';
+  await browser('set', 'viewport', '1440', '1000');
+  await browser('wait', '--fn', 'window.innerWidth === 1440');
+  const [minimalLeaderCatalog, minimalAdjutantCatalog, fullLeaderCatalog] = await Promise.all(
+    [mobileSession.id, adjutantId, cleanupSession.id].map((agentId) =>
+      catalog.snapshot({ kind: 'agent', agentId }),
+    ),
+  );
+  assert.equal(minimalLeaderCatalog?.session?.role, 'leader');
+  assert.equal(minimalAdjutantCatalog?.session?.role, 'adjutant');
+  assert.equal(minimalAdjutantCatalog?.session?.teamId, minimalLeaderCatalog?.session?.teamId);
+  assert(fullLeaderCatalog?.session?.teamId);
+  assert.notEqual(fullLeaderCatalog.session.teamId, minimalLeaderCatalog?.session?.teamId);
+  const modelCallsBeforeComparison = modelCalls + catalogCodexCalls;
+  if (!(await browser('snapshot')).includes('button "Catalog"')) await clickButton('Open menu');
+  await clickButton('Catalog');
+  await browser('wait', '--text', 'Compare agents');
+  await clickButton('Compare agents');
+  await browser('wait', '--text', 'Compare agent snapshots');
+  await browser('set', 'viewport', '390', '844');
+  await browser('wait', '--fn', 'window.innerWidth === 390');
+  await clickButton('Back to Catalog entries');
+  await browser('wait', '--text', 'Compare agents');
+  await browser('set', 'viewport', '1440', '1000');
+  await browser('wait', '--fn', 'window.innerWidth === 1440');
+  await clickButton('Compare agents');
+  await browser('wait', '--text', 'Compare agent snapshots');
+  for (const agentId of [crossAgent.id, nativeCodex.id]) {
+    const selector = `[data-testid="ltcook-catalog-compare-agent-${agentId}"] [role="button"]`;
+    await browser('click', await visibleCatalog(selector));
+  }
+  await browser(
+    'click',
+    await visibleCatalog('[data-testid="ltcook-catalog-compare-capture"] [role="button"]'),
+  );
+  await browser('wait', '--text', 'Harness · codex');
+  await browser('wait', '--text', 'Harness · pi');
+  const codexCoverage = `[data-testid="ltcook-catalog-comparison-coverage-${nativeCodex.id}-instructions"] [role="button"]`;
+  await browser('click', await visibleCatalog(codexCoverage));
+  await browser('wait', '--text', 'Effective Codex instructions');
+  await visibleCatalog('[data-testid="ltcook-catalog-comparison-filter"] [role="button"]');
+  await browser('find', 'role', 'button', 'click', '--name', 'Comparison entries:');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'Shared entries', '--exact');
+  const sharedEntry = `[data-testid="ltcook-catalog-comparison-entry-${nativeCodex.id}-${agentCatalogEntry.id}"] [role="button"]`;
+  await browser('click', await visibleCatalog(sharedEntry));
+  await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
+  await browser('wait', '--text', catalogSourceText.trim());
+  assert.equal(modelCalls + catalogCodexCalls, modelCallsBeforeComparison);
+  assert.equal(
+    catalogMcpContacts,
+    0,
+    'Comparing inventories does not contact the configured MCP server',
+  );
+
+  stage = 'native-catalog-session-audit';
+  const sessionAuditSource = path.join(workerWorkspace, 'AGENTS.md');
+  await writeFile(sessionAuditSource, catalogSourceText + 'Use skill `missing-fixture-skill`.\n');
+  await browser('open', crossAgentActivityUrl);
+  await waitForComposer(crossAgentTitle);
+  await openActivityPanel();
+  const workbenchCatalogAction = `${explorer} [aria-label="Open Catalog · Workspace Instructions"]`;
+  if (!(await browser('snapshot')).includes('Open Catalog · Workspace Instructions'))
+    await clickActivity(activityAuditCard);
+  await browser('wait', workbenchCatalogAction);
+  await browser('find', 'role', 'button', 'click', '--name', 'Audit scope:');
+  await browser(
+    'find',
+    'role',
+    'menuitem',
+    'click',
+    '--name',
+    `Selected session · ${crossAgent.id}`,
+    '--exact',
+  );
+  await browser('wait', '--text', `Session-specific Instruction Audit · Agent ${crossAgent.id}.`);
+  assert.equal((await browser('get', 'count', activityContinuous)).trim(), '0');
+  await browser('wait', `[aria-label="Open Catalog · Agent ${crossAgent.id} · Instructions"]`);
+  const requestsBeforeSessionAudit = auditRequests.length;
+  await clickActivity(activityAuditRun);
+  await clickButton('Run local static checks');
+  const latestSessionReport = `${explorer} [aria-label="Open latest audit report"]`;
+  await browser('wait', latestSessionReport);
+  assert.equal(
+    auditRequests.length,
+    requestsBeforeSessionAudit,
+    'Static session Audit contacts no model',
+  );
+  const sessionScope = { workspaceId: differentWorkspace.id, agentId: crossAgent.id };
+  const evaluatedSession = await instructionAudit.command({ action: 'status', ...sessionScope });
+  assert(evaluatedSession.latestReport);
+  const sessionReport = await instructionAudit.report(
+    sessionScope.workspaceId,
+    evaluatedSession.latestReport.id,
+    sessionScope.agentId,
+  );
+  assert.equal(sessionReport?.catalog?.scope.kind, 'agent');
+  assert.equal(
+    sessionReport?.catalog?.session?.nativeSessionId,
+    agentCatalog.session?.nativeSessionId,
+  );
+  assert.equal(sessionReport?.catalog?.session?.checkoutId, agentCatalog.session?.checkoutId);
+  const skillFinding = sessionReport?.findings.find(
+    ({ category, explanation }) =>
+      category === 'unavailable-skills' && explanation.includes('missing-fixture-skill'),
+  );
+  assert.equal(
+    skillFinding?.confidence,
+    'potential',
+    'Incomplete skill coverage cannot confirm absence',
+  );
+  const skillEvidence = skillFinding?.sources.find(
+    ({ catalogEntryId }) => catalogEntryId === agentCatalogEntry.id,
+  );
+  assert(skillEvidence, 'The missing-skill finding links to the analyzed checkout file');
+  const historicalCatalog = sessionReport?.catalog;
+  assert(historicalCatalog, 'Audit records the exact evaluated inventory');
+
+  await clickActivity(latestSessionReport);
+  await browser('wait', '--text', 'Instruction Audit report');
+  await writeFile(
+    sessionAuditSource,
+    catalogSourceText + 'The fixture source changed after Audit.\n',
+  );
+  await browser('wait', `[data-testid="ltcook-instruction-audit-catalog-${historicalCatalog.id}"]`);
+  await clickButton(`Inspect Catalog entry ${skillEvidence.label}`);
+  await browser('wait', '--text', `Snapshot ${historicalCatalog.id}`);
+  await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
+  await browser('wait', '--text', 'The current source differs from the captured document.');
+  await writeFile(sessionAuditSource, catalogSourceText);
+
   stage = 'native-idle-restart';
   const rejected = await fetch(`http://${host.listen}/api/ltcook/idle-restart`, {
     method: 'POST',
@@ -2259,6 +2527,7 @@ try {
       temporaryArchive: 'Activity archive action on an owned packaged Team member',
       bugHunter: 'Activity entry, confirmed finding, and live native reply',
       conversationRecords: 'recorded conversation actions and measured handoff',
+      catalog: 'passive inventory, real Pi and Codex identities, and retained comparison',
       telemetry: 'existing Perfetto timings exported',
       idleRestart: 'busy refusal, admission freeze, release and graceful shutdown',
       modelCalls,

@@ -1,9 +1,10 @@
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { auditCommandSchema } from '../paseo-plugin/shared/instruction-audit.js';
-import type { InstructionAuditService } from '../services/instruction-audit/service.js';
-
-const scope = z.strictObject({ workspaceId: z.string().min(1).max(256) });
+import { auditCommandSchema, auditScopeSchema } from '../paseo-plugin/shared/instruction-audit.js';
+import {
+  auditScopeKey,
+  type InstructionAuditService,
+} from '../services/instruction-audit/service.js';
 const routes = [
   '/v1/instruction-audit/command',
   '/v1/instruction-audit/report',
@@ -17,6 +18,7 @@ export function isAuditRoute(path: string | undefined): path is AuditRoute {
 }
 
 function respond(response: ServerResponse, value: unknown) {
+  response.setHeader('cache-control', 'no-store');
   response.writeHead(200).end(JSON.stringify(value));
 }
 
@@ -31,18 +33,23 @@ export async function handleAuditRoute(
       respond(response, await service.command(auditCommandSchema.parse(body)));
       return;
     case '/v1/instruction-audit/report': {
-      const { workspaceId, runId } = scope.extend({ runId: z.uuid() }).parse(body);
-      respond(response, await service.report(workspaceId, runId));
+      const { workspaceId, agentId, runId } = auditScopeSchema
+        .extend({ runId: z.uuid() })
+        .parse(body);
+      respond(response, await service.report(workspaceId, runId, agentId));
       return;
     }
     case '/v1/instruction-audit/source': {
-      const { workspaceId, sourceId } = scope.extend({ sourceId: z.string().min(1) }).parse(body);
-      respond(response, await service.source(workspaceId, sourceId));
+      const { workspaceId, agentId, sourceId } = auditScopeSchema
+        .extend({ sourceId: z.string().min(1) })
+        .parse(body);
+      respond(response, await service.source(workspaceId, sourceId, agentId));
       return;
     }
     case '/v1/instruction-audit/observe': {
-      const { workspaceId } = scope.parse(body);
-      const status = () => service.command({ action: 'status', workspaceId });
+      const { workspaceId, agentId } = auditScopeSchema.parse(body);
+      const key = auditScopeKey(workspaceId, agentId);
+      const status = () => service.command({ action: 'status', workspaceId, agentId });
       const initial = await status();
       if (response.destroyed) return;
       response.writeHead(200, {
@@ -76,7 +83,7 @@ export async function handleAuditRoute(
           response.end();
           return;
         }
-        if (id !== workspaceId) return;
+        if (id !== key) return;
         dirty = true;
         if (!sending) void flush();
       });

@@ -134,6 +134,24 @@ test('operator routes enforce authentication and disclose no historical source a
     await rm(file);
     const historical = await post('detail', link, token);
     expect(await historical.json()).toMatchObject({ contentStatus: 'unavailable' });
+
+    const latest = await post('snapshot', { ...read, refresh: true }, token);
+    expect(catalogSnapshotSchema.parse(await latest.json()).entries).not.toContainEqual(item);
+    const retained = await post('snapshot', { ...read, snapshotId: snapshot.id }, token);
+    expect(retained.status).toBe(200);
+    expect(catalogSnapshotSchema.parse(await retained.json())).toEqual(snapshot);
+    const wrongScope = await post(
+      'snapshot',
+      {
+        scope: { kind: 'workspace', workspaceId: 'fixture-workspace' },
+        snapshotId: snapshot.id,
+      },
+      token,
+    );
+    expect(wrongScope.status).toBe(400);
+    expect(await wrongScope.json()).toMatchObject({
+      error: expect.stringContaining('another scope'),
+    });
   } finally {
     await api.close();
     await rm(root, { recursive: true, force: true });

@@ -20,7 +20,7 @@ The detail view shows original provenance, dependencies, permissions and restric
 
 The Activity panel shows counts qualified by coverage and gives direct links to the selected native session and category. Subagent entries link directly without an intervening conversation open. Exercise navigation and refresh races in the packaged app, including desktop and compact layouts and a return from file navigation.
 
-[Pass 2 implementation plan](gui/PLAN.md)
+[Pass 2 implementation plan](gui/PLAN.md) · [Merged PR #165](https://github.com/markur4/LTCook/pull/165)
 
 ## Pass 3 — Instruction Audit and comparison
 
@@ -31,3 +31,5 @@ Check contradictions, duplicate guidance, obsolete names, unavailable tools and 
 Compare two or more agents on captured snapshots. Use explicit cross-harness equivalence mappings and preserve registration variants. Display time, availability, provenance and restrictions. Support shared, different, exclusive and unfiltered views. Only claim confirmed absence and exclusivity where covered. Open details through the existing Catalog.
 
 Run the relevant model-backed Agent Evals for changed Audit behavior in addition to the Traditional Tests. Verify the final integrated runtime and packaged web app against the [Goal's completion scenarios](Goal-Catalog.md#completion), record remaining harness limits and close the issue after integration and verification.
+
+[Pass 3 implementation plan](audit/PLAN.md)

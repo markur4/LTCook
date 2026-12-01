@@ -489,6 +489,13 @@ source changed after capture, the detail shows its availability.
 In the Explorer's **Activity** panel, select a category count to open that
 agent's Catalog. A subagent's Catalog action opens its inventory directly.
 
+Use **Compare agents** in Catalog to select two or more native agent sessions
+and capture their inventories. Each column shows its capture time. Switch
+between all entries, differences, shared entries, and entries exclusive to a
+selected agent. Open a comparison cell to inspect the same details and source
+links as in the catalog browser. Unknown evidence remains visible, and
+exclusivity requires confirmed absence in the other captures.
+
 ## Audit written instructions in Paseo
 
 In the Explorer, expand **Instruction Audit** under **Activity → Services**,
@@ -505,6 +512,18 @@ authorization for Manual Audit in that scope. Use **Run local static checks**
 when you want to inspect locally. Static-only and other partial reports identify
 the analysis they could complete. You can revoke remembered authorization from
 the model settings.
+
+In **Activity**, switch the Manual Audit scope to the selected agent session
+to inspect its authorized file-backed instructions and Catalog evidence.
+The session has its own hosted authorization. A workspace grant applies to the
+workspace, and conversations and composed prompts stay outside hosted
+processing. Workspace and Continuous Audit continue to use workspace scope.
+
+The **Catalog** action opens **Instructions** in the audit's scope. A report's
+Catalog links identify the exact capture used for the run, including its
+native session and checkout when relevant. Retention and current source access
+determine which details can still be opened. Findings show whether the evidence
+confirms a problem or calls for further review.
 
 **Continuous Audit** is off by default. It uses `@smol` at high reasoning by
 default. Turn it on for the selected Paseo workspace to establish a conflict
