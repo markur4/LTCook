@@ -659,7 +659,7 @@ async function exercise(
 }
 
 function verifyDevelopmentWorkflow(content: string) {
-  const result = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+  const { value: result } = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
   assert.equal(result.section, 'workflows');
   assert(
     result.value.items.some(

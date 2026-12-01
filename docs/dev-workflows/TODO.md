@@ -1,7 +1,8 @@
 # Active checklist — RIED development workflow discovery
 
 See the [Pass plan](PLAN.md), [Goal plan](Goal-Plan.md), and
-[issue #168](https://github.com/markur4/LTCook/issues/168).
+[issue #168](https://github.com/markur4/LTCook/issues/168). Pass evidence is
+published in [draft PR #169](https://github.com/markur4/LTCook/pull/169).
 
 - [x] D0 — Open the Goal and tracking issue. Create the shared Pass checkout.
 - [x] D1 — Implement the bounded development workflow provider.
