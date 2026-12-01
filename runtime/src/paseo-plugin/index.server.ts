@@ -640,7 +640,7 @@ export default function contribute(server: PluginServerContext) {
       workspace.internal ||
       workspace.archivingAt
     ) {
-      return { kind: 'unavailable' };
+      return { kind: 'unavailable' as const };
     }
     return readToolCallDetails(paseo.agents.ref(input.agentId), input);
   });
