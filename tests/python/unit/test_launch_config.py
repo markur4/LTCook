@@ -1522,6 +1522,7 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
         "OPENAI_API_KEY": "evaluation-secret-sentinel",
         "ANTHROPIC_API_KEY": "evaluation-secret-sentinel",
         "LTCOOK_API_TOKEN": "evaluation-secret-sentinel",
+        "LTCOOK_MODEL_LOCAL_EVALS": "fixture-local-evals:latest",
         "LTCOOK_SUMMARIZER_GENERATION": '{"think":false,"options":{"num_ctx":4096,"num_predict":128,"temperature":0.1}}',
     }.items():
         monkeypatch.setenv(key, value)
@@ -1532,6 +1533,7 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
     assert context["sharedSkillsDirectory"]
     assert context["guidanceDirectory"]
     assert "webConfiguration" in context
+    assert context["localEvalsModel"] == "fixture-local-evals:latest"
     assert context["summarization"]["model"] == "hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0"
     assert (
         json.loads(context["summarization"]["generation"])["options"]["num_ctx"] == 4096
