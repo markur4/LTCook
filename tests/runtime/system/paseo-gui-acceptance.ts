@@ -1798,7 +1798,7 @@ try {
     const installationBugHunter = '[aria-label="Installation BugHunter controls"]';
     await browser('wait', `${group} ${installationBugHunter}`);
     await clickButton('Services');
-    await openActivityPanel();
+    await clickButton('Activity');
     const workspaceBugHunter = '[aria-label="Open BugHunter"]';
     await browser('wait', `${explorer} ${workspaceBugHunter}`);
     assert.equal(
