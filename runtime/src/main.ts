@@ -858,6 +858,7 @@ async function run(): Promise<void> {
           logPath: path.resolve(logs),
           stateDirectory: bugHunterStateDirectory,
           configuredWorkspace,
+          currentBuildIdentity: runningBuildIdentity,
           budgetMs,
           canStartAutomatic: () => preferences.enabled('bughunter'),
           canStartHunt: () => canStartBugHunterWork() && !repairRunning(),
@@ -883,6 +884,7 @@ async function run(): Promise<void> {
           bugScan.scope,
           configuredWorkspace !== undefined,
           (scope, hunts) => runtimeController.bugHunterConversations(scope, hunts),
+          mode,
         );
         const scanScope = bugScan.scope;
         const modelUsage = runtimeController.bugHunterRecords<Record<string, number>>(
@@ -936,10 +938,49 @@ async function run(): Promise<void> {
         }
         let readingDiagnostics = false;
         let urgentPending = false;
+        let checkingAssets = false;
+        let nextAssetCheckAt = 0;
+        const checkAssets = () => {
+          if (checkingAssets || Date.now() < nextAssetCheckAt || !preferences.enabled('bughunter'))
+            return;
+          checkingAssets = true;
+          nextAssetCheckAt = Date.now() + 60_000;
+          const signal = AbortSignal.any([nativePreparation.signal, AbortSignal.timeout(60_000)]);
+          void colgrep
+            .verifyAssets(signal)
+            .then(async (valid) => {
+              if (stopping || !preferences.enabled('bughunter')) return;
+              if (valid) {
+                nextAssetCheckAt = Date.now() + 5 * 60_000;
+                colgrep.indexService.assetsVerified();
+              }
+              await telemetry.record({
+                component: 'repository-index',
+                source: 'ltcook',
+                code: valid
+                  ? 'repository-index.assets-verified'
+                  : 'repository-index.assets-invalid',
+                severity: valid ? 'info' : 'error',
+                outcome: valid ? 'success' : 'failure',
+                operation: 'repository-index.assets',
+                context: { assetCheck: 'current' },
+              });
+              urgentPending = true;
+              poll();
+            })
+            .catch(() => {
+              // > A cancelled or incomplete check supplies no recovery or failure evidence.
+            })
+            .finally(() => {
+              checkingAssets = false;
+              nextAssetCheckAt = Math.max(nextAssetCheckAt, Date.now() + 15_000);
+            });
+        };
         const poll = () => {
           if (readingDiagnostics || stopping) return;
           urgentPending = false;
           readingDiagnostics = true;
+          checkAssets();
           void bugScan?.service
             .ingest()
             .catch((error: unknown) =>

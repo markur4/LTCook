@@ -406,34 +406,31 @@ to name the checkout to investigate. With no configured checkout, BugScan
 collects installation evidence and runs read-only investigations. Its scan
 controls are available from the host-wide Services sidebar.
 
-The service qualifies three distinct failed or degraded operations within
-30 minutes, an unexpected critical failure, or a single indexing stall.
-Paseo timeline response timeouts count by operation and failure code on the
-affected build. Slow replies, daemon timing records, and missing optional
-providers appear as observations. Requesting an unavailable provider shows
-an actionable configuration problem. Diagnostic forwarding is best-effort,
-and Paseo evidence retains its own source provenance.
+BugScan opens a diagnostic finding on the first current ColGREP asset
+validation failure, Codex instruction-budget warning, or explicit launch
+failure for a missing Copilot CLI. The finding exists independently of a hunt.
+Repeated evidence updates the same condition in its affected scope. The Codex
+warning reports combined bytes and a project-file limit. Establishing
+truncation requires evidence about what the affected session actually loaded.
 
-Qualification persists while foreground agents are busy or inventory is
-unavailable. A current eligibility check is required to start a queued hunt.
-Queued hunts retain their original qualifying samples and the newest failures
-within the evidence cap. Continuous failures remain available to a manual
-investigation even after the earlier hunt has ended. BugScan can queue a new
-automatic investigation after a fresh qualifying burst separated by at least 30 minutes, or when
-the evidence changes materially. An ordinary successful timeline request
-does not dismiss a qualified timeout hunt.
+An unexpected critical failure or a single managed indexing stall can queue a
+hunt immediately. The fallback is three distinct qualifying failures within
+30 minutes. Paseo timeline response deadlines count at the authoritative
+client. Slow handler timings, uncorrelated source delivery failures, and
+optional provider discovery remain observational. User-facing Activity
+latency is measured with completed request counts. The provisional threshold
+is at least 20 eligible requests per five-minute window, with at least 20%
+over two seconds in two consecutive windows. This trial surfaces a finding
+and needs representative measurements before it can admit a hunt.
 
-Open Activity or the BugHunter tab to see recent diagnostic counts,
-intake and source coverage, queued hunts, and execution blockers. A
-successful read with no qualifying events describes the evidence available
-to BugScan. The card also shows supported causes or hypotheses, remedies,
-and explicit immediate or deferred architecture decisions. Native builds
-include the source revision in their verified deployment assets. A clean
-checkout running the runtime directly can also provide a source revision.
-BugScan uses the affected revision for LTCook source analysis when the
-authorized checkout contains it. Paseo-origin evidence remains available for
-operational investigation. Automatic model dispatch remains gated by model
-usage qualification.
+In Activity and the BugHunter tab, inspect the finding, its evidence coverage,
+and the separate investigation and repair blockers. Finding evaluation
+continues during foreground work. Model dispatch requires current eligibility
+and the existing budgets. A failed hunt leaves its finding and subsequent
+observations available. Recovery requires fresh evidence for the affected
+operation. ColGREP asset validation and recovery of indexing are separate
+outcomes. Source analysis opens the verified affected revision in the
+authorized repository. Paseo-origin evidence retains its own provenance.
 
 Dev mode additionally supports eligible source fixes under a standing grant.
 Use `ltcook services bughunter-authorization status` to inspect its current

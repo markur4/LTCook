@@ -196,6 +196,9 @@ test.each(['proper fix', 'symptom suppression'])(
       expect(failing.reported).toEqual(['Interrupted refresh']);
       expect(await readFile(logs, 'utf8')).not.toContain(credential);
       await scan.ingest();
+      expect(scan.diagnostics(project).findings).toEqual([
+        expect.objectContaining({ code: 'repository-index.stalled', status: 'open' }),
+      ]);
 
       const waitFor = async <T>(read: () => T | undefined): Promise<T> => {
         while (true) {

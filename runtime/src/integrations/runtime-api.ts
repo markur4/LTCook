@@ -274,8 +274,9 @@ export class RuntimeApi {
     scope: string,
     requireWorkspace: boolean,
     conversations?: BugScanActivity['conversations'],
+    mode?: BugScanActivity['mode'],
   ): void {
-    this.bugScan = { service, scope, requireWorkspace, conversations };
+    this.bugScan = { service, scope, requireWorkspace, conversations, mode };
   }
 
   setBugHunterModelGate(gate: (sessionId: string, nativeAgentId: string) => boolean): void {
@@ -696,6 +697,7 @@ export class RuntimeApi {
           activity: this.services.activity,
           bugScan: this.bugScan,
           bugFix: this.bugFix?.service,
+          hasBugFixGrant: () => Boolean(this.bugFix?.authorization.current()),
           catalog: this.workspaceTools,
           workspaceServices: this.workspaceServices,
           lastDelivered: (sessionId, agentId) => this.memory?.lastDelivered(sessionId, agentId),

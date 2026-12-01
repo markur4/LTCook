@@ -489,6 +489,14 @@ test('independent qualifications survive an active hunt and manual investigation
       expect(sourceReads).toBe(0);
       failActive?.();
       await eventually(() => service.list()[0]?.status === 'failed');
+      expect(service.diagnostics(first).findings).toContainEqual(
+        expect.objectContaining({
+          code: 'paseo.timeline.timeout',
+          huntId: activeId,
+          status: 'open',
+          count: 6,
+        }),
+      );
       time += 31 * 60_000;
       await service.close();
       service = create();
@@ -653,6 +661,220 @@ test('the same timeout can qualify again after a quiet window', () =>
         'after-gap-2',
         'after-gap-3',
       ]);
+    } finally {
+      await service.close();
+    }
+  }));
+
+test('installation and Codex findings persist independently of foreground admission', () =>
+  withLog(async (logPath) => {
+    let time = now;
+    let state: BugScanState | undefined;
+    const create = () =>
+      new BugScanService({
+        logPath,
+        load: () => state,
+        save: (snapshot) => {
+          state = snapshot;
+        },
+        scopeFor: () => ({ scope: first, sourceUnavailable: true }),
+        currentBuildIdentity: build,
+        resolveSource: async () => {
+          throw new Error('No source access');
+        },
+        investigate: async () => {
+          throw new Error('No investigation was admitted');
+        },
+        canStartAutomatic: () => true,
+        canStartHunt: () => false,
+        now: () => time,
+      });
+    let service = create();
+    const codex = {
+      component: 'paseo',
+      source: 'paseo',
+      code: 'paseo.codex.instruction-budget',
+      outcome: 'degraded',
+      context: { reportedBytes: 36_100, limitBytes: 32_768 },
+    };
+    const assetFault = { code: 'repository-index.assets-invalid', source: 'ltcook' };
+    const probe = { context: { assetCheck: 'current' } };
+    try {
+      await appendFile(
+        logPath,
+        [
+          event('old-build', {
+            ...assetFault,
+            ...probe,
+            buildIdentity: `deployment:${'b'.repeat(64)}`,
+          }),
+          event('legacy', {
+            code: 'repository-index.failed',
+            cause: 'ColGREP assets are missing or invalid. Repeat setup.',
+          }),
+          event('old-probe', {
+            ...assetFault,
+            ...probe,
+            timestamp: new Date(now - 1).toISOString(),
+          }),
+        ].join('\n') + '\n',
+      );
+      await service.ingest();
+      expect(service.diagnostics(first).findings).toEqual([]);
+
+      await appendFile(
+        logPath,
+        [
+          event('first-probe', { ...assetFault, ...probe }),
+          ...Array.from({ length: 86 }, (_, index) =>
+            event(`checkout-${index}`, {
+              ...assetFault,
+              context: { workspaceId: index.toString(16).padStart(64, '0') },
+            }),
+          ),
+          event('codex-1', codex),
+          event('codex-1', codex),
+          event('codex-2', codex),
+        ].join('\n') + '\n',
+      );
+      await service.ingest();
+      expect(service.list()).toEqual([]);
+      const before = service.diagnostics(first, { hostOnly: true }).findings;
+      expect(before).toHaveLength(2);
+      expect(
+        Object.values(state?.diagnosticFindings ?? {}).find(
+          (finding) => finding.code === 'repository-index.assets-invalid',
+        )?.affectedWorkspaceIds,
+      ).toHaveLength(86);
+      expect(before).toContainEqual(
+        expect.objectContaining({
+          code: 'repository-index.assets-invalid',
+          status: 'open',
+          count: 87,
+        }),
+      );
+      expect(before).toContainEqual(
+        expect.objectContaining({
+          code: 'paseo.codex.instruction-budget',
+          status: 'open',
+          count: 2,
+          message: expect.stringContaining('36100'),
+          recovery: expect.stringContaining('unverified'),
+        }),
+      );
+
+      await service.close();
+      time++;
+      service = create();
+      await service.ingest();
+      expect(service.diagnostics(first).findings).toEqual(before);
+      const healthy = {
+        ...probe,
+        code: 'repository-index.assets-verified',
+        source: 'ltcook',
+        outcome: 'success',
+        timestamp: new Date(time).toISOString(),
+      };
+      await appendFile(logPath, event('healthy', healthy) + '\n');
+      await service.ingest();
+      expect(service.diagnostics(first).findings).toContainEqual(
+        expect.objectContaining({
+          code: 'repository-index.assets-invalid',
+          status: 'recovered',
+        }),
+      );
+      expect(service.diagnostics(first).findings).toContainEqual(
+        expect.objectContaining({
+          code: 'paseo.codex.instruction-budget',
+          status: 'open',
+        }),
+      );
+      expect(service.list()).toEqual([]);
+    } finally {
+      await service.close();
+    }
+  }));
+
+test('Activity latency requires two adjacent complete measured windows to open or recover', () =>
+  withLog(async (logPath) => {
+    let time = now;
+    const service = new BugScanService({
+      logPath,
+      load: () => undefined,
+      save: () => {},
+      scopeFor: () => first,
+      resolveSource: async () => undefined,
+      investigate: async () => {
+        throw new Error('Trial latency must not schedule model work');
+      },
+      canStartAutomatic: () => true,
+      now: () => time,
+    });
+    const windowMs = 5 * 60_000;
+    const streamId = 'c4695848-10e5-4e16-9818-af3254465c4c';
+    const sample = async (
+      window: number,
+      slowCount: number,
+      complete = true,
+      producerId = streamId,
+    ) => {
+      const windowStartedAt = now + window * windowMs;
+      time = Math.max(time, windowStartedAt + windowMs);
+      await appendFile(
+        logPath,
+        event(`${producerId}:${window}`, {
+          code: 'paseo.activity.timeline-window',
+          component: 'paseo',
+          source: 'paseo',
+          outcome: 'success',
+          timestamp: new Date(time).toISOString(),
+          context: {
+            producerId,
+            windowStartedAt,
+            requestCount: 20,
+            slowCount,
+            complete,
+            paseoWorkspaceId: 'native-workspace',
+          },
+        }) + '\n',
+      );
+      await service.ingest();
+    };
+    try {
+      await sample(0, 20, false);
+      await sample(1, 4);
+      await sample(2, 20, true, 'e56a7b27-56cf-4fc7-aabd-564e773d6399');
+      expect(service.diagnostics(first).findings).toEqual([]);
+      await sample(2, 4);
+      expect(service.diagnostics(first).findings).toContainEqual(
+        expect.objectContaining({
+          code: 'paseo.activity.timeline-latency',
+          scope: 'installation',
+          status: 'open',
+        }),
+      );
+      expect(service.diagnostics(first, { hostOnly: true }).findings).toEqual(
+        service.diagnostics(first).findings,
+      );
+      expect(service.diagnostics(first).findings[0]).toMatchObject({
+        status: 'open',
+        coverage: 'complete',
+      });
+      time += windowMs;
+      expect(service.diagnostics(first).findings[0]).toMatchObject({
+        status: 'open',
+        coverage: 'incomplete',
+      });
+      await sample(3, 0, false);
+      expect(service.diagnostics(first).findings[0]).toMatchObject({
+        status: 'open',
+        coverage: 'incomplete',
+      });
+      await sample(4, 0);
+      expect(service.diagnostics(first).findings[0]).toMatchObject({ status: 'open' });
+      await sample(5, 0);
+      expect(service.diagnostics(first).findings[0]).toMatchObject({ status: 'recovered' });
+      expect(service.list()).toEqual([]);
     } finally {
       await service.close();
     }

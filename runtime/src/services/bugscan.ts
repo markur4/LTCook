@@ -2,6 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { z } from 'zod';
 import { sanitizeEvaluationText } from '../evals/diagnostics.js';
+import {
+  hasRecentTimelineWindow,
+  recordFinding,
+  recordTimelineWindow,
+  recoverFinding,
+  type DiagnosticFinding,
+  type TimelineWindow,
+} from './bugscan-findings.js';
 
 const minute = 60_000;
 const thresholdWindowMs = 30 * minute;
@@ -50,6 +58,15 @@ const eventSchema = z.object({
         .optional(),
       deliberateFailure: z.boolean().optional(),
       dependencyOutage: z.boolean().optional(),
+      assetCheck: z.literal('current').optional(),
+      reportedBytes: z.number().int().positive().max(100_000_000).optional(),
+      limitBytes: z.number().int().nonnegative().max(100_000_000).optional(),
+      paseoWorkspaceId: z.string().min(1).max(128).optional(),
+      producerId: z.uuid().optional(),
+      windowStartedAt: z.number().int().nonnegative().optional(),
+      requestCount: z.number().int().nonnegative().max(1_000_000).optional(),
+      slowCount: z.number().int().nonnegative().max(1_000_000).optional(),
+      complete: z.boolean().optional(),
     })
     .optional(),
 });
@@ -72,6 +89,7 @@ export type BugScanEvidence = Pick<
   receivedAt: number;
   operationId: string;
   workspaceId?: string;
+  sourceUnavailable?: boolean;
   progressDeadlineMs?: number;
   generation?: string;
   message?: string;
@@ -194,13 +212,18 @@ export interface BugScanState {
   episodes?: Record<string, FailureEpisode>;
   lastSuccessfulIntake?: number;
   paseoLastObservedAt?: number;
+  diagnosticFindings?: Record<string, DiagnosticFinding>;
+  timelineWindows?: Record<string, TimelineWindow>;
 }
 
 interface BugScanOptions {
   logPath: string;
   load: () => BugScanState | undefined;
   save: (state: BugScanState) => void;
-  scopeFor: (event: DiagnosticInput) => string | undefined;
+  scopeFor: (
+    event: DiagnosticInput,
+  ) => string | { scope: string; sourceUnavailable: true } | undefined;
+  currentBuildIdentity?: string;
   resolveSource: (
     buildIdentity: string | undefined,
     scope: string,
@@ -261,14 +284,20 @@ function diagnosticCause(value: unknown): string | undefined {
 }
 
 function groupKey(item: BugScanEvidence): string {
-  return JSON.stringify([item.component, item.buildIdentity]);
+  return JSON.stringify(
+    item.sourceUnavailable
+      ? [item.component, item.buildIdentity, item.workspaceId, 'operational']
+      : [item.component, item.buildIdentity],
+  );
 }
 
 function automaticKey(scope: string, item: BugScanEvidence): string {
   return JSON.stringify(
-    item.component === 'paseo' || immediate(item)
-      ? [scope, item.component, item.buildIdentity, item.operation, item.code]
-      : [scope, item.component],
+    item.sourceUnavailable
+      ? [scope, item.component, item.buildIdentity, item.workspaceId, item.operation, item.code]
+      : item.component === 'paseo' || immediate(item)
+        ? [scope, item.component, item.buildIdentity, item.operation, item.code]
+        : [scope, item.component],
   );
 }
 
@@ -383,6 +412,7 @@ function cleanFindings(raw: unknown, groups: BugScanGroup[]): BugScanFinding[] {
 export class BugScanService {
   private state: BugScanState;
   private readonly now: () => number;
+  private readonly startedAt: number;
   private readonly workers: number;
   private readonly budgetMs: number;
   private readonly active = new Map<string, ActiveHunt>();
@@ -393,6 +423,7 @@ export class BugScanService {
 
   constructor(private readonly options: BugScanOptions) {
     this.now = options.now ?? Date.now;
+    this.startedAt = this.now();
     this.workers = Math.max(1, Math.min(3, options.maxConcurrentAgents ?? 3));
     this.budgetMs = Math.max(1, options.budgetMs ?? 45 * minute);
     this.state = options.load() ?? { cursor: null, pending: [], hunts: [] };
@@ -410,8 +441,9 @@ export class BugScanService {
     return this.active.size > 0;
   }
 
-  diagnostics(scope: string) {
-    const since = this.now() - thresholdWindowMs;
+  diagnostics(scope: string, { hostOnly = false }: { hostOnly?: boolean } = {}) {
+    const now = this.now();
+    const since = now - thresholdWindowMs;
     const hunts = this.state.hunts.filter((hunt) => hunt.scope === scope);
     const observations: ScopedEvidence[] = (this.state.observations ?? []).filter(
       (item) => item.scope === scope,
@@ -496,8 +528,40 @@ export class BugScanService {
       lastSuccessfulIntake: this.state.lastSuccessfulIntake,
       intakeError: this.intakeError,
       paseoLastObservedAt: this.state.paseoLastObservedAt,
-      blocker,
-      aggregates: aggregates.sort((left, right) => right.lastAt - left.lastAt).slice(0, 20),
+      blocker: hostOnly ? undefined : blocker,
+      findings: Object.entries(this.state.diagnosticFindings ?? {})
+        .filter(
+          ([, finding]) =>
+            finding.ownerScope === scope && (!hostOnly || finding.scope === 'installation'),
+        )
+        .sort(
+          ([, left], [, right]) =>
+            Number(right.status === 'open') - Number(left.status === 'open') ||
+            right.lastAt - left.lastAt,
+        )
+        .map(
+          ([
+            key,
+            {
+              samples: _samples,
+              recoveredAt: _recoveredAt,
+              ownerScope: _ownerScope,
+              affectedWorkspaceIds: _affectedWorkspaceIds,
+              ...finding
+            },
+          ]) => ({
+            ...finding,
+            coverage:
+              finding.status === 'open' &&
+              finding.coverage === 'complete' &&
+              !hasRecentTimelineWindow(key, this.state.timelineWindows, now)
+                ? ('incomplete' as const)
+                : finding.coverage,
+          }),
+        ),
+      aggregates: hostOnly
+        ? []
+        : aggregates.sort((left, right) => right.lastAt - left.lastAt).slice(0, 20),
     };
   }
 
@@ -573,6 +637,8 @@ export class BugScanService {
       hunts: [...this.state.hunts],
       observations: [...(this.state.observations ?? [])],
       episodes: { ...this.state.episodes },
+      diagnosticFindings: { ...this.state.diagnosticFindings },
+      timelineWindows: { ...this.state.timelineWindows },
     };
   }
 
@@ -692,15 +758,22 @@ export class BugScanService {
     const result = eventSchema.safeParse(input);
     if (!result.success) return;
     const event = result.data;
-    const failed = isFailure(event);
+    const routed = this.options.scopeFor(event);
+    const receivedAt = Date.parse(event.timestamp);
     if (
-      event.context?.deliberateFailure ||
-      (!failed && event.source !== 'paseo' && event.code !== 'repository-index.completed')
+      !routed ||
+      !Number.isFinite(receivedAt) ||
+      receivedAt > this.now() ||
+      event.context?.deliberateFailure
     )
       return;
-    const scope = this.options.scopeFor(event);
-    const receivedAt = Date.parse(event.timestamp);
-    if (!scope || !Number.isFinite(receivedAt) || receivedAt > this.now()) return;
+    if (event.source === 'paseo')
+      checkpoint.paseoLastObservedAt = Math.max(checkpoint.paseoLastObservedAt ?? 0, receivedAt);
+    const scope = typeof routed === 'string' ? routed : routed.scope;
+    if (this.recordOperationalDiagnostic(checkpoint, event, scope, receivedAt)) return;
+    const failed = isFailure(event);
+    if (!failed && event.source !== 'paseo' && event.code !== 'repository-index.completed') return;
+    const sourceUnavailable = typeof routed !== 'string';
     const evidence: BugScanEvidence = {
       eventId: sanitize(event.eventId),
       code: event.code,
@@ -709,7 +782,9 @@ export class BugScanService {
       outcome: event.outcome,
       buildIdentity: event.buildIdentity,
       source: event.source,
-      sourceRevision: event.source === 'paseo' ? undefined : event.sourceRevision,
+      sourceRevision:
+        event.source === 'paseo' || sourceUnavailable ? undefined : event.sourceRevision,
+      sourceUnavailable: sourceUnavailable || undefined,
       operation: event.operation,
       durationMs: event.durationMs ?? event.context?.elapsedMs,
       workspaceId: event.context?.workspaceId,
@@ -717,11 +792,10 @@ export class BugScanService {
       generation: event.context?.generation,
       operationId: sanitize(event.operationId ?? event.eventId),
       receivedAt,
-      message: event.message === undefined ? undefined : sanitize(event.message),
-      cause: diagnosticCause(event.cause),
+      message:
+        sourceUnavailable || event.message === undefined ? undefined : sanitize(event.message),
+      cause: sourceUnavailable ? undefined : diagnosticCause(event.cause),
     };
-    if (event.source === 'paseo')
-      checkpoint.paseoLastObservedAt = Math.max(checkpoint.paseoLastObservedAt ?? 0, receivedAt);
     if (!failed) {
       const observations = (checkpoint.observations ??= []);
       if (
@@ -757,6 +831,9 @@ export class BugScanService {
       return;
 
     const key = automaticKey(scope, evidence);
+    const finding = checkpoint.diagnosticFindings?.[key];
+    if (finding?.status === 'open')
+      this.recordQualifiedFinding(checkpoint, key, scope, evidence, finding.huntId);
     const episode = checkpoint.episodes?.[key];
     const queued = checkpoint.hunts.find(
       (hunt) =>
@@ -778,6 +855,169 @@ export class BugScanService {
     checkpoint.pending.push({ scope, evidence, episodeHuntId: linked });
     // > Replaying an uncommitted chunk uses occurrence time even after the live window has passed.
     if (this.options.canStartAutomatic?.()) this.queueAutomatic(checkpoint, receivedAt, key);
+  }
+
+  private recordOperationalDiagnostic(
+    checkpoint: BugScanState,
+    event: DiagnosticInput,
+    ownerScope: string,
+    at: number,
+  ): boolean {
+    const context = event.context;
+    const operationId = event.operationId ?? event.eventId;
+    const findings = (checkpoint.diagnosticFindings ??= {});
+    const assetsKey = JSON.stringify(['repository-index.assets', ownerScope]);
+    const currentBuild = this.options.currentBuildIdentity;
+    if (
+      event.component === 'repository-index' &&
+      event.source !== 'paseo' &&
+      ['repository-index.failed', 'repository-index.retrying'].includes(event.code) &&
+      diagnosticCause(event.cause)?.startsWith('ColGREP assets are missing or invalid.')
+    ) {
+      // > The current asset probe determines whether the legacy symptom is still actionable.
+      return true;
+    }
+    if (
+      event.component === 'repository-index' &&
+      event.source !== 'paseo' &&
+      ['repository-index.assets-invalid', 'repository-index.assets-verified'].includes(event.code)
+    ) {
+      // > Old diagnostic log entries cannot attest to the current installation.
+      if (
+        (currentBuild && (currentBuild !== event.buildIdentity || at < this.startedAt)) ||
+        context?.dependencyOutage
+      )
+        return true;
+      if (
+        event.code === 'repository-index.assets-verified' &&
+        event.outcome === 'success' &&
+        context?.assetCheck === 'current'
+      ) {
+        recoverFinding(
+          findings,
+          assetsKey,
+          at,
+          'Current ColGREP assets passed validation. Affected indexing operations are verified separately.',
+        );
+      } else if (event.code === 'repository-index.assets-invalid' && event.outcome === 'failure') {
+        recordFinding(findings, assetsKey, at, operationId, {
+          code: event.code,
+          component: event.component,
+          source: 'ltcook',
+          scope: 'installation',
+          ownerScope,
+          message: 'ColGREP assets are missing or invalid in this LTCook installation.',
+          nextAction: 'Repeat LTCook setup with the supported installer or editable registration.',
+          recovery: 'Requires validation of the current installed assets.',
+          affectedWorkspaceIds: context?.workspaceId ? [context.workspaceId] : undefined,
+        });
+      }
+      return true;
+    }
+    if (event.component !== 'paseo' || event.source !== 'paseo') return false;
+    const stale = at < this.now() - dayMs || (currentBuild && event.buildIdentity !== currentBuild);
+    const scopeKey = context?.paseoWorkspaceId ?? 'installation';
+    // > Native workspace IDs group observations. No LTCook checkout authority follows from them.
+    const visibility = 'installation';
+    const key = JSON.stringify([event.code, ownerScope, scopeKey]);
+    if (event.code === 'paseo.codex.instruction-budget') {
+      const { reportedBytes, limitBytes } = context ?? {};
+      if (
+        !stale &&
+        reportedBytes !== undefined &&
+        limitBytes !== undefined &&
+        reportedBytes > limitBytes
+      ) {
+        recordFinding(findings, key, at, operationId, {
+          code: event.code,
+          component: event.component,
+          source: 'paseo',
+          scope: visibility,
+          ownerScope,
+          message: `Codex reports ${reportedBytes} combined instruction bytes against a ${limitBytes}-byte project-file limit.`,
+          nextAction:
+            'Check the applicable sources with static Instruction Audit in an authorized Paseo workspace.',
+          recovery:
+            'Required-guidance truncation and recovery are unverified without fresh effective-loading evidence.',
+        });
+      }
+      return true;
+    }
+    if (event.code === 'paseo.copilot.launched') {
+      if (!stale && event.outcome === 'success')
+        recoverFinding(
+          findings,
+          JSON.stringify(['paseo.copilot.configuration', ownerScope, scopeKey]),
+          at,
+          'A new Copilot session initialized successfully in the same scope.',
+        );
+      return true;
+    }
+    if (event.code === 'paseo.copilot.configuration') {
+      if (stale) return false;
+      recordFinding(findings, key, at, operationId, {
+        code: event.code,
+        component: event.component,
+        source: 'paseo',
+        scope: visibility,
+        ownerScope,
+        message: 'GitHub Copilot was requested. Install its CLI or select another provider.',
+        nextAction: 'Install the GitHub Copilot CLI or select another available provider.',
+        recovery: 'Requires a successful launch with the intended provider selection.',
+      });
+      // > Keep the existing observation on the aggregate display.
+      return false;
+    }
+    if (event.code !== 'paseo.activity.timeline-window') return false;
+    const { producerId, windowStartedAt, requestCount, slowCount, complete } = context ?? {};
+    if (
+      producerId &&
+      windowStartedAt !== undefined &&
+      requestCount !== undefined &&
+      slowCount !== undefined &&
+      complete !== undefined &&
+      windowStartedAt + 5 * minute <= at &&
+      at - windowStartedAt < thresholdWindowMs &&
+      (!currentBuild || event.buildIdentity === currentBuild)
+    ) {
+      recordTimelineWindow(
+        findings,
+        (checkpoint.timelineWindows ??= {}),
+        scopeKey,
+        ownerScope,
+        JSON.stringify([event.buildIdentity, producerId, ownerScope, scopeKey]),
+        { windowStartedAt, requestCount, slowCount, complete },
+      );
+    }
+    return true;
+  }
+
+  private recordQualifiedFinding(
+    checkpoint: BugScanState,
+    key: string,
+    ownerScope: string,
+    evidence: BugScanEvidence,
+    huntId: string | undefined,
+  ): void {
+    const findings = (checkpoint.diagnosticFindings ??= {});
+    recordFinding(findings, key, evidence.receivedAt, evidence.operationId, {
+      code: evidence.code,
+      component: evidence.component,
+      source: evidence.source,
+      ownerScope,
+      scope:
+        evidence.sourceUnavailable || evidence.source === 'paseo' ? 'installation' : 'workspace',
+      message:
+        evidence.source === 'paseo' || evidence.sourceUnavailable
+          ? 'An observed operation failed and qualifies for a read-only investigation.'
+          : (evidence.message ?? 'Repeated diagnostic failures require investigation.'),
+      nextAction: 'Review the affected operation and its BugScan evidence.',
+      recovery: 'Requires a fresh successful check of the affected operation.',
+      huntId,
+    });
+    const finding = findings[key];
+    if (finding?.status === 'open' && huntId && finding.huntId !== huntId)
+      findings[key] = { ...finding, huntId };
   }
 
   private takeEvidence(
@@ -920,6 +1160,8 @@ export class BugScanService {
         ? { ...queued, groups: queuedGroupsFor([...previous, ...evidence]) }
         : this.enqueue(checkpoint, scope, true, evidence, key);
       if (queued) checkpoint.hunts[checkpoint.hunts.indexOf(queued)] = hunt;
+      for (const item of evidence)
+        this.recordQualifiedFinding(checkpoint, key, scope, item, hunt.id);
       (checkpoint.episodes ??= {})[key] = {
         huntId: hunt.id,
         immediate:
@@ -937,8 +1179,13 @@ export class BugScanService {
     if (!verify) return;
     const observations = this.state.observations ?? [];
     for (const hunt of this.state.hunts) {
-      if (!hunt.automatic || hunt.status !== 'queued' || hunt.startedAt !== undefined) continue;
+      const queued = hunt.automatic && hunt.status === 'queued' && hunt.startedAt === undefined;
+      const findingKey = hunt.automaticKey;
+      const openFinding =
+        findingKey && this.state.diagnosticFindings?.[findingKey]?.status === 'open';
+      if (!queued && !openFinding) continue;
       const evidence = hunt.groups.flatMap((group) => group.evidence);
+      if (evidence.some((item) => item.sourceUnavailable)) continue;
       const proof = observations.findLast(({ scope, evidence: observation }) => {
         const elapsedMs = observation.durationMs;
         return (
@@ -967,14 +1214,34 @@ export class BugScanService {
         !(await verify(hunt.scope, proof.evidence.generation).catch(() => false))
       )
         continue;
-      if (this.closed || hunt.status !== 'queued' || !this.state.hunts.includes(hunt)) continue;
+      if (
+        this.closed ||
+        !this.state.hunts.includes(hunt) ||
+        (findingKey &&
+          proof.evidence.receivedAt <= (this.state.diagnosticFindings?.[findingKey]?.lastAt ?? -1))
+      )
+        continue;
       const checkpoint = this.checkpoint();
-      checkpoint.hunts[checkpoint.hunts.indexOf(hunt)] = {
-        ...hunt,
-        status: 'recovered-before-investigation',
-      };
-      if (hunt.automaticKey && checkpoint.episodes?.[hunt.automaticKey]?.huntId === hunt.id)
-        delete checkpoint.episodes[hunt.automaticKey];
+      if (queued && hunt.status === 'queued' && hunt.startedAt === undefined) {
+        checkpoint.hunts[checkpoint.hunts.indexOf(hunt)] = {
+          ...hunt,
+          status: 'recovered-before-investigation',
+        };
+      }
+      if (findingKey && checkpoint.diagnosticFindings) {
+        recoverFinding(
+          checkpoint.diagnosticFindings,
+          findingKey,
+          proof.evidence.receivedAt,
+          'A fresh usable index generation was verified within the original deadline.',
+        );
+      }
+      if (
+        findingKey &&
+        checkpoint.diagnosticFindings?.[findingKey]?.status === 'recovered' &&
+        checkpoint.episodes?.[findingKey]?.huntId === hunt.id
+      )
+        delete checkpoint.episodes[findingKey];
       this.commit(checkpoint);
     }
   }
@@ -1032,11 +1299,13 @@ export class BugScanService {
         signal.throwIfAborted();
         if (
           group.component === 'paseo' ||
-          group.evidence.some(({ source }) => source === 'paseo')
+          group.evidence.some(
+            ({ source, sourceUnavailable }) => source === 'paseo' || sourceUnavailable,
+          )
         ) {
           delete group.sourceRevision;
           group.sourceBlocker =
-            'Paseo diagnostics provide operational evidence without LTCook source provenance.';
+            'This diagnostic group provides operational evidence without authorized LTCook source provenance.';
           continue;
         }
         if (group.sourceRevision) continue;

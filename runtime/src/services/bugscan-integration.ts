@@ -133,6 +133,7 @@ export async function startBugScan(input: {
   logPath: string;
   stateDirectory: string;
   configuredWorkspace?: string;
+  currentBuildIdentity?: string;
   budgetMs?: number;
   canStartAutomatic?: () => boolean;
   canStartHunt?: () => boolean;
@@ -198,17 +199,19 @@ export async function startBugScan(input: {
       const context = event.context;
       if (event.component === 'repository-index') {
         if (workspaceId && context?.workspaceId === workspaceId) return scope;
-        return sourceWorkspace &&
+        if (
+          sourceWorkspace &&
           context?.sessionId &&
           input.resolveSessionWorkspace?.(context.sessionId) === scope
-          ? scope
-          : undefined;
+        )
+          return scope;
+        return { scope, sourceUnavailable: true };
       }
-      return event.component === 'runtime' ||
-        (event.component === 'paseo' && event.source === 'paseo')
-        ? scope
-        : undefined;
+      if (event.component === 'runtime')
+        return sourceWorkspace ? scope : { scope, sourceUnavailable: true };
+      return event.component === 'paseo' && event.source === 'paseo' ? scope : undefined;
     },
+    currentBuildIdentity: input.currentBuildIdentity,
     resolveSource: (buildIdentity, _scope, signal, candidateRevision) =>
       sourceRevisionForBuild(sourceWorkspace, buildIdentity, signal, candidateRevision),
     budgetMs: input.budgetMs,

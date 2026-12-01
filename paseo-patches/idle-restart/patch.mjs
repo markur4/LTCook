@@ -555,6 +555,18 @@ ${workspaceNamingAnchor}`,
       ), options);
     },
   },
+  'dist/server/server/agent/providers/codex-app-server-agent.js': {
+    sha256: '399af7ff55536be3e818def9cd75717e9e50006147c54c7b7a013702bac60e73',
+    apply(source, options) {
+      const anchor = '    handleWarningNotification(parsed) {';
+      return importDiagnostics(replaceOnce(
+        source,
+        anchor,
+        `${anchor}
+        paseoDaemonDiagnostics.instructionBudget(parsed.message, parsed.threadId);`,
+      ), options);
+    },
+  },
   'dist/server/server/agent/provider-snapshot-manager.js': {
     sha256: 'c53dcdc2281a3a3d7a4805c21c8be9976f1bf8bfb9e148a93eddbe5ea985ae35',
     apply(source, options) {
@@ -626,11 +638,19 @@ ${workspaceNamingAnchor}`,
             paseoDaemonDiagnostics.sourceDelivery();
         });`,
       );
+      const launchScope = '        let createdAgentId = null;\n        try {\n            const requestedCwd = resolve(config.cwd);';
+      source = replaceOnce(source, launchScope, launchScope.replace('        try {', '        let diagnosticWorkspaceId;\n        try {'));
+      const launch = '            const resolvedCwd = resolve(resolvedIntent.config.cwd);';
+      source = replaceOnce(source, launch, `            diagnosticWorkspaceId = resolvedIntent.intent.workspaceId;
+${launch}`);
+      const created = '            createdAgentId = snapshot.id;\n            // `snapshot` predates the initial prompt;';
+      source = replaceOnce(source, created, `            paseoDaemonDiagnostics.copilotLaunched(snapshot.provider, diagnosticWorkspaceId);
+${created}`);
       const launchFailure = '            await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({';
       source = replaceOnce(
         source,
         launchFailure,
-        `            paseoDaemonDiagnostics.copilotMissing(config.provider, error, true);
+        `            paseoDaemonDiagnostics.copilotMissing(config.provider, error, true, diagnosticWorkspaceId);
 ${launchFailure}`,
       );
       // The unkeyed WebSocket path can provision a worktree before createAgentCommand.

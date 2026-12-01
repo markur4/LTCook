@@ -47,6 +47,7 @@ export interface BugScanActivity {
   service: BugScanService;
   scope: string;
   requireWorkspace: boolean;
+  mode?: 'user' | 'dev';
   conversations?(
     scope: string,
     hunts: readonly { id: string; fixId?: string }[],
@@ -58,6 +59,7 @@ interface ActivityDependencies {
   activity?: ActivityServices;
   bugScan?: BugScanActivity;
   bugFix?: BugFixService;
+  hasBugFixGrant?(): boolean;
   catalog?: ToolCatalog;
   workspaceServices?: PaseoWorkspaceServices;
   worktrees?: SessionWorktrees;
@@ -182,6 +184,20 @@ function scanSummary(scan: BugScanActivity, enabled: boolean) {
     failure: hunt?.failure,
     findings: hunt?.findings.map(describeFinding) ?? [],
   };
+}
+
+function scanDiagnostics(scan: BugScanActivity, dependencies: ActivityDependencies) {
+  const repairBlocker =
+    scan.mode === 'user'
+      ? 'Source repair is disabled in User mode.'
+      : !scan.requireWorkspace
+        ? 'No repair checkout configured.'
+        : !dependencies.bugFix
+          ? 'BugFix setup is unavailable.'
+          : dependencies.hasBugFixGrant?.() === false
+            ? 'A standing BugFix grant is required.'
+            : undefined;
+  return { ...scan.service.diagnostics(scan.scope), repairBlocker };
 }
 
 const activityRoutes = {
@@ -411,6 +427,18 @@ const activityRoutes = {
       .strictObject({ workspaceRoot: paseoWorkspaceRoot.optional() })
       .parse(parsed);
     const scan = dependencies.bugScan;
+    const enabled = dependencies.activity?.preferences.enabled('bughunter') ?? true;
+    if (scan?.requireWorkspace && workspaceRoot === undefined) {
+      const diagnostics = scan.service.diagnostics(scan.scope, { hostOnly: true });
+      if (!diagnostics.findings.length) {
+        response.writeHead(200).end(JSON.stringify({ available: false, hunts: [] }));
+        return;
+      }
+      response
+        .writeHead(200)
+        .end(JSON.stringify({ available: true, enabled, diagnostics, hunts: [] }));
+      return;
+    }
     if (
       !scan ||
       (scan.requireWorkspace &&
@@ -436,13 +464,12 @@ const activityRoutes = {
       scan.scope,
       hunts.map(({ id }) => ({ id, fixId: repairs.get(id)?.id })),
     );
-    const enabled = dependencies.activity?.preferences.enabled('bughunter') ?? true;
     response.writeHead(200).end(
       JSON.stringify({
         available: true,
         enabled,
         installationScan: scan.requireWorkspace ? undefined : scanSummary(scan, enabled),
-        diagnostics: scan.service.diagnostics(scan.scope),
+        diagnostics: scanDiagnostics(scan, dependencies),
         hunts: hunts.map((hunt) => ({
           id: hunt.id,
           createdAt: hunt.createdAt,
@@ -534,7 +561,7 @@ const activityRoutes = {
                   dependencies.activity?.preferences.enabled('bughunter') ?? true,
                 ),
                 fix: describeBugFix(fix),
-                diagnostics: bugScan.service.diagnostics(bugScan.scope),
+                diagnostics: scanDiagnostics(bugScan, dependencies),
               },
             }
           : {}),

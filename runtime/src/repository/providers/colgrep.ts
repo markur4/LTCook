@@ -510,7 +510,13 @@ export function createColgrepProvider(options: ColgrepOptions = {}) {
     const started = performance.now();
     const assets = await loadAssets(deployment, verifiedFiles, signal).catch((error: unknown) => {
       signal.throwIfAborted();
-      throw new RepositoryIndexError(error instanceof Error ? error.message : REPAIR, false, error);
+      throw new RepositoryIndexError(
+        error instanceof Error ? error.message : REPAIR,
+        false,
+        error,
+        'failure',
+        'repository-index.assets-invalid',
+      );
     });
     const store = await ColgrepIndexStore.open(cache, workspace, assets.compatibility, true);
     if (!store) throw new Error('ColGREP could not create its AppRC index storage.');
@@ -619,6 +625,20 @@ export function createColgrepProvider(options: ColgrepOptions = {}) {
 
   return {
     indexService,
+
+    /** Verify the installation's assets without opening a native tool or worktree. */
+    async verifyAssets(signal: AbortSignal): Promise<boolean> {
+      try {
+        signal.throwIfAborted();
+        await loadAssets(deployment, verifiedFiles, signal);
+        signal.throwIfAborted();
+        return true;
+      } catch {
+        signal.throwIfAborted();
+        return false;
+      }
+    },
+
     async buildIndex(workspace: RepositoryWorkspace, signal: AbortSignal) {
       return (await buildIndex(workspace, signal)).elapsedMs;
     },
