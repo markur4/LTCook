@@ -263,6 +263,13 @@ async function openExplorerPanel(name: string): Promise<void> {
   await selectNewTabItem(`${explorer} [aria-label="New tab"]`, name);
 }
 async function openActivityPanel(): Promise<void> {
+  const snapshot = await browser('snapshot');
+  if (snapshot.includes('Recent conversation activity')) return;
+  if (snapshot.includes('button "Close menu"')) await clickButton('Close menu');
+  if (snapshot.includes('button "Activity"')) {
+    await clickButton('Activity');
+    return;
+  }
   await browser('press', 'Control+k');
   await browser(
     'find',
@@ -1378,6 +1385,7 @@ try {
   await browser('wait', `[aria-label="Open Catalog for subagent ${crossAgent.id}"]`);
   await clickActivity(`[aria-label="Open Catalog for subagent ${crossAgent.id}"]`);
   await browser('wait', '--text', `Agent · ${crossAgent.id}`);
+  await inspectStage('native-subagent-catalog');
   await browser('open', beforeSubagentCatalog);
   await waitForComposer(mobileLeader.agent.title);
   await openActivityPanel();
@@ -1651,7 +1659,7 @@ try {
   await clickActivity(instructionCountAction);
   await browser('wait', '--text', `Agent · ${crossAgent.id}`);
   await browser('wait', '--text', `Instructions · ${agentInstructionCount}`);
-  await browser('fill', catalogSearch, 'AGENTS.md');
+  await browser('fill', await catalogSearch(), 'AGENTS.md');
   await openCatalogRow(agentCatalogEntry.id, agentCatalogEntry.source);
   await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
   await browser('wait', '--text', catalogSourceText.trim());
