@@ -463,7 +463,9 @@ or to diagnose a runner crash. To undo this setup, remove only
 Open **Catalog** from Paseo's primary sidebar. **Global** works with zero
 running agents. Select **Tools**, **Instructions**, or **Skills**, then search
 or filter by source, scope, or availability. Expand a source group to open an
-entry and use **Refresh Catalog** to check current discovery.
+entry and use **Refresh Catalog** to check current discovery after editing files.
+Catalog also refreshes when the connected host reports relevant agent or
+workspace changes.
 
 Counts describe entries Catalog discovered. Expand the coverage explanation to
 see which sources and claims are complete, partial, or unknown. Tool
@@ -471,10 +473,10 @@ registration, model exposure, and execution permission each have their own
 evidence. A configured server can appear with unknown tools.
 
 The main detail view shows provenance and known restrictions. Open a skill to
-read its Markdown and select an available supporting file. Use **Open source**
-to navigate to the verified file and line in the correct Paseo workspace and
-Git worktree. If the source changed after capture, the detail shows its
-availability.
+read its Markdown and select an available supporting file. A preview containing
+embedded media opens as plain text. Use **Open source** to navigate to the
+verified file and line in the correct Paseo workspace and Git worktree. If the
+source changed after capture, the detail shows its availability.
 
 In the Explorer's **Activity** panel, select a category count to open that
 agent's Catalog. A subagent's Catalog action opens its inventory directly.

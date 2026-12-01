@@ -481,7 +481,7 @@ function ObservedActivity(
                           ? () => void archive(agent.id)
                           : undefined
                       }
-                      onOpenConversation={openConversation}
+                      onOpenConversation={!unavailable ? openConversation : undefined}
                     />
                   </View>
                   {agent.canOpenConversation && !unavailable && (

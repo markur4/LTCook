@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import {
-  useAgent,
-  useAgents,
+  usePaseo,
   useRpc,
-  useWorkspace,
-  useWorkspaces,
   type PluginOpenScreenInput,
   type PluginScreenProps,
 } from '@getpaseo/plugin/client';
+import type { PaseoAgent, PaseoWorkspace } from '@getpaseo/client';
 import { SettingsSelect, TextInput } from '@getpaseo/plugin/client/ui';
 import {
   catalogCategorySchema,
@@ -186,14 +184,12 @@ function statusMatches(
   claim: 'all' | CatalogClaim,
   status: AvailabilityFilter,
 ): boolean {
-  if (status === 'all') return true;
-  const matching = entry.observations.filter((observation) =>
-    claim === 'all' ? true : observation.claim === claim,
+  const matching = entry.observations.filter(
+    (observation) => claim === 'all' || observation.claim === claim,
   );
-  const states = matching.length
-    ? matching.map((observation) => observation.state)
-    : ['unknown' as const];
-  return states.includes(status);
+  if (status === 'all') return claim === 'all' || matching.length > 0;
+  if (!matching.length) return status === 'unknown';
+  return matching.some((observation) => observation.state === status);
 }
 
 function entrySearchText(entry: CatalogEntry): string {
@@ -262,12 +258,16 @@ export function Catalog(
   const snapshotRequest = useRpc(catalogSnapshotRpc);
   const detailRequest = useRpc(catalogDetailRpc);
   const requestedScope = parseScope(props.params.scope);
+  const requestedCategory = parseCategory(props.params.category);
   const saved = viewStateByHost.get(props.host.id);
+  const restoreSelection =
+    (!requestedScope || JSON.stringify(requestedScope) === JSON.stringify(saved?.scope)) &&
+    (!requestedCategory || requestedCategory === saved?.category);
   const [scope, setScope] = useState<CatalogScope>(
     () => requestedScope ?? saved?.scope ?? { kind: 'global' },
   );
   const [category, setCategory] = useState<CatalogCategory>(
-    () => parseCategory(props.params.category) ?? saved?.category ?? 'tools',
+    () => requestedCategory ?? saved?.category ?? 'tools',
   );
   const [search, setSearch] = useState(() => saved?.search ?? '');
   const [sourceFilter, setSourceFilter] = useState<'all' | CatalogSource>(
@@ -284,11 +284,11 @@ export function Catalog(
   const [collapsedSources, setCollapsedSources] = useState<string[]>(
     () => saved?.collapsedSources ?? [],
   );
-  const [selectedEntryId, setSelectedEntryId] = useState<string | undefined>(
-    () => saved?.selectedEntryId,
+  const [selectedEntryId, setSelectedEntryId] = useState<string | undefined>(() =>
+    restoreSelection ? saved?.selectedEntryId : undefined,
   );
-  const [supportingFile, setSupportingFile] = useState<string | undefined>(
-    () => saved?.supportingFile,
+  const [supportingFile, setSupportingFile] = useState<string | undefined>(() =>
+    restoreSelection ? saved?.supportingFile : undefined,
   );
   const [snapshotState, setSnapshotState] = useState<
     { key: string; snapshot: CatalogSnapshot } | undefined
@@ -312,45 +312,7 @@ export function Catalog(
     : '';
   const detail = detailState?.key === currentDetailKey ? detailState.detail : undefined;
 
-  const agentRefs = useAgents();
-  const workspaceRefs = useWorkspaces();
-  const selectedAgent = useAgent(scope.kind === 'agent' ? scope.agentId : '');
-  const selectedWorkspace = useWorkspace(scope.kind === 'workspace' ? scope.workspaceId : '');
-  const lifecycleSignature = useMemo(
-    () =>
-      JSON.stringify({
-        agents: agentRefs
-          .filter((agent) => agent.hostId === props.host.id)
-          .map(({ id }) => id)
-          .sort(),
-        workspaces: workspaceRefs
-          .filter((workspace) => workspace.hostId === props.host.id)
-          .map(({ id }) => id)
-          .sort(),
-        selectedAgent: selectedAgent
-          ? [
-              selectedAgent.id,
-              selectedAgent.status,
-              selectedAgent.cwd,
-              selectedAgent.workspaceId,
-              selectedAgent.provider,
-              selectedAgent.model,
-              selectedAgent.updatedAt,
-              selectedAgent.labels,
-            ]
-          : null,
-        selectedWorkspace: selectedWorkspace
-          ? [
-              selectedWorkspace.id,
-              selectedWorkspace.directory,
-              selectedWorkspace.title,
-              selectedWorkspace.status,
-              selectedWorkspace.archivingAt,
-            ]
-          : null,
-      }),
-    [agentRefs, props.host.id, selectedAgent, selectedWorkspace, workspaceRefs],
-  );
+  const paseo = usePaseo();
 
   const loadSnapshot = useCallback(
     async (refresh = false) => {
@@ -406,8 +368,6 @@ export function Catalog(
     setDetailState(undefined);
     setLoadingDetail(false);
     setDetailError(undefined);
-    setSelectedEntryId(undefined);
-    setSupportingFile(undefined);
     setSnapshotError(undefined);
     setLoadingSnapshot(true);
     detailSequence.current++;
@@ -440,15 +400,101 @@ export function Catalog(
     };
   }, [props.host.id, scope.kind, snapshotRequest]);
 
-  const lastLifecycle = useRef({ scopeKey, signature: lifecycleSignature });
   useEffect(() => {
-    const previous = lastLifecycle.current;
-    lastLifecycle.current = { scopeKey, signature: lifecycleSignature };
-    if (previous.scopeKey !== scopeKey || previous.signature === lifecycleSignature) return;
-    scopeOptionsByHost.delete(props.host.id);
-    setScopeOptionsRevision((revision) => revision + 1);
-    void loadSnapshot(true);
-  }, [lifecycleSignature, loadSnapshot, props.host.id, scopeKey]);
+    // > Plugin screens receive the SDK host API but not the workspace-panel state context.
+    let active = true;
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const signatures = new Map<string, string>();
+    const releases: (() => void)[] = [];
+    function refresh() {
+      if (!active || pending) return;
+      pending = setTimeout(() => {
+        pending = undefined;
+        void loadSnapshot(true);
+      }, 200);
+    }
+    function observe(key: string, value: string | undefined) {
+      if (!active) return;
+      const previous = signatures.get(key);
+      if (value === undefined) signatures.delete(key);
+      else signatures.set(key, value);
+      if (previous !== value) refresh();
+    }
+    const agentApplies = (id: string) =>
+      scope.kind === 'global' || (scope.kind === 'agent' && scope.agentId === id);
+    const workspaceApplies = (id: string) =>
+      scope.kind === 'global' || (scope.kind === 'workspace' && scope.workspaceId === id);
+    const agentSignature = (agent: PaseoAgent) =>
+      JSON.stringify(
+        scope.kind === 'agent'
+          ? [
+              agent.cwd,
+              agent.workspaceId,
+              agent.model,
+              agent.currentModeId,
+              agent.status,
+              agent.runtimeInfo?.sessionId,
+            ]
+          : [agent.title, agent.workspaceId, agent.archivedAt],
+      );
+    const workspaceSignature = (workspace: PaseoWorkspace) =>
+      JSON.stringify([workspace.workspaceDirectory, workspace.title, workspace.archivingAt]);
+    if (scope.kind === 'agent' || scope.kind === 'global') {
+      releases.push(
+        paseo.agents.subscribe((event) => {
+          const id = event.kind === 'upsert' ? event.agent.id : event.agentId;
+          if (agentApplies(id))
+            observe(
+              `agent:${id}`,
+              event.kind === 'upsert' ? agentSignature(event.agent) : undefined,
+            );
+        }),
+      );
+      void paseo.agents.list({ subscribe: {}, filter: { includeBackground: true } }).then(
+        ({ entries, subscription }) => {
+          if (!active) {
+            void subscription.release().catch(() => undefined);
+            return;
+          }
+          releases.push(() => void subscription.release().catch(() => undefined));
+          for (const { agent } of entries)
+            if (agentApplies(agent.id)) signatures.set(`agent:${agent.id}`, agentSignature(agent));
+        },
+        () => undefined,
+      );
+    }
+    if (scope.kind === 'workspace' || scope.kind === 'global') {
+      releases.push(
+        paseo.workspaces.subscribe((event) => {
+          if (!event) return;
+          const id = event.kind === 'upsert' ? event.workspace.id : event.id;
+          if (workspaceApplies(id))
+            observe(
+              `workspace:${id}`,
+              event.kind === 'upsert' ? workspaceSignature(event.workspace) : undefined,
+            );
+        }),
+      );
+      void paseo.workspaces.list({ subscribe: {}, filter: { includeBackground: true } }).then(
+        ({ entries, subscription }) => {
+          if (!active) {
+            void subscription.release().catch(() => undefined);
+            return;
+          }
+          releases.push(() => void subscription.release().catch(() => undefined));
+          for (const workspace of entries)
+            if (workspaceApplies(workspace.id))
+              signatures.set(`workspace:${workspace.id}`, workspaceSignature(workspace));
+        },
+        () => undefined,
+      );
+    }
+    return () => {
+      active = false;
+      clearTimeout(pending);
+      releases.forEach((release) => release());
+    };
+  }, [loadSnapshot, paseo, scope]);
 
   useEffect(() => {
     rememberView(props.host.id, {
@@ -493,10 +539,6 @@ export function Catalog(
       setDetailError(
         'This entry is not present in the selected snapshot. Refresh Catalog to inspect current results.',
       );
-      return;
-    }
-    if (supportingFile && !selected.supportingFiles?.includes(supportingFile)) {
-      setSupportingFile(undefined);
       return;
     }
     const sequence = ++detailSequence.current;

@@ -56,7 +56,6 @@ await writeFile(
 );
 const supportPath = path.join(path.dirname(fixtureSkill), catalogSkillSupport);
 await mkdir(path.dirname(supportPath), { recursive: true });
-await writeFile(supportPath, `${catalogSupportText}\n`);
 for (const entry of [workspace, deployment, piHome, authHome])
   await mkdir(entry, { recursive: true });
 await mkdir(gitWorkspace);
@@ -120,7 +119,13 @@ const baselineExplanation = 'Publishing the brief is required both before and af
 const auditRequests: string[] = [];
 let modelCalls = 0;
 let providerError: unknown;
+let catalogMediaRequests = 0;
 const provider = createHttpServer(async (request, response) => {
+  if (request.url === '/catalog-preview-image.png') {
+    catalogMediaRequests++;
+    response.writeHead(204).end();
+    return;
+  }
   try {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -201,6 +206,10 @@ const provider = createHttpServer(async (request, response) => {
 await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
 const providerAddress = provider.address();
 assert(providerAddress && typeof providerAddress !== 'string');
+await writeFile(
+  supportPath,
+  `${catalogSupportText}\n\n![External image](http://127.0.0.1:${providerAddress.port}/catalog-preview-image.png)\n`,
+);
 async function inspectStage(name: string): Promise<void> {
   stage = name;
   console.log(JSON.stringify({ stage, snapshot: await browser('snapshot') }));
@@ -602,6 +611,23 @@ try {
     teamSelection: 'default-minimal',
     environment,
   });
+  let delayedGlobalRefresh:
+    | {
+        started: ReturnType<typeof Promise.withResolvers<string>>;
+        release: ReturnType<typeof Promise.withResolvers<void>>;
+      }
+    | undefined;
+  const realCatalogSnapshot = catalog.snapshot.bind(catalog);
+  catalog.snapshot = async (scope, refresh) => {
+    const gate = scope.kind === 'global' && refresh ? delayedGlobalRefresh : undefined;
+    if (gate) delayedGlobalRefresh = undefined;
+    const snapshot = await realCatalogSnapshot(scope, refresh);
+    if (gate) {
+      gate.started.resolve(snapshot.id);
+      await gate.release.promise;
+    }
+    return snapshot;
+  };
   api.setCatalog(catalog, acceptObservation);
   const agentsBeforeCatalog = await host.api.agents.list();
   assert.equal(
@@ -755,54 +781,122 @@ try {
   await browser('wait', '[aria-label="Catalog"]');
   await clickButton('Catalog');
   await browser('wait', '--text', 'Global');
-  const catalogSearch = '[data-testid="ltcook-catalog-search"]';
-  await browser('wait', catalogSearch);
+  const visibleCatalog = async (selector: string) => {
+    const marker = randomUUID();
+    await browser(
+      'wait',
+      '--fn',
+      `Array.from(document.querySelectorAll(${JSON.stringify('[data-testid="ltcook-catalog"] ' + selector)}))
+        .some(node => {
+          if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+          const root = node.closest('[data-testid="ltcook-catalog"]');
+          const bounds = root.getBoundingClientRect();
+          if (bounds.right <= 0 || bounds.left >= innerWidth || bounds.bottom <= 0 || bounds.top >= innerHeight) return false;
+          node.setAttribute('data-ltcook-test-active', ${JSON.stringify(marker)});
+          return true;
+        })`,
+    );
+    return `[data-ltcook-test-active="${marker}"]`;
+  };
+  const catalogSearch = () => visibleCatalog('[data-testid="ltcook-catalog-search"]');
+  await catalogSearch();
   const chooseCatalogOption = async (control: string, label: string) => {
-    await browser('click', `[data-testid="ltcook-catalog-${control}"] [role="button"]`);
+    const trigger = {
+      scope: 'Catalog scope:',
+      'source-filter': 'Source:',
+      'claim-filter': 'Evidence claim:',
+    }[control];
+    assert(trigger);
+    await browser('find', 'role', 'button', 'click', '--name', trigger);
     await browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact');
   };
-  await chooseCatalogOption('scope', globalWorktreeScope.label);
-  await browser('wait', '--text', `Workspace · ${catalogWorkspace.id}`);
+  const refreshGate = {
+    started: Promise.withResolvers<string>(),
+    release: Promise.withResolvers<void>(),
+  };
+  delayedGlobalRefresh = refreshGate;
+  try {
+    await clickButton('Refresh Catalog');
+    const previousSnapshotId = await Promise.race([
+      refreshGate.started.promise,
+      Bun.sleep(6_000).then(() => {
+        throw new Error('Global refresh did not start');
+      }),
+    ]);
+    await chooseCatalogOption('scope', globalWorktreeScope.label);
+    await browser('wait', '--text', `Workspace · ${catalogWorkspace.id}`);
+    const worktreeSnapshot = await catalog.snapshot({
+      kind: 'workspace',
+      workspaceId: catalogWorkspace.id,
+    });
+    await browser('wait', '--text', `Snapshot ${worktreeSnapshot.id}`);
+    refreshGate.release.resolve();
+    await browser('wait', '--text', `Snapshot ${worktreeSnapshot.id}`);
+    assert(
+      !(await browser('snapshot')).includes(`Snapshot ${previousSnapshotId}`),
+      'A delayed Global response cannot replace the selected worktree inventory',
+    );
+  } finally {
+    refreshGate.release.resolve();
+  }
   await chooseCatalogOption('scope', 'Global');
-  await browser('wait', '[aria-label="Catalog scope: Global"]');
+  const returnedGlobalSnapshot = await catalog.snapshot({ kind: 'global' });
+  await browser('wait', '--text', `Snapshot ${returnedGlobalSnapshot.id}`);
   const chooseCatalogCategory = (category: 'tools' | 'instructions' | 'skills') =>
-    browser('click', `[data-testid="ltcook-catalog-category-${category}"] [role="button"]`);
-  const catalogRow = (id: string) => `[data-testid="ltcook-catalog-entry-${id}"] [role="button"]`;
+    browser(
+      'find',
+      'role',
+      'button',
+      'click',
+      '--name',
+      `${category[0].toUpperCase()}${category.slice(1)} ·`,
+    );
   const openCatalogRow = async (id: string, source: string) => {
-    const row = catalogRow(id);
-    if (Number((await browser('get', 'count', row)).trim()) === 0)
-      await browser('click', `[data-testid="ltcook-catalog-source-${source}"] > [role="button"]`);
-    await browser('wait', row);
-    await browser('click', row);
+    const show = await browser('snapshot');
+    const sourceLabel = source === 'repository' ? 'Repository' : source === 'user' ? 'User' : null;
+    if (sourceLabel && show.includes(`Show ${sourceLabel} ·`))
+      await browser('find', 'role', 'button', 'click', '--name', `Show ${sourceLabel} ·`);
+    await browser(
+      'click',
+      await visibleCatalog(`[data-testid="ltcook-catalog-entry-${id}"] [role="button"]`),
+    );
   };
   await chooseCatalogCategory('skills');
-  await browser('fill', catalogSearch, 'activity-fixture');
+  await browser('fill', await catalogSearch(), 'activity-fixture');
   await openCatalogRow(globalSkill.id, globalSkill.source);
   await browser('wait', '--text', 'Read the fixture.');
   await browser(
     'click',
-    `[data-testid="ltcook-catalog-supporting-file-${catalogSkillSupport}"] [role="button"]`,
+    await visibleCatalog(
+      `[data-testid="ltcook-catalog-supporting-file-${catalogSkillSupport}"] [role="button"]`,
+    ),
   );
   await browser('wait', '--text', catalogSupportText.replace(/^# /, ''));
+  await browser('wait', '--text', 'Plain-text preview for a source containing embedded media.');
+  assert.equal(catalogMediaRequests, 0, 'Catalog preview does not load embedded media');
   await browser('set', 'viewport', '390', '844');
   await browser('wait', '--fn', 'window.innerWidth === 390');
-  await browser('wait', '[data-testid="ltcook-catalog-detail-back"]');
-  await browser('click', '[data-testid="ltcook-catalog-detail-back"] [role="button"]');
-  assert.equal((await browser('get', 'value', catalogSearch)).trim(), 'activity-fixture');
+  await browser('wait', await visibleCatalog('[data-testid="ltcook-catalog-detail-back"]'));
+  await browser(
+    'click',
+    await visibleCatalog('[data-testid="ltcook-catalog-detail-back"] [role="button"]'),
+  );
+  assert.equal((await browser('get', 'value', await catalogSearch())).trim(), 'activity-fixture');
   await browser('set', 'viewport', '1440', '1000');
   await chooseCatalogCategory('instructions');
-  await browser('fill', catalogSearch, 'AGENTS.md');
+  await browser('fill', await catalogSearch(), 'AGENTS.md');
   await chooseCatalogOption('source-filter', 'Repository');
-  await browser('wait', '[data-testid="ltcook-catalog-source-repository"]');
-  assert.equal(
-    (await browser('get', 'count', '[data-testid="ltcook-catalog-source-repository"]')).trim(),
-    '1',
-    'Catalog exposes the selected repository source group',
+  await chooseCatalogOption('claim-filter', 'Registered');
+  await browser('wait', '--text', 'No entries match these filters.');
+  await chooseCatalogOption('claim-filter', 'All claims');
+  await browser('wait', await visibleCatalog('[data-testid="ltcook-catalog-source-repository"]'));
+  await browser(
+    'click',
+    await visibleCatalog('[data-testid="ltcook-catalog-coverage-breakdown"] [role="button"]'),
   );
-  await browser('click', '[data-testid="ltcook-catalog-coverage-breakdown"] [role="button"]');
   await browser('wait', '--text', 'Missing coverage remains unknown.');
   await openCatalogRow(globalCatalogEntry.id, globalCatalogEntry.source);
-  assert.equal((await browser('get', 'value', catalogSearch)).trim(), 'AGENTS.md');
+  assert.equal((await browser('get', 'value', await catalogSearch())).trim(), 'AGENTS.md');
   await browser('wait', '--text', `ID · ${globalCatalogEntry.id}`);
   await browser('wait', '--text', catalogSourceText.trim());
   await clickButton('Open source · AGENTS.md:1');
@@ -812,6 +906,9 @@ try {
     `Array.from(document.querySelectorAll('[data-testid="file-source-editor"] .cm-line'))
       .some(line => line.textContent === ${JSON.stringify(catalogSourceText.trim())})`,
   );
+  await clickButton('Catalog');
+  await browser('wait', '--text', `ID · ${globalCatalogEntry.id}`);
+  assert.equal((await browser('get', 'value', await catalogSearch())).trim(), 'AGENTS.md');
   assert.equal(
     modelCalls,
     modelCallsBeforeCatalog,

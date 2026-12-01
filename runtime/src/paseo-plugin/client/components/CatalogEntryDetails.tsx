@@ -10,6 +10,7 @@ import { Action, Card, Label } from './PanelChrome';
 import type { Theme } from './PanelChrome';
 
 type SourceTarget = NonNullable<CatalogDetail['sourceTarget']>;
+const embeddedMedia = /!\s*\[|<\s*(?:img|picture|source|video|audio|iframe|object|embed|svg)\b/i;
 
 function scopeLabel(scope: CatalogScope): string {
   switch (scope.kind) {
@@ -179,7 +180,16 @@ export function CatalogEntryDetails({
                 : 'Instruction content'}
           </Label>
           <View testID="ltcook-catalog-markdown">
-            <Markdown>{detail.content}</Markdown>
+            {embeddedMedia.test(detail.content) ? (
+              <>
+                <Label theme={theme} muted>
+                  Plain-text preview for a source containing embedded media.
+                </Label>
+                <Label theme={theme}>{detail.content}</Label>
+              </>
+            ) : (
+              <Markdown>{detail.content}</Markdown>
+            )}
           </View>
         </Card>
       )}
