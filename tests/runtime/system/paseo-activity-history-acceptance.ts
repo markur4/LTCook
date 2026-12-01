@@ -209,6 +209,43 @@ async function verifyBrowser(agentId: string, childId: string) {
     Number(await browser('get', 'count', `${card} [data-testid="ltcook-activity-call"]`)),
     6,
   );
+  const pauseDuringSearch = async (card: string, submit: string, action: string) => {
+    await browser(
+      'eval',
+      `(() => {
+        const selector = ${JSON.stringify(card)};
+        let started;
+        window.historyPauseMs = null;
+        const observer = new MutationObserver(() => {
+          const card = document.querySelector(selector);
+          if (started !== undefined && card?.textContent.includes('Partial results. Search paused.')) {
+            observer.disconnect();
+            window.historyPauseMs = performance.now() - started;
+          } else if (started === undefined && card?.textContent.includes('Partial results.') &&
+              /[1-9]\\d* scanned calls/.test(card.textContent)) {
+            const button = document.querySelector(${JSON.stringify(action)});
+            if (!button) return;
+            started = performance.now();
+            button.click();
+          }
+        });
+        document.querySelector(${JSON.stringify(submit)})?.addEventListener('click', () => {
+          observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        }, { once: true, capture: true });
+      })()`,
+    );
+    await choose(submit);
+    await browser('wait', '--fn', 'Number.isFinite(window.historyPauseMs)');
+    return Math.round(Number(await browser('eval', 'window.historyPauseMs')));
+  };
+  await browser('fill', search, 'no-call-contains-this-fixture-query');
+  const cancelMs = await pauseDuringSearch(card, submit, `${history} [aria-label="Cancel search"]`);
+  assert(cancelMs < 250, `Canceling a search rendered in ${cancelMs} ms`);
+  assert.equal(Number(await browser('get', 'count', 'text=No matches in retained history.')), 0);
+  await choose(`${history} [aria-label="Continue search"]`);
+  await browser('wait', '--text', '0 matches · 3026 scanned calls');
+  await browser('wait', '--text', 'No matches in retained history.');
+
   await choose(`${scope} [aria-label="Recent"]`);
   await browser('wait', `${card} [aria-label*="32 recent,"]`);
   const child = `[data-testid="ltcook-activity-agent-${childId}"]`;
@@ -216,35 +253,15 @@ async function verifyBrowser(agentId: string, childId: string) {
   await choose(`${child} [aria-label="Session History"]`);
   const childSearch = `${child} [data-testid="ltcook-activity-history-search"]`;
   await browser('fill', childSearch, 'echo');
-  const childSubmit = `${child} [aria-label="Search history"]`;
-  const openChild = `${child} [aria-label="Open History sample two conversation"]`;
-  await browser(
-    'eval',
-    `(() => {
-      const selector = ${JSON.stringify(child)};
-      window.historyHop = false;
-      const observer = new MutationObserver(() => {
-        const card = document.querySelector(selector);
-        if (!card?.textContent.includes('Partial results.') ||
-            !/[1-9]\\d* scanned calls/.test(card.textContent)) return;
-        const action = document.querySelector(${JSON.stringify(openChild)});
-        if (!action) return;
-        observer.disconnect();
-        window.historyHop = true;
-        action.click();
-      });
-      document.querySelector(${JSON.stringify(childSubmit)})?.addEventListener('click', () => {
-        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-      }, { once: true, capture: true });
-    })()`,
+  await pauseDuringSearch(
+    child,
+    `${child} [aria-label="Search history"]`,
+    `${child} [aria-label="Open History sample two conversation"]`,
   );
-  await choose(childSubmit);
-  await browser('wait', '--fn', 'window.historyHop === true');
-  await browser('wait', '--text', 'Partial results. Search paused.');
   await choose(`${child} [aria-label="Continue search"]`);
   await browser('wait', '--text', '3000 matches · 3025 scanned calls');
   await browser('wait', '--text', 'Search complete.');
-  return { scopeMs, searchFeedbackMs };
+  return { scopeMs, searchFeedbackMs, cancelMs };
 }
 
 try {
