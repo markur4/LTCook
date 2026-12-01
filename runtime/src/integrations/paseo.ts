@@ -60,7 +60,11 @@ import {
 } from '../services/instruction-audit/inventory.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
 import type { ToolCatalog } from '../tools/catalog.js';
-import type { CatalogScope, CatalogScopeOption } from '../paseo-plugin/shared/catalog.js';
+import type {
+  CatalogScope,
+  CatalogScopeOption,
+  CatalogSnapshot,
+} from '../paseo-plugin/shared/catalog.js';
 import type { AcceptCatalogObservation } from './runtime-catalog-routes.js';
 import type { TeamRegistry } from './team-loader.js';
 import { BUG_HUNTER_AGENT_METADATA } from '../paseo-plugin/shared/bughunter.js';
@@ -418,6 +422,8 @@ export function createPaseoCatalog({
     if (context.workspaceId !== workspaceId && context.nativeAgent?.workspaceId !== workspaceId)
       return;
     const policy: AuditCapabilityPolicy[] = [];
+    let capturedPolicy:
+      ((snapshot: CatalogSnapshot) => readonly AuditCapabilityPolicy[]) | undefined;
     if (context.nativeAgent?.harness === 'pi' && context.teamId && context.role) {
       const installed = teams
         .catalog()
@@ -425,22 +431,24 @@ export function createPaseoCatalog({
       const definition = installed && teams.resolve(installed.selection).definition;
       const member = definition && definition.members.find(({ key }) => key === context.role);
       if (member?.readOnly) {
-        const observed = piCatalog.get(context.nativeAgent, context.checkoutId);
-        const names = new Set(
-          observed?.freshness === 'current'
-            ? observed.observation.tools.map(({ name }) => name)
-            : [],
-        );
-        for (const name of names) {
-          if (nativeToolAllowed(member.readOnly, name)) continue;
-          policy.push({
-            category: 'tools',
-            name,
-            claim: 'executable',
-            expectation: 'forbidden',
-            provenance: 'Managed Pi runtime read-only Team role policy',
-          });
-        }
+        capturedPolicy = (snapshot) => {
+          const names = new Set(
+            snapshot.entries.filter(({ category }) => category === 'tools').map(({ name }) => name),
+          );
+          return [...names].flatMap((name): AuditCapabilityPolicy[] =>
+            nativeToolAllowed(true, name)
+              ? []
+              : [
+                  {
+                    category: 'tools',
+                    name,
+                    claim: 'executable',
+                    expectation: 'forbidden',
+                    provenance: 'Managed Pi runtime read-only Team role policy',
+                  },
+                ],
+          );
+        };
       }
       const root =
         installed &&
@@ -480,6 +488,8 @@ export function createPaseoCatalog({
       sourceWorkspaceIds: context.workspaces,
       role: context.role,
       policy,
+      capturedPolicy,
+      policyRevision: capturedPolicy ? 'managed-pi:read-only' : undefined,
     };
   }
   const runtimeCatalogRegisteredAt = Date.now();

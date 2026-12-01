@@ -53,6 +53,7 @@ export const auditFindingSchema = z.object({
   status: z.enum(['active', 'stale', 'disputed', 'resolved']),
   confidence: z.enum(['confirmed', 'potential', 'advisory']),
   sources: z.array(auditEvidenceSchema),
+  catalog: auditCatalogSchema.optional(),
 });
 export const auditProviderBoundarySchema = z.strictObject({
   revision: z.string(),

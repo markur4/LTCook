@@ -167,6 +167,20 @@ test('preserves same-name variants and requires exact registration mappings acro
   });
 });
 
+test('keeps one successful capture inspectable without shared or exclusive claims', () => {
+  const skill: CatalogEntry = {
+    ...discoveredRead,
+    id: 'configured-skill',
+    category: 'skills',
+    observations: [observation('pi-a', 'configured', 'excluded')],
+  };
+  const [row] = compareCatalogSnapshots([capture('pi-a', [skill])]);
+  expect(row).toMatchObject({ name: skill.name, shared: false, exclusiveAgentId: undefined });
+  expect(row?.cells[0]?.entries).toEqual([skill]);
+  expect(row?.cells[0]?.claims).toContainEqual({ claim: 'configured', state: 'excluded' });
+  expect(row?.cells[0]?.claims).toContainEqual({ claim: 'active', state: 'unknown' });
+});
+
 test('compares instruction applicability and skill selection independently of loading and invocation', () => {
   for (const category of ['instructions', 'skills'] as const) {
     const first = {

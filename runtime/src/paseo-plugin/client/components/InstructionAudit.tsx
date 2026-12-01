@@ -215,63 +215,66 @@ export function AuditFindings({
 
   return (
     <View style={sections}>
-      {findings.map((finding) => (
-        <View
-          key={finding.id}
-          style={{
-            gap: 4,
-            padding: 6,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderRadius: 4,
-          }}
-        >
-          <ActivityText theme={theme} strong>
-            {categoryLabel[finding.category]} · {finding.confidence} · {finding.status}
-          </ActivityText>
-          <ActivityText theme={theme}>{finding.explanation}</ActivityText>
-          {finding.sources.map((source) => (
-            <View key={source.id} style={{ gap: 4 }}>
-              {openFile && source.locationAvailable !== false ? (
-                <ActivityButton
-                  theme={theme}
-                  label={`Open source ${source.label}`}
-                  disabled={opening !== undefined}
-                  onPress={() => void open(source.id)}
-                >
-                  <ActivityText theme={theme} tone="running">
-                    {opening === source.id ? 'Opening source…' : source.label}
-                  </ActivityText>
-                </ActivityButton>
-              ) : (
-                <ActivityText theme={theme} tone="muted">
-                  {source.label}
-                </ActivityText>
-              )}
-              {source.catalogEntryId && catalog && openScreen && (
-                <View testID={`ltcook-instruction-audit-catalog-${catalog.id}`}>
+      {findings.map((finding) => {
+        const captured = finding.catalog ?? catalog;
+        return (
+          <View
+            key={finding.id}
+            style={{
+              gap: 4,
+              padding: 6,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              borderRadius: 4,
+            }}
+          >
+            <ActivityText theme={theme} strong>
+              {categoryLabel[finding.category]} · {finding.confidence} · {finding.status}
+            </ActivityText>
+            <ActivityText theme={theme}>{finding.explanation}</ActivityText>
+            {finding.sources.map((source) => (
+              <View key={source.id} style={{ gap: 4 }}>
+                {openFile && source.locationAvailable !== false ? (
                   <ActivityButton
                     theme={theme}
-                    label={`Inspect Catalog entry ${source.label}`}
-                    onPress={() =>
-                      openCatalogEntry({
-                        openScreen,
-                        scope: catalog.scope,
-                        snapshotId: catalog.id,
-                        entryId: source.catalogEntryId!,
-                      })
-                    }
+                    label={`Open source ${source.label}`}
+                    disabled={opening !== undefined}
+                    onPress={() => void open(source.id)}
                   >
                     <ActivityText theme={theme} tone="running">
-                      Inspect Catalog entry · {source.label}
+                      {opening === source.id ? 'Opening source…' : source.label}
                     </ActivityText>
                   </ActivityButton>
-                </View>
-              )}
-            </View>
-          ))}
-        </View>
-      ))}
+                ) : (
+                  <ActivityText theme={theme} tone="muted">
+                    {source.label}
+                  </ActivityText>
+                )}
+                {source.catalogEntryId && captured && openScreen && (
+                  <View testID={`ltcook-instruction-audit-catalog-${captured.id}`}>
+                    <ActivityButton
+                      theme={theme}
+                      label={`Inspect Catalog entry ${source.label}`}
+                      onPress={() =>
+                        openCatalogEntry({
+                          openScreen,
+                          scope: captured.scope,
+                          snapshotId: captured.id,
+                          entryId: source.catalogEntryId!,
+                        })
+                      }
+                    >
+                      <ActivityText theme={theme} tone="running">
+                        Inspect Catalog entry · {source.label}
+                      </ActivityText>
+                    </ActivityButton>
+                  </View>
+                )}
+              </View>
+            ))}
+          </View>
+        );
+      })}
       {error && (
         <ActivityText theme={theme} tone="warning">
           {error}
@@ -727,7 +730,6 @@ export function WorkspaceInstructionAudit({
             agentId={agentId}
             findings={status.conflicts}
             openFile={openFile}
-            catalog={status.latestReport?.catalog}
             openScreen={openScreen}
           />
         ) : (

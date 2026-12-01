@@ -85,6 +85,8 @@ export interface AuditSessionWorkspace extends AuditWorkspace {
   sourceWorkspaceIds?: ReadonlyMap<string, string>;
   role?: string;
   policy?: readonly AuditCapabilityPolicy[];
+  capturedPolicy?(snapshot: AuditCatalogCapture['snapshot']): readonly AuditCapabilityPolicy[];
+  policyRevision?: string;
 }
 
 type ResolvedAuditWorkspace = AuditWorkspace &
@@ -185,6 +187,12 @@ function findingEvidence(
   };
 }
 
+function auditCatalogReference(capture: AuditCatalogCapture | undefined): AuditFinding['catalog'] {
+  if (!capture) return;
+  const { id, capturedAt, scope, session } = capture.snapshot;
+  return { id, capturedAt, scope, session };
+}
+
 function storedFinding(
   finding: InstructionFinding,
   inventory: InstructionInventory,
@@ -215,6 +223,7 @@ function storedFinding(
     explanation: sanitizeEvaluationText(finding.explanation),
     status: 'active',
     evidence,
+    catalog: auditCatalogReference(catalog),
     sources: [
       ...evidence.map(({ id, sourceId, path, anchor }) => ({
         id,
@@ -501,6 +510,7 @@ export class InstructionAuditService {
           selected.session,
           selected.role,
           selected.policy,
+          selected.policyRevision,
         ]),
       ),
     };
@@ -1216,7 +1226,10 @@ export class InstructionAuditService {
       }
       links = auditCatalogLinks(capture, inventory, workspace.roots);
       if (capture && workspace.session)
-        policy = auditCatalogPolicy(capture, workspace.session, workspace.policy ?? []);
+        policy = auditCatalogPolicy(capture, workspace.session, [
+          ...(workspace.policy ?? []),
+          ...(workspace.capturedPolicy?.(capture.snapshot) ?? []),
+        ]);
       const scopedSources = workspace.session
         ? inventory.sources
             .filter(({ id }) => links?.has(id))
@@ -1478,12 +1491,7 @@ export class InstructionAuditService {
       )
         status = 'outdated';
       const authoritative = status === 'complete' || status === 'incomplete';
-      const catalog = capture && {
-        id: capture.snapshot.id,
-        capturedAt: capture.snapshot.capturedAt,
-        scope: capture.snapshot.scope,
-        session: capture.snapshot.session,
-      };
+      const catalog = auditCatalogReference(capture);
       const report: StoredAuditReport = {
         id,
         startedAt,
@@ -1545,7 +1553,7 @@ export class InstructionAuditService {
         ],
         findings: [
           ...evidence.map((finding) => auditFindingSchema.parse(finding)),
-          ...(authoritative ? policy : []),
+          ...(authoritative ? policy.map((finding) => ({ ...finding, catalog })) : []),
         ],
         evidence: evidence.flatMap(({ evidence }) => evidence),
       };

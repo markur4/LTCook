@@ -41,7 +41,7 @@ type AgentCapture = CatalogSnapshot & { scope: { kind: 'agent'; agentId: string 
 const claimsByCategory = {
   tools: ['configured', 'registered', 'active', 'exposed', 'executable'],
   instructions: ['applicable', 'selected', 'loaded'],
-  skills: ['applicable', 'selected', 'loaded', 'invoked'],
+  skills: ['configured', 'applicable', 'active', 'selected', 'loaded', 'invoked'],
 } satisfies Record<CatalogCategory, readonly CatalogClaim[]>;
 
 function registrationKey(category: CatalogCategory, source: CatalogSource, entryId: string) {
@@ -201,7 +201,7 @@ export function compareCatalogSnapshots(
       unique.set(scope.agentId, { ...snapshot, scope });
   }
   const captures = [...unique.values()];
-  if (captures.length < 2) return [];
+  if (captures.length === 0) return [];
   const keys = new Map<string, CatalogEquivalenceMapping | null>();
   for (const mapping of mappings) {
     for (const { source, entryId } of mapping.registrations) {
@@ -248,8 +248,9 @@ export function compareCatalogSnapshots(
         presenceClaim,
         cells,
         differs: new Set(cells.map(fingerprint)).size > 1,
-        shared: present.length === cells.length,
+        shared: cells.length >= 2 && present.length === cells.length,
         exclusiveAgentId:
+          cells.length >= 2 &&
           present.length === 1 &&
           cells.every((cell) => cell === present[0] || cell.presence === 'absent')
             ? present[0]!.agentId

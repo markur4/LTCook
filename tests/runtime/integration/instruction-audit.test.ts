@@ -351,6 +351,8 @@ test('session Audit binds consent and report provenance to the exact native chec
   const seeds = [{ rootId: 'workspace', path: 'AGENTS.md', applicability: 'applies' as const }];
   let nativeSessionId = 'exact-runtime-binding-xyz';
   let captureIndex = 0;
+  let captureUnavailable = false;
+  let observedPolicyCandidate = 'forbidden-tool';
   let delayProvider = false;
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -386,10 +388,13 @@ test('session Audit binds consent and report provenance to the exact native chec
             expectation: 'required',
             provenance: 'Authoritative role requirement',
           },
+        ],
+        policyRevision: 'stable read-only role policy',
+        capturedPolicy: () => [
           {
             category: 'tools',
             claim: 'exposed',
-            name: 'forbidden-tool',
+            name: observedPolicyCandidate,
             expectation: 'forbidden',
             provenance: 'Authoritative role restriction',
           },
@@ -397,6 +402,7 @@ test('session Audit binds consent and report provenance to the exact native chec
       };
     },
     async captureCatalog(selector, { inventory }) {
+      if (captureUnavailable) throw new Error('Fixture capture unavailable');
       const session =
         selector.kind === 'agent'
           ? {
@@ -559,6 +565,19 @@ test('session Audit binds consent and report provenance to the exact native chec
     );
     const finding = report?.findings.find(({ category }) => category === 'contradiction');
     expect(finding?.sources[0]?.catalogEntryId).toBeDefined();
+    expect(finding?.catalog?.id).toBe(report?.catalog?.id);
+    observedPolicyCandidate = 'no-longer-observed';
+    expect((await sessionStatus()).latestReport?.id).toBe(runId);
+    captureUnavailable = true;
+    await service.command({ action: 'run', ...scope, consent: 'static' });
+    await settled(scope.agentId);
+    const afterFailedCapture = await sessionStatus();
+    expect(afterFailedCapture.latestReport?.id).not.toBe(runId);
+    expect(afterFailedCapture.latestReport?.catalog).toBeUndefined();
+    expect(afterFailedCapture.conflicts.find(({ id }) => id === finding?.id)?.catalog?.id).toBe(
+      report?.catalog?.id,
+    );
+    captureUnavailable = false;
     expect(await service.source(workspaceId, finding!.sources[0]!.id, scope.agentId)).toMatchObject(
       {
         workspaceId: 'verified-checkout-target',
