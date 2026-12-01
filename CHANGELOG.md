@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Tool-selection Behavior Evaluation covers LTCook tools and follows up on a
+  missed recommendation to identify guidance and capability gaps.
+
 - Manual Instruction Audit in Paseo's Services sidebar with workspace-scoped
   settings, hosted authorization, coverage reports, and native source navigation.
 - Optional Continuous Instruction Audit in the same sidebar, with recurring
