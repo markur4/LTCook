@@ -120,7 +120,12 @@ export default function contribute(client: PluginClientContext) {
     client.addScreen({
       id: INSTRUCTION_AUDIT_REPORT_SCREEN,
       title: 'Instruction Audit report',
-      Component: InstructionAuditReportScreen,
+      Component: (props) => (
+        <InstructionAuditReportScreen
+          {...props}
+          openCatalogScreen={(input) => client.openScreen(input)}
+        />
+      ),
     }),
     client.addSidebarHeaderItem({
       id: 'services',

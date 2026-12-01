@@ -3,21 +3,27 @@ import { MODEL_ALIASES } from '@ltcook/model-contracts';
 import type { DiagnosticEvent } from '../../diagnostics/telemetry.js';
 import { sanitizeEvaluationText } from '../../evals/diagnostics.js';
 import { reasoningOptions, resolveModel } from '../../models/aliases.js';
+import type { CatalogScope } from '../../paseo-plugin/shared/catalog.js';
 import {
   auditFindingSchema,
   auditReportSchema,
   type AuditCommand,
+  type AuditFinding,
   type AuditMode,
   type AuditModel,
   type AuditReport,
+  type AuditScope,
+  type AuditSessionIdentity,
   type AuditStatus,
 } from '../../paseo-plugin/shared/instruction-audit.js';
+import type { AuditCatalogCapture } from '../catalog/service.js';
 import {
   analyzeInstructions,
   automaticPromptBytes,
   InstructionAnalysisDeferred,
   instructionAnalyzerVersion,
   type InstructionAnalysis,
+  type InstructionAuditFacts,
   type InstructionFinding,
 } from './analyzer.js';
 import {
@@ -26,6 +32,13 @@ import {
   type AuditInferenceLimits,
   type PreparedAuditModel,
 } from './authorization.js';
+import {
+  auditCatalogLinks,
+  auditCatalogPolicy,
+  auditSessionFacts,
+  sessionSemanticSourceIds,
+  type AuditCapabilityPolicy,
+} from './catalog.js';
 import { instructionResourceWarningWords, instructionWordCount } from './contracts.js';
 import {
   collectInstructionInventory,
@@ -56,6 +69,8 @@ import {
   type StoredAuditWorkspace,
 } from './state.js';
 
+export type { AuditCapabilityPolicy } from './catalog.js';
+
 export interface AuditWorkspace {
   id: string;
   identity: string;
@@ -65,9 +80,28 @@ export interface AuditWorkspace {
   unavailable?: InstructionCoverage[];
 }
 
+export interface AuditSessionWorkspace extends AuditWorkspace {
+  session: AuditSessionIdentity;
+  sourceWorkspaceIds?: ReadonlyMap<string, string>;
+  role?: string;
+  policy?: readonly AuditCapabilityPolicy[];
+  capturedPolicy?(snapshot: AuditCatalogCapture['snapshot']): readonly AuditCapabilityPolicy[];
+  policyRevision?: string;
+}
+
+type ResolvedAuditWorkspace = AuditWorkspace &
+  Partial<Omit<AuditSessionWorkspace, keyof AuditWorkspace>> & {
+    workspaceId?: string;
+  };
+
 interface AuditOptions {
   state: InstructionAuditState;
   workspace(id: string): Promise<AuditWorkspace | undefined>;
+  session?(workspaceId: string, agentId: string): Promise<AuditSessionWorkspace | undefined>;
+  captureCatalog?(
+    scope: CatalogScope,
+    source: { roots: readonly InstructionRoot[]; inventory: InstructionInventory },
+  ): Promise<AuditCatalogCapture>;
   environment: NodeJS.ProcessEnv;
   tools?: ReadonlySet<string>;
   model?: (config: AuditModel) => Promise<PreparedAuditModel>;
@@ -89,6 +123,12 @@ interface PendingAuditApproval {
   boundaryRevision: string;
   expiresAt: number;
   approval: AuditApproval;
+}
+
+export function auditScopeKey(workspaceId: string, agentId?: string): string {
+  return agentId
+    ? `session:${instructionHash(JSON.stringify([workspaceId, agentId]))}`
+    : workspaceId;
 }
 
 function rootRevision(workspace: AuditWorkspace): string {
@@ -147,12 +187,20 @@ function findingEvidence(
   };
 }
 
+function auditCatalogReference(capture: AuditCatalogCapture | undefined): AuditFinding['catalog'] {
+  if (!capture) return;
+  const { id, capturedAt, scope, session } = capture.snapshot;
+  return { id, capturedAt, scope, session };
+}
+
 function storedFinding(
   finding: InstructionFinding,
   inventory: InstructionInventory,
   workspace: AuditWorkspace,
   mode: AuditMode,
   model: PreparedAuditModel | undefined,
+  links?: ReadonlyMap<string, string>,
+  catalog?: AuditCatalogCapture,
 ): StoredAuditFinding | undefined {
   const sourcesById = new Map(inventory.sources.map((source) => [source.id, source]));
   const evidence: StoredAuditEvidence[] = [];
@@ -162,18 +210,40 @@ function storedFinding(
     if (!source || !root) return;
     evidence.push(findingEvidence(source, anchor, root.workspace.cacheIdentity));
   }
-  const contradiction = finding.category === 'contradiction';
+  const confirmedCategory =
+    finding.category === 'contradiction' ||
+    finding.category === 'outdated-guidance' ||
+    finding.category === 'unavailable-tools' ||
+    finding.category === 'unavailable-skills' ||
+    finding.category === 'applicability-conflict';
   return {
     id: finding.id,
     category: finding.category,
-    confidence: contradiction ? (finding.confirmed ? 'confirmed' : 'potential') : 'advisory',
+    confidence: confirmedCategory ? (finding.confirmed ? 'confirmed' : 'potential') : 'advisory',
     explanation: sanitizeEvaluationText(finding.explanation),
     status: 'active',
     evidence,
-    sources: evidence.map(({ id, path, anchor }) => ({
-      id,
-      label: `${path}:${anchor.startLine}–${anchor.endLine}`,
-    })),
+    catalog: auditCatalogReference(catalog),
+    sources: [
+      ...evidence.map(({ id, sourceId, path, anchor }) => ({
+        id,
+        label: `${path}:${anchor.startLine}–${anchor.endLine}`,
+        catalogEntryId: links?.get(sourceId),
+      })),
+      ...(finding.catalogEntryIds ?? []).flatMap((entryId) => {
+        const entry = catalog?.snapshot.entries.find(({ id }) => id === entryId);
+        return entry
+          ? [
+              {
+                id: entry.id,
+                label: sanitizeEvaluationText(entry.name),
+                catalogEntryId: entry.id,
+                locationAvailable: false as const,
+              },
+            ]
+          : [];
+      }),
+    ],
     lastMode: mode,
     lastModel: model?.label ?? null,
     modelIdentity: model?.identity,
@@ -199,6 +269,21 @@ function staleEvidence(
 function hasEvidenceRoot(workspace: AuditWorkspace, evidence: StoredAuditEvidence): boolean {
   return workspace.roots.some(
     (root) => root.id === evidence.rootId && root.workspace.cacheIdentity === evidence.rootIdentity,
+  );
+}
+
+function matchesSessionCapture(
+  capture: AuditCatalogCapture | undefined,
+  session: AuditSessionIdentity | undefined,
+): boolean {
+  const snapshot = capture?.snapshot;
+  return Boolean(
+    session &&
+    snapshot?.scope.kind === 'agent' &&
+    snapshot.scope.agentId === session.agentId &&
+    snapshot.session?.agentId === session.agentId &&
+    snapshot.session.nativeSessionId === session.nativeSessionId &&
+    snapshot.session.checkoutId === session.checkoutId,
   );
 }
 
@@ -280,7 +365,12 @@ export class InstructionAuditService {
   }
 
   async command(command: AuditCommand): Promise<AuditStatus> {
-    const workspace = await this.requireWorkspace(command.workspaceId);
+    const workspace = await this.requireTarget(command);
+    if (
+      workspace.session &&
+      (command.action === 'continuous' || ('mode' in command && command.mode === 'continuous'))
+    )
+      throw new Error('Continuous Instruction Audit is available only for a workspace.');
     switch (command.action) {
       case 'configure': {
         const selected = this.choices.find(({ model }) => model === command.model.model);
@@ -337,14 +427,15 @@ export class InstructionAuditService {
     };
   }
 
-  async report(id: string, runId: string): Promise<AuditReport | null> {
-    const workspace = await this.requireWorkspace(id);
+  async report(id: string, runId: string, agentId?: string): Promise<AuditReport | null> {
+    const workspace = await this.requireTarget({ workspaceId: id, agentId });
     const stored = this.state(workspace).reports.find((report) => report.id === runId);
     return stored ? auditReportSchema.parse(stored) : null;
   }
 
-  async source(id: string, evidenceId: string) {
-    const workspace = await this.requireWorkspace(id);
+  async source(id: string, evidenceId: string, agentId?: string) {
+    const scope = { workspaceId: id, agentId };
+    const workspace = await this.requireTarget(scope);
     const state = this.state(workspace);
     const item = [...state.findings, ...state.reports]
       .flatMap(({ evidence }) => evidence)
@@ -353,7 +444,7 @@ export class InstructionAuditService {
     if (!root || !item || item.rootIdentity !== root.workspace.cacheIdentity) return null;
     const target = await verifyInstructionLocation(root.workspace, item.path, item.anchor);
     if (!target) return null;
-    const latest = await this.requireWorkspace(id);
+    const latest = await this.requireTarget(scope);
     const currentRoot = latest.roots.find(({ id }) => id === item.rootId);
     if (
       latest.identity !== workspace.identity ||
@@ -362,7 +453,13 @@ export class InstructionAuditService {
       currentRoot.workspace.cacheIdentity !== item.rootIdentity
     )
       return null;
-    return { workspaceId: id, ...target };
+    const destination = workspace.session ? workspace.sourceWorkspaceIds?.get(item.rootId) : id;
+    if (
+      !destination ||
+      (workspace.session && latest.sourceWorkspaceIds?.get(item.rootId) !== destination)
+    )
+      return null;
+    return { workspaceId: destination, ...target };
   }
 
   async close(): Promise<void> {
@@ -384,11 +481,53 @@ export class InstructionAuditService {
     return workspace;
   }
 
+  private async requireTarget({
+    workspaceId,
+    agentId,
+  }: AuditScope): Promise<ResolvedAuditWorkspace> {
+    if (!agentId) return this.requireWorkspace(workspaceId);
+    const parent = await this.requireWorkspace(workspaceId);
+    const selected = await this.options.session?.(workspaceId, agentId);
+    if (
+      !selected ||
+      selected.session.agentId !== agentId ||
+      !selected.session.nativeSessionId ||
+      !selected.session.checkoutId ||
+      !selected.roots.some(
+        ({ kind, workspace }) =>
+          kind === 'workspace' && workspace.cacheIdentity === selected.session.checkoutId,
+      )
+    )
+      throw new Error('An exact native session and checkout could not be verified.');
+    return {
+      ...selected,
+      id: auditScopeKey(workspaceId, agentId),
+      workspaceId,
+      identity: instructionHash(
+        JSON.stringify([
+          parent.identity,
+          selected.identity,
+          selected.session,
+          selected.role,
+          selected.policy,
+          selected.policyRevision,
+        ]),
+      ),
+    };
+  }
+
+  private reloadTarget(workspace: ResolvedAuditWorkspace) {
+    return this.requireTarget({
+      workspaceId: workspace.workspaceId ?? workspace.id,
+      agentId: workspace.session?.agentId,
+    });
+  }
+
   private state(workspace: AuditWorkspace) {
     return this.options.state.workspace(workspace.id, workspace.identity);
   }
 
-  private snapshot(workspace: AuditWorkspace): AuditStatus {
+  private snapshot(workspace: ResolvedAuditWorkspace): AuditStatus {
     const state = this.state(workspace);
     const active = this.active.get(workspace.id);
     const running = active?.identity === workspace.identity;
@@ -400,20 +539,23 @@ export class InstructionAuditService {
       ({ mode, status }) => mode === 'manual' && status === 'complete',
     );
     const info = (report: StoredAuditReport | undefined) =>
-      report ? { id: report.id, finishedAt: report.finishedAt } : null;
+      report ? { id: report.id, finishedAt: report.finishedAt, catalog: report.catalog } : null;
     const conflicts = state.findings
       .filter(({ category, status }) => category === 'contradiction' && status !== 'resolved')
       .map((finding) => auditFindingSchema.parse(finding));
     const periodic = running
       ? { phase: 'auditing' as const }
-      : this.automaticStatus(workspace, state);
+      : workspace.session
+        ? undefined
+        : this.automaticStatus(workspace, state);
     const phase =
       periodic?.phase ??
       (latest?.status === 'failed' ? 'error' : state.partial ? 'incomplete' : 'idle');
     return {
-      workspaceId: workspace.id,
+      workspaceId: workspace.workspaceId ?? workspace.id,
+      agentId: workspace.session?.agentId,
       settings: state.settings,
-      continuousAvailable: true,
+      continuousAvailable: !workspace.session,
       phase,
       manualRunning,
       conflictCount: conflicts.length || state.baseline ? conflicts.length : null,
@@ -448,7 +590,7 @@ export class InstructionAuditService {
   }
 
   private begin(
-    workspace: AuditWorkspace,
+    workspace: ResolvedAuditWorkspace,
     mode: AuditMode,
     generation: StoredAuditWorkspace,
     model?: PreparedAuditModel,
@@ -474,7 +616,7 @@ export class InstructionAuditService {
   }
 
   private async startManual(
-    workspace: AuditWorkspace,
+    workspace: ResolvedAuditWorkspace,
     consent: 'static' | 'once' | 'remember' | undefined,
     approvedRevision: string | undefined,
   ) {
@@ -504,13 +646,7 @@ export class InstructionAuditService {
     )
       throw new Error('Instruction Audit settings changed. Run the audit again.');
     if (model && !model.local) {
-      const boundary = auditProviderBoundary(
-        model,
-        workspace.id,
-        rootRevision(workspace),
-        'manual',
-        workspace.roots.map(({ kind, id }) => `${kind} (${id})`),
-      );
+      const boundary = this.manualBoundary(model, workspace);
       if (current.grants.manual !== boundary.revision) {
         const pending = this.pendingApproval(workspace);
         const matching =
@@ -553,7 +689,7 @@ export class InstructionAuditService {
         busy.controller.abort(new AutomaticAuditDeferred('Manual Audit is queued.'));
         await busy.done;
       }
-      const latest = await this.requireWorkspace(workspace.id);
+      const latest = await this.reloadTarget(workspace);
       const state = this.state(workspace);
       if (
         this.closed ||
@@ -573,6 +709,25 @@ export class InstructionAuditService {
       this.emit(workspace.id);
       this.schedule();
     }
+  }
+
+  private manualBoundary(model: PreparedAuditModel, workspace: ResolvedAuditWorkspace) {
+    const labels = workspace.roots.map(({ kind, id }) => `${kind} (${id})`);
+    return auditProviderBoundary(
+      model,
+      workspace.id,
+      workspace.session
+        ? instructionHash(JSON.stringify([workspace.identity, rootRevision(workspace)]))
+        : rootRevision(workspace),
+      'manual',
+      workspace.session
+        ? [
+            'Selected session: matching file-backed guidance only. No raw conversations, composed prompts, capability metadata, or unverified references.',
+            ...labels,
+          ]
+        : labels,
+      workspace.session,
+    );
   }
 
   /** Reconcile approved workspaces at runtime start, before admitting buffered work. */
@@ -1005,7 +1160,7 @@ export class InstructionAuditService {
   }
 
   private async runAudit(
-    workspace: AuditWorkspace,
+    workspace: ResolvedAuditWorkspace,
     generation: StoredAuditWorkspace,
     mode: AuditMode,
     outerSignal: AbortSignal,
@@ -1022,7 +1177,11 @@ export class InstructionAuditService {
     let status: RunStatus = 'incomplete';
     let detail =
       modelError ?? (!model ? 'Static checks only. Semantic coverage is incomplete.' : undefined);
-    let actual: AuditWorkspace | undefined;
+    let actual: ResolvedAuditWorkspace | undefined;
+    let capture: AuditCatalogCapture | undefined;
+    let catalogGap: string | undefined;
+    let links: ReadonlyMap<string, string> | undefined;
+    let policy: AuditFinding[] = [];
     let inventory: InstructionInventory | undefined;
     let analysis: InstructionAnalysis | undefined;
     let requests = 0;
@@ -1041,6 +1200,57 @@ export class InstructionAuditService {
     try {
       inventory = await this.load({ ...workspace, signal });
       const snapshot = inventory;
+      if (this.options.captureCatalog) {
+        const scope: CatalogScope = workspace.session
+          ? { kind: 'agent', agentId: workspace.session.agentId }
+          : { kind: 'workspace', workspaceId: workspace.id };
+        try {
+          capture = await this.options.captureCatalog(scope, { roots: workspace.roots, inventory });
+        } catch {
+          catalogGap = 'Catalog capture is currently unavailable for this source scope.';
+        }
+        signal.throwIfAborted();
+      }
+      if (workspace.session && !matchesSessionCapture(capture, workspace.session)) {
+        capture = undefined;
+        throw new Error('The exact session Catalog snapshot is unavailable or has changed.');
+      }
+      if (
+        !workspace.session &&
+        capture &&
+        (capture.snapshot.scope.kind !== 'workspace' ||
+          capture.snapshot.scope.workspaceId !== workspace.id)
+      ) {
+        capture = undefined;
+        catalogGap = 'Catalog capture did not match this workspace.';
+      }
+      links = auditCatalogLinks(capture, inventory, workspace.roots);
+      if (capture && workspace.session)
+        policy = auditCatalogPolicy(capture, workspace.session, [
+          ...(workspace.policy ?? []),
+          ...(workspace.capturedPolicy?.(capture.snapshot) ?? []),
+        ]);
+      const scopedSources = workspace.session
+        ? inventory.sources
+            .filter(({ id }) => links?.has(id))
+            .map((source): InstructionSource => {
+              const harness = capture?.snapshot.session?.harness;
+              const role = workspace.role;
+              const excluded =
+                (harness &&
+                  source.scope.harnesses?.length &&
+                  !source.scope.harnesses.includes(harness)) ||
+                (role && source.scope.actors?.length && !source.scope.actors.includes(role));
+              return excluded ? { ...source, applicability: 'excluded' } : source;
+            })
+        : inventory.sources;
+      const analysisInventory = workspace.session
+        ? {
+            ...inventory,
+            complete: inventory.complete && scopedSources.length === inventory.sources.length,
+            sources: scopedSources,
+          }
+        : inventory;
       const checked = generation.automatic.checked;
       const previous = generation.findings
         .filter(
@@ -1086,8 +1296,43 @@ export class InstructionAuditService {
         checkpointKey && generation.automatic.checkpoint?.key === checkpointKey
           ? generation.automatic.checkpoint.batches
           : {};
+      let facts: InstructionAuditFacts | undefined;
+      if (!automatic) {
+        const fileFacts = await verifyInstructionFacts(
+          analysisInventory,
+          workspace.roots,
+          workspace.session ? undefined : this.options.tools,
+          signal,
+        );
+        if (capture && workspace.session) {
+          const sessionFacts = auditSessionFacts(
+            capture,
+            analysisInventory,
+            links,
+            workspace.session,
+            workspace.role,
+          );
+          facts = {
+            assessments: {
+              ...fileFacts.assessments,
+              ...sessionFacts.assessments,
+              ...(workspace.policy?.some(({ expectation }) => expectation === 'required') && {
+                'missing-capability': 'partial' as const,
+              }),
+              ...(workspace.policy?.some(({ expectation }) => expectation === 'forbidden') && {
+                'unexpected-exposure': 'partial' as const,
+              }),
+            },
+            findings: [...fileFacts.findings, ...sessionFacts.findings],
+          };
+        } else facts = fileFacts;
+      }
       const analysisOptions: Parameters<typeof analyzeInstructions>[0] = {
-        inventory,
+        inventory: analysisInventory,
+        facts,
+        ...(workspace.session && {
+          semanticSourceIds: sessionSemanticSourceIds(analysisInventory, links),
+        }),
         previous,
         changedSourceIds,
         conflictOnly: automatic,
@@ -1110,14 +1355,6 @@ export class InstructionAuditService {
             },
           },
         }),
-        ...(!automatic && {
-          facts: await verifyInstructionFacts(
-            inventory,
-            workspace.roots,
-            this.options.tools,
-            signal,
-          ),
-        }),
         ...(model && {
           complete: async (request, callSignal) => {
             signal.throwIfAborted();
@@ -1125,7 +1362,7 @@ export class InstructionAuditService {
             const prepared = await this.model(generation.settings[mode]);
             const foregroundRevision = this.foregroundRevision;
             if (automatic) await this.checkForeground();
-            const latest = await this.requireWorkspace(workspace.id);
+            const latest = await this.reloadTarget(workspace);
             if (
               latest.identity !== workspace.identity ||
               rootRevision(latest) !== rootRevision(workspace)
@@ -1136,6 +1373,13 @@ export class InstructionAuditService {
               throw new AutomaticAuditDeferred('Foreground admission changed.');
             if (!current() || prepared.identity !== model.identity)
               throw new Error('Audit authorization or provider changed.');
+            if (
+              workspace.session &&
+              (!matchesSessionCapture(capture, latest.session) ||
+                this.manualBoundary(prepared, latest).revision !==
+                  this.manualBoundary(model, workspace).revision)
+            )
+              throw new Error('The selected session or authorized provider boundary changed.');
             if (
               automatic &&
               !prepared.local &&
@@ -1175,12 +1419,13 @@ export class InstructionAuditService {
         detail = 'Some instruction comparisons were not assessed.';
       if (model && (await this.model(generation.settings[mode])).identity !== model.identity)
         status = 'outdated';
-      actual = await this.requireWorkspace(workspace.id);
+      actual = await this.reloadTarget(workspace);
       verifiedObservation = this.observationRevision.get(workspace.id);
       const verified = await this.load({ ...actual, signal });
       if (
         !current() ||
         actual.identity !== workspace.identity ||
+        (workspace.session && !matchesSessionCapture(capture, actual.session)) ||
         rootRevision(actual) !== rootRevision(workspace) ||
         verified.revision !== inventory.revision ||
         this.observationRevision.get(workspace.id) !== verifiedObservation
@@ -1215,13 +1460,21 @@ export class InstructionAuditService {
     const evidence =
       inventory && analysis
         ? analysis.findings.flatMap((finding) => {
-            const result = storedFinding(finding, inventory!, workspace, mode, model);
+            const result = storedFinding(
+              finding,
+              inventory!,
+              workspace,
+              mode,
+              model,
+              links,
+              capture,
+            );
             return result ? [result] : [];
           })
         : [];
     if (!actual) {
       try {
-        actual = await this.options.workspace(workspace.id);
+        actual = await this.reloadTarget(workspace);
       } catch {
         /* > An inaccessible workspace has no publishable current result. */
       }
@@ -1238,6 +1491,7 @@ export class InstructionAuditService {
       )
         status = 'outdated';
       const authoritative = status === 'complete' || status === 'incomplete';
+      const catalog = auditCatalogReference(capture);
       const report: StoredAuditReport = {
         id,
         startedAt,
@@ -1246,7 +1500,34 @@ export class InstructionAuditService {
         status,
         model: model?.label ?? null,
         detail,
+        catalog,
         coverage: [
+          ...(catalogGap
+            ? [{ category: 'Catalog', status: 'not-assessed' as const, detail: catalogGap }]
+            : []),
+          ...(workspace.session ? (capture?.snapshot.coverage ?? []) : [])
+            .filter(
+              ({ claim }) =>
+                claim === 'discovered' ||
+                claim === 'active' ||
+                claim === 'exposed' ||
+                claim === 'executable' ||
+                claim === 'registered' ||
+                claim === 'loaded',
+            )
+            .slice(0, 80)
+            .map(({ category, claim, domain, state, reason }) => ({
+              category: `Catalog ${category} · ${claim}`,
+              status:
+                state === 'complete'
+                  ? ('assessed' as const)
+                  : state === 'partial'
+                    ? ('partial' as const)
+                    : ('not-assessed' as const),
+              detail: sanitizeEvaluationText(
+                `${domain}. ${reason ?? 'Verified in the declared discovery domain.'}`,
+              ),
+            })),
           ...(analysis?.coverage ?? []).map(({ category, state, reason }) => ({
             category,
             status: state,
@@ -1270,7 +1551,10 @@ export class InstructionAuditService {
               `${source.state}; applicability ${source.applicability}; observed loading ${source.observedLoaded ? 'yes' : 'unknown'}.`,
           })),
         ],
-        findings: evidence.map((finding) => auditFindingSchema.parse(finding)),
+        findings: [
+          ...evidence.map((finding) => auditFindingSchema.parse(finding)),
+          ...(authoritative ? policy.map((finding) => ({ ...finding, catalog })) : []),
+        ],
         evidence: evidence.flatMap(({ evidence }) => evidence),
       };
       try {

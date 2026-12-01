@@ -52,8 +52,11 @@ export async function handleCatalogRoute(
   }
   response.setHeader('cache-control', 'no-store');
   if (route === '/v1/catalog/snapshot') {
-    const { scope, refresh } = catalogSnapshotRequestSchema.parse(body);
-    response.writeHead(200).end(JSON.stringify(await service.snapshot(scope, refresh)));
+    const { scope, refresh, snapshotId } = catalogSnapshotRequestSchema.parse(body);
+    const snapshot = snapshotId
+      ? await service.retainedSnapshot(scope, snapshotId)
+      : await service.snapshot(scope, refresh);
+    response.writeHead(200).end(JSON.stringify(snapshot));
     return;
   }
   const { snapshotId, entryId, supportingFile } = catalogDetailRequestSchema.parse(body);

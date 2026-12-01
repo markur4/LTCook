@@ -567,31 +567,9 @@ function ObservedActivity(
   );
 }
 
-function FocusedActivity(props: ActivityPanelProps) {
+function FocusedActivity(props: ActivityPanelProps & { selectedAgentId?: string }) {
   const toast = useToast();
-  const { workspaceView } = props;
-  // -- The pinned native composer selector treats an agent plugin panel as the associated chat.
-  const fallbackAgent = useFocusedAgent(props.client, props.host.id);
-  const fallbackWorkspaceId = useAgent(fallbackAgent ?? '', (agent) => agent.workspaceId);
-  const fallbackId = fallbackWorkspaceId === props.workspaceId ? fallbackAgent?.id : undefined;
-  const detailFocus = workspaceView.detailFocus;
-  const nativeChatId =
-    props.focusedChatAgentId === undefined
-      ? fallbackId === detailFocus?.agentId
-        ? undefined
-        : fallbackId
-      : (props.focusedChatAgentId ?? undefined);
-  const selectedAgentId = nativeChatId ?? workspaceView.selectedAgentId;
-
-  useEffect(() => {
-    if (detailFocus && fallbackId) {
-      if (fallbackId === detailFocus.agentId) detailFocus.seen = true;
-      else if (detailFocus.seen || fallbackId !== workspaceView.selectedAgentId) {
-        workspaceView.detailFocus = undefined;
-      }
-    }
-    if (nativeChatId) workspaceView.selectedAgentId = nativeChatId;
-  }, [detailFocus, fallbackId, nativeChatId, workspaceView]);
+  const selectedAgentId = props.selectedAgentId;
 
   function openBugHunter() {
     try {
@@ -662,6 +640,20 @@ function ActivityPanel(props: ActivityPanelProps) {
   const [container, setContainer] = useState<View | null>(null);
   const [inViewport, setInViewport] = useState(false);
   const { workspaceView } = props;
+  // > Resolve the same selected native session for the Audit and conversation sections.
+  const fallbackAgent = useFocusedAgent(props.client, props.host.id);
+  const fallbackWorkspaceId = useAgent(fallbackAgent ?? '', (agent) => agent.workspaceId);
+  const fallbackId = fallbackWorkspaceId === props.workspaceId ? fallbackAgent?.id : undefined;
+  const detailFocus = workspaceView.detailFocus;
+  const nativeChatId =
+    props.focusedChatAgentId === undefined
+      ? fallbackId === detailFocus?.agentId
+        ? undefined
+        : fallbackId
+      : (props.focusedChatAgentId ?? undefined);
+  const selectedAgentId = nativeChatId ?? workspaceView.selectedAgentId;
+  const selectedAgentWorkspaceId =
+    useAgent(selectedAgentId ?? '', (agent) => agent.workspaceId) ?? undefined;
   const sidebar = useRef<NativeScrollView | null>(null);
   const sidebarSize = useRef({ viewport: 0, content: 0 });
   const pendingSidebarOffset = useRef(0);
@@ -701,6 +693,16 @@ function ActivityPanel(props: ActivityPanelProps) {
     props.layout.platform === 'web'
       ? (globalThis as { IntersectionObserver?: ViewportObserver }).IntersectionObserver
       : undefined;
+
+  useEffect(() => {
+    if (detailFocus && fallbackId) {
+      if (fallbackId === detailFocus.agentId) detailFocus.seen = true;
+      else if (detailFocus.seen || fallbackId !== workspaceView.selectedAgentId) {
+        workspaceView.detailFocus = undefined;
+      }
+    }
+    if (nativeChatId) workspaceView.selectedAgentId = nativeChatId;
+  }, [detailFocus, fallbackId, nativeChatId, workspaceView]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', () => setForeground(isForeground()));
@@ -750,15 +752,22 @@ function ActivityPanel(props: ActivityPanelProps) {
             <Section theme={props.theme} title="Services" />
             <WorkspaceServices theme={props.theme} />
             <WorkspaceInstructionAudit
-              key={JSON.stringify([props.host.id, props.workspaceId])}
+              key={JSON.stringify([
+                props.host.id,
+                props.workspaceId,
+                selectedAgentId,
+                selectedAgentWorkspaceId,
+              ])}
               theme={props.theme}
               workspaceId={props.workspaceId}
               workspaceLabel={workspaceLabel || 'this workspace'}
+              selectedAgentId={selectedAgentId}
+              selectedAgentWorkspaceId={selectedAgentWorkspaceId}
               collapsible
               openFile={auditSourceNavigation(props)}
               openScreen={(input) => props.client.openScreen(input)}
             />
-            <FocusedActivity {...props} />
+            <FocusedActivity {...props} selectedAgentId={selectedAgentId} />
           </ScrollView>
         ) : (
           <View style={{ padding: 10 }}>

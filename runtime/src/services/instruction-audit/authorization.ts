@@ -5,6 +5,7 @@ import type {
   AuditMode,
   AuditModel,
   AuditProviderBoundary,
+  AuditSessionIdentity,
 } from '../../paseo-plugin/shared/instruction-audit.js';
 import { openServiceModelRuntime } from '../workspace-metadata-inference.js';
 import { instructionHash } from './inventory.js';
@@ -29,7 +30,7 @@ export interface PreparedAuditModel {
   label: string;
   local: boolean;
   inputCeiling?: number;
-  boundary: Omit<AuditProviderBoundary, 'revision' | 'sources'>;
+  boundary: Omit<AuditProviderBoundary, 'revision' | 'sources' | 'session'>;
   complete(
     request: AuditCompletion,
     signal: AbortSignal,
@@ -43,11 +44,11 @@ export function auditProviderBoundary(
   workspaceIdentity: string,
   mode: AuditMode,
   sources: string[],
+  session?: AuditSessionIdentity,
 ): AuditProviderBoundary {
-  const revision = instructionHash(
-    JSON.stringify([workspaceId, workspaceIdentity, mode, model.boundary, [...sources].sort()]),
-  );
-  return { revision, ...model.boundary, sources };
+  const basis = [workspaceId, workspaceIdentity, mode, model.boundary, [...sources].sort()];
+  const revision = instructionHash(JSON.stringify(session ? [...basis, session] : basis));
+  return { revision, ...model.boundary, sources, ...(session && { session }) };
 }
 
 function endpointBoundary(value: string) {

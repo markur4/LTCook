@@ -4,6 +4,8 @@ import { z } from 'zod';
 const id = z.string().min(1).max(256);
 const harness = z.enum(['pi', 'codex']);
 
+export const managedPiRegistryDomain = 'Managed Pi native registry';
+
 export const catalogScopeSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('global') }),
   z.strictObject({ kind: z.literal('harness'), harness }),
@@ -100,6 +102,7 @@ export const catalogSnapshotSchema = z.strictObject({
       agentId: id,
       nativeSessionId: id.optional(),
       checkoutId: id.optional(),
+      workspaceId: id.optional(),
       harness: harness.optional(),
       model: z.string().optional(),
       teamId: id.optional(),
@@ -128,10 +131,15 @@ export const catalogDetailSchema = z.strictObject({
   sourceTarget: catalogSourceTargetSchema.optional(),
 });
 
-export const catalogSnapshotRequestSchema = z.strictObject({
-  scope: catalogScopeSchema,
-  refresh: z.boolean().optional(),
-});
+export const catalogSnapshotRequestSchema = z
+  .strictObject({
+    scope: catalogScopeSchema,
+    refresh: z.boolean().optional(),
+    snapshotId: id.optional(),
+  })
+  .refine(({ snapshotId, refresh }) => !snapshotId || !refresh, {
+    message: 'A retained Catalog snapshot cannot be refreshed.',
+  });
 export const catalogDetailRequestSchema = z.strictObject({
   snapshotId: id,
   entryId: id,

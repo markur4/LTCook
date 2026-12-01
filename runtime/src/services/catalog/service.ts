@@ -28,6 +28,7 @@ import {
   verifyInstructionLocation,
   type InstructionAnchor,
   type InstructionCoverage,
+  type InstructionInventory,
   type InstructionRoot,
   type InstructionSeed,
   type InstructionSource,
@@ -50,6 +51,7 @@ export interface CatalogContext {
   nativeSessionId?: string;
   agentId?: string;
   checkoutId?: string;
+  workspaceId?: string;
   harness?: 'pi' | 'codex';
   teamId?: string;
   role?: string;
@@ -76,6 +78,22 @@ interface CatalogOptions {
   now?: () => number;
 }
 
+interface AuditCatalogSource {
+  roots: readonly InstructionRoot[];
+  inventory: InstructionInventory;
+}
+
+export interface AuditCatalogCapture {
+  snapshot: CatalogSnapshot;
+  files: readonly {
+    entryId: string;
+    rootIdentity: string;
+    rootPath: string;
+    relative: string;
+    hash: string;
+  }[];
+}
+
 interface CapturedFile {
   rootId: string;
   rootIdentity: string;
@@ -96,7 +114,8 @@ interface CapturedSupportingFile {
 
 interface CapturedSnapshot {
   snapshot: CatalogSnapshot;
-  identity: string;
+  scopeIdentity: string;
+  accessIdentity: string;
   generation: number;
   files: ReadonlyMap<string, CapturedFile>;
 }
@@ -131,6 +150,19 @@ function scopeKey(scope: CatalogScope) {
     case 'agent':
       return JSON.stringify([scope.kind, scope.agentId]);
   }
+}
+
+function scopeIdentity(context: CatalogContext): string {
+  return instructionHash(
+    JSON.stringify([context.identity, context.workspaceId, context.teamId, context.role]),
+  );
+}
+
+function accessIdentity(context: CatalogContext): string {
+  const roots = context.instructions.roots.map(({ id, workspace }) =>
+    JSON.stringify([id, workspace.root, workspace.cacheIdentity, context.workspaces.get(id)]),
+  );
+  return instructionHash(JSON.stringify([scopeIdentity(context), roots.sort()]));
 }
 
 function scopeOptions(context: CatalogContext): CatalogScopeOption[] | undefined {
@@ -520,10 +552,39 @@ async function captureSkillSupport(
   return { files, partial };
 }
 
+/** Reuse the same authorized repository discovery after revalidating its current digests. */
+async function reuseAuditRoot(root: InstructionRoot, audit?: AuditCatalogSource) {
+  if (root.kind !== 'workspace' || !audit) return;
+  const match = audit.roots.find(
+    (candidate) =>
+      candidate.kind === 'workspace' &&
+      candidate.workspace.root === root.workspace.root &&
+      candidate.workspace.cacheIdentity === root.workspace.cacheIdentity &&
+      JSON.stringify(candidate.scope) === JSON.stringify(root.scope),
+  );
+  if (!match || !audit.inventory.complete) return;
+  const sources: InstructionSource[] = [];
+  for (const source of audit.inventory.sources) {
+    if (source.rootId !== match.id) continue;
+    const text = await currentFile(root, source.path);
+    if (text === undefined || instructionHash(text) !== source.hash) return;
+    sources.push({ ...source, rootId: root.id, text });
+  }
+  return {
+    sources,
+    // > The supplied discovery establishes the prior file set. Digest checks do not enumerate newer files.
+    complete: false,
+    coverage: audit.inventory.coverage
+      .filter(({ rootId }) => rootId === match.id)
+      .map((row) => ({ ...row, rootId: root.id })),
+  };
+}
+
 async function instructionContribution(
   scope: CatalogScope,
   context: CatalogContext,
   observedAt: number,
+  audit?: AuditCatalogSource,
 ) {
   const { roots, seeds, unavailable, exactRoots } = context.instructions;
   const entries: CatalogEntry[] = [];
@@ -570,13 +631,20 @@ async function instructionContribution(
     }
     try {
       const rootSeeds = seeds.filter(({ rootId }) => rootId === root.id);
-      const inventory = exactRoots?.has(root.id)
+      const exact = exactRoots?.has(root.id);
+      const inaccessible = unavailable.filter(({ rootId }) => rootId === root.id);
+      const reused =
+        !exact && rootSeeds.length === 0 && inaccessible.length === 0
+          ? await reuseAuditRoot(root, audit)
+          : undefined;
+      const inventory = exact
         ? await collectExactInstructions(root, rootSeeds)
-        : await collectInstructionInventory({
+        : (reused ??
+          (await collectInstructionInventory({
             roots: [root],
             seeds: rootSeeds,
-            unavailable: unavailable.filter(({ rootId }) => rootId === root.id),
-          });
+            unavailable: inaccessible,
+          })));
       for (const source of inventory.sources) {
         const { entry, file } = fileEntry(root, source, scope, context, observedAt);
         entries.push(entry);
@@ -599,7 +667,9 @@ async function instructionContribution(
           inventory.complete ? 'complete' : 'partial',
           inventory.complete
             ? undefined
-            : 'Some authorized instruction files could not be inspected.',
+            : reused
+              ? 'Reused Instruction Audit discovery with current source digests. Later additions were not enumerated.'
+              : 'Some authorized instruction files could not be inspected.',
           root.kind,
         ),
       );
@@ -670,6 +740,47 @@ export class CatalogService {
   }
 
   async snapshot(scope: CatalogScope, refresh = false): Promise<CatalogSnapshot> {
+    return this.capture(scope, refresh);
+  }
+
+  /** Return evidence and coverage exactly as captured after revalidating scope access. */
+  async retainedSnapshot(scope: CatalogScope, snapshotId: string): Promise<CatalogSnapshot> {
+    const record = this.snapshots.get(snapshotId);
+    if (!record) throw new Error('This Catalog snapshot has expired or is no longer retained.');
+    if (scopeKey(scope) !== scopeKey(record.snapshot.scope))
+      throw new Error('This Catalog snapshot belongs to another scope.');
+    const context = await this.options.resolve(scope);
+    if (!context || accessIdentity(context) !== record.accessIdentity)
+      throw new Error(
+        'This Catalog snapshot is unavailable because its session, checkout, or source access changed.',
+      );
+    return structuredClone(record.snapshot);
+  }
+
+  /** Give the local Audit only captured file identities and hashes alongside Catalog metadata. */
+  async auditCapture(
+    scope: CatalogScope,
+    source?: AuditCatalogSource,
+  ): Promise<AuditCatalogCapture> {
+    const snapshot = await this.capture(scope, true, source);
+    const record = this.snapshots.get(snapshot.id);
+    const context = await this.options.resolve(scope);
+    if (!record || !context || accessIdentity(context) !== record.accessIdentity)
+      throw new Error('Catalog source access changed during Instruction Audit capture.');
+    const files: AuditCatalogCapture['files'][number][] = [];
+    for (const [entryId, { rootId, rootIdentity, relative, hash }] of record.files) {
+      const root = context.instructions.roots.find(({ id }) => id === rootId);
+      if (root?.workspace.cacheIdentity === rootIdentity)
+        files.push({ entryId, rootIdentity, rootPath: root.workspace.root, relative, hash });
+    }
+    return { snapshot: structuredClone(snapshot), files };
+  }
+
+  private async capture(
+    scope: CatalogScope,
+    refresh: boolean,
+    audit?: AuditCatalogSource,
+  ): Promise<CatalogSnapshot> {
     const context = await this.options.resolve(scope);
     if (!context) throw new Error('Catalog scope is unavailable.');
     const key = scopeKey(scope);
@@ -677,17 +788,26 @@ export class CatalogService {
     const prior = this.latest.get(key);
     if (
       !refresh &&
-      prior?.identity === context.identity &&
+      prior?.accessIdentity === accessIdentity(context) &&
       prior.generation === generation &&
       prior.snapshot.session?.live === context.agentLive &&
       JSON.stringify(prior.snapshot.scopeOptions) === JSON.stringify(scopeOptions(context)) &&
       this.now() - prior.snapshot.capturedAt < freshnessMs
     )
       return prior.snapshot;
-    const request = JSON.stringify([key, context.identity, context.agentLive, generation]);
+    const request = JSON.stringify([
+      key,
+      accessIdentity(context),
+      context.agentLive,
+      generation,
+      audit && [
+        audit.inventory.revision,
+        audit.roots.map(({ workspace }) => workspace.cacheIdentity),
+      ],
+    ]);
     const pending = this.pending.get(request);
     if (pending) return pending.snapshot;
-    const snapshot = this.collect(scope, context, generation);
+    const snapshot = this.collect(scope, context, generation, audit);
     this.pending.set(request, { key, snapshot });
     try {
       return await snapshot;
@@ -706,7 +826,7 @@ export class CatalogService {
     const stored = record?.snapshot.entries.find(({ id }) => id === entryId);
     if (!record || !stored) return null;
     const context = await this.options.resolve(record.snapshot.scope);
-    if (context?.identity !== record.identity) return null;
+    if (!context || scopeIdentity(context) !== record.scopeIdentity) return null;
     const freshness =
       record.snapshot.session?.live && context.agentLive === false
         ? 'historical'
@@ -767,7 +887,7 @@ export class CatalogService {
         ? await verifyInstructionLocation(root.workspace, file.relative, file.anchor)
         : undefined;
     const latest = await this.options.resolve(record.snapshot.scope);
-    if (latest?.identity !== record.identity) return null;
+    if (!latest || scopeIdentity(latest) !== record.scopeIdentity) return null;
     if (
       !latest.instructions.roots.some(
         ({ id, workspace }) => id === root.id && workspace.cacheIdentity === file.rootIdentity,
@@ -827,11 +947,12 @@ export class CatalogService {
     scope: CatalogScope,
     context: CatalogContext,
     generation: number,
+    audit?: AuditCatalogSource,
   ): Promise<CatalogSnapshot> {
     const observedAt = this.now();
     const adapters = this.options.adapters ?? [];
     const [instructions, results] = await Promise.all([
-      instructionContribution(scope, context, observedAt),
+      instructionContribution(scope, context, observedAt, audit),
       Promise.allSettled(
         adapters.map(async (adapter) => {
           const result = await adapter.collect(scope, context);
@@ -860,7 +981,8 @@ export class CatalogService {
     const current = await this.options.resolve(scope);
     const key = scopeKey(scope);
     if (
-      current?.identity !== context.identity ||
+      !current ||
+      accessIdentity(current) !== accessIdentity(context) ||
       current.agentLive !== context.agentLive ||
       generation !== this.generation(key)
     )
@@ -874,6 +996,7 @@ export class CatalogService {
             agentId: context.agentId ?? scope.agentId,
             nativeSessionId: context.nativeSessionId,
             checkoutId: context.checkoutId,
+            workspaceId: context.workspaceId,
             harness: context.harness,
             model: context.model && redactDiagnosticText(context.model),
             teamId: context.teamId,
@@ -892,11 +1015,13 @@ export class CatalogService {
     } satisfies CatalogSnapshot;
     const captured = {
       snapshot,
-      identity: context.identity,
+      scopeIdentity: scopeIdentity(context),
+      accessIdentity: accessIdentity(context),
       generation,
       files: instructions.files,
     };
-    this.latest.set(key, captured);
+    // > A historical Audit file set must not replace the ordinary browse cache.
+    if (!audit) this.latest.set(key, captured);
     this.snapshots.set(snapshot.id, captured);
     if (this.snapshots.size > maxSnapshots) {
       const first = this.snapshots.keys().next().value;

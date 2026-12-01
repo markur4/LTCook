@@ -23,9 +23,16 @@ import {
   type CatalogSource,
   type CatalogCoverage,
 } from '../../shared/catalog';
+import {
+  catalogCategorySummary,
+  catalogCoverageFor,
+  claimLabel,
+  sourceLabel,
+} from '../catalog-coverage';
 import { Action, Card, Label } from '../components/PanelChrome';
 import type { Theme } from '../components/PanelChrome';
 import { CatalogEntryDetails } from '../components/CatalogEntryDetails';
+import { CatalogComparison } from '../components/CatalogComparison';
 import { auditSourceNavigation } from '../audit-source-navigation';
 
 export const CATALOG_SCREEN = 'catalog';
@@ -56,7 +63,6 @@ const sources: CatalogSource[] = [
   'session',
 ];
 
-type CoverageStatus = 'Complete' | 'Partial' | 'Unknown';
 type AvailabilityFilter = 'all' | 'confirmed' | 'excluded' | 'unknown';
 type CatalogViewState = {
   scope: CatalogScope;
@@ -112,70 +118,15 @@ function categoryLabel(category: CatalogCategory): string {
   return category[0]!.toLocaleUpperCase() + category.slice(1);
 }
 
-function sourceLabel(source: CatalogSource): string {
-  switch (source) {
-    case 'harness-pi':
-      return 'Harness · Pi';
-    case 'harness-codex':
-      return 'Harness · Codex';
-    case 'model-provider':
-      return 'Model provider';
-    case 'ltcook':
-      return 'LTCook';
-    case 'ltcook-team':
-      return 'LTCook Team';
-    case 'paseo':
-      return 'Paseo';
-    case 'user':
-      return 'User';
-    case 'repository':
-      return 'Repository';
-    case 'third-party':
-      return 'Third-party';
-    case 'session':
-      return 'Session';
-  }
-}
+export { catalogCategorySummary };
 
-function claimLabel(claim: CatalogClaim): string {
-  return claim[0]!.toLocaleUpperCase() + claim.slice(1);
-}
-
-function coverageFor(snapshot: CatalogSnapshot, category: CatalogCategory) {
-  const coverage = snapshot.coverage.filter((item) => item.category === category);
-  const status: CoverageStatus = !coverage.length
-    ? 'Unknown'
-    : coverage.some((item) => item.state === 'partial')
-      ? 'Partial'
-      : coverage.every((item) => item.state === 'complete')
-        ? 'Complete'
-        : 'Unknown';
-  const detail = coverage.length
-    ? coverage
-        .map(
-          (item) =>
-            `${sourceLabel(item.source)} · ${claimLabel(item.claim)} · ${item.domain} · ${item.state}${item.reason ? ` · ${item.reason}` : ''}`,
-        )
-        .join('\n')
-    : 'No adapter reported coverage for this category.';
-  return { status, detail, coverage };
-}
-
-/** Shared category counts and coverage semantics for Catalog entry points. */
-export function catalogCategorySummary(
-  snapshot: CatalogSnapshot,
-  category: CatalogCategory,
-): { count: number; status: CoverageStatus } {
-  return {
-    count: snapshot.entries.filter((entry) => entry.category === category).length,
-    status: coverageFor(snapshot, category).status,
-  };
-}
-
-function entryEvidence(entry: CatalogEntry): string {
+function entryEvidence(entry: CatalogEntry, historical: boolean): string {
   if (!entry.observations.length) return 'Evidence · Unknown · no observation';
   return entry.observations
-    .map(({ claim, state, freshness }) => `${claimLabel(claim)} · ${state} · ${freshness}`)
+    .map(
+      ({ claim, state, freshness }) =>
+        `${claimLabel(claim)} · ${state} · ${historical && freshness === 'current' ? 'current at capture' : freshness}`,
+    )
     .join('  |  ');
 }
 
@@ -259,8 +210,11 @@ export function Catalog(
   const detailRequest = useRpc(catalogDetailRpc);
   const requestedScope = parseScope(props.params.scope);
   const requestedCategory = parseCategory(props.params.category);
+  const historicalSnapshotId = props.params.snapshotId;
+  const routeEntryId = props.params.entryId;
   const saved = viewStateByHost.get(props.host.id);
   const restoreSelection =
+    !historicalSnapshotId &&
     (!requestedScope || JSON.stringify(requestedScope) === JSON.stringify(saved?.scope)) &&
     (!requestedCategory || requestedCategory === saved?.category);
   const [scope, setScope] = useState<CatalogScope>(
@@ -284,8 +238,8 @@ export function Catalog(
   const [collapsedSources, setCollapsedSources] = useState<string[]>(
     () => saved?.collapsedSources ?? [],
   );
-  const [selectedEntryId, setSelectedEntryId] = useState<string | undefined>(() =>
-    restoreSelection ? saved?.selectedEntryId : undefined,
+  const [selectedEntryId, setSelectedEntryId] = useState<string | undefined>(
+    () => routeEntryId ?? (restoreSelection ? saved?.selectedEntryId : undefined),
   );
   const [supportingFile, setSupportingFile] = useState<string | undefined>(() =>
     restoreSelection ? saved?.supportingFile : undefined,
@@ -301,12 +255,20 @@ export function Catalog(
   >();
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string>();
+  const [comparisonOpen, setComparisonOpen] = useState(false);
   const snapshotSequence = useRef(0);
   const detailSequence = useRef(0);
   const scopeOptionsRequest = useRef(false);
-  const lastRoute = useRef({ scope: props.params.scope, category: props.params.category });
+  const lastRoute = useRef({
+    scope: props.params.scope,
+    category: props.params.category,
+    snapshotId: props.params.snapshotId,
+    entryId: props.params.entryId,
+  });
   const scopeKey = JSON.stringify(scope);
-  const currentSnapshot = snapshotState?.key === scopeKey ? snapshotState.snapshot : undefined;
+  const snapshotViewKey = JSON.stringify([scopeKey, historicalSnapshotId ?? null]);
+  const currentSnapshot =
+    snapshotState?.key === snapshotViewKey ? snapshotState.snapshot : undefined;
   const currentDetailKey = currentSnapshot
     ? `${currentSnapshot.id}:${selectedEntryId ?? ''}:${supportingFile ?? ''}`
     : '';
@@ -317,12 +279,22 @@ export function Catalog(
   const loadSnapshot = useCallback(
     async (refresh = false) => {
       const requestScope = scope;
-      const requestKey = JSON.stringify(requestScope);
+      const requestKey = JSON.stringify([
+        JSON.stringify(requestScope),
+        historicalSnapshotId ?? null,
+      ]);
       const sequence = ++snapshotSequence.current;
       setLoadingSnapshot(true);
       setSnapshotError(undefined);
       try {
-        const next = await snapshotRequest({ scope: requestScope, refresh });
+        const next = await snapshotRequest({
+          scope: requestScope,
+          ...(historicalSnapshotId
+            ? { snapshotId: historicalSnapshotId }
+            : refresh
+              ? { refresh }
+              : {}),
+        });
         if (sequence !== snapshotSequence.current) return;
         setSnapshotState({ key: requestKey, snapshot: next });
         if (next.scopeOptions?.length) {
@@ -336,32 +308,40 @@ export function Catalog(
         if (sequence === snapshotSequence.current) setLoadingSnapshot(false);
       }
     },
-    [props.host.id, scope, snapshotRequest],
+    [historicalSnapshotId, props.host.id, scope, snapshotRequest],
   );
 
   useEffect(() => {
-    const nextRoute = { scope: props.params.scope, category: props.params.category };
+    const nextRoute = {
+      scope: props.params.scope,
+      category: props.params.category,
+      snapshotId: props.params.snapshotId,
+      entryId: props.params.entryId,
+    };
     const previous = lastRoute.current;
     const routeScopeChanged = nextRoute.scope !== previous.scope;
     const routeCategoryChanged = nextRoute.category !== previous.category;
+    const routeSnapshotChanged = nextRoute.snapshotId !== previous.snapshotId;
+    const routeEntryChanged = nextRoute.entryId !== previous.entryId;
     lastRoute.current = nextRoute;
     if (routeScopeChanged) {
       const nextScope = parseScope(nextRoute.scope);
       if (nextScope) {
         setScope(nextScope);
-        setSelectedEntryId(undefined);
-        setSupportingFile(undefined);
       }
     }
     if (routeCategoryChanged) {
       const nextCategory = parseCategory(nextRoute.category);
       if (nextCategory) {
         setCategory(nextCategory);
-        setSelectedEntryId(undefined);
-        setSupportingFile(undefined);
       }
     }
-  }, [props.params.category, props.params.scope]);
+    if (routeScopeChanged || routeCategoryChanged || routeSnapshotChanged || routeEntryChanged) {
+      setSelectedEntryId(nextRoute.entryId);
+      setSupportingFile(undefined);
+      if (routeSnapshotChanged || nextRoute.entryId) setComparisonOpen(false);
+    }
+  }, [props.params.category, props.params.entryId, props.params.scope, props.params.snapshotId]);
 
   useEffect(() => {
     setSnapshotState(undefined);
@@ -376,7 +356,7 @@ export function Catalog(
       snapshotSequence.current++;
       detailSequence.current++;
     };
-  }, [scopeKey, loadSnapshot]);
+  }, [snapshotViewKey, loadSnapshot]);
 
   useEffect(() => {
     const cachedOptions = scopeOptionsByHost.get(props.host.id);
@@ -401,6 +381,7 @@ export function Catalog(
   }, [props.host.id, scope.kind, snapshotRequest]);
 
   useEffect(() => {
+    if (historicalSnapshotId) return;
     // > Plugin screens receive the SDK host API but not the workspace-panel state context.
     let active = true;
     let pending: ReturnType<typeof setTimeout> | undefined;
@@ -494,7 +475,7 @@ export function Catalog(
       clearTimeout(pending);
       releases.forEach((release) => release());
     };
-  }, [loadSnapshot, paseo, scope]);
+  }, [historicalSnapshotId, loadSnapshot, paseo, scope]);
 
   useEffect(() => {
     rememberView(props.host.id, {
@@ -632,10 +613,20 @@ export function Catalog(
     }
   };
 
-  function navigateToCatalog(nextScope: CatalogScope, nextCategory = category) {
+  function navigateToCatalog(
+    nextScope: CatalogScope,
+    nextCategory = category,
+    snapshotId?: string,
+    entryId?: string,
+  ) {
     props.openCatalogScreen?.({
       screenId: CATALOG_SCREEN,
-      params: { scope: JSON.stringify(nextScope), category: nextCategory },
+      params: {
+        scope: JSON.stringify(nextScope),
+        category: nextCategory,
+        ...(snapshotId ? { snapshotId } : {}),
+        ...(entryId ? { entryId } : {}),
+      },
     });
   }
 
@@ -654,7 +645,7 @@ export function Catalog(
     setCategory(next);
     setSelectedEntryId(undefined);
     setSupportingFile(undefined);
-    navigateToCatalog(scope, next);
+    navigateToCatalog(scope, next, historicalSnapshotId);
   }
 
   function openSource() {
@@ -672,7 +663,7 @@ export function Catalog(
   const categorySummary = currentSnapshot
     ? catalogCategorySummary(currentSnapshot, category)
     : undefined;
-  const coverage = currentSnapshot ? coverageFor(currentSnapshot, category) : undefined;
+  const coverage = currentSnapshot ? catalogCoverageFor(currentSnapshot, category) : undefined;
 
   const browser = (
     <ScrollView
@@ -700,6 +691,14 @@ export function Catalog(
           : ''}
         {currentSnapshot?.session?.agentId ? ` · Agent · ${currentSnapshot.session.agentId}` : ''}
       </Label>
+      {historicalSnapshotId && (
+        <View testID="ltcook-catalog-historical-snapshot">
+          <Label theme={props.theme} muted>
+            Historical Catalog snapshot · {historicalSnapshotId}. Its capture time and evidence are
+            retained as recorded; current source content may have changed or become unavailable.
+          </Label>
+        </View>
+      )}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         {categories.map((candidate) => {
           const summary = currentSnapshot
@@ -719,9 +718,19 @@ export function Catalog(
         <View testID="ltcook-catalog-refresh">
           <Action
             theme={props.theme}
-            title="Refresh Catalog"
+            title={historicalSnapshotId ? 'Open current Catalog' : 'Refresh Catalog'}
             disabled={loadingSnapshot}
-            onPress={() => void loadSnapshot(true)}
+            onPress={() =>
+              historicalSnapshotId ? navigateToCatalog(scope, category) : void loadSnapshot(true)
+            }
+          />
+        </View>
+        <View testID="ltcook-catalog-compare-toggle">
+          <Action
+            theme={props.theme}
+            title={comparisonOpen ? 'Browse entries' : 'Compare agents'}
+            selected={comparisonOpen}
+            onPress={() => setComparisonOpen((value) => !value)}
           />
         </View>
       </View>
@@ -804,7 +813,13 @@ export function Catalog(
           Loading Catalog…
         </Label>
       )}
-      {snapshotError && <Label theme={props.theme}>{snapshotError}</Label>}
+      {snapshotError && (
+        <Label theme={props.theme}>
+          {historicalSnapshotId
+            ? `Historical Catalog snapshot ${historicalSnapshotId} could not be opened; it may have expired or its source access may have changed. ${snapshotError}`
+            : snapshotError}
+        </Label>
+      )}
       {currentSnapshot && (
         <>
           <Card theme={props.theme}>
@@ -856,7 +871,7 @@ export function Catalog(
                       <View key={entry.id} testID={`ltcook-catalog-entry-${entry.id}`}>
                         <Action
                           theme={props.theme}
-                          title={`${entry.name} · ${entryEvidence(entry)}`}
+                          title={`${entry.name} · ${entryEvidence(entry, Boolean(historicalSnapshotId))}`}
                           selected={selectedEntryId === entry.id}
                           onPress={() => {
                             setSelectedEntryId(entry.id);
@@ -893,13 +908,22 @@ export function Catalog(
         <CatalogEntryDetails
           theme={props.theme}
           detail={detail}
-          loading={loadingDetail}
-          error={detailError}
+          loading={loadingDetail || (!currentSnapshot && loadingSnapshot)}
+          historical={Boolean(historicalSnapshotId)}
+          error={
+            detailError ??
+            (!currentSnapshot && snapshotError
+              ? historicalSnapshotId
+                ? `Historical Catalog snapshot ${historicalSnapshotId} could not be opened; it may have expired or its source access may have changed. ${snapshotError}`
+                : snapshotError
+              : undefined)
+          }
           scopeOptions={scopeOptions}
           sourceNavigationAvailable={sourceNavigationAvailable}
           onBack={() => {
             setSelectedEntryId(undefined);
             setSupportingFile(undefined);
+            navigateToCatalog(scope, category, historicalSnapshotId);
           }}
           onOpenSource={openSource}
           onSelectSupportingFile={setSupportingFile}
@@ -911,6 +935,26 @@ export function Catalog(
       )}
     </ScrollView>
   );
+  const comparison = (
+    <View
+      testID="ltcook-catalog-comparison-main-pane"
+      style={{ flex: 1, minWidth: 0, minHeight: 0, padding: 14 }}
+    >
+      <CatalogComparison
+        theme={props.theme}
+        scopeOptions={scopeOptions}
+        onBackToBrowse={() => setComparisonOpen(false)}
+        onOpenEntry={(entryScope, snapshotId, entry) => {
+          setComparisonOpen(false);
+          setScope(entryScope);
+          setCategory(entry.category);
+          setSelectedEntryId(entry.id);
+          setSupportingFile(undefined);
+          navigateToCatalog(entryScope, entry.category, snapshotId, entry.id);
+        }}
+      />
+    </View>
+  );
   return (
     <View
       testID="ltcook-catalog"
@@ -921,7 +965,9 @@ export function Catalog(
       }}
     >
       {props.layout.compact ? (
-        selectedEntryId ? (
+        comparisonOpen ? (
+          comparison
+        ) : selectedEntryId ? (
           inspection
         ) : (
           browser
@@ -939,7 +985,7 @@ export function Catalog(
           >
             {browser}
           </View>
-          {inspection}
+          {comparisonOpen ? comparison : inspection}
         </>
       )}
     </View>
