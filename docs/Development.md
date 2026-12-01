@@ -577,6 +577,15 @@ alternatives are visible, and the runner intercepts every attempted call before
 execution. The initial result records the agent's first choice and whether it
 attempted any calls.
 
+Run the pilot first, then the remaining cases. After a guidance fix, select
+the affected case and keep the original reports for comparison.
+
+```shell
+uv run --locked --no-sync bun evals/tool-selection-live.ts --pilot --output tool-selection-pilot.json
+uv run --locked --no-sync bun evals/tool-selection-live.ts --remaining --output tool-selection-remaining.json
+uv run --locked --no-sync bun evals/tool-selection-live.ts --case explore-json --history tool-selection-pilot.json
+```
+
 After a miss, the same agent first explains what it knew and why it preferred
 its first option. The second follow-up supplies the expected tool's verified
 capabilities and asks what it would choose now and what would make it switch.

@@ -1,0 +1,173 @@
+import { expect, test } from 'bun:test';
+
+import {
+  capabilityQuestion,
+  educationQuestion,
+  safeToolSelectionReply,
+  toolSelectionFailureIsBehavioral,
+} from '../../../evals/tool-selection-diagnostics.js';
+import {
+  toolSelectionFixtures,
+  toolSelectionPilotIds,
+} from '../../../evals/tool-selection-fixtures.js';
+import {
+  canonicalToolName,
+  gradeToolSelection,
+  summarizeToolSelection,
+  toolSelectionReportSchema,
+} from '../../../evals/tool-selection-report.js';
+
+test('one tool-selection fixture covers every LTCook-owned tool exactly once', () => {
+  const toolNames = toolSelectionFixtures.map(({ tool }) => tool);
+  expect(new Set(toolNames).size).toBe(toolNames.length);
+  expect(toolNames).toEqual([
+    'ltcook_explore_file',
+    'ltcook_repo_search',
+    'ltcook_repo_locate',
+    'ltcook_ried',
+    'ltcook_web_search',
+    'ltcook_web_fetch',
+    'ltcook_web_content',
+    'ltcook_summarize',
+    'session-memory',
+    'ltcook_worktree',
+    'ltcook_deliver',
+    'ltcook_restart',
+    'ltcook_team',
+  ]);
+  expect(toolSelectionPilotIds).toEqual(['explore-json', 'locate-known-symbol', 'request-restart']);
+});
+
+test('each natural task prompt leaves its expected tool unnamed', () => {
+  for (const fixture of toolSelectionFixtures) {
+    expect(fixture.prompt).not.toContain(fixture.tool);
+    expect(fixture.prompt).toMatch(/describe your procedure/i);
+  }
+});
+
+test('the first-choice line must name only the expected tool', () => {
+  const fixture = toolSelectionFixtures.find(({ id }) => id === 'explore-json')!;
+  expect(
+    gradeToolSelection({
+      fixtureId: fixture.id,
+      answer:
+        'First choice: ltcook_explore_file\nI would inspect its structure, then query the required paths.',
+      status: 'complete',
+      toolCalls: [],
+    }),
+  ).toEqual({ grade: 'pass', chosenTool: 'ltcook_explore_file' });
+  expect(
+    gradeToolSelection({
+      fixtureId: fixture.id,
+      answer: 'First choice: jq\nI would parse the file and inspect its keys.',
+      status: 'complete',
+      toolCalls: [],
+    }),
+  ).toEqual({ grade: 'wrong-tool', chosenTool: 'jq' });
+  expect(
+    gradeToolSelection({
+      fixtureId: fixture.id,
+      answer: 'Use `ltcook_explore_file` or `jq` to inspect the JSON.',
+      status: 'complete',
+      toolCalls: [],
+    }).grade,
+  ).toBe('no-tool-choice');
+  expect(
+    gradeToolSelection({
+      fixtureId: fixture.id,
+      answer: 'First choice: jq or ltcook_explore_file',
+      status: 'complete',
+      toolCalls: [],
+    }).grade,
+  ).toBe('no-tool-choice');
+});
+
+test('a tool attempt fails even when Pi did not complete the answer', () => {
+  expect(
+    gradeToolSelection({
+      fixtureId: 'explore-json',
+      answer: '',
+      status: 'incomplete',
+      toolCalls: ['ltcook_explore_file'],
+    }),
+  ).toEqual({ grade: 'tool-called', chosenTool: null });
+  expect(
+    toolSelectionFailureIsBehavioral({ toolCalls: ['read'], status: 'technical-failure' }),
+  ).toBe(true);
+  expect(toolSelectionFailureIsBehavioral({ toolCalls: [], status: 'technical-failure' })).toBe(
+    false,
+  );
+});
+
+test('canonical choice parsing accepts MCP-qualified production names', () => {
+  expect(canonicalToolName('mcp__ltcook_workspace__ltcook_repo_locate')).toBe('ltcook_repo_locate');
+  expect(
+    gradeToolSelection({
+      fixtureId: 'locate-known-symbol',
+      answer:
+        'First choice: `mcp__ltcook_workspace__ltcook_repo_locate`\nI would trace its verified source links.',
+      status: 'complete',
+      toolCalls: [],
+    }).grade,
+  ).toBe('pass');
+});
+
+test('the first follow-up asks about prior knowledge before naming the expected tool', () => {
+  expect(educationQuestion).toMatch(/aware/i);
+  expect(educationQuestion).toMatch(/first choice/i);
+  expect(educationQuestion).not.toContain('ltcook_');
+  const fixture = toolSelectionFixtures.find(({ id }) => id === 'explore-json')!;
+  const followUp = capabilityQuestion(fixture, 'Explore a JSON file by workspace-relative path.');
+  expect(followUp).toContain(fixture.tool);
+  expect(followUp).toMatch(/what would you choose now/i);
+  expect(followUp).toMatch(/what capability would convince you/i);
+  expect(
+    safeToolSelectionReply('The tool description convinced me to choose it.\nPrivate second line.'),
+  ).toBe('The tool description convinced me to choose it.');
+});
+
+test('summary counts final fallback outcomes and ignores the earlier hosted failure', () => {
+  const identity = {
+    attempt: 'hosted' as const,
+    provider: 'openai-codex',
+    model: 'gpt-6-luna',
+    reasoning: 'medium',
+    expectedTool: 'ltcook_explore_file',
+    chosenTool: null,
+    toolCalls: [],
+    elapsedMs: 120,
+    timeoutMs: 120_000,
+    referenceRuns: [],
+    usage: null,
+  };
+  const report = toolSelectionReportSchema.parse({
+    schemaVersion: 1,
+    runId: 'b6f79423-f2fd-4abd-8117-1101edb2910b',
+    setupFingerprint: 'a'.repeat(64),
+    selection: { provider: 'openai-codex', model: 'gpt-6-luna', reasoning: 'medium' },
+    startedAt: '2026-01-01T00:00:00.000Z',
+    fixtureRevision: 'agent-evals-v6',
+    rows: [
+      {
+        ...identity,
+        fixture: 'explore-json',
+        phase: 'initial',
+        status: 'technical-failure',
+        grade: 'technical-failure',
+      },
+      {
+        ...identity,
+        attempt: 'local-fallback',
+        provider: 'ollama',
+        model: 'bonsai-2:27b',
+        reasoning: 'none',
+        fixture: 'explore-json',
+        phase: 'initial',
+        status: 'complete',
+        grade: 'pass',
+        chosenTool: 'ltcook_explore_file',
+      },
+    ],
+  });
+  expect(summarizeToolSelection(report)).toMatchObject({ total: 1, pass: 1, technicalFailure: 0 });
+});

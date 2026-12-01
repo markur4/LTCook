@@ -44,7 +44,7 @@ function descriptor(tool: Tool): ToolSelectionTool {
   return {
     name: tool.name,
     description: tool.description ?? '',
-    parameters: tool.inputSchema as TObject,
+    parameters: tool.inputSchema as unknown as TObject,
   };
 }
 
