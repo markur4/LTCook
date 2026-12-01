@@ -360,12 +360,14 @@ test.each(['explorer', 'explorer-tmp'])(
       } as unknown as ExtensionAPI;
       await activate(pi);
 
-      const tool = tools.get('session-memory');
+      const tool = tools.get('ltcook_conversation_history');
       if (!tool) throw new Error('Session Memory was not registered');
       const input = { query: 'prior decisions' };
       expect(await guard({ toolName: tool.name, input })).toEqual({ block: true, reason });
       expect((await guard({ toolName: 'write', input: { path: 'project.ts' } }))?.block).toBe(true);
-      expect(calls).toEqual([{ path: '/v1/tool/authorize', toolName: 'session-memory' }]);
+      expect(calls).toEqual([
+        { path: '/v1/tool/authorize', toolName: 'ltcook_conversation_history' },
+      ]);
 
       precheckAllowed = true;
       expect(await guard({ toolName: tool.name, input })).toBeUndefined();
@@ -374,10 +376,10 @@ test.each(['explorer', 'explorer-tmp'])(
       invocationAllowed = true;
       expect((await execute()).details).toEqual({ matches: [] });
       expect(calls).toEqual([
-        { path: '/v1/tool/authorize', toolName: 'session-memory' },
-        { path: '/v1/tool/authorize', toolName: 'session-memory' },
-        { path: '/v1/workspace-tool', toolName: 'session-memory' },
-        { path: '/v1/workspace-tool', toolName: 'session-memory' },
+        { path: '/v1/tool/authorize', toolName: 'ltcook_conversation_history' },
+        { path: '/v1/tool/authorize', toolName: 'ltcook_conversation_history' },
+        { path: '/v1/workspace-tool', toolName: 'ltcook_conversation_history' },
+        { path: '/v1/workspace-tool', toolName: 'ltcook_conversation_history' },
       ]);
     } finally {
       server.stop(true);

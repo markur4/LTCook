@@ -285,6 +285,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- **Breaking:** 💥 Call `ltcook_conversation_history` to search authorized
+  conversation history and reopen original messages. The previous tool name
+  was `session-memory`.
+
 - **Breaking:** 💥 Managed Git Passes use a checkout confirmed in Plan approval.
   For an existing Pass without an association, approve its exact checkout
   through the trusted planning workflow. Use the bundled Paseo plugin with the

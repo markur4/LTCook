@@ -626,7 +626,7 @@ export default async function activate(
   if (memoryEnabled) {
     pi.registerTool({
       name: SESSION_MEMORY_TOOL_NAME,
-      label: 'Session Memory',
+      label: 'Conversation history',
       description: sessionMemoryDescription,
       parameters: sessionMemoryInput,
       async execute(_id, input, signal) {
