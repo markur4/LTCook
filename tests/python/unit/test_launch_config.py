@@ -551,7 +551,9 @@ def test_workspace_launch_uses_shell_provenance_before_resolving(monkeypatch, tm
 
     class Resolved:
         workspace = tmp_path
-        paths = SimpleNamespace(require=lambda _kind: tmp_path / "appdata")
+        paths = SimpleNamespace(
+            source="default", require=lambda _kind: tmp_path / "appdata"
+        )
 
         def build(self, bundle):
             return config
@@ -635,7 +637,9 @@ def test_production_javascript_root_defaults_under_deployment(monkeypatch, tmp_p
 
     class Resolved:
         workspace = None
-        paths = SimpleNamespace(require=lambda _kind: tmp_path / "appdata")
+        paths = SimpleNamespace(
+            source="default", require=lambda _kind: tmp_path / "appdata"
+        )
 
         def build(self, bundle):
             return config
