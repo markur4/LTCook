@@ -14,6 +14,12 @@ import type { RuntimeActor, RuntimeController } from '../workflow-api/index.js';
 import { canonicalWorkspace } from '../core/workspace.js';
 import { handleAuditRoute, isAuditRoute } from './runtime-audit-routes.js';
 import type { InstructionAuditService } from '../services/instruction-audit/service.js';
+import {
+  handleCatalogRoute,
+  isCatalogRoute,
+  type AcceptCatalogObservation,
+} from './runtime-catalog-routes.js';
+import type { CatalogService } from '../services/catalog/service.js';
 import type { EvalRunService } from '../evals/service.js';
 import type { PaseoHost } from './paseo.js';
 import type { PaseoWorkspaceServices } from './paseo-workspace-services.js';
@@ -229,6 +235,7 @@ export class RuntimeApi {
   }
   private evals: EvalRunService | undefined;
   private instructionAudit?: InstructionAuditService;
+  private catalog?: { service: CatalogService; acceptObservation?: AcceptCatalogObservation };
   private bugScan?: BugScanActivity;
   private bugHunterModelGate?: (sessionId: string, nativeAgentId: string) => boolean;
   private bugFix?: {
@@ -263,6 +270,9 @@ export class RuntimeApi {
   }
   setInstructionAudit(service: InstructionAuditService): void {
     this.instructionAudit = service;
+  }
+  setCatalog(service: CatalogService, acceptObservation?: AcceptCatalogObservation): void {
+    this.catalog = { service, acceptObservation };
   }
 
   setEval(service: EvalRunService): void {
@@ -412,11 +422,13 @@ export class RuntimeApi {
     const toolRoute = isToolRoute(request.url) ? request.url : undefined;
     const sessionRoute = isSessionRoute(request.url) ? request.url : undefined;
     const auditRoute = isAuditRoute(request.url) ? request.url : undefined;
+    const catalogRoute = isCatalogRoute(request.url) ? request.url : undefined;
     const isPostRoute =
       activityRoute !== undefined ||
       toolRoute !== undefined ||
       sessionRoute !== undefined ||
       auditRoute !== undefined ||
+      catalogRoute !== undefined ||
       [
         '/v1/model/catalog',
         '/v1/model/resolve',
@@ -836,6 +848,21 @@ export class RuntimeApi {
           return;
         }
         response.writeHead(200).end('{}');
+        return;
+      }
+      if (catalogRoute) {
+        if (!this.catalog || this.stopping) {
+          response.writeHead(503).end('{"error":"Catalog is unavailable"}');
+          return;
+        }
+        await handleCatalogRoute(
+          catalogRoute,
+          parsed,
+          response,
+          actor,
+          this.catalog.service,
+          this.catalog.acceptObservation,
+        );
         return;
       }
       if (auditRoute) {

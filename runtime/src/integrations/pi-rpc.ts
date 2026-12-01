@@ -408,27 +408,34 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
           ...(hasEvaluationStatus ? [evaluationStatus] : []),
           ...(managed || !parsed.noExtensions
             ? [
-                async (pi: Parameters<ExtensionFactory>[0]) => {
-                  const extensionFile = path.join(
-                    path.dirname(fileURLToPath(import.meta.url)),
-                    import.meta.url.endsWith('.ts') ? 'pi-extension.ts' : 'pi-extension.js',
-                  );
-                  const {
-                    default: activate,
-                    activateStandaloneInspect,
-                    activateStandaloneRied,
-                    activateStandaloneRepoSearch,
-                  } = (await import(
-                    pathToFileURL(extensionFile).href
-                  )) as typeof import('./pi-extension.js');
-                  if (managed) await activate(pi, () => guidance!.inspection);
-                  else if (!injectedWorkspaceTools) {
-                    const sessionId = sessionManager.getSessionId();
-                    activateStandaloneRied(pi, cwd, sessionId);
-                    activateStandaloneRepoSearch(pi, cwd, sessionId);
-                    if (inspectWorkspace)
-                      activateStandaloneInspect(pi, inspectWorkspace, sessionId);
-                  }
+                {
+                  name: 'ltcook-native',
+                  factory: async (pi: Parameters<ExtensionFactory>[0]) => {
+                    const extensionFile = path.join(
+                      path.dirname(fileURLToPath(import.meta.url)),
+                      import.meta.url.endsWith('.ts') ? 'pi-extension.ts' : 'pi-extension.js',
+                    );
+                    const {
+                      default: activate,
+                      activateStandaloneInspect,
+                      activateStandaloneRied,
+                      activateStandaloneRepoSearch,
+                    } = (await import(
+                      pathToFileURL(extensionFile).href
+                    )) as typeof import('./pi-extension.js');
+                    if (managed) {
+                      await activate(pi, () => guidance!.inspection, {
+                        nativeSessionId: sessionManager.getSessionId(),
+                        servers: mcpServers,
+                      });
+                    } else if (!injectedWorkspaceTools) {
+                      const sessionId = sessionManager.getSessionId();
+                      activateStandaloneRied(pi, cwd, sessionId);
+                      activateStandaloneRepoSearch(pi, cwd, sessionId);
+                      if (inspectWorkspace)
+                        activateStandaloneInspect(pi, inspectWorkspace, sessionId);
+                    }
+                  },
                 },
               ]
             : []),

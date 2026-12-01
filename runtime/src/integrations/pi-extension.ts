@@ -3,6 +3,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { setTimeout } from 'node:timers';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,6 +14,7 @@ import { createColgrepProvider } from '../repository/providers/colgrep.js';
 import { redactDiagnosticText, Telemetry } from '../diagnostics/telemetry.js';
 import { repositoryIndexDiagnosticEvent } from '../services/repository-index.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
+import { collectPiCatalogObservation, declaredMcpServer } from '../services/catalog/harnesses.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
 import type { RiedRequest } from '../repository/requests.js';
 import { createInspectTool } from '../tools/inspect.js';
@@ -64,6 +66,7 @@ async function activateOptionalBrowser(pi: ExtensionAPI): Promise<void> {
 export default async function activate(
   pi: ExtensionAPI,
   inspection?: () => GuidanceInspection,
+  catalog?: { nativeSessionId: string; servers: readonly { name: string; config: unknown }[] },
 ): Promise<void> {
   const nativeAgentId = process.env.LTCOOK_NATIVE_AGENT_ID;
   const sessionId = process.env.LTCOOK_SESSION_ID;
@@ -647,7 +650,8 @@ export default async function activate(
       },
     });
   }
-  for (const tool of repositoryTools()) {
+  const repoTools = repositoryTools();
+  for (const tool of repoTools) {
     registerRepositoryTool(pi, tool, async (input, signal) => {
       const response = await invokeWorkspaceTool(
         tool.name,
@@ -691,6 +695,51 @@ export default async function activate(
     });
   }
   if (!bugScan) await activateOptionalBrowser(pi);
+  if (catalog && !evaluation && !bugScan) {
+    const ltcookNames = new Set([
+      'ltcook_team',
+      riedToolDefinition.name,
+      DELIVER_TOOL_NAME,
+      SESSION_MEMORY_TOOL_NAME,
+      ...repoTools.map(({ name }) => name),
+      ...webDefinitions.map(({ name }) => name),
+    ]);
+    function publishCatalog(attempts = 1) {
+      if (!catalog) return;
+      try {
+        const servers = new Map<string, NonNullable<ReturnType<typeof declaredMcpServer>>>();
+        for (const { name, config } of [...catalog.servers, ...pi.getMcpServers()]) {
+          const declared = declaredMcpServer(name, config);
+          if (declared && !servers.has(name)) servers.set(name, declared);
+        }
+        const guidance = inspection?.();
+        const observation = collectPiCatalogObservation({
+          nativeSessionId: catalog.nativeSessionId,
+          tools: pi.getAllTools(),
+          activeNames: pi.getActiveTools(),
+          ltcookNames,
+          servers: [...servers.values()],
+          guidance: guidance && !guidance.diagnostics.length ? guidance.resources : undefined,
+        });
+        const retry = () => {
+          if (attempts > 1)
+            void delay(1000, undefined, { ref: false }).then(() => publishCatalog(attempts - 1));
+        };
+        void rpc('/v1/catalog/observe', { observation })
+          .then((response) => {
+            if (response.status === 403 || response.status === 503) retry();
+          })
+          .catch(retry);
+      } catch {
+        // > Catalog sampling cannot affect native activation or model turns.
+      }
+    }
+    pi.on('session_start', () => publishCatalog(5));
+    pi.on('agent_start', () => publishCatalog());
+    pi.on('model_select', () => publishCatalog());
+    pi.on('session_tree', () => publishCatalog());
+    pi.on('agent_settled', () => publishCatalog());
+  }
 }
 
 function repositoryTools(colgrep?: ReturnType<typeof createColgrepProvider>) {

@@ -31,6 +31,7 @@ import { useFocusedAgent } from '../explorer-panels';
 import { openSkillDocument } from './SkillDocument';
 import { openRepositoryQuery } from './RepositoryQuery';
 import { BUG_HUNTER_PANEL_ID } from './BugHunter';
+import { CATALOG_SCREEN } from './Catalog';
 
 type ActivityPanelProps = PluginWorkspacePanelProps & {
   client: Pick<PluginClientContext, 'composers' | 'openPanel' | 'openScreen'>;
@@ -237,6 +238,24 @@ function ObservedActivity(
                 : undefined
             }
           />
+          <Section theme={theme} title="Agent Catalog" />
+          <View style={{ alignSelf: 'flex-start' }}>
+            <ActivityButton
+              theme={theme}
+              label={`Open Catalog for agent ${selectedAgentId}`}
+              onPress={() =>
+                client.openScreen({
+                  screenId: CATALOG_SCREEN,
+                  params: {
+                    scope: JSON.stringify({ kind: 'agent', agentId: selectedAgentId }),
+                  },
+                })
+              }
+              compact
+            >
+              <ActivityText theme={theme}>Tools · Instructions · Skills</ActivityText>
+            </ActivityButton>
+          </View>
           <Section theme={theme} title="Agent" />
           <ActivityAgentCard
             theme={theme}
