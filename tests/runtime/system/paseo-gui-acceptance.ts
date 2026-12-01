@@ -753,14 +753,19 @@ try {
   await browser('wait', manualModel);
   assert.equal((await browser('get', 'count', automaticModel)).trim(), '0');
   await browser('click', manualSettings);
-  await clickButton('Run Manual Audit');
+  await browser('click', `${group} [aria-label="Run Manual Audit"]`);
   await browser('wait', '--text', 'Allow hosted Manual Audit?');
+  assert.equal(
+    (await browser('get', 'count', '[aria-label="Allow this audit only"]')).trim(),
+    '1',
+    'Only the audit card that requested authorization shows the consent controls',
+  );
   await clickButton('Run local static checks');
   await browser('wait', '--text', 'Latest audit report');
   assert.deepEqual(auditRequests, [], 'Static checks do not dispatch hosted inference');
   assert(!(await browser('snapshot')).includes('No complete conflict baseline yet.'));
 
-  await clickButton('Run Manual Audit');
+  await browser('click', `${group} [aria-label="Run Manual Audit"]`);
   await browser('wait', '--text', 'Allow hosted Manual Audit?');
   await clickButton('Remember for this workspace and source scope');
   await browser('wait', `${group} [aria-label="Open last full audit"]`);
@@ -845,6 +850,33 @@ try {
   await browser('wait', '--text', 'Renamer');
   await openExplorerPanel('Activity');
   await browser('wait', '--text', 'Recent conversation activity');
+  stage = 'instruction-audit-in-activity';
+  const activityAuditRun = `${explorer} [aria-label="Run Manual Audit"]`;
+  await browser('wait', activityAuditRun);
+  assert.equal(
+    (await browser('get', 'count', `${explorer} [aria-label^="Audit workspace:"]`)).trim(),
+    '0',
+    'Activity audits its current workspace directly',
+  );
+  assert.equal(
+    (
+      await browser('get', 'attr', `${explorer} [aria-label="Continuous Audit"]`, 'aria-checked')
+    ).trim(),
+    'false',
+    'Activity shows the current workspace’s disabled Continuous Audit',
+  );
+  const activityReport = `${explorer} [aria-label="Open last full audit"]`;
+  await browser('wait', activityReport);
+  await browser('click', `${explorer} [aria-label^="Instruction conflicts,"]`);
+  await browser('click', `${explorer} [aria-label="Open source AGENTS.md:1–1"]`);
+  await browser(
+    'wait',
+    '--fn',
+    `Array.from(document.querySelectorAll('[data-testid="file-source-editor"] .cm-line'))
+      .some(line => line.textContent === ${JSON.stringify(auditRequirements[0])})`,
+  );
+  await browser('click', activityReport);
+  await browser('wait', '--text', 'Instruction Audit report');
   assert.equal(
     runtime.listSessions(workspace, 'default-minimal').length,
     1,
