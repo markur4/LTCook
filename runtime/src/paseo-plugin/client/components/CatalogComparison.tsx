@@ -4,6 +4,7 @@ import { useRpc } from '@getpaseo/plugin/client';
 import { SettingsSelect } from '@getpaseo/plugin/client/ui';
 import {
   catalogSnapshotRpc,
+  type CatalogCategory,
   type CatalogEntry,
   type CatalogScope,
   type CatalogScopeOption,
@@ -13,10 +14,17 @@ import {
   compareCatalogSnapshots,
   type CatalogComparisonRow,
 } from '../../shared/catalog-comparison';
+import {
+  catalogCategorySummary,
+  catalogCoverageFor,
+  claimLabel,
+  sourceLabel,
+} from '../catalog-coverage';
 import { Action, Card, Label } from './PanelChrome';
 import type { Theme } from './PanelChrome';
 
 type ComparisonFilter = 'all' | 'differences' | 'shared' | 'exclusive';
+const categories: CatalogCategory[] = ['tools', 'instructions', 'skills'];
 
 function displayClaim(claim: string): string {
   return claim[0]!.toLocaleUpperCase() + claim.slice(1);
@@ -76,6 +84,58 @@ function CaptureHeader({ snapshot, theme }: { snapshot: CatalogSnapshot; theme: 
               .join(' · ')
           : 'Native session and checkout metadata unavailable'}
       </Label>
+    </View>
+  );
+}
+
+function SnapshotCategoryCoverage({
+  snapshot,
+  category,
+  theme,
+}: {
+  snapshot: CatalogSnapshot;
+  category: CatalogCategory;
+  theme: Theme;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const summary = catalogCategorySummary(snapshot, category);
+  const coverage = catalogCoverageFor(snapshot, category);
+  const agentId = snapshot.scope.kind === 'agent' ? snapshot.scope.agentId : 'unknown';
+
+  return (
+    <View testID={`ltcook-catalog-comparison-coverage-${agentId}-${category}`} style={{ gap: 5 }}>
+      <View>
+        <Action
+          theme={theme}
+          title={`${category[0]!.toLocaleUpperCase()}${category.slice(1)} · ${summary.count} discovered · ${summary.status} coverage · ${expanded ? 'Hide' : 'Explain'}`}
+          selected={expanded}
+          onPress={() => setExpanded((value) => !value)}
+        />
+      </View>
+      {expanded && (
+        <View style={{ gap: 4, paddingLeft: 8 }}>
+          {coverage.coverage.length ? (
+            coverage.coverage.map((item, index) => (
+              <Label
+                key={`${item.source}-${item.claim}-${item.domain}-${index}`}
+                theme={theme}
+                muted
+              >
+                {sourceLabel(item.source)} · {claimLabel(item.claim)} · {item.domain} · {item.state}
+                {item.reason ? ` · ${item.reason}` : ''}
+              </Label>
+            ))
+          ) : (
+            <Label theme={theme} muted>
+              {coverage.detail}
+            </Label>
+          )}
+          <Label theme={theme} muted>
+            Complete applies only to the listed source, scope, category, claim, and domain.
+            Unreported claims remain unknown.
+          </Label>
+        </View>
+      )}
     </View>
   );
 }
@@ -179,10 +239,12 @@ export function CatalogComparison({
   theme,
   scopeOptions,
   onOpenEntry,
+  onBackToBrowse,
 }: {
   theme: Theme;
   scopeOptions: readonly CatalogScopeOption[];
   onOpenEntry: (scope: CatalogScope, snapshotId: string, entry: CatalogEntry) => void;
+  onBackToBrowse: () => void;
 }) {
   const requestSnapshot = useRpc(catalogSnapshotRpc);
   const agents = useMemo(
@@ -308,6 +370,9 @@ export function CatalogComparison({
       contentContainerStyle={{ gap: 8 }}
     >
       <Card theme={theme}>
+        <View testID="ltcook-catalog-comparison-back">
+          <Action theme={theme} title="Back to Catalog entries" onPress={onBackToBrowse} />
+        </View>
         <Label theme={theme} heading>
           Compare agent snapshots
         </Label>
@@ -391,11 +456,14 @@ export function CatalogComparison({
           {snapshots.map((snapshot) => (
             <Card key={snapshot.id} theme={theme}>
               <CaptureHeader snapshot={snapshot} theme={theme} />
-              {!snapshot.coverage.length && (
-                <Label theme={theme} muted>
-                  Coverage was not reported. Missing entries remain unknown.
-                </Label>
-              )}
+              {categories.map((category) => (
+                <SnapshotCategoryCoverage
+                  key={`${snapshot.id}:${category}`}
+                  snapshot={snapshot}
+                  category={category}
+                  theme={theme}
+                />
+              ))}
             </Card>
           ))}
           {Object.entries(captureFailures).map(([agentId, reason]) => (

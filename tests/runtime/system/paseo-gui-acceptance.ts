@@ -147,6 +147,10 @@ const provider = createHttpServer(async (request, response) => {
         body.includes(catalogCodexPrompt),
         'The native Responses request carries the fixture prompt',
       );
+      assert(
+        body.includes(catalogRuntimeInstruction),
+        'The actual native Codex request includes injected guidance that Catalog cannot inspect',
+      );
       catalogCodexCalls++;
       const id = 'response_catalog_comparison';
       const item = {
@@ -2366,10 +2370,17 @@ try {
   const modelCallsBeforeComparison = modelCalls + catalogCodexCalls;
   if (!(await browser('snapshot')).includes('button "Catalog"')) await clickButton('Open menu');
   await clickButton('Catalog');
-  await browser(
-    'click',
-    await visibleCatalog('[data-testid="ltcook-catalog-compare-toggle"] [role="button"]'),
-  );
+  await browser('wait', '--text', 'Compare agents');
+  await clickButton('Compare agents');
+  await browser('wait', '--text', 'Compare agent snapshots');
+  await browser('set', 'viewport', '390', '844');
+  await browser('wait', '--fn', 'window.innerWidth === 390');
+  await clickButton('Back to Catalog entries');
+  await browser('wait', '--text', 'Compare agents');
+  await browser('set', 'viewport', '1440', '1000');
+  await browser('wait', '--fn', 'window.innerWidth === 1440');
+  await clickButton('Compare agents');
+  await browser('wait', '--text', 'Compare agent snapshots');
   for (const agentId of [crossAgent.id, nativeCodex.id]) {
     const selector = `[data-testid="ltcook-catalog-compare-agent-${agentId}"] [role="button"]`;
     await browser('click', await visibleCatalog(selector));
@@ -2380,6 +2391,9 @@ try {
   );
   await browser('wait', '--text', 'Harness · codex');
   await browser('wait', '--text', 'Harness · pi');
+  const codexCoverage = `[data-testid="ltcook-catalog-comparison-coverage-${nativeCodex.id}-instructions"] [role="button"]`;
+  await browser('click', await visibleCatalog(codexCoverage));
+  await browser('wait', '--text', 'Effective Codex instructions');
   await visibleCatalog('[data-testid="ltcook-catalog-comparison-filter"] [role="button"]');
   await browser('find', 'role', 'button', 'click', '--name', 'Comparison entries:');
   await browser('find', 'role', 'menuitem', 'click', '--name', 'Shared entries', '--exact');

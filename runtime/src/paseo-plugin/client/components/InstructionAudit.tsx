@@ -355,6 +355,7 @@ export function WorkspaceInstructionAudit({
   workspaceLabel,
   workspaceSelector,
   selectedAgentId,
+  selectedAgentWorkspaceId,
   openScreen,
   openFile,
   collapsible = false,
@@ -364,6 +365,7 @@ export function WorkspaceInstructionAudit({
   workspaceLabel: string;
   workspaceSelector?: ReactNode;
   selectedAgentId?: string;
+  selectedAgentWorkspaceId?: string;
   collapsible?: boolean;
   openScreen: PluginSidebarItemProps['openScreen'];
   openFile?: (target: AuditFileLocation) => void;
@@ -372,11 +374,11 @@ export function WorkspaceInstructionAudit({
   const [sessionScopeAgentId, setSessionScopeAgentId] = useState<string>();
   const agentId =
     selectedAgentId && selectedAgentId === sessionScopeAgentId ? selectedAgentId : undefined;
+  const auditWorkspaceId = agentId ? (selectedAgentWorkspaceId ?? workspaceId) : workspaceId;
   const auditScope = useMemo(
-    () => ({ workspaceId, ...(agentId ? { agentId } : {}) }),
-    [agentId, workspaceId],
+    () => ({ workspaceId: auditWorkspaceId, ...(agentId ? { agentId } : {}) }),
+    [agentId, auditWorkspaceId],
   );
-  const subscriptionInput = useMemo(() => auditScope, [auditScope]);
   const scopeIdentity = JSON.stringify(auditScope);
   const activeScopeIdentity = useRef(scopeIdentity);
   activeScopeIdentity.current = scopeIdentity;
@@ -388,11 +390,11 @@ export function WorkspaceInstructionAudit({
   const inFlight = useRef(false);
   const active = useRef(true);
   const streamSequence = useRef(0);
-  const stream = useSubscription(instructionAuditSubscription, subscriptionInput, (next) => {
+  const stream = useSubscription(instructionAuditSubscription, auditScope, (next) => {
     if (
       !active.current ||
       activeScopeIdentity.current !== scopeIdentity ||
-      next.workspaceId !== workspaceId ||
+      next.workspaceId !== auditWorkspaceId ||
       next.agentId !== agentId
     )
       return;
@@ -426,7 +428,7 @@ export function WorkspaceInstructionAudit({
       if (
         !active.current ||
         activeScopeIdentity.current !== requestScopeIdentity ||
-        next.workspaceId !== workspaceId ||
+        next.workspaceId !== auditWorkspaceId ||
         next.agentId !== agentId
       )
         return;
@@ -726,7 +728,7 @@ export function WorkspaceInstructionAudit({
         {status.conflicts.length ? (
           <AuditFindings
             theme={theme}
-            workspaceId={workspaceId}
+            workspaceId={auditWorkspaceId}
             agentId={agentId}
             findings={status.conflicts}
             openFile={openFile}
@@ -745,7 +747,7 @@ export function WorkspaceInstructionAudit({
           theme={theme}
           label="Last full audit"
           report={status.lastAudit}
-          workspaceId={workspaceId}
+          workspaceId={auditWorkspaceId}
           agentId={agentId}
           openScreen={openScreen}
         />
@@ -759,7 +761,7 @@ export function WorkspaceInstructionAudit({
           theme={theme}
           label="Latest audit report"
           report={status.latestReport}
-          workspaceId={workspaceId}
+          workspaceId={auditWorkspaceId}
           agentId={agentId}
           openScreen={openScreen}
         />

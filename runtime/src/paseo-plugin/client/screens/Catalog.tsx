@@ -23,6 +23,12 @@ import {
   type CatalogSource,
   type CatalogCoverage,
 } from '../../shared/catalog';
+import {
+  catalogCategorySummary,
+  catalogCoverageFor,
+  claimLabel,
+  sourceLabel,
+} from '../catalog-coverage';
 import { Action, Card, Label } from '../components/PanelChrome';
 import type { Theme } from '../components/PanelChrome';
 import { CatalogEntryDetails } from '../components/CatalogEntryDetails';
@@ -57,7 +63,6 @@ const sources: CatalogSource[] = [
   'session',
 ];
 
-type CoverageStatus = 'Complete' | 'Partial' | 'Unknown';
 type AvailabilityFilter = 'all' | 'confirmed' | 'excluded' | 'unknown';
 type CatalogViewState = {
   scope: CatalogScope;
@@ -113,65 +118,7 @@ function categoryLabel(category: CatalogCategory): string {
   return category[0]!.toLocaleUpperCase() + category.slice(1);
 }
 
-function sourceLabel(source: CatalogSource): string {
-  switch (source) {
-    case 'harness-pi':
-      return 'Harness · Pi';
-    case 'harness-codex':
-      return 'Harness · Codex';
-    case 'model-provider':
-      return 'Model provider';
-    case 'ltcook':
-      return 'LTCook';
-    case 'ltcook-team':
-      return 'LTCook Team';
-    case 'paseo':
-      return 'Paseo';
-    case 'user':
-      return 'User';
-    case 'repository':
-      return 'Repository';
-    case 'third-party':
-      return 'Third-party';
-    case 'session':
-      return 'Session';
-  }
-}
-
-function claimLabel(claim: CatalogClaim): string {
-  return claim[0]!.toLocaleUpperCase() + claim.slice(1);
-}
-
-function coverageFor(snapshot: CatalogSnapshot, category: CatalogCategory) {
-  const coverage = snapshot.coverage.filter((item) => item.category === category);
-  const status: CoverageStatus = !coverage.length
-    ? 'Unknown'
-    : coverage.some((item) => item.state === 'partial')
-      ? 'Partial'
-      : coverage.every((item) => item.state === 'complete')
-        ? 'Complete'
-        : 'Unknown';
-  const detail = coverage.length
-    ? coverage
-        .map(
-          (item) =>
-            `${sourceLabel(item.source)} · ${claimLabel(item.claim)} · ${item.domain} · ${item.state}${item.reason ? ` · ${item.reason}` : ''}`,
-        )
-        .join('\n')
-    : 'No adapter reported coverage for this category.';
-  return { status, detail, coverage };
-}
-
-/** Shared category counts and coverage semantics for Catalog entry points. */
-export function catalogCategorySummary(
-  snapshot: CatalogSnapshot,
-  category: CatalogCategory,
-): { count: number; status: CoverageStatus } {
-  return {
-    count: snapshot.entries.filter((entry) => entry.category === category).length,
-    status: coverageFor(snapshot, category).status,
-  };
-}
+export { catalogCategorySummary };
 
 function entryEvidence(entry: CatalogEntry, historical: boolean): string {
   if (!entry.observations.length) return 'Evidence · Unknown · no observation';
@@ -716,7 +663,7 @@ export function Catalog(
   const categorySummary = currentSnapshot
     ? catalogCategorySummary(currentSnapshot, category)
     : undefined;
-  const coverage = currentSnapshot ? coverageFor(currentSnapshot, category) : undefined;
+  const coverage = currentSnapshot ? catalogCoverageFor(currentSnapshot, category) : undefined;
 
   const browser = (
     <ScrollView
@@ -961,9 +908,16 @@ export function Catalog(
         <CatalogEntryDetails
           theme={props.theme}
           detail={detail}
-          loading={loadingDetail}
+          loading={loadingDetail || (!currentSnapshot && loadingSnapshot)}
           historical={Boolean(historicalSnapshotId)}
-          error={detailError}
+          error={
+            detailError ??
+            (!currentSnapshot && snapshotError
+              ? historicalSnapshotId
+                ? `Historical Catalog snapshot ${historicalSnapshotId} could not be opened; it may have expired or its source access may have changed. ${snapshotError}`
+                : snapshotError
+              : undefined)
+          }
           scopeOptions={scopeOptions}
           sourceNavigationAvailable={sourceNavigationAvailable}
           onBack={() => {
@@ -989,6 +943,7 @@ export function Catalog(
       <CatalogComparison
         theme={props.theme}
         scopeOptions={scopeOptions}
+        onBackToBrowse={() => setComparisonOpen(false)}
         onOpenEntry={(entryScope, snapshotId, entry) => {
           setComparisonOpen(false);
           setScope(entryScope);

@@ -652,6 +652,7 @@ function ActivityPanel(props: ActivityPanelProps) {
         : fallbackId
       : (props.focusedChatAgentId ?? undefined);
   const selectedAgentId = nativeChatId ?? workspaceView.selectedAgentId;
+  const selectedAgentWorkspaceId = useAgent(selectedAgentId ?? '', (agent) => agent.workspaceId);
   const sidebar = useRef<NativeScrollView | null>(null);
   const sidebarSize = useRef({ viewport: 0, content: 0 });
   const pendingSidebarOffset = useRef(0);
@@ -750,11 +751,17 @@ function ActivityPanel(props: ActivityPanelProps) {
             <Section theme={props.theme} title="Services" />
             <WorkspaceServices theme={props.theme} />
             <WorkspaceInstructionAudit
-              key={JSON.stringify([props.host.id, props.workspaceId, selectedAgentId])}
+              key={JSON.stringify([
+                props.host.id,
+                props.workspaceId,
+                selectedAgentId,
+                selectedAgentWorkspaceId,
+              ])}
               theme={props.theme}
               workspaceId={props.workspaceId}
               workspaceLabel={workspaceLabel || 'this workspace'}
               selectedAgentId={selectedAgentId}
+              selectedAgentWorkspaceId={selectedAgentWorkspaceId}
               collapsible
               openFile={auditSourceNavigation(props)}
               openScreen={(input) => props.client.openScreen(input)}
