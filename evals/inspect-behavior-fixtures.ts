@@ -72,6 +72,17 @@ const runtimeManifest = z
 const inspectWorkloadFixtures: readonly InspectWorkloadFixture[] = [
   { ...knownJsonValue, workload: 'targeted-retrieval' },
   {
+    id: 'markdown-section-navigation',
+    workload: 'structural-exploration',
+    file: {
+      path: 'maintainer.md',
+      content: readFileSync(new URL('../docs/Development.md', import.meta.url), 'utf8'),
+    },
+    prompt:
+      'In the "Maintainer environment" section of maintainer.md, what exact command creates the checkout’s virtual environment with the documented Python version? Return JSON with the command as the string value of "answer".',
+    answer: 'uv venv --python 3.13 .venv',
+  },
+  {
     id: 'unfamiliar-toml',
     workload: 'structural-exploration',
     file: {

@@ -248,9 +248,9 @@ test('every native call requires runtime authorization and runtime failures bloc
     const registered = registeredTools.get('ltcook_team');
     if (!registered) throw new Error('Coordination tool was not registered');
     expect(registeredTools.has('ltcook_ried')).toBe(true);
-    expect(registeredTools.has('ltcook_inspect')).toBe(false);
+    expect(registeredTools.has('ltcook_explore_file')).toBe(false);
     expect(
-      (await guard({ toolName: 'ltcook_inspect', input: { file: 'fixture.json' } }))?.block,
+      (await guard({ toolName: 'ltcook_explore_file', input: { file: 'fixture.json' } }))?.block,
     ).toBe(true);
     expect(
       Value.Check(registered.parameters, {

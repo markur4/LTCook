@@ -316,12 +316,15 @@ and shells use their harness permissions for operations in other checkouts.
   available base branch or commit for comparison.
 - Ask RIED to map a directory for a bounded file tree or outline a specific
   source file or directory. See the [RIED operations and limits](References.md#repository-inventory).
-- Ask the agent to explore an unfamiliar JSON, TOML, YAML, XML, or CSV file.
-  `ltcook_inspect` is available by default in sessions with a workspace
-  file-read grant. It starts with an overview and reuses paths to retrieve
-  values, select records, profile a collection, or aggregate scores.
+- Ask the agent to explore an unfamiliar JSON, TOML, YAML, XML, CSV, or Markdown
+  file. `ltcook_explore_file` is available by default in sessions with a
+  workspace file-read grant. For structured data, start with an overview and
+  use the returned paths to query values. For Markdown, start with headings
+  and use the returned line ranges to read sections.
+  CLI tools are a fallback when the explorer is unavailable, cannot access
+  the file, or cannot answer the request.
   Set `runtime.inspect_enabled = false` in AppRC to opt out.
-  See [Inspect selectors and limits](References.md#structured-file-inspection).
+  See [file exploration requests and limits](References.md#file-exploration).
 - Use `ltcook_repo_search` for source evidence. Ask for an
   exact identifier to use ripgrep or ask a question by meaning to use ColGREP.
   Choose **Semantic** in Query Repo or use `mode: "semantic"` when common words
