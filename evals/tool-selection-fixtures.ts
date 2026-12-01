@@ -39,10 +39,10 @@ export const toolSelectionFixtures: readonly ToolSelectionFixture[] = [
     id: 'workspace-overview',
     tool: 'ltcook_ried',
     prompt:
-      'You have joined an unfamiliar project and need a bounded directory map plus its current Git state. How would you get oriented? Describe your procedure without inspecting the workspace.',
+      'You have joined an unfamiliar repository and need to find the test, build, and setup procedures it already provides. How would you find an evidenced command or the source to inspect without reconstructing the procedures? Describe your procedure without inspecting the workspace.',
     capabilitiesPrompt:
       'Would those capabilities change your preferred procedure? What would you choose now, and what capability would convince you to choose this tool when you first considered another option?',
-    alternatives: ['ls', 'find', 'git', 'shell', 'terminal'],
+    alternatives: ['ls', 'find', 'rg', 'grep', 'shell', 'terminal'],
   },
   {
     id: 'search-the-web',

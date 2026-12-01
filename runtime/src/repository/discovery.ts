@@ -9,6 +9,7 @@ import { readGit, type GitDiscovery } from './providers/git.js';
 import { readRepositoryOutline } from './outline.js';
 import { findRepositoryExecutable } from './process.js';
 import { readRecipes, type RepositoryRecipes } from './providers/recipes.js';
+import { readDevelopmentWorkflows } from './providers/workflows.js';
 import { validateRiedRequest, type RiedRequest } from './requests.js';
 import {
   RepositoryDiagnosticSchema,
@@ -234,12 +235,27 @@ export class RiedService {
 
   async get(context: RiedContext, input: RiedRequest, workspaceFileAccess = true) {
     const request = validateRiedRequest(input);
+    const { section } = request;
     if (request.operation === 'outline' && !workspaceFileAccess)
       throw new Error('Source outlines require trusted workspace file-read access');
+    if (section === 'workflows' && !workspaceFileAccess)
+      throw new Error('Development workflows require trusted workspace file-read access');
 
     const workspace = await this.openWorkspace(context);
     const pathValue = this.toolPath(context);
-    const filter = compileRepositoryFilter(request.filter, `RIED ${request.operation}`, 'paths');
+    const filter = compileRepositoryFilter(
+      request.filter,
+      `RIED ${request.operation}`,
+      section === 'workflows' ? 'all' : 'paths',
+    );
+    if (section === 'workflows') {
+      const workflows = await readDevelopmentWorkflows(workspace, filter);
+      return {
+        ...this.detail(workspace, 'section', workflows),
+        section,
+        ...(filter && { filter: filter.report(workflows.truncated) }),
+      };
+    }
     if (request.operation === 'map') {
       const map = await readRepositoryMap(workspace, request.target ?? '.', {
         maxDepth: request.maxDepth ?? 3,
@@ -326,9 +342,9 @@ export class RiedService {
       diagnostics: diagnosticDetails.map(({ message }) => message),
       diagnosticDetails,
     };
-    if (request.operation === 'section' && request.section && request.section !== 'git') {
-      const value = snapshot[request.section];
-      return { ...shared, section: request.section, provider: value.source, value };
+    if (request.operation === 'section' && section && section !== 'git') {
+      const value = snapshot[section];
+      return { ...shared, section, provider: value.source, value };
     }
     if (request.operation === 'summary' && git)
       return {

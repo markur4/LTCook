@@ -72,6 +72,10 @@ await writeFile(path.join(workspace, retryPath), retrySource);
 await writeFile(path.join(optOutWorkspace, retryPath), retrySource);
 await writeFile(path.join(workspace, 'notes.txt'), material);
 await writeFile(path.join(workspace, 'settings.json'), '{"profiles":[{"name":"fixture"}]}');
+await writeFile(
+  path.join(workspace, 'package.json'),
+  JSON.stringify({ packageManager: 'bun@1.4.4', scripts: { verify: 'printf verified' } }),
+);
 await writeFile(path.join(workspace, 'profiles.csv'), 'name,score\nfixture,7\n');
 await writeFile(path.join(workspace, 'guide.md'), '# Setup\n\nRun the fixture.\n# Cleanup\n');
 await writeFile(
@@ -193,6 +197,8 @@ const provider = createServer(async (request, response) => {
     assert.match(instructions, /Use hybrid when keyword matches are useful/);
     assert.match(instructions, /conceptual Locate query use mode:.*semantic.*trace\.mode/);
     assert.match(instructions, /Locate location/);
+    if (marker.endsWith('_reads_development_workflows'))
+      assert.match(instructions, /use the ltcook_ried workflows section/);
     assert.match(instructions, /prefer ltcook_web_search for web searches/);
     assert.match(instructions, /ltcook_web_fetch to read sources/);
     assert.equal(
@@ -600,6 +606,7 @@ async function exercise(
   toolInput?:
     | { path: string }
     | { action: 'status' }
+    | { operation: 'section'; section: 'workflows' }
     | { text: string }
     | { file: string; mode: 'get'; paths: string[] }
     | { file: string; mode: 'get'; lines: { start: number; end: number } }
@@ -615,17 +622,19 @@ async function exercise(
   tool =
     toolInput && 'action' in toolInput
       ? DELIVER_TOOL_NAME
-      : toolInput && 'operation' in toolInput
-        ? 'ltcook_worktree'
-        : toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
-          ? 'ltcook_repo_locate'
-          : toolInput && 'query' in toolInput
-            ? 'ltcook_repo_search'
-            : toolInput && 'file' in toolInput
-              ? 'ltcook_explore_file'
-              : toolInput
-                ? 'ltcook_summarize'
-                : 'ltcook_ried';
+      : toolInput && 'section' in toolInput
+        ? 'ltcook_ried'
+        : toolInput && 'operation' in toolInput
+          ? 'ltcook_worktree'
+          : toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
+            ? 'ltcook_repo_locate'
+            : toolInput && 'query' in toolInput
+              ? 'ltcook_repo_search'
+              : toolInput && 'file' in toolInput
+                ? 'ltcook_explore_file'
+                : toolInput
+                  ? 'ltcook_summarize'
+                  : 'ltcook_ried';
   argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
   inspectExpected = expectInspect;
@@ -647,6 +656,19 @@ async function exercise(
   if (providerError) throw providerError;
   assert.equal(outcome.status, 'idle', outcome.error ?? phase);
   assert.equal(calls, before + 1, `${tool} did not run through ${phase}.`);
+}
+
+function verifyDevelopmentWorkflow(content: string) {
+  const { value: result } = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+  assert.equal(result.section, 'workflows');
+  assert(
+    result.value.items.some(
+      (item: { kind: string; source: string; argv?: string[] }) =>
+        item.kind === 'invocation' &&
+        item.source === 'package.json' &&
+        JSON.stringify(item.argv) === JSON.stringify(['bun', 'run', 'verify']),
+    ),
+  );
 }
 
 async function exerciseInspect(
@@ -807,6 +829,12 @@ try {
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
   });
   await exercise(ordinaryCodex, 'codex_fresh');
+  await exercise(
+    ordinaryCodex,
+    'codex_reads_development_workflows',
+    { operation: 'section', section: 'workflows' },
+    verifyDevelopmentWorkflow,
+  );
   await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
   await exerciseInspect(
     ordinaryCodex,
@@ -828,6 +856,12 @@ try {
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
   });
   await exercise(ordinaryPi, 'pi_fresh');
+  await exercise(
+    ordinaryPi,
+    'pi_reads_development_workflows',
+    { operation: 'section', section: 'workflows' },
+    verifyDevelopmentWorkflow,
+  );
   await exerciseInspect(ordinaryPi, 'pi_inspects_file');
   await exerciseInspect(ordinaryPi, 'pi_inspects_csv', 'profiles.csv', "$['rows'][0]['name']");
   await exercise(
