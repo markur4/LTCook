@@ -16,6 +16,7 @@ import {
   type Timeline,
   type TimelineItem,
 } from './activity-uses';
+import { recordedToolStatus, summarizeToolCall } from './activity-tool-calls';
 import { isSkillDocumentCandidate } from './skill-paths';
 import { BUG_HUNTER_AGENT_METADATA } from '../shared/bughunter';
 import { observePaseoTimeline, type PaseoDiagnosticReporter } from './paseo-diagnostics';
@@ -58,6 +59,7 @@ export function nativeActivity(agent: PaseoAgent, events?: AgentEvents): AgentAc
       : null;
   return {
     id: agent.id,
+    ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     name: agent.title || agent.labels['ltcook.member'] || agent.provider,
     worktree: agent.cwd
       ? {
@@ -344,12 +346,7 @@ class AgentTimeline {
     const skillId = use?.name ?? prior?.call.skillId;
     const skillDocumentAvailable = use?.documentAvailable ?? prior?.call.skillDocumentAvailable;
     const startedAt = prior?.call.startedAt ?? at;
-    const state =
-      item.status === 'completed'
-        ? 'success'
-        : item.status === 'canceled'
-          ? 'cancelled'
-          : item.status;
+    const state = recordedToolStatus(item.status);
     const durationMs =
       prior?.call.status === 'running' ? Math.max(0, at - startedAt) : prior?.call.durationMs;
     this.calls.set(key, {
@@ -357,6 +354,7 @@ class AgentTimeline {
       call: {
         id: item.callId,
         name: item.name,
+        ...summarizeToolCall(item),
         startedAt,
         status: state,
         ...(target ? { target } : {}),

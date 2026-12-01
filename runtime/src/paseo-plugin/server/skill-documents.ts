@@ -4,12 +4,11 @@ import path from 'node:path';
 import type { PaseoAgent, PaseoAgentHandle } from '@getpaseo/client';
 import type { ActivityAnchor } from '../shared/activity';
 import {
+  findActivityOccurrence,
   listedSkillCommands,
   observeSkillUse,
   parseSkillMarkdown,
   registeredSkillFiles,
-  timelineAnchor,
-  timelineTime,
   type RegisteredSkill,
 } from './activity-uses';
 
@@ -37,39 +36,7 @@ export async function readSkillDocument(
   let file: string | undefined;
 
   if (occurrence) {
-    const page = await handle.timeline.refetch({
-      direction: 'after',
-      cursor: { epoch: occurrence.epoch, seq: Math.max(0, occurrence.position - 1) },
-      projection: 'canonical',
-      limit: 8,
-    });
-    if (
-      !page.agent ||
-      page.agent.archivedAt ||
-      page.epoch !== occurrence.epoch ||
-      page.error ||
-      page.reset ||
-      page.staleCursor ||
-      page.gap
-    ) {
-      throw unavailable();
-    }
-    const entry = page.entries.find((candidate) => {
-      if (
-        candidate.seqEnd !== occurrence.position ||
-        (occurrence.turnId && candidate.turnId !== occurrence.turnId)
-      ) {
-        return false;
-      }
-      const target = timelineAnchor(
-        candidate.item,
-        page.epoch,
-        candidate.seqEnd,
-        timelineTime(candidate.timestamp),
-        candidate.turnId,
-      );
-      return target?.kind === occurrence.kind && target.id === occurrence.id;
-    });
+    const entry = await findActivityOccurrence(handle, agent, occurrence);
     if (!entry) throw unavailable();
     const commands = (await listedSkillCommands(handle)) ?? new Map();
     const use = observeSkillUse(agent, { commands, files: catalog }, entry.item, occurrence.at);
