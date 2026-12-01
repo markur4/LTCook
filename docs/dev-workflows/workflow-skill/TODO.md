@@ -1,6 +1,6 @@
-# Active checklist — Development workflow automation skill
+# Completed checklist — Development workflow automation skill
 
-See the [Pass plan](PLAN.md), [Goal plan](Goal-Plan.md),
+See the [Pass plan](PLAN.md), [Goal plan](../Goal-Plan.md),
 [LTCook issue #168](https://github.com/markur4/LTCook/issues/168), and
 [dotfiles issue #21](https://github.com/markur4/dotfiles/issues/21).
 
@@ -9,12 +9,12 @@ See the [Pass plan](PLAN.md), [Goal plan](Goal-Plan.md),
 - [x] W2 — Implement and audit the maintained create-and-reuse evaluation.
 - [x] W3 — Verify the source, native discovery, live evaluation and Traditional Tests.
 - [x] W4 — Review both exact Pass code snapshots and reconcile corrections.
-- [ ] W5 — Integrate both reviewed PRs, deploy only the assigned skill, and verify cleanup.
+- [x] W5 — Integrate both reviewed PRs, deploy only the assigned skill, and verify cleanup.
 
-Pass 1 has integrated. The output interception investigation follows Pass 2
-integration. PR #147 and its local Run work remain preserved.
+Both Passes have integrated. The [output interception investigation](../output-interception/PLAN.md)
+follows Pass 2. PR #147 and its local Run work remain preserved.
 
-The canonical skill source is published in [dotfiles draft PR #22](https://github.com/markur4/dotfiles/pull/22).
+The canonical skill source is published in [dotfiles PR #22](https://github.com/markur4/dotfiles/pull/22).
 Source validation, the one-target chezmoi preview and apply, byte parity,
 and 36 maintained Unix tests passed. Fresh Pi found one skill command.
 Codex's offline prompt preview found the skill name and description. The
@@ -34,7 +34,8 @@ calls or token usage remain in the private evidence directory.
 The unchanged evaluator retry passed the author, baseline and reuse stages.
 The author verified the saved script, and independent valid and invalid
 fixtures confirmed correct effects, failure status and preserved inputs. A
-fresh agent discovered and ran the exact saved script through RIED. Both arms
+fresh agent found the exact saved script through RIED and ran it with the
+fixture shell. Both arms
 passed using five tool calls. The comparison used one matched sample with
 selected GPT-6 Luna high through native Pi and fixture-scoped tools. The
 provider supplied no independently observed response model ID.
@@ -61,3 +62,7 @@ with six workers. The [dotfiles PR](https://github.com/markur4/dotfiles/pull/22)
 merged as `7fe73773d55e8480cbb959806856f35646af4f29`. Its parents and tree
 matched the reviewed scope, the applied skill matched the merged source,
 and the linked dotfiles issue, Pass branch and worktree were reconciled.
+
+[LTCook #170](https://github.com/markur4/LTCook/pull/170) merged as
+`4fa700d3d54e160c8427cafd58827768ef569a79`. The expected parents, reviewed
+tree `34423d`, local target, and Pass branch and worktree cleanup were verified.
