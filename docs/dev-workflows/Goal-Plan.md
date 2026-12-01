@@ -178,10 +178,16 @@ the upstream Output Compression patch decision are outside this authorization.
   parents, merged tree, local target and cleanup were verified.
 - Pass 2 has one checkout for the canonical [dotfiles skill](https://github.com/markur4/dotfiles/issues/21)
   and one for the LTCook evaluation and records. See the [active checklist](TODO.md).
-- The canonical skill is in [dotfiles draft PR #22](https://github.com/markur4/dotfiles/pull/22).
+- The canonical skill was merged in [dotfiles PR #22](https://github.com/markur4/dotfiles/pull/22)
+  as `7fe73773d55e8480cbb959806856f35646af4f29`.
   Its source validation, targeted apply and fresh Pi and Codex automatic
-  discovery passed. Matched create-and-reuse evidence is pending.
+  discovery passed. A first Pi session authored and validated the workflow.
+  A fresh Pi session found it through RIED and ran the exact script. Both
+  comparison arms passed. Reuse used five tool calls, as did the baseline,
+  and added 896 total tokens and 4.65 s in one sample. The sample demonstrates
+  the handoff and leaves productivity savings unproven. See the [Pass 2
+  checklist](TODO.md) and [PR #170](https://github.com/markur4/LTCook/pull/170).
 - PR #147 remained draft on `7a1dd634237837cecde20d2db8e268b250d65e69`
   when checked. Its two local evaluation edits are preserved.
-- Remaining work starts with Pass 2 skill discovery and reuse evidence,
-  combined review and integration, then the independent investigation.
+- Remaining work starts with final LTCook integration, then the
+  independent investigation.
