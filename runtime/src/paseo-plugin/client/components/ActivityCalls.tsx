@@ -1,11 +1,13 @@
-import { useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import { View, type ScrollView as NativeScrollView } from 'react-native';
 import { Icon, ScrollView, SettingsSelect, TextInput } from '@getpaseo/plugin/client/ui';
 import type { ActivityAnchor, SkillLoad, ToolCall } from '../../shared/activity';
 import {
   ACTIVITY_CALL_FILTERS,
+  activityCallKey,
   groupActivityCalls,
-  sameToolOccurrence,
+  sameActivityCall,
+  type ActivityCallIdentity,
   type ActivityCallFilter,
   type ToolOccurrence,
 } from '../activity-call-groups';
@@ -80,6 +82,69 @@ export function ShowInChatButton({
   );
 }
 
+export function ActivitySearchInput({
+  theme,
+  label,
+  value,
+  testID,
+  onChangeText,
+  onSubmitEditing,
+  maxLength,
+  editable,
+}: {
+  theme: Theme;
+  label: string;
+  value: string;
+  testID: string;
+  onChangeText: (value: string) => void;
+  onSubmitEditing?: () => void;
+  maxLength?: number;
+  editable?: boolean;
+}) {
+  return (
+    <TextInput
+      testID={testID}
+      accessibilityLabel={label}
+      placeholder={label}
+      placeholderTextColor={theme.colors.foregroundMuted}
+      value={value}
+      onChangeText={onChangeText}
+      onSubmitEditing={onSubmitEditing}
+      maxLength={maxLength}
+      editable={editable}
+      style={{
+        color: theme.colors.foreground,
+        backgroundColor: theme.colors.surface1,
+        borderColor: theme.colors.border,
+        borderWidth: 1,
+        borderRadius: 4,
+        paddingVertical: 5,
+        paddingHorizontal: 7,
+        fontSize: 12,
+        minWidth: 0,
+      }}
+    />
+  );
+}
+
+export function CallStatusFilter({
+  status,
+  onChange,
+}: {
+  status: ActivityCallFilter;
+  onChange: (status: ActivityCallFilter) => void;
+}) {
+  return (
+    <SettingsSelect<ActivityCallFilter>
+      testID="ltcook-activity-status"
+      label="Call status"
+      value={status}
+      options={ACTIVITY_CALL_FILTERS}
+      onValueChange={onChange}
+    />
+  );
+}
+
 export function RecentCallFilters({
   theme,
   filters,
@@ -91,37 +156,22 @@ export function RecentCallFilters({
 }) {
   return (
     <View style={{ gap: 5 }}>
-      <TextInput
+      <ActivitySearchInput
+        theme={theme}
         testID="ltcook-activity-search"
-        accessibilityLabel="Search recent calls"
-        placeholder="Search recent calls"
-        placeholderTextColor={theme.colors.foregroundMuted}
+        label="Search recent calls"
         value={filters.search}
         onChangeText={(search) => onChange({ ...filters, search })}
-        style={{
-          color: theme.colors.foreground,
-          backgroundColor: theme.colors.surface1,
-          borderColor: theme.colors.border,
-          borderWidth: 1,
-          borderRadius: 4,
-          paddingVertical: 5,
-          paddingHorizontal: 7,
-          fontSize: 12,
-          minWidth: 0,
-        }}
       />
-      <SettingsSelect<ActivityCallFilter>
-        testID="ltcook-activity-status"
-        label="Call status"
-        value={filters.status}
-        options={ACTIVITY_CALL_FILTERS}
-        onValueChange={(status) => onChange({ ...filters, status })}
+      <CallStatusFilter
+        status={filters.status}
+        onChange={(status) => onChange({ ...filters, status })}
       />
     </View>
   );
 }
 
-type CallActions = {
+export type CallActions = {
   onOpenToolCall?: (call: ToolCall, target: ToolOccurrence) => void;
   onShowInChat?: (target: ActivityAnchor) => void;
   onOpenSkill?: (skill: SkillLoad) => void;
@@ -143,16 +193,14 @@ function CallRow({
   groupName: string;
   index: number;
   count: number;
-  selectedCall: ToolOccurrence | null;
+  selectedCall: ActivityCallIdentity | null;
 }) {
   const time = new Date(call.startedAt).toLocaleTimeString();
   const label = count === 1 ? groupName : `${groupName} ${index + 1} of ${count}`;
   const preview = call.preview || call.description;
   const target = call.target;
   const toolTarget = target?.kind === 'tool' ? { ...target, kind: target.kind } : undefined;
-  const selected = Boolean(
-    toolTarget && selectedCall && sameToolOccurrence(selectedCall, toolTarget),
-  );
+  const selected = Boolean(toolTarget && selectedCall && sameActivityCall(selectedCall, call));
   const skill =
     call.skillId && call.skillDocumentAvailable && target
       ? { id: call.skillId, name: call.skillId, loadedAt: target.at, occurrences: [target] }
@@ -217,6 +265,7 @@ export function ActivityCalls({
   selectedCall,
   initialScrollOffset,
   onScrollOffset,
+  emptyLabel,
   ...actions
 }: CallActions & {
   theme: Theme;
@@ -224,14 +273,25 @@ export function ActivityCalls({
   filters: ActivityCallFilters;
   expansion: ActivityCallExpansion;
   onExpansion: (expansion: ActivityCallExpansion) => void;
-  selectedCall: ToolOccurrence | null;
+  selectedCall: ActivityCallIdentity | null;
   initialScrollOffset: number;
   onScrollOffset: (offset: number) => void;
+  emptyLabel?: string | null;
 }) {
   const scroll = useRef<NativeScrollView>(null);
   const restoreOffset = useRef(initialScrollOffset);
-  const filtered = Boolean(filters.search.trim() || filters.status !== 'all');
-  const categories = groupActivityCalls(calls ?? [], filters);
+  const { search, status } = filters;
+  const filtered = Boolean(search.trim() || status !== 'all');
+  const empty =
+    emptyLabel === undefined
+      ? filtered
+        ? 'No matching calls.'
+        : 'No observed calls.'
+      : emptyLabel;
+  const categories = useMemo(
+    () => groupActivityCalls(calls ?? [], { search, status }),
+    [calls, search, status],
+  );
   function toggleCategory(kind: ToolCall['kind']) {
     const categories = new Set(expansion.categories);
     if (!categories.delete(kind)) categories.add(kind);
@@ -270,9 +330,9 @@ export function ActivityCalls({
         </ActivityButton>
         {open && calls && (
           <View style={{ gap: 4, paddingLeft: 6 }}>
-            {groups.length === 0 && (
+            {groups.length === 0 && empty && (
               <ActivityText theme={theme} tone="muted">
-                {filtered ? 'No matching calls.' : 'No observed calls.'}
+                {empty}
               </ActivityText>
             )}
             {groups.map((group) => {
@@ -315,12 +375,10 @@ export function ActivityCalls({
                     <View style={{ gap: 2, paddingLeft: 6 }}>
                       {group.calls.slice(0, limit).map((call, index) => (
                         <CallRow
-                          key={JSON.stringify([
-                            call.id,
-                            call.target?.epoch,
-                            call.target?.position,
-                            call.startedAt,
-                          ])}
+                          key={
+                            activityCallKey(call) ??
+                            JSON.stringify([call.id, call.startedAt, index])
+                          }
                           theme={theme}
                           call={call}
                           groupName={group.name}
