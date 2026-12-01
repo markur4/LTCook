@@ -17,3 +17,9 @@ follows verified integration of this Pass.
 
 The locked Pass environment is prepared. D2 has handed off its shared route
 and Traditional Tests. D4 owns executing the checks and recording the outcomes.
+
+The first candidate passed lint and types, 758 Bun and 309 Python tests,
+the native Paseo Pi and Codex fixture, and the workflow tool-selection case.
+Review found source starvation at the preview cap and a compound Just
+attribute that could be misclassified. Reverify the corrections before
+integration.

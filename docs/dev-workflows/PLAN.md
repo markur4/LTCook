@@ -73,7 +73,9 @@ No new framework, installer change, release or production deployment is needed.
 Verify that known invocations are literal and stay separate from leads, that
 untracked and modified files and removals are observed in a warm checkout, and
 that filter/authorization behavior matches the RIED route. Check bounded
-output, symlink scope, and configuration with executable-looking syntax.
+output, symlink scope, and configuration with executable-looking syntax. The
+compact preview interleaves source paths. The existing text and regex fields
+select workflow names before the preview limit, independently of path scope.
 Run focused RIED checks and the repository's `just check` and `just test`.
 Use the existing offline native Paseo fixture for Pi and Codex exposure, and
 run the updated `workspace-overview` Tool-selection Behavior Evaluation with

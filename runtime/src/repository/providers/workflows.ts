@@ -27,6 +27,8 @@ const maximumInputBytes = 512 * 1024;
 const maximumJustSources = 20;
 const taskName = /^[a-zA-Z0-9_][\w.:-]{0,95}$/;
 const justIdentifier = /^[a-zA-Z_][\w-]{0,95}$/;
+const descriptiveJustAttribute =
+  /^\[(?:group|doc)\s*\(\s*(?:'[^'\\]*'|"[^"\\]*")\s*\)\s*\]\s*(?:#.*)?$/;
 const developmentPurpose =
   /\b(?:tests?|testing|verification|lint(?:ing)?|format(?:ting)?|checks?|build(?:ing)?|release[sd]?|releasing|setup|environment|maintenance|diagnostics?)\b/i;
 const scriptName = /\.(?:sh|bash|zsh|fish|ps1|cmd|bat|py|rb|pl|js|mjs|cjs|ts|lua)$/i;
@@ -62,7 +64,7 @@ function visible(source: string): boolean {
 }
 
 class WorkflowDiscovery {
-  private readonly items = new Map<string, DevelopmentWorkflow>();
+  private readonly itemsBySource = new Map<string, Map<string, DevelopmentWorkflow>>();
   private readonly sources = new Map<string, Promise<string | undefined>>();
   private sourceBytes = maximumInputBytes;
   private directoryEntries = maximumDirectoryEntries;
@@ -89,14 +91,19 @@ class WorkflowDiscovery {
 
   add(item: DevelopmentWorkflow) {
     if (!item.name || item.name.length > 120 || /[\u0000-\u001f]/.test(item.name)) return;
-    if (this.filter && !this.filter.allowsPath(item.source)) return;
-    const key = `${item.source}\0${item.name}`;
-    if (this.items.has(key)) return;
-    if (this.items.size === maximumItems) {
+    if (this.filter && (!this.filter.allowsPath(item.source) || !this.filter.allowsText(item.name)))
+      return;
+    let items = this.itemsBySource.get(item.source);
+    if (!items) {
+      items = new Map<string, DevelopmentWorkflow>();
+      this.itemsBySource.set(item.source, items);
+    }
+    if (items.has(item.name)) return;
+    if (items.size === maximumItems) {
       this.result.truncated = true;
       return;
     }
-    this.items.set(key, item);
+    items.set(item.name, item);
   }
 
   lead(source: string, name: string, purpose: string) {
@@ -190,7 +197,20 @@ class WorkflowDiscovery {
   }
 
   finish() {
-    this.result.value.items = [...this.items.values()];
+    const sources = [...this.itemsBySource.values()].map((items) => [...items.values()]);
+    // > Sample across files so one task manifest cannot crowd out other workflow sources.
+    sample: for (let index = 0; index < maximumItems; index++) {
+      for (const source of sources) {
+        const item = source[index];
+        if (!item) continue;
+        if (this.result.value.items.length === maximumItems) {
+          this.result.truncated = true;
+          break sample;
+        }
+        this.result.value.items.push(item);
+      }
+    }
+    this.result.truncated ||= this.filter?.exhaustedContentBudget ?? false;
     if (this.result.truncated && this.result.diagnostics.length < 6)
       this.result.diagnostics.push({
         source: 'workflows',
@@ -244,7 +264,9 @@ async function discoverMake(scan: WorkflowDiscovery) {
   let definition = 0;
   let conditional = 0;
   let dynamic = false;
-  if (lines.some((line) => /^(?!\t)(?:.*\s)?\.RECIPEPREFIX\s*[:+?]?=/.test(line))) {
+  const recipePrefix =
+    /^(?!\t)\s*(?:(?:override|export|private)\s+)*\.RECIPEPREFIX\s*(?::+|[+?!])?=/;
+  if (lines.some((line) => recipePrefix.test(line))) {
     scan.lead(source, path.posix.basename(source), 'Make recipe prefixes require inspection.');
     return;
   }
@@ -345,9 +367,9 @@ async function discoverJust(scan: WorkflowDiscovery, directory: string) {
         attributes.push(line);
         continue;
       }
-      const privateItem = attributes.some((attribute) => /^\[private(?:\s|\])/.test(attribute));
+      const privateItem = attributes.some((attribute) => /^\[private[\s,\]]/.test(attribute));
       const undecided =
-        uncertain || attributes.some((attribute) => !/^\[(?:group|doc)\s*\(/.test(attribute));
+        uncertain || attributes.some((attribute) => !descriptiveJustAttribute.test(attribute));
       attributes = [];
       const imported = /^import\??\s+(['"])([^'"\\]+)\1\s*(?:#.*)?$/.exec(line);
       const module = /^mod\??\s+([\w-]+)(?:\s+(['"])([^'"\\]+)\2)?\s*(?:#.*)?$/.exec(line);
@@ -514,7 +536,8 @@ async function discoverCi(scan: WorkflowDiscovery) {
   );
   for (const { source } of workflows) {
     const input = await scan.text(source);
-    const name = input && /^name:\s*['"]?([^'"#\r\n]{1,120}?)['"]?\s*(?:#.*)?$/m.exec(input)?.[1];
+    const name =
+      input && /^name:[ \t]*['"]?([^'"#\r\n]{1,120}?)['"]?[ \t]*(?:#.*)?\r?$/m.exec(input)?.[1];
     scan.lead(
       source,
       name?.trim() || path.posix.basename(source),

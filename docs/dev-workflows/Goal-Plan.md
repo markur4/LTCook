@@ -166,8 +166,12 @@ the upstream Output Compression patch decision are outside this authorization.
   `796061a08aa5e38206a9d1ca65244e1c362e0c2c`. Its branch is
   `codex/dev-workflow-discovery`.
 - The Pass checkout has its locked environment. The static provider, RIED entry
-  point, guidance and regression fixtures are in place. Exact-candidate
-  verification is in progress.
+  point, guidance and regression fixtures are in place in
+  [draft PR #169](https://github.com/markur4/LTCook/pull/169).
+- The first candidate passed local checks, offline native Pi and Codex
+  exposure, and the workflow selection evaluation. Combined review found
+  preview starvation and incorrect treatment of compound Just attributes.
+  Corrections and their verification are in progress.
 - PR #147 remained draft on `7a1dd634237837cecde20d2db8e268b250d65e69`
   when checked. Its two local evaluation edits are preserved.
 - Remaining work starts with Pass 1 implementation, verification, review and

@@ -62,7 +62,10 @@ test('RIED reports evidenced commands and leads from a checkout without a Justfi
     'package.json',
     JSON.stringify({ packageManager: 'npm@10.9.0', scripts: { test: `touch "${sentinel}"` } }),
   );
-  fixture.write('Makefile', `.PHONY: check-local\ncheck-local:\n\ttouch "${sentinel}"\n`);
+  fixture.write(
+    'Makefile',
+    `# .RECIPEPREFIX = >\n.PHONY: check-local\ncheck-local:\n\ttouch "${sentinel}"\n`,
+  );
   fixture.write('agents/dev/verify-release.sh', `#!/bin/sh\ntouch "${sentinel}"\n`);
   fixture.write('scripts/verify.sh', `#!/bin/sh\ntouch "${sentinel}"\n`);
   fixture.write('src/self_dev/__init__.py', '');
@@ -72,6 +75,7 @@ test('RIED reports evidenced commands and leads from a checkout without a Justfi
     '.github/workflows/check.yml',
     'name: Checks\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n',
   );
+  fixture.write('.github/workflows/unnamed.yml', 'name:\non: push\n');
 
   const result = await fixture.read();
   expect(result).toMatchObject({
@@ -103,6 +107,11 @@ test('RIED reports evidenced commands and leads from a checkout without a Justfi
             kind: 'lead',
             name: 'Checks',
             source: '.github/workflows/check.yml',
+          }),
+          expect.objectContaining({
+            kind: 'lead',
+            name: 'unnamed.yml',
+            source: '.github/workflows/unnamed.yml',
           }),
         ]),
       },
@@ -175,6 +184,41 @@ test('RIED reports static Just recipe provenance and leaves required arguments u
   expect(JSON.stringify(result)).not.toContain(sentinel);
 });
 
+test('RIED leaves Just recipes with unverified compound attributes as leads', async () => {
+  const fixture = workflowFixture();
+  fixture.write(
+    'justfile',
+    [
+      "[group('development'), windows]",
+      'check-windows:',
+      '    @true',
+      "[doc('Windows tooling'), windows]",
+      'mod tooling "tooling.just"',
+      "[group('development')]",
+      'check:',
+      '    @true',
+      '',
+    ].join('\n'),
+  );
+  fixture.write('tooling.just', 'lint:\n    @true\n');
+
+  expect(await fixture.read()).toMatchObject({
+    value: {
+      value: {
+        items: expect.arrayContaining([
+          expect.objectContaining({ kind: 'lead', name: 'check-windows', source: 'justfile' }),
+          expect.objectContaining({ kind: 'lead', name: 'tooling::lint', source: 'tooling.just' }),
+          expect.objectContaining({
+            kind: 'invocation',
+            name: 'check',
+            argv: ['just', '--justfile', 'justfile', 'check'],
+          }),
+        ]),
+      },
+    },
+  });
+});
+
 test('RIED enforces workflow file access, filters paths, and stays inside the checkout', async () => {
   const fixture = workflowFixture();
   fixture.write('scripts/check.sh', '#!/bin/sh\necho check\n');
@@ -221,4 +265,51 @@ test('RIED does not evaluate dynamic Make expressions and bounds workflow output
   expect(result).toMatchObject({ value: { status: 'partial', truncated: true } });
   expect(JSON.stringify(result).length).toBeLessThan(12_000);
   expect(existsSync(sentinel)).toBe(false);
+});
+
+test('RIED samples multiple workflow sources and filters names before applying the output cap', async () => {
+  const fixture = workflowFixture();
+  const scripts = Object.fromEntries(
+    Array.from({ length: 60 }, (_, index) => [`check-${index}`, 'echo check']),
+  );
+  fixture.write('package.json', JSON.stringify({ packageManager: 'npm@10.9.0', scripts }));
+  fixture.write('agents/dev/verify-release.sh', '#!/bin/sh\necho verify\n');
+
+  const sample = await fixture.read();
+  expect(sample).toMatchObject({
+    value: {
+      truncated: true,
+      value: {
+        items: expect.arrayContaining([
+          expect.objectContaining({ kind: 'invocation', source: 'package.json' }),
+          expect.objectContaining({ kind: 'lead', source: 'agents/dev/verify-release.sh' }),
+        ]),
+      },
+    },
+  });
+  expect(JSON.stringify(sample)).not.toContain('check-59');
+
+  const filtered = await fixture.read({
+    includePaths: ['package.json'],
+    includeText: ['check-'],
+    excludeText: ['check-50'],
+    includeRegex: ['-5[089]$'],
+    excludeRegex: ['-58$'],
+  });
+  expect(filtered).toMatchObject({
+    value: {
+      truncated: false,
+      filter: { rejectedUnits: 59, budgetExhausted: false },
+      value: {
+        items: [
+          expect.objectContaining({
+            kind: 'invocation',
+            source: 'package.json',
+            name: 'check-59',
+            argv: ['npm', 'run', 'check-59'],
+          }),
+        ],
+      },
+    },
+  });
 });

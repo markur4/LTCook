@@ -243,7 +243,11 @@ export class RiedService {
 
     const workspace = await this.openWorkspace(context);
     const pathValue = this.toolPath(context);
-    const filter = compileRepositoryFilter(request.filter, `RIED ${request.operation}`, 'paths');
+    const filter = compileRepositoryFilter(
+      request.filter,
+      `RIED ${request.operation}`,
+      section === 'workflows' ? 'all' : 'paths',
+    );
     if (section === 'workflows') {
       const workflows = await readDevelopmentWorkflows(workspace, filter);
       return {

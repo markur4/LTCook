@@ -48,8 +48,10 @@ export function validateRiedRequest(input: unknown): RiedRequest {
     const pathOnly = (Object.keys(filter) as (keyof typeof filter)[]).every(
       (field) => field === 'includePaths' || field === 'excludePaths',
     );
-    if (!pathOnly)
-      throw new Error('RIED supports filter.includePaths and filter.excludePaths only.');
+    if (!pathOnly && section !== 'workflows')
+      throw new Error(
+        'RIED supports filter.includePaths and filter.excludePaths only outside the workflows section.',
+      );
     const supported =
       operation === 'map' ||
       (operation === 'outline' && Boolean(target)) ||
