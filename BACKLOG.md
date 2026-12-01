@@ -31,6 +31,7 @@ entry to its issue.
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
    4. [Native Deliver and Run](#native-deliver-and-run)
+   5. [Development workflows and Output Compression](#development-workflows-and-output-compression)
 2. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
    1. [P2 / E1 \[Code smell\] - *Give managed tool classification and bound-member lookup explicit owners*](#issue-96)
 3. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
@@ -74,6 +75,18 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 - **Why not fixed now:** The approved work spans three successive Passes.
 - **Evidence:** Core owns scoped Pass authority. BugFix has bounded delivery primitives, and ordinary workspace MCP grants cover reads.
 - **Suggested next step:** Integrate Deliver and the process primitive, then Run, then trusted evidence and the combined evaluation.
+
+## Development workflows and Output Compression
+
+<a id="issue-168"></a>
+
+### P2 / E1 [Feature] - *Reduce development workflow and CLI output token overhead*
+- **Issue:** https://github.com/markur4/LTCook/issues/168
+- **Area:** RIED, the shared development workflow skill, and native command output handling.
+- **Observed while:** Comparing routine, verbose, and recovery verification workflows.
+- **Why not fixed now:** Discovery, workflow reuse, and output interception have separate acceptance criteria.
+- **Evidence:** Compact verbose output saved model tokens in a pilot. The Run tool received no execution calls.
+- **Suggested next step:** Follow the [Goal plan](docs/dev-workflows/Goal-Plan.md) through RIED discovery, the skill, and the independent interception investigation. Decide on Output Compression after the investigation.
 
 <br>
 

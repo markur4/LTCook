@@ -8,7 +8,7 @@ import { defineTool } from './types.js';
 export const riedToolDefinition = {
   name: 'ltcook_ried',
   description:
-    'Read workspace inventory, current Git details, a bounded directory map, or a targeted source outline. On maps, directory outlines, repository or recipe sections, and detailed Git sections, filter supports includePaths and excludePaths with workspace-relative globs.',
+    'Read workspace inventory, current Git details, a bounded directory map, or a targeted source outline. Use the workflows section to find evidenced development commands and leads. Maps, directory outlines, and repository, recipe, workflow, and detailed Git sections support includePaths and excludePaths with workspace-relative globs.',
   inputSchema: riedInputSchema,
   outputSchema: Type.Object({
     value: Type.Object(

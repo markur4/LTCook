@@ -17,6 +17,7 @@ export const riedInputSchema = Type.Object(
         Type.Literal('git'),
         Type.Literal('host'),
         Type.Literal('recipes'),
+        Type.Literal('workflows'),
       ]),
     ),
     target: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
@@ -52,7 +53,8 @@ export function validateRiedRequest(input: unknown): RiedRequest {
     const supported =
       operation === 'map' ||
       (operation === 'outline' && Boolean(target)) ||
-      (operation === 'section' && ['repository', 'recipes', 'git'].includes(section ?? ''));
+      (operation === 'section' &&
+        ['repository', 'recipes', 'workflows', 'git'].includes(section ?? ''));
     if (!supported)
       throw new Error(
         `RIED ${operation}${section ? ` section ${section}` : ''} does not support filter.`,

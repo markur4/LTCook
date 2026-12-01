@@ -735,6 +735,7 @@ export function paseoWorkspacePrompt(terminology: string, restartAvailable: bool
     'Use filter.includePaths or filter.excludePaths with workspace-relative globs to scope discovery. Prefer filter.includeText and filter.excludeText for literal content such as "__main__"; use regex filters when literal text cannot express the rule. RIED accepts path rules only on supported discovery operations. ' +
     'Batch independent symbols with symbols. Open an enclosing source block with Locate location {path, line}, or use follow: true for one local connection. ' +
     'Use native search for quick literal checks. If ranked retrieval is unavailable or indexing, report the evidence gap. Use native search and file reads when they fit the requested evidence. ' +
+    'When RIED is available and you need to find a repository procedure, use the ltcook_ried workflows section. Prefer evidenced repository workflows for tests, lint, builds, environment setup, and releases within the current approval. ' +
     'When LTCook web tools are available, prefer ltcook_web_search for web searches and ltcook_web_fetch to read sources. Use ltcook_web_content to continue reading stored results. Search reports sources, snippets, and engine issues; check source content and use another available tool when a needed capability is missing or evidence is incomplete. Follow higher-priority tool and source requirements. ' +
     `For unmanaged sessions whose native directory does not identify the checkout, ${WORKTREE_TOOL_NAME} can report the checkout to Changes.` +
     (restartAvailable

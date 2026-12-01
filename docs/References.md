@@ -485,12 +485,12 @@ Team route is `POST /v1/ried`. Requests accept the following operations.
 | Operation | Arguments | Result |
 | --- | --- | --- |
 | `summary` | None | Compact layout, languages, host platform, and current Git counts. Untracked directories can be grouped in the count. |
-| `section` | `section: repository\|git\|host\|recipes` | Detailed inventory for the selected section. |
+| `section` | `section: repository\|git\|host\|recipes\|workflows` | Detailed inventory for the selected section. |
 | `refresh` | None | Rebuilds cached metadata and returns the full inventory with current Git counts. |
 | `map` | Optional `target`, `maxDepth`, and `maxEntries` | Bounded workspace-relative directory and file paths. The default is the workspace root, depth 3, and 100 scanned entries. Limits can be raised to depth 8 and 256 scanned entries. |
 | `outline` | Explicit workspace-relative `target` | A `brief outline` of a source file or up to 12 source files in a directory. Requires trusted file-read access and limits the returned text to 12,000 characters. |
 
-Maps, directory outlines, and the repository, recipes, and Git sections
+Maps, directory outlines, and the repository, recipes, workflows, and Git sections
 accept the path fields of [Repository filtering](#repository-filtering).
 Git filters apply to changed, untracked, and base-comparison file lists and
 their counts. Scoped repository and recipe inventories bypass the shared
@@ -503,6 +503,13 @@ and platform metadata. Command provenance indicates whether `brief` inferred a
 command or observed a project script. Discovery reports these commands as data.
 Just recipe metadata supports literal workspace-local includes. Unsupported
 include syntax produces a partial result with a diagnostic.
+
+Use `{"operation":"section","section":"workflows"}` with a workspace file-read
+grant. RIED reads the current checkout on demand, including uncommitted changes,
+and reports bounded evidence from task runners, package scripts, development
+directories, documentation, and CI. An invocation includes literal arguments
+when the source supports them. A lead points to a source that needs inspection.
+The inventory does not execute recipes or grant permission to run them.
 
 The host section reports whether `git`, `just`, `uv`, `bun`, `node`, `python`,
 `podman`, `jq`, and `yq` are available on the session's `PATH`. It checks
