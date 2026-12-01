@@ -110,7 +110,7 @@ const provider = createHttpServer(async (request, response) => {
             id,
             type: 'function',
             function: {
-              name: readsMemory ? 'session-memory' : 'ltcook_team',
+              name: readsMemory ? 'ltcook_conversation_history' : 'ltcook_team',
               arguments: JSON.stringify(
                 readsMemory
                   ? { agentId: leaderId, query: 'cobalt fixture coordination succeeded' }

@@ -289,6 +289,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- **Breaking:** 💥 Call `ltcook_conversation_history` to search authorized
+  conversation history and reopen original messages. The previous tool name
+  was `session-memory`.
+
 - **Breaking:** 💥 Managed Git Passes use a checkout confirmed in Plan approval.
   For an existing Pass without an association, approve its exact checkout
   through the trusted planning workflow. Use the bundled Paseo plugin with the
@@ -455,7 +459,8 @@ All notable changes to `ltcook` will be documented in this file.
   shows the evidence and separate investigation and repair blockers.
 
 - Instruction Audit appears under Activity → Services and uses the current
-  Paseo workspace. [#150](https://github.com/markur4/LTCook/issues/150)
+  Paseo workspace. The card starts collapsed.
+  [#150](https://github.com/markur4/LTCook/issues/150), [#160](https://github.com/markur4/LTCook/issues/160)
 
 - **Follow Worktree** tracks the focused agent's checkout through managed Pass
   preparation, reconnects, and runtime restarts. The chat diff count uses the

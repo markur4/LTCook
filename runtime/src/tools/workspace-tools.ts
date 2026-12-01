@@ -1,4 +1,4 @@
-export const SESSION_MEMORY_TOOL_NAME = 'session-memory';
+export const SESSION_MEMORY_TOOL_NAME = 'ltcook_conversation_history';
 export const REPO_SEARCH_TIMEOUT_MS = 120_000;
 export const REPO_SEARCH_TOOL_NAME = 'ltcook_repo_search';
 export const REPO_LOCATE_TOOL_NAME = 'ltcook_repo_locate';
