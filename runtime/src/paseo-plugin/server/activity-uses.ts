@@ -96,6 +96,57 @@ export function timelineAnchor(
   };
 }
 
+export async function findActivityOccurrence(
+  handle: PaseoAgentHandle,
+  agent: PaseoAgent,
+  occurrence: ActivityAnchor,
+  includeToolUpdates = false,
+): Promise<Timeline['entries'][number] | undefined> {
+  if (!Number.isSafeInteger(occurrence.position) || occurrence.position < 0) return undefined;
+  const page = await handle.timeline
+    .refetch({
+      direction: 'after',
+      cursor: { epoch: occurrence.epoch, seq: Math.max(0, occurrence.position - 1) },
+      projection: 'canonical',
+      limit: 8,
+    })
+    .catch(() => undefined);
+  if (
+    !page?.agent ||
+    page.agent.archivedAt ||
+    page.agent.id !== agent.id ||
+    page.agent.workspaceId !== agent.workspaceId ||
+    page.epoch !== occurrence.epoch ||
+    page.error ||
+    page.reset ||
+    page.staleCursor ||
+    page.gap
+  ) {
+    return undefined;
+  }
+  const entries = page.entries.filter((entry) => {
+    if (occurrence.turnId && entry.turnId !== occurrence.turnId) return false;
+    const target = timelineAnchor(
+      entry.item,
+      page.epoch,
+      entry.seqEnd,
+      timelineTime(entry.timestamp),
+      entry.turnId,
+    );
+    if (target?.kind !== occurrence.kind || target.id !== occurrence.id) return false;
+    if (entry.seqEnd === occurrence.position) return true;
+    // > The canonical completion may cover an earlier live anchor at a disjoint sequence.
+    return (
+      includeToolUpdates &&
+      target.kind === 'tool' &&
+      entry.sourceSeqRanges?.some(
+        ({ startSeq, endSeq }) => startSeq <= occurrence.position && occurrence.position <= endSeq,
+      )
+    );
+  });
+  if (entries.length === 1) return entries[0];
+}
+
 export function observeSkillUse(
   agent: { provider: PaseoAgent['provider']; cwd?: string | null },
   catalog: SkillCatalog,

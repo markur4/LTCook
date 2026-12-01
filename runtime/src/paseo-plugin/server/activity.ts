@@ -16,6 +16,7 @@ import {
   type Timeline,
   type TimelineItem,
 } from './activity-uses';
+import { recordedToolStatus, summarizeToolCall } from './activity-tool-calls';
 import { isSkillDocumentCandidate } from './skill-paths';
 import { BUG_HUNTER_AGENT_METADATA } from '../shared/bughunter';
 import { observePaseoTimeline, type PaseoDiagnosticReporter } from './paseo-diagnostics';
@@ -58,6 +59,7 @@ export function nativeActivity(agent: PaseoAgent, events?: AgentEvents): AgentAc
       : null;
   return {
     id: agent.id,
+    ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     name: agent.title || agent.labels['ltcook.member'] || agent.provider,
     worktree: agent.cwd
       ? {
@@ -197,16 +199,27 @@ class AgentTimeline {
         );
       const turn = tail.agent ? tail.agent.activeTurn : activeTurn;
       const startedAt = turn?.startedAt ? timelineTime(turn.startedAt) : 0;
+      const finished = new Set<string>();
+      const noteFinishedCalls = (entries: Timeline['entries']) => {
+        for (const { item, turnId } of entries) {
+          if (item.type === 'tool_call' && item.status !== 'running') {
+            finished.add(JSON.stringify([turnId ?? null, item.callId]));
+          }
+        }
+      };
+      noteFinishedCalls(tail.entries);
       const olderEvents: Timeline['entries'][] = [];
       let page = tail;
       let toolsPartial = tail.gap;
-      while (turn && page.hasOlder) {
+      while (page.hasOlder) {
         const earliest = page.entries[0];
         if (
-          earliest &&
-          startedAt &&
-          earliest.turnId !== turn.turnId &&
-          timelineTime(earliest.timestamp) < startedAt
+          finished.size >= activityHistoryLimit &&
+          (!turn ||
+            (earliest &&
+              startedAt &&
+              earliest.turnId !== turn.turnId &&
+              timelineTime(earliest.timestamp) < startedAt))
         ) {
           break;
         }
@@ -240,6 +253,7 @@ class AgentTimeline {
             ({ item }) => item.type === 'tool_call' || item.type === 'user_message',
           ),
         );
+        noteFinishedCalls(older.entries);
         page = older;
       }
       if (this.epoch && this.epoch !== tail.epoch) this.reset(tail.epoch);
@@ -344,12 +358,7 @@ class AgentTimeline {
     const skillId = use?.name ?? prior?.call.skillId;
     const skillDocumentAvailable = use?.documentAvailable ?? prior?.call.skillDocumentAvailable;
     const startedAt = prior?.call.startedAt ?? at;
-    const state =
-      item.status === 'completed'
-        ? 'success'
-        : item.status === 'canceled'
-          ? 'cancelled'
-          : item.status;
+    const state = recordedToolStatus(item.status);
     const durationMs =
       prior?.call.status === 'running' ? Math.max(0, at - startedAt) : prior?.call.durationMs;
     this.calls.set(key, {
@@ -357,6 +366,7 @@ class AgentTimeline {
       call: {
         id: item.callId,
         name: item.name,
+        ...summarizeToolCall(item),
         startedAt,
         status: state,
         ...(target ? { target } : {}),
@@ -473,7 +483,7 @@ export async function observeActivity(
       ],
       ...servicesState,
       activityScopeLabel: [selectedActivity, ...items].some(({ events }) => events.toolsPartial)
-        ? 'Recent conversation activity · Some running tools may be missing'
+        ? 'Recent conversation activity · Some tool calls may be missing'
         : 'Recent conversation activity',
     });
   };

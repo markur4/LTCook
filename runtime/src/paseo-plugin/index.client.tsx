@@ -7,7 +7,12 @@ import { Catalog, CATALOG_SCREEN } from './client/screens/Catalog';
 import { TeamStatus } from './client/screens/TeamStatus';
 import { TurnSkills } from './client/components/TurnSkills';
 import { TURN_SKILLS_TIMELINE_KIND, TurnSkillsTimelineSchema } from './shared/activity';
-import { ActivityPanel } from './client/screens/ActivityPanel';
+import { createActivityPanel } from './client/screens/ActivityPanel';
+import {
+  clearPendingToolCalls,
+  TOOL_CALL_PANEL_ID,
+  ToolCallDetails,
+} from './client/screens/ToolCallDetails';
 import { BUG_HUNTER_PANEL_ID, BugHunter } from './client/screens/BugHunter';
 import {
   clearPendingRepositoryQueries,
@@ -150,7 +155,7 @@ export default function contribute(client: PluginClientContext) {
       title: 'Activity',
       icon: 'Activity',
       locations: ['explorer'],
-      Component: (props) => <ActivityPanel {...props} client={client} />,
+      Component: createActivityPanel(client),
     }),
     client.addWorkspacePanel({
       id: BUG_HUNTER_PANEL_ID,
@@ -191,6 +196,13 @@ export default function contribute(client: PluginClientContext) {
       icon: 'Search',
       locations: ['workspace'],
       Component: RepositoryQuery,
+    }),
+    client.addAgentPanel({
+      id: TOOL_CALL_PANEL_ID,
+      title: 'Tool Call',
+      icon: 'Terminal',
+      locations: ['workspace'],
+      Component: ToolCallDetails,
     }),
     client.addAgentPanel({
       id: SKILL_DOCUMENT_PANEL_ID,
@@ -252,6 +264,7 @@ export default function contribute(client: PluginClientContext) {
   ];
   return () => {
     clearPendingSkillDocuments();
+    clearPendingToolCalls();
     clearPendingRepositoryQueries();
     cleanup.forEach((dispose) => dispose());
   };

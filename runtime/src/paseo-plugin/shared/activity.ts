@@ -26,15 +26,18 @@ export const ActivityAnchorSchema = z.object({
   turnId: id.optional(),
 });
 
+const toolCallStatus = z.enum(['running', 'success', 'failed', 'cancelled', 'unknown']);
 const toolCall = z.object({
   id,
   name: z.string(),
+  kind: z.enum(['tool', 'shell']),
+  executable: id.optional(),
   description: z.string().optional(),
   preview: z.string().optional(),
   startedAt: timestamp,
   finishedAt: timestamp.optional(),
   durationMs: z.number().nonnegative().optional(),
-  status: z.enum(['running', 'success', 'failed', 'cancelled', 'unknown']),
+  status: toolCallStatus,
   target: ActivityAnchorSchema.optional(),
   skillId: id.optional(),
   skillDocumentAvailable: z.boolean().optional(),
@@ -50,6 +53,7 @@ const skillLoad = z.object({
 });
 const agentActivity = z.object({
   id,
+  workspaceId: id.optional(),
   name: z.string(),
   task: z.string().optional(),
   worktree: worktree.nullable(),
@@ -260,10 +264,42 @@ export const activitySkillDocumentRpc = defineRpc({
   output: z.object({ name: id, markdown: z.string() }),
 });
 
+const toolCallDetails = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('available'),
+    name: id,
+    target: ActivityAnchorSchema,
+    status: toolCallStatus,
+    cwd: z.string().optional(),
+    exitCode: z.number().int().optional(),
+    incomplete: z.boolean().optional(),
+    outputUnavailable: z.boolean().optional(),
+    sections: z.array(
+      z.object({
+        title: id,
+        text: z.string(),
+        language: z.enum(['bash', 'json', 'diff', 'text']),
+      }),
+    ),
+  }),
+  z.object({ kind: z.literal('unavailable') }),
+]);
+
+export const activityToolCallRpc = defineRpc({
+  name: 'ltcook.activity.tool-call',
+  input: z.strictObject({
+    workspaceId: id,
+    agentId: id,
+    occurrence: ActivityAnchorSchema.extend({ kind: z.literal('tool') }),
+  }),
+  output: toolCallDetails,
+});
+
 export type ActivitySnapshot = z.infer<typeof ActivitySnapshotSchema>;
 export type AgentActivity = z.infer<typeof agentActivity>;
 export type ContextUsage = z.infer<typeof contextUsage>;
 export type RagStatus = z.infer<typeof ragStatus>;
 export type ActivityAnchor = z.infer<typeof ActivityAnchorSchema>;
 export type ToolCall = z.infer<typeof toolCall>;
+export type ToolCallDetails = z.infer<typeof toolCallDetails>;
 export type SkillLoad = z.infer<typeof skillLoad>;

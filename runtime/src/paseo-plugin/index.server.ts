@@ -18,6 +18,7 @@ import {
   activitySkillDocumentRpc,
   activitySubscription,
   activityToggleRpc,
+  activityToolCallRpc,
   bugScanActivity,
   bugScanRunRpc,
   subagentLifecycleResponse,
@@ -30,6 +31,7 @@ import {
   bugHunterSubscription,
 } from './shared/bughunter';
 import { observeActivity, observedTimestamp } from './server/activity';
+import { readToolCallDetails } from './server/activity-tool-calls';
 import { readTurnSkills, type RegisteredSkill } from './server/activity-uses';
 import { observeBugHunter } from './server/bughunter';
 import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/paseo-diagnostics';
@@ -628,6 +630,21 @@ export default function contribute(server: PluginServerContext) {
       registeredSkills(agent, AbortSignal.timeout(5000)),
     ),
   );
+  server.handle(activityToolCallRpc, async (input, { paseo }) => {
+    const workspace = await paseo.workspaces
+      .ref(input.workspaceId)
+      .refresh()
+      .catch(() => null);
+    if (
+      !workspace ||
+      workspace.id !== input.workspaceId ||
+      workspace.internal ||
+      workspace.archivingAt
+    ) {
+      return { kind: 'unavailable' as const };
+    }
+    return readToolCallDetails(paseo.agents.ref(input.agentId), input);
+  });
   server.handle(activitySubscription, ({ agentId, reviewWorktree }, { paseo, signal, push }) =>
     observeActivity(
       paseo,

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AppState, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { AppState, View, type ScrollView as NativeScrollView } from 'react-native';
 import {
   useAgent,
   useHosts,
@@ -18,6 +18,7 @@ import {
   type AgentActivity,
   type SkillLoad,
   type SubagentLifecycleStatus,
+  type ToolCall,
 } from '../../shared/activity';
 import {
   catalogCategorySchema,
@@ -32,7 +33,11 @@ import {
   ActivityText,
   statusLabel,
 } from '../components/ActivityCard';
-import { ActivityAgentCard } from '../components/ActivityAgentCard';
+import {
+  ActivityAgentCard,
+  defaultAgentView,
+  type ActivityAgentView,
+} from '../components/ActivityAgentCard';
 import { ActivityServices, BugHunterActivity } from '../components/ActivityServices';
 import { WorkspaceServices } from '../components/WorkspaceServices';
 import { WorkspaceInstructionAudit } from '../components/InstructionAudit';
@@ -41,11 +46,15 @@ import type { Theme } from '../components/PanelChrome';
 import { useFocusedAgent } from '../explorer-panels';
 import { openSkillDocument } from './SkillDocument';
 import { openRepositoryQuery } from './RepositoryQuery';
+import { openToolCall, timelineReveal } from './ToolCallDetails';
+import type { ToolOccurrence } from '../activity-call-groups';
 import { BUG_HUNTER_PANEL_ID } from './BugHunter';
 import { CATALOG_SCREEN, catalogCategorySummary } from './Catalog';
 
 type ActivityPanelProps = PluginWorkspacePanelProps & {
   client: Pick<PluginClientContext, 'composers' | 'openPanel' | 'openScreen'>;
+  focusedChatAgentId?: string | null;
+  workspaceView: ActivityWorkspaceView;
   reviewWorktreeContext?: {
     agentId: string;
     worktree?: ReviewWorktree;
@@ -53,12 +62,13 @@ type ActivityPanelProps = PluginWorkspacePanelProps & {
   };
 };
 
-type ActivityNavigation = NonNullable<PluginWorkspacePanelProps['navigation']> & {
-  revealTimelineItem?: (input: {
-    serverId: string;
-    agentId: string;
-    target: ActivityAnchor;
-  }) => Promise<void>;
+type ActivityWorkspaceView = {
+  selectedAgentId?: string;
+  detailFocus?: { agentId: string; seen: boolean };
+  agentViews: ReadonlyMap<string, ActivityAgentView>;
+  callScrollByAgent: Map<string, number>;
+  sidebarScrollOffset?: number;
+  returnScrollOffset?: number;
 };
 
 type ViewportObserver = new (
@@ -191,10 +201,12 @@ function ObservedActivity(
 ) {
   const { selectedAgentId, selectedWorkspaceId, theme, navigation, host, client, openBugHunter } =
     props;
+  const { workspaceView } = props;
   const toast = useToast();
   const catalogSelection = useAgent(selectedAgentId, ({ cwd, model, currentModeId, status }) =>
     JSON.stringify([cwd, model, currentModeId, status]),
   );
+  const [agentViews, setAgentViews] = useState(workspaceView.agentViews);
   const [snapshot, setSnapshot] = useState<ActivitySnapshot>();
   const archiveSubagents = useRpc(activityArchiveSubagentsRpc);
   const archivePending = useRef(false);
@@ -262,12 +274,16 @@ function ObservedActivity(
   }
 
   const openConversation = navigation
-    ? (agentId: string) => navigation.openAgent({ agentId, serverId: host.id })
+    ? (agentId: string) => {
+        workspaceView.detailFocus = undefined;
+        navigation.openAgent({ agentId, serverId: host.id });
+      }
     : undefined;
 
-  const revealTimelineItem = (navigation as ActivityNavigation | undefined)?.revealTimelineItem;
+  const revealTimelineItem = timelineReveal(navigation);
   const showInChat = revealTimelineItem
     ? (agentId: string, target: ActivityAnchor) => {
+        workspaceView.detailFocus = undefined;
         void revealTimelineItem({ serverId: host.id, agentId, target }).catch(() =>
           toast.error('This occurrence could not be found in chat.'),
         );
@@ -288,13 +304,65 @@ function ObservedActivity(
     }
   }
 
-  function openSkill(agent: AgentActivity, workspaceId: string | undefined, skill: SkillLoad) {
+  function openSkill(agentId: string, workspaceId: string, skill: SkillLoad) {
     try {
-      if (!workspaceId) throw new Error('Workspace unavailable');
-      openSkillDocument(client, host.id, workspaceId, agent.id, skill);
+      openSkillDocument(client, host.id, workspaceId, agentId, skill);
     } catch {
       toast.error('Could not open the skill document.');
     }
+  }
+
+  function agentCardProps(agent: AgentActivity, selected = false) {
+    const workspaceId = agent.workspaceId ?? (selected ? selectedWorkspaceId : undefined);
+    const nativeAddress = agent.canOpenConversation && workspaceId;
+    const view = agentViews.get(agent.id) ?? defaultAgentView(selected);
+    function changeView(next: ActivityAgentView) {
+      workspaceView.agentViews = new Map(workspaceView.agentViews).set(agent.id, next);
+      setAgentViews(workspaceView.agentViews);
+    }
+    return {
+      theme,
+      agent,
+      selected,
+      view,
+      scrollOffset: workspaceView.callScrollByAgent.get(agent.id) ?? 0,
+      onScrollOffset: (offset: number) => {
+        workspaceView.callScrollByAgent.set(agent.id, Math.max(0, offset));
+      },
+      onChangeView: changeView,
+      onShowInChat:
+        !unavailable && agent.canOpenConversation && showInChat
+          ? (target: ActivityAnchor) => showInChat(agent.id, target)
+          : undefined,
+      onOpenSkill:
+        !unavailable && nativeAddress
+          ? (skill: SkillLoad) => openSkill(agent.id, nativeAddress, skill)
+          : undefined,
+      onOpenToolCall:
+        !unavailable && nativeAddress
+          ? (call: ToolCall, target: ToolOccurrence) => {
+              const previous = workspaceView.detailFocus;
+              const previousScroll = workspaceView.returnScrollOffset;
+              if (nativeAddress !== selectedWorkspaceId) {
+                workspaceView.returnScrollOffset = workspaceView.sidebarScrollOffset;
+              }
+              if (props.focusedChatAgentId === undefined && workspaceId === selectedWorkspaceId) {
+                workspaceView.detailFocus = {
+                  agentId: agent.id,
+                  seen: agent.id === selectedAgentId,
+                };
+              }
+              try {
+                openToolCall(client, host.id, nativeAddress, agent.id, target, call);
+                changeView({ ...view, selectedCall: target });
+              } catch {
+                workspaceView.detailFocus = previous;
+                workspaceView.returnScrollOffset = previousScroll;
+                toast.error('Could not open the Tool Call tab.');
+              }
+            }
+          : undefined,
+    };
   }
 
   function queryRepository(worktree: NonNullable<ActivitySnapshot['rag']['worktree']>) {
@@ -358,119 +426,109 @@ function ObservedActivity(
                 : undefined
             }
           />
-          <Section theme={theme} title="Agent" />
-          <ActivityAgentCard
-            theme={theme}
-            agent={snapshot.agent}
-            selected
-            onShowInChat={showInChat && ((target) => showInChat(snapshot.agent.id, target))}
-            onOpenSkill={(skill) => openSkill(snapshot.agent, selectedWorkspaceId, skill)}
-          />
-          <Section
-            theme={theme}
-            title={subagents ? `Subagents ${subagents.length}` : 'Subagents'}
-            trailing={
-              subagents?.length ? (
-                <ActivityStatus
-                  theme={theme}
-                  label={`${runningCount} running`}
-                  tone={runningCount ? 'running' : 'muted'}
-                />
-              ) : undefined
-            }
-          />
-          {eligible && !archiving && !unavailable && (
-            <View style={{ alignSelf: 'flex-start' }}>
-              <ActivityButton
-                theme={theme}
-                label="Archive eligible subagents"
-                onPress={() => void archive()}
-                compact
-              >
-                <ActivityText theme={theme}>Archive eligible</ActivityText>
-              </ActivityButton>
-            </View>
-          )}
-          {archiving && (
-            <ActivityText theme={theme} tone="muted">
-              Archiving…
-            </ActivityText>
-          )}
-          {archiveResult && (
-            <ActivityText theme={theme} tone="muted">
-              {archiveMessage}
-            </ActivityText>
-          )}
-          {subagents?.map((agent) => {
-            const managed = agent.canOpenConversation ? lifecycle.get(agent.id) : undefined;
-            return (
-              <View
-                key={agent.id}
-                style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 4 }}
-              >
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <ActivityAgentCard
+          <View testID="ltcook-activity-recent" style={{ gap: 5 }}>
+            <Section theme={theme} title="Recent" />
+            <Section theme={theme} title="Agent" />
+            <ActivityAgentCard {...agentCardProps(snapshot.agent, true)} />
+            <Section
+              theme={theme}
+              title={subagents ? `Subagents ${subagents.length}` : 'Subagents'}
+              trailing={
+                subagents?.length ? (
+                  <ActivityStatus
                     theme={theme}
-                    agent={agent}
-                    lifecycle={managed}
-                    onArchive={
-                      managed?.canArchive && !archiving && !unavailable
-                        ? () => void archive(agent.id)
-                        : undefined
-                    }
-                    onOpenConversation={openConversation}
-                    onShowInChat={showInChat && ((target) => showInChat(agent.id, target))}
-                    onOpenSkill={
-                      agent.canOpenConversation
-                        ? (skill) => openSkill(agent, agent.worktree?.id, skill)
-                        : undefined
-                    }
+                    label={`${runningCount} running`}
+                    tone={runningCount ? 'running' : 'muted'}
                   />
+                ) : undefined
+              }
+            />
+            {eligible && !archiving && !unavailable && (
+              <View style={{ alignSelf: 'flex-start' }}>
+                <ActivityButton
+                  theme={theme}
+                  label="Archive eligible subagents"
+                  onPress={() => void archive()}
+                  compact
+                >
+                  <ActivityText theme={theme}>Archive eligible</ActivityText>
+                </ActivityButton>
+              </View>
+            )}
+            {archiving && (
+              <ActivityText theme={theme} tone="muted">
+                Archiving…
+              </ActivityText>
+            )}
+            {archiveResult && (
+              <ActivityText theme={theme} tone="muted">
+                {archiveMessage}
+              </ActivityText>
+            )}
+            {subagents?.map((agent) => {
+              const managed = agent.canOpenConversation ? lifecycle.get(agent.id) : undefined;
+              return (
+                <View
+                  key={agent.id}
+                  style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 4 }}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <ActivityAgentCard
+                      {...agentCardProps(agent)}
+                      lifecycle={managed}
+                      onArchive={
+                        managed?.canArchive && !archiving && !unavailable
+                          ? () => void archive(agent.id)
+                          : undefined
+                      }
+                      onOpenConversation={openConversation}
+                    />
+                  </View>
+                  {agent.canOpenConversation && !unavailable && (
+                    <ActivityButton
+                      theme={theme}
+                      label={`Open Catalog for subagent ${agent.id}`}
+                      onPress={() => openCatalog(agent.id)}
+                      compact
+                    >
+                      <Icon name="Library" size={14} color={theme.colors.foregroundMuted} />
+                    </ActivityButton>
+                  )}
                 </View>
-                {agent.canOpenConversation && !unavailable && (
-                  <ActivityButton
-                    theme={theme}
-                    label={`Open Catalog for subagent ${agent.id}`}
-                    onPress={() => openCatalog(agent.id)}
-                    compact
-                  >
-                    <Icon name="Library" size={14} color={theme.colors.foregroundMuted} />
-                  </ActivityButton>
+              );
+            })}
+            {subagents?.some((agent) => !agent.canOpenConversation) && (
+              <ActivityText theme={theme} tone="muted">
+                Catalog is available for subagents with a Paseo agent session.
+              </ActivityText>
+            )}
+            {unavailableMembers.map((member) => (
+              <View key={member.agentId} style={{ gap: 4 }}>
+                {member.blocker && (
+                  <ActivityText theme={theme} tone="warning">
+                    {member.name ?? member.agentId}. {member.blocker}
+                  </ActivityText>
+                )}
+                {member.canArchive && !archiving && !unavailable && (
+                  <View style={{ alignSelf: 'flex-start' }}>
+                    <ActivityButton
+                      theme={theme}
+                      label={`Retry archive ${member.name ?? member.agentId}`}
+                      onPress={() => void archive(member.agentId)}
+                      compact
+                    >
+                      <ActivityText theme={theme}>Retry archive</ActivityText>
+                    </ActivityButton>
+                  </View>
                 )}
               </View>
-            );
-          })}
-          {subagents?.some((agent) => !agent.canOpenConversation) && (
-            <ActivityText theme={theme} tone="muted">
-              Catalog is available for subagents with a Paseo agent session.
-            </ActivityText>
-          )}
-          {unavailableMembers.map((member) => (
-            <View key={member.agentId} style={{ gap: 4 }}>
-              {member.blocker && (
-                <ActivityText theme={theme} tone="warning">
-                  {member.name ?? member.agentId}. {member.blocker}
-                </ActivityText>
-              )}
-              {member.canArchive && !archiving && !unavailable && (
-                <View style={{ alignSelf: 'flex-start' }}>
-                  <ActivityButton
-                    theme={theme}
-                    label={`Retry archive ${member.name ?? member.agentId}`}
-                    onPress={() => void archive(member.agentId)}
-                    compact
-                  >
-                    <ActivityText theme={theme}>Retry archive</ActivityText>
-                  </ActivityButton>
-                </View>
-              )}
-            </View>
-          ))}
-          {!subagents?.length && (
-            <ActivityText theme={theme} tone="muted">
-              {subagents ? 'No direct subagents.' : 'Subagent telemetry unavailable.'}
-            </ActivityText>
-          )}
+            ))}
+            {!subagents?.length && (
+              <ActivityText theme={theme} tone="muted">
+                {subagents ? 'No direct subagents.' : 'Subagent telemetry unavailable.'}
+              </ActivityText>
+            )}
+          </View>
           <View
             style={{
               borderTopWidth: 1,
@@ -491,8 +549,30 @@ function ObservedActivity(
 
 function FocusedActivity(props: ActivityPanelProps) {
   const toast = useToast();
-  const focused = useFocusedAgent(props.client, props.host.id);
-  const workspaceId = useAgent(focused ?? '', (agent) => agent.workspaceId);
+  const { workspaceView } = props;
+  // -- The pinned native composer selector treats an agent plugin panel as the associated chat.
+  const fallbackAgent = useFocusedAgent(props.client, props.host.id);
+  const fallbackWorkspaceId = useAgent(fallbackAgent ?? '', (agent) => agent.workspaceId);
+  const fallbackId = fallbackWorkspaceId === props.workspaceId ? fallbackAgent?.id : undefined;
+  const detailFocus = workspaceView.detailFocus;
+  const nativeChatId =
+    props.focusedChatAgentId === undefined
+      ? fallbackId === detailFocus?.agentId
+        ? undefined
+        : fallbackId
+      : (props.focusedChatAgentId ?? undefined);
+  const selectedAgentId = nativeChatId ?? workspaceView.selectedAgentId;
+
+  useEffect(() => {
+    if (detailFocus && fallbackId) {
+      if (fallbackId === detailFocus.agentId) detailFocus.seen = true;
+      else if (detailFocus.seen || fallbackId !== workspaceView.selectedAgentId) {
+        workspaceView.detailFocus = undefined;
+      }
+    }
+    if (nativeChatId) workspaceView.selectedAgentId = nativeChatId;
+  }, [detailFocus, fallbackId, nativeChatId, workspaceView]);
+
   function openBugHunter() {
     try {
       props.client.openPanel(BUG_HUNTER_PANEL_ID, {
@@ -504,7 +584,7 @@ function FocusedActivity(props: ActivityPanelProps) {
     }
   }
 
-  if (!focused || workspaceId !== props.workspaceId) {
+  if (!selectedAgentId) {
     return (
       <>
         <BugHunterActivity theme={props.theme} onOpen={openBugHunter} />
@@ -514,27 +594,84 @@ function FocusedActivity(props: ActivityPanelProps) {
       </>
     );
   }
+  const review = props.reviewWorktreeContext;
+  const worktree = review?.agentId === selectedAgentId ? review.worktree : undefined;
   return (
     <ObservedActivity
       {...props}
       key={JSON.stringify([
         props.host.id,
-        focused.id,
-        workspaceId,
-        props.reviewWorktreeContext?.worktree?.identity,
-        props.reviewWorktreeContext?.worktree?.path,
+        props.workspaceId,
+        selectedAgentId,
+        worktree?.identity,
+        worktree?.path,
       ])}
-      selectedAgentId={focused.id}
-      selectedWorkspaceId={workspaceId}
+      selectedAgentId={selectedAgentId}
+      selectedWorkspaceId={props.workspaceId}
       openBugHunter={openBugHunter}
     />
   );
 }
 
-export function ActivityPanel(props: ActivityPanelProps) {
+export function createActivityPanel(client: ActivityPanelProps['client']) {
+  const workspaces = new Map<string, ActivityWorkspaceView>();
+
+  function WorkspaceActivityPanel(props: Omit<ActivityPanelProps, 'client' | 'workspaceView'>) {
+    const key = JSON.stringify([props.host.id, props.workspaceId]);
+    return <CachedActivityPanel key={key} {...props} cacheKey={key} />;
+  }
+
+  function CachedActivityPanel({
+    cacheKey,
+    ...props
+  }: Omit<ActivityPanelProps, 'client' | 'workspaceView'> & { cacheKey: string }) {
+    const [workspaceView] = useState<ActivityWorkspaceView>(
+      () => workspaces.get(cacheKey) ?? { agentViews: new Map(), callScrollByAgent: new Map() },
+    );
+    useEffect(() => {
+      workspaces.set(cacheKey, workspaceView);
+    }, [cacheKey, workspaceView]);
+    return <ActivityPanel {...props} client={client} workspaceView={workspaceView} />;
+  }
+
+  return WorkspaceActivityPanel;
+}
+
+function ActivityPanel(props: ActivityPanelProps) {
   const [foreground, setForeground] = useState(isForeground);
   const [container, setContainer] = useState<View | null>(null);
   const [inViewport, setInViewport] = useState(false);
+  const { workspaceView } = props;
+  const sidebar = useRef<NativeScrollView | null>(null);
+  const sidebarSize = useRef({ viewport: 0, content: 0 });
+  const pendingSidebarOffset = useRef(0);
+  const appliedSidebarOffset = useRef<number | undefined>(undefined);
+  const trackSidebar = useCallback(
+    (view: NativeScrollView | null) => {
+      sidebar.current = view;
+      if (!view) return;
+      sidebarSize.current = { viewport: 0, content: 0 };
+      appliedSidebarOffset.current = undefined;
+      pendingSidebarOffset.current =
+        workspaceView.returnScrollOffset ?? workspaceView.sidebarScrollOffset ?? 0;
+    },
+    [workspaceView],
+  );
+  function restoreSidebarScroll() {
+    const { viewport, content } = sidebarSize.current;
+    const y = pendingSidebarOffset.current;
+    const available = content - viewport;
+    if (y > 0 && viewport > 0 && available > 0) {
+      const restored = Math.min(y, available);
+      if (restored === y) {
+        workspaceView.returnScrollOffset = undefined;
+        workspaceView.sidebarScrollOffset = y;
+        pendingSidebarOffset.current = 0;
+      }
+      appliedSidebarOffset.current = restored;
+      sidebar.current?.scrollTo({ y: restored, animated: false });
+    }
+  }
   const workspaceLabel = useWorkspace(
     props.workspaceId,
     (workspace) => workspace.title ?? workspace.name,
@@ -566,8 +703,29 @@ export function ActivityPanel(props: ActivityPanelProps) {
         (!Observer || inViewport) &&
         (hostStatus === 'online' ? (
           <ScrollView
+            ref={trackSidebar}
+            testID="ltcook-activity-sidebar-scroll"
             style={{ flex: 1, backgroundColor: props.theme.colors.surface0 }}
             contentContainerStyle={{ padding: 10, gap: 5 }}
+            scrollEventThrottle={32}
+            onLayout={({ nativeEvent }) => {
+              sidebarSize.current.viewport = nativeEvent.layout.height;
+              restoreSidebarScroll();
+            }}
+            onContentSizeChange={(_width, height) => {
+              sidebarSize.current.content = height;
+              restoreSidebarScroll();
+            }}
+            onScroll={({ nativeEvent }) => {
+              const y = Math.max(0, nativeEvent.contentOffset.y);
+              const applied = appliedSidebarOffset.current;
+              if (applied !== undefined && Math.abs(y - applied) > 2) {
+                pendingSidebarOffset.current = 0;
+                appliedSidebarOffset.current = undefined;
+                workspaceView.returnScrollOffset = undefined;
+              }
+              if (!pendingSidebarOffset.current || y > 0) workspaceView.sidebarScrollOffset = y;
+            }}
           >
             <Section theme={props.theme} title="Services" />
             <WorkspaceServices theme={props.theme} />

@@ -823,6 +823,15 @@ diff --git a/packages/app/src/panels/diff-panel.tsx b/packages/app/src/panels/di
 diff --git a/packages/app/src/plugins/workspace-panels/panel.tsx b/packages/app/src/plugins/workspace-panels/panel.tsx
 --- a/packages/app/src/plugins/workspace-panels/panel.tsx
 +++ b/packages/app/src/plugins/workspace-panels/panel.tsx
+@@ -7,7 +7,7 @@
+ import type { PluginTheme } from "@getpaseo/plugin";
+ import { PluginClientStateProvider } from "@getpaseo/plugin/client/host";
+ import { CircleAlert } from "lucide-react-native";
+-import { useMemo, useState } from "react";
++import { useEffect, useMemo, useRef, useState } from "react";
+ import { Text, View } from "react-native";
+ import { StyleSheet, withUnistyles } from "react-native-unistyles";
+ import invariant from "tiny-invariant";
 @@ -16,7 +16,7 @@
  import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
  import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
@@ -832,22 +841,41 @@ diff --git a/packages/app/src/plugins/workspace-panels/panel.tsx b/packages/app/
  import type { Theme } from "@/styles/theme";
  import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
  import { usePluginHostNavigation } from "../host-navigation";
-@@ -27,6 +27,8 @@
+@@ -27,6 +27,10 @@
  import { PluginInstallationProvider } from "../installation-provider";
  import { SurfaceErrorBoundary } from "../surface-error-boundary";
  import { resolvePluginWorkspacePanel } from "./resolution";
 +import { useRetainedPanelActive } from "@/components/retained-panel";
 +import { useFocusedWorktreeAgent, useSessionWorktree } from "@/panels/changes/session-worktree";
++import { collectAllTabs, findPaneById, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
++import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
  import { resolvePluginPlatform } from "../platform";
  
  const pluginThemeMapping = (theme: Theme) => ({
-@@ -50,6 +52,18 @@
+@@ -50,6 +54,35 @@
    );
    invariant(target.kind === "plugin", "PluginPanel requires plugin target");
    const plugin = useInstalledPlugin(serverId, target.pluginId);
 +  const retained = useRetainedPanelActive();
 +  const observeWorktree = target.pluginId === "ltcook" && target.panelId === "activity-status";
-+  const agentId = useFocusedWorktreeAgent(serverId, workspaceId);
++  const workspaceKey = observeWorktree ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId }) : null;
++  const focusedChatAgentId = useWorkspaceLayoutStore((state) => {
++    const layout = workspaceKey ? state.layoutByWorkspace[workspaceKey] : undefined;
++    if (!layout) return null;
++    const pane = findPaneById(layout.root, layout.focusedPaneId);
++    const tab = collectAllTabs(layout.root).find(({ tabId }) => tabId === pane?.focusedTabId);
++    return tab?.target.kind === "agent" ? tab.target.agentId : null;
++  });
++  const lastActivityChat = useRef<{ workspaceKey: string; agentId: string } | null>(null);
++  useEffect(() => {
++    if (workspaceKey && focusedChatAgentId) {
++      lastActivityChat.current = { workspaceKey, agentId: focusedChatAgentId };
++    }
++  }, [workspaceKey, focusedChatAgentId]);
++  const worktreeAgentId = useFocusedWorktreeAgent(serverId, workspaceId);
++  const retainedAgentId = lastActivityChat.current?.workspaceKey === workspaceKey
++    ? lastActivityChat.current.agentId : null;
++  const agentId = focusedChatAgentId ?? retainedAgentId ?? worktreeAgentId;
 +  const cwd = useWorkspaceDirectory(serverId, workspaceId);
 +  const review = useSessionWorktree(serverId, workspaceId, cwd, agentId, retained && observeWorktree);
 +  const reviewWorktreeContext = observeWorktree && agentId ? {
@@ -860,12 +888,14 @@ diff --git a/packages/app/src/plugins/workspace-panels/panel.tsx b/packages/app/
    const contribution = resolvePluginWorkspacePanel(plugin, target);
    const workspaceExists = useWorkspaceExists(serverId, workspaceId);
    const agentExists = useSessionStore((state) => {
-@@ -94,7 +108,7 @@
+@@ -94,7 +127,9 @@
      };
      const Component = contribution.Component;
      Surface = Component;
 -    panel = <Component {...props} />;
-+    panel = <Component {...{ ...props, reviewWorktreeContext }} />;
++    panel = (
++      <Component {...{ ...props, reviewWorktreeContext, focusedChatAgentId: observeWorktree ? focusedChatAgentId : undefined }} />
++    );
    } else if (agentExists && target.context === "agent") {
      const props: PluginAgentPanelProps = {
        // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
