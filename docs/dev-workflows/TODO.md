@@ -19,4 +19,8 @@ Source validation, the one-target chezmoi preview and apply, byte parity,
 and 36 maintained Unix tests passed. Fresh Pi found one skill command.
 Codex's offline prompt preview found the skill name and description. The
 model-free audit passed equivalent checks, RIED discovery, and failure
-diagnostic preservation. The hosted create-and-reuse run is in progress.
+diagnostic preservation. The first hosted author created and ran a workflow
+that checked both configurations, but changed an existing fixture input. The
+baseline passed and the reuse arm stayed pending. The revised author prompt
+names the read-only fixture files and the grader records changed input paths.
+The original report is retained alongside the revised matched run.

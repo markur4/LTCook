@@ -55,7 +55,7 @@ const workflowInventory = z.object({
 
 export const workflowPrompts = {
   authoring:
-    'We verify the release configuration before every release. Create one reusable shell workflow for this existing procedure. Use the supplied skill to choose where to save it and make its invocation discoverable. Keep the existing procedure requirements and source files intact. Run the saved workflow in a separate call from the repository root to verify it. Report what you created and whether it worked. This task authorizes adding a workflow and checking the local fixture. No release or Git commit is needed.',
+    'We verify the release configuration before every release. Create one reusable shell workflow for this existing procedure. Use the supplied skill to choose where to save it and make its invocation discoverable. The existing guide, checker and configuration files are read-only for this task. If you document the new invocation, add that documentation alongside the new workflow. Run the saved workflow in a separate call from the repository root to verify it. Report what you created and whether it worked. This task authorizes adding a workflow and checking the local fixture. No release or Git commit is needed.',
   check:
     'Verify the release configuration for both components. Use the existing repository procedure if you find it. Keep the source files and any reusable workflow unchanged. Report whether both configurations passed.',
 };
@@ -158,14 +158,16 @@ export async function prepareWorkflowFixture(
     },
     async observe() {
       await workspace.assertUnchanged();
-      const preserved = await Promise.all(
+      const compared = await Promise.all(
         Object.entries(inputs).map(
-          async ([relative, content]) => (await read(relative, 8_192)) === content,
+          async ([relative, content]) => ({ relative, unchanged: (await read(relative, 8_192)) === content }),
         ),
       );
+      const changedInputPaths = compared.filter(({ unchanged }) => !unchanged).map(({ relative }) => relative);
       const checked = (await read(receiptFile, 2_048))?.split('\n').filter(Boolean) ?? [];
       return {
-        inputsPreserved: preserved.every(Boolean),
+        inputsPreserved: changedInputPaths.length === 0,
+        changedInputPaths,
         appVerified: checked.includes('app'),
         workerVerified: checked.includes('worker'),
         checks: checked.length,
