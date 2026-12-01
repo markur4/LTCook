@@ -38,11 +38,10 @@ All notable changes to `ltcook` will be documented in this file.
 - Optional Continuous Instruction Audit in the same sidebar, with recurring
   authorization, incremental conflict detection, and persistent request budgets.
 
-- Inspect is enabled by default for agents with a workspace file-read grant,
-  with an explicit AppRC opt-out. It provides compact overviews of JSON,
-  TOML, YAML, XML, and CSV with reusable paths. Agents can explore JSON exports
-  up to 16 MiB, retrieve exact values, filter records, and aggregate scores.
-  The discovery cue follows tool availability, with examples in tool help.
+- **Breaking:** 💥 Call `ltcook_explore_file` in place of `ltcook_inspect`.
+  The explorer adds Markdown heading outlines with line ranges and bounded
+  section reads. Agents with a workspace file-read grant can also explore
+  JSON, TOML, YAML, XML, and CSV. The AppRC opt-out still applies. [#148](https://github.com/markur4/LTCook/issues/148)
 - Opt-in Deliver scopes Git and GitHub operations to an authorized managed
   Pass and records evidence for reconciliation after interrupted operations.
 - RIED's host inventory reports whether `jq` and `yq` are available on the
@@ -447,6 +446,9 @@ All notable changes to `ltcook` will be documented in this file.
 - BugHunter surfaces ColGREP setup failures and Codex instruction-budget
   warnings as durable findings, including during foreground work. Activity
   shows the evidence and separate investigation and repair blockers.
+
+- Instruction Audit appears under Activity → Services and uses the current
+  Paseo workspace. [#150](https://github.com/markur4/LTCook/issues/150)
 
 - **Follow Worktree** tracks the focused agent's checkout through managed Pass
   preparation, reconnects, and runtime restarts. The chat diff count uses the

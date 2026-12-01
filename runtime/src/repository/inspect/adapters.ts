@@ -11,7 +11,7 @@ import {
   type Node as YamlNode,
 } from 'yaml';
 
-export type InspectFormat = 'json' | 'toml' | 'yaml' | 'xml' | 'csv';
+export type InspectFormat = 'json' | 'toml' | 'yaml' | 'xml' | 'csv' | 'markdown';
 export type InspectSpan = { startLine: number; endLine: number };
 export type InspectNode = (
   | { kind: 'object'; entries: { key: string; node: InspectNode }[] }
@@ -375,7 +375,7 @@ function parseYaml(text: string, budget: NodeBudget): InspectNode[] {
 
 export function parseInspectDocuments(
   text: string,
-  format: Exclude<InspectFormat, 'xml' | 'csv'>,
+  format: Exclude<InspectFormat, 'xml' | 'csv' | 'markdown'>,
 ): InspectNode[] {
   const budget = new NodeBudget();
   try {

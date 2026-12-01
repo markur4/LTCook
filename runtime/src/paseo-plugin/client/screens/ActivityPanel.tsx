@@ -5,6 +5,7 @@ import {
   useHosts,
   useRpc,
   useSubscription,
+  useWorkspace,
   type PluginWorkspacePanelProps,
   type PluginClientContext,
 } from '@getpaseo/plugin/client';
@@ -23,6 +24,8 @@ import { ActivityButton, ActivityStatus, ActivityText } from '../components/Acti
 import { ActivityAgentCard } from '../components/ActivityAgentCard';
 import { ActivityServices, BugHunterActivity } from '../components/ActivityServices';
 import { WorkspaceServices } from '../components/WorkspaceServices';
+import { WorkspaceInstructionAudit } from '../components/InstructionAudit';
+import { auditSourceNavigation } from '../audit-source-navigation';
 import type { Theme } from '../components/PanelChrome';
 import { useFocusedAgent } from '../explorer-panels';
 import { openSkillDocument } from './SkillDocument';
@@ -30,7 +33,7 @@ import { openRepositoryQuery } from './RepositoryQuery';
 import { BUG_HUNTER_PANEL_ID } from './BugHunter';
 
 type ActivityPanelProps = PluginWorkspacePanelProps & {
-  client: Pick<PluginClientContext, 'composers' | 'openPanel'>;
+  client: Pick<PluginClientContext, 'composers' | 'openPanel' | 'openScreen'>;
   reviewWorktreeContext?: {
     agentId: string;
     worktree?: ReviewWorktree;
@@ -389,6 +392,10 @@ export function ActivityPanel(props: ActivityPanelProps) {
   const [foreground, setForeground] = useState(isForeground);
   const [container, setContainer] = useState<View | null>(null);
   const [inViewport, setInViewport] = useState(false);
+  const workspaceLabel = useWorkspace(
+    props.workspaceId,
+    (workspace) => workspace.title ?? workspace.name,
+  );
   const hostStatus = useHosts().find((host) => host.serverId === props.host.id)?.status;
   const Observer =
     props.layout.platform === 'web'
@@ -421,6 +428,14 @@ export function ActivityPanel(props: ActivityPanelProps) {
           >
             <Section theme={props.theme} title="Services" />
             <WorkspaceServices theme={props.theme} />
+            <WorkspaceInstructionAudit
+              key={JSON.stringify([props.host.id, props.workspaceId])}
+              theme={props.theme}
+              workspaceId={props.workspaceId}
+              workspaceLabel={workspaceLabel || 'this workspace'}
+              openFile={auditSourceNavigation(props)}
+              openScreen={(input) => props.client.openScreen(input)}
+            />
             <FocusedActivity {...props} />
           </ScrollView>
         ) : (

@@ -33,7 +33,7 @@ import {
 import type { TeamPackage } from '../team-api/index.js';
 import { isWithin } from '../path-containment.js';
 
-const INSPECT_GUIDANCE = 'rules/structured-file-inspection.md';
+const INSPECT_GUIDANCE = 'rules/file-exploration.md';
 
 /** Managed Pi lacks the workspace file-read grant for Inspect. */
 export function nativePiIncludesCoreGuidance(resourcePath: string): boolean {

@@ -272,7 +272,7 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     expect(bound.getInstructions()).toBeUndefined();
     expect((await bound.listTools()).tools.map(({ name }) => name)).toEqual([DELIVER_TOOL_NAME]);
     expect(
-      (await bound.callTool({ name: 'ltcook_inspect', arguments: { file: 'fixture.json' } }))
+      (await bound.callTool({ name: 'ltcook_explore_file', arguments: { file: 'fixture.json' } }))
         .isError,
     ).toBe(true);
     expect(

@@ -21,6 +21,14 @@ export const INSTRUCTION_AUDIT_REPORT_SCREEN = 'instruction-audit-report';
 
 const row = { flexDirection: 'row', alignItems: 'center', gap: 5 } as const;
 const sections = { gap: 6 } as const;
+const auditCardStyle = (theme: Theme) => ({
+  ...sections,
+  padding: 7,
+  backgroundColor: theme.colors.surface1,
+  borderWidth: 1,
+  borderColor: theme.colors.border,
+  borderRadius: 6,
+});
 const phaseLabel: Record<AuditStatus['phase'], string> = {
   idle: 'Idle',
   monitoring: 'Monitoring',
@@ -236,21 +244,24 @@ export function AuditFindings({
   );
 }
 
-function AuditWorkspace({
-  props,
+export function WorkspaceInstructionAudit({
+  theme,
   workspaceId,
   workspaceLabel,
   workspaceSelector,
+  openScreen,
+  openFile,
 }: {
-  props: PluginSidebarItemProps;
+  theme: Theme;
   workspaceId: string;
   workspaceLabel: string;
-  workspaceSelector: ReactNode;
+  workspaceSelector?: ReactNode;
+  openScreen: PluginSidebarItemProps['openScreen'];
+  openFile?: (target: AuditFileLocation) => void;
 }) {
-  const { theme, openScreen } = props;
   const command = useRpc(instructionAuditRpc);
   const [status, setStatus] = useState<AuditStatus>();
-  const [dismissedApproval, setDismissedApproval] = useState<string>();
+  const [requestedApproval, setRequestedApproval] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -275,13 +286,19 @@ function AuditWorkspace({
     const sequence = streamSequence.current;
     setBusy(true);
     setError(undefined);
-    if (request.action === 'run' || (request.action === 'continuous' && request.enabled)) {
-      setDismissedApproval(undefined);
-    }
+    const mode =
+      request.action === 'run'
+        ? 'manual'
+        : request.action === 'continuous' && request.enabled
+          ? 'continuous'
+          : undefined;
+    if (mode) setRequestedApproval(undefined);
     try {
       const next = await command(request);
       if (!active.current || next.workspaceId !== workspaceId) return;
       if (sequence === streamSequence.current) setStatus(next);
+      if (next.approval && next.approval.mode === mode)
+        setRequestedApproval(next.approval.boundary.revision);
     } catch (failure) {
       if (active.current) setError(errorMessage(failure));
     } finally {
@@ -293,7 +310,7 @@ function AuditWorkspace({
   const disconnected = stream.status === 'error' || stream.status === 'closed';
   if (!status) {
     return (
-      <View style={sections}>
+      <View style={auditCardStyle(theme)}>
         <AuditHeading theme={theme} />
         {workspaceSelector}
         <ActivityText theme={theme} tone={disconnected ? 'warning' : 'muted'}>
@@ -303,17 +320,15 @@ function AuditWorkspace({
     );
   }
   const approval = status.approval;
-  const approvalKey = approval ? `${approval.mode}:${approval.boundary.revision}` : undefined;
-  const visibleApproval = approvalKey !== dismissedApproval ? approval : null;
+  const visibleApproval = approval?.boundary.revision === requestedApproval ? approval : null;
   const manualApproval = visibleApproval?.mode === 'manual' ? visibleApproval : undefined;
   const recurringApproval = visibleApproval?.mode === 'continuous' ? visibleApproval : undefined;
   const disabled = disconnected || busy;
   const manualDisabled = disabled || manualApproval !== undefined;
   const count = status.conflictCount === null ? 'unknown' : String(status.conflictCount);
-  const openFile = auditSourceNavigation(props);
 
   return (
-    <View style={sections}>
+    <View style={auditCardStyle(theme)}>
       <AuditHeading theme={theme} phase={status.phase} />
       {workspaceSelector}
       {disconnected && (
@@ -439,7 +454,7 @@ function AuditWorkspace({
             theme={theme}
             label="Cancel"
             disabled={busy}
-            onPress={() => setDismissedApproval(approvalKey)}
+            onPress={() => setRequestedApproval(undefined)}
           />
         </View>
       )}
@@ -448,7 +463,7 @@ function AuditWorkspace({
           title="Allow recurring hosted Continuous Audit?"
           open
           onOpenChange={(open) => {
-            if (!open) setDismissedApproval(approvalKey);
+            if (!open) setRequestedApproval(undefined);
           }}
         >
           <Modal.Content>
@@ -480,7 +495,7 @@ function AuditWorkspace({
               theme={theme}
               label="Cancel recurring authorization"
               disabled={busy}
-              onPress={() => setDismissedApproval(approvalKey)}
+              onPress={() => setRequestedApproval(undefined)}
             />
           </Modal.Content>
         </Modal>
@@ -653,35 +668,28 @@ export function InstructionAudit(props: PluginSidebarItemProps) {
     />
   ) : null;
 
+  if (workspace) {
+    return (
+      <WorkspaceInstructionAudit
+        key={`${props.host.id}:${workspace.id}`}
+        theme={theme}
+        workspaceId={workspace.id}
+        workspaceLabel={workspace.label}
+        workspaceSelector={workspaceSelector}
+        openFile={auditSourceNavigation(props)}
+        openScreen={props.openScreen}
+      />
+    );
+  }
+
   return (
-    <View
-      style={{
-        gap: 6,
-        padding: 7,
-        backgroundColor: theme.colors.surface1,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        borderRadius: 6,
-      }}
-    >
-      {workspace ? (
-        <AuditWorkspace
-          key={`${props.host.id}:${workspace.id}`}
-          props={props}
-          workspaceId={workspace.id}
-          workspaceLabel={workspace.label}
-          workspaceSelector={workspaceSelector}
-        />
-      ) : (
-        <>
-          <AuditHeading theme={theme} />
-          {workspaceSelector ?? (
-            <ActivityText theme={theme} tone={error ? 'warning' : 'muted'}>
-              {error ??
-                (workspaces ? 'No audit workspaces are available.' : 'Loading audit workspaces…')}
-            </ActivityText>
-          )}
-        </>
+    <View style={auditCardStyle(theme)}>
+      <AuditHeading theme={theme} />
+      {workspaceSelector ?? (
+        <ActivityText theme={theme} tone={error ? 'warning' : 'muted'}>
+          {error ??
+            (workspaces ? 'No audit workspaces are available.' : 'Loading audit workspaces…')}
+        </ActivityText>
       )}
     </View>
   );

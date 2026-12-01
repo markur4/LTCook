@@ -2,7 +2,7 @@ export const SESSION_MEMORY_TOOL_NAME = 'session-memory';
 export const REPO_SEARCH_TIMEOUT_MS = 120_000;
 export const REPO_SEARCH_TOOL_NAME = 'ltcook_repo_search';
 export const REPO_LOCATE_TOOL_NAME = 'ltcook_repo_locate';
-export const INSPECT_TOOL_NAME = 'ltcook_inspect';
+export const INSPECT_TOOL_NAME = 'ltcook_explore_file';
 
 export function isInspectEnabled(environment: NodeJS.ProcessEnv = process.env): boolean {
   return (environment.LTCOOK_INSPECT_ENABLED ?? 'true') === 'true';

@@ -1,4 +1,8 @@
-import type { PluginScreenProps, PluginSidebarItemProps } from '@getpaseo/plugin/client';
+import type {
+  PluginScreenProps,
+  PluginSidebarItemProps,
+  PluginWorkspacePanelProps,
+} from '@getpaseo/plugin/client';
 
 export interface AuditFileLocation {
   workspaceId: string;
@@ -11,12 +15,14 @@ type AuditSidebarProps = PluginSidebarItemProps & {
   readonly openFileAtRange?: (location: AuditFileLocation) => void;
 };
 
-type AuditScreenNavigation = NonNullable<PluginScreenProps['navigation']> & {
+type AuditHostNavigation = NonNullable<PluginScreenProps['navigation']> & {
   readonly openFileAtRange?: AuditSidebarProps['openFileAtRange'];
 };
 
 /** The optional capability is provided by the pinned LTCook web build. */
-export function auditSourceNavigation(props: PluginSidebarItemProps | PluginScreenProps) {
+export function auditSourceNavigation(
+  props: PluginSidebarItemProps | PluginScreenProps | PluginWorkspacePanelProps,
+) {
   if ('openScreen' in props) return (props as AuditSidebarProps).openFileAtRange;
-  return (props.navigation as AuditScreenNavigation | undefined)?.openFileAtRange;
+  return (props.navigation as AuditHostNavigation | undefined)?.openFileAtRange;
 }

@@ -20,7 +20,7 @@
     "required": true
   },
   {
-    "path": "rules/structured-file-inspection.md",
+    "path": "rules/file-exploration.md",
     "kind": "rule",
     "required": true
   },

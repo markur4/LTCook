@@ -255,13 +255,13 @@ engine issues as well as sources; agents should inspect source content and use
 another available tool when evidence is incomplete or a capability is missing.
 Core standing guidance and Paseo's agent instructions both carry this policy.
 
-Inspect shares the workspace tool catalog and bounded repository file reader.
+The file explorer shares the workspace tool catalog and bounded repository file reader.
 Its isolated Node parser entry is built by the runtime build and verified
 by asset packaging. JavaScript test commands build the parser entry before
 running the suite. Rebuild it after changing traversal or format adapters.
 Keep temporary parser errors and metrics free of retrieved content. Load the
-one-line Core Inspect rule for Paseo sessions with an eligible file-read grant
-and for trusted standalone Pi when Inspect is enabled. Keep usage examples in
+Core file exploration rule for Paseo sessions with an eligible file-read grant
+and for trusted standalone Pi when the explorer is enabled. Keep usage examples in
 the tool help.
 
 Deliver uses the authenticated managed Task and approved checkout for every
@@ -903,7 +903,7 @@ of that initial run included the same Inspect cue. The pilot setup now keeps
 that cue out of sessions without Inspect. The initial result supports keeping
 Deliver opt-in and precedes the full qualification workload.
 
-#### Inspect comparison
+#### File exploration comparison
 
 Build the parser and run the model-free Instruction Audit before the full
 Behavior Evaluation. The default runner invocation is the earlier three-case
@@ -932,7 +932,7 @@ recorded comparison predates setup metadata. It remains rollout evidence.
 
 The full comparison runs the same cases once per arm through native Pi. Arm A
 uses the existing repository tools and ordinary fixture shell. Arm B adds pinned
-`jq` and `yq`. Arm C keeps B's environment and adds Inspect and its Core rule.
+`jq` and `yq`. Arm C keeps B's environment and adds the file explorer and its Core rule.
 The workload combines synthetic fixtures and public repository configuration
 files. The fixture shell is read-only and isolated with Bubblewrap.
 The runner writes its report even if incomplete attempts or incorrect answers
@@ -969,6 +969,11 @@ Run `bun evals/inspect-behavior-live.ts --case large-matcher-export` to investig
 that case with the same three arms. The diagnostic report includes selectors,
 result diagnostics, and which answer parts matched. Only full-cohort reports
 enter the timing history.
+
+Run `bun evals/inspect-behavior-live.ts --case markdown-section-navigation` for
+the matched Markdown navigation case. Compare answer correctness, first tool,
+tool-output bytes, provider token usage, and elapsed time. The case measures
+one navigation task. Its result applies to that workload.
 
 #### Optional Codex diagnostics
 

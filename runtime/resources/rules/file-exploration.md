@@ -1,0 +1,1 @@
+For exploring a file such as JSON, YAML, TOML, XML, CSV, or Markdown, prefer `ltcook_explore_file` with a workspace-relative path. Use CLI tools as a fallback if the explorer is unavailable, cannot access the file, or cannot answer the request. For a procedure-only request, describe the tool without opening the file.

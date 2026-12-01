@@ -37,7 +37,7 @@ import {
 import { repositoryPiUsage } from './repository-behavior-pi.js';
 
 const core = new URL('../runtime/resources/', import.meta.url);
-const inspectRule = 'rules/structured-file-inspection.md';
+const inspectRule = 'rules/file-exploration.md';
 const toolLimit = 16;
 const ordinaryCli = [
   'cat',
