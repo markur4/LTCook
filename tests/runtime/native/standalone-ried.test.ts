@@ -176,7 +176,7 @@ test('standalone Pi leaves chat available when the managed repository search ass
 
 test('standalone Pi exposes Inspect and its guidance for eligible trusted sessions', async () => {
   const cue =
-    'For a structured file overview, call `ltcook_inspect` with a workspace-relative file path.';
+    'For exploring a file such as JSON, YAML, TOML, XML, CSV, or Markdown, prefer `ltcook_explore_file` with a workspace-relative path. Use CLI tools as a fallback if the explorer is unavailable, cannot access the file, or cannot answer the request. For a procedure-only request, describe the tool without opening the file.';
   const f = fixture();
   delete process.env.LTCOOK_COLGREP_DEPLOYMENT;
   delete process.env.LTCOOK_COLGREP_CACHE_DIR;
@@ -184,7 +184,7 @@ test('standalone Pi exposes Inspect and its guidance for eligible trusted sessio
   process.env.LTCOOK_INSPECT_ENABLED = 'false';
   const disabled = await createPiRpcRuntime(['--offline', '--no-session']);
   try {
-    expect(disabled.session.getToolDefinition('ltcook_inspect')).toBeUndefined();
+    expect(disabled.session.getToolDefinition('ltcook_explore_file')).toBeUndefined();
     expect(disabled.session.systemPrompt).not.toContain(cue);
   } finally {
     await disabled.dispose();
@@ -192,7 +192,7 @@ test('standalone Pi exposes Inspect and its guidance for eligible trusted sessio
   delete process.env.LTCOOK_INSPECT_ENABLED;
   const untrusted = await createPiRpcRuntime(['--offline', '--no-session', '--no-approve']);
   try {
-    expect(untrusted.session.getToolDefinition('ltcook_inspect')).toBeUndefined();
+    expect(untrusted.session.getToolDefinition('ltcook_explore_file')).toBeUndefined();
     expect(untrusted.session.systemPrompt).not.toContain(cue);
   } finally {
     await untrusted.dispose();
@@ -200,9 +200,9 @@ test('standalone Pi exposes Inspect and its guidance for eligible trusted sessio
   writeFileSync(join(f.workspace, 'fixture.json'), '{"marker":"authorized-inspect-value"}');
   const trusted = await createPiRpcRuntime(['--offline', '--no-session', '--approve']);
   try {
-    expect(trusted.session.getActiveToolNames()).toContain('ltcook_inspect');
+    expect(trusted.session.getActiveToolNames()).toContain('ltcook_explore_file');
     expect(trusted.session.systemPrompt).toContain(cue);
-    const tool = trusted.session.getToolDefinition('ltcook_inspect');
+    const tool = trusted.session.getToolDefinition('ltcook_explore_file');
     if (!tool) throw new Error('Inspect was not registered in native Pi');
     const result = await tool.execute(
       'inspect-file',

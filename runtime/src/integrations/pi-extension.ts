@@ -431,7 +431,7 @@ export default async function activate(
     if (passWorktree && path.resolve(ctx.cwd) !== passWorktree)
       return { block: true, reason: 'The native session is outside its assigned Pass checkout.' };
     if (event.toolName === INSPECT_TOOL_NAME)
-      return { block: true, reason: 'This managed session has no Inspect file-read grant.' };
+      return { block: true, reason: 'This managed session has no file explorer read grant.' };
     if (bugScan && !['read', 'write', 'edit', 'ltcook_team'].includes(event.toolName))
       return {
         block: true,
@@ -801,7 +801,7 @@ export function activateStandaloneInspect(
   const tool = createInspectTool();
   pi.registerTool({
     name: tool.name,
-    label: 'Inspect structured file',
+    label: 'Explore file',
     description: tool.description,
     parameters: tool.inputSchema,
     async execute(_id, input, signal) {

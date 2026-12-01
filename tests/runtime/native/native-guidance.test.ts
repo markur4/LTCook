@@ -253,7 +253,7 @@ test('production workspace terminology enters managed standing context from its 
     kind: 'rule',
     loaded: true,
   });
-  const inspect = path.join(core, 'rules/structured-file-inspection.md');
+  const inspect = path.join(core, 'rules/file-exploration.md');
   expect(managed.inspection.resources.find((item) => item.path === inspect)).toMatchObject({
     scope: 'core',
     applicable: false,

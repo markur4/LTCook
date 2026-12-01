@@ -26,6 +26,7 @@
         "@getpaseo/client": "0.16.0-beta.2",
         "@getpaseo/plugin": "0.16.0-beta.2",
         "@getpaseo/server": "0.16.0-beta.2",
+        "@lezer/markdown": "1.8.1",
         "@lezer/python": "1.1.19",
         "@ltcook/model-contracts": "0.1.0",
         "@ltcook/team-default": "0.1.0",

@@ -482,13 +482,15 @@ own authorization and index lifecycle. The shared workspace and observation
 types give providers a common boundary for future composition. See the
 [RIED tool contract](References.md#repository-inventory).
 
-Inspect reads an authorized file snapshot and traverses its parsed structure.
+The file explorer reads an authorized file snapshot and offers a format-specific
+overview and targeted retrieval.
 For a collection of repeated records, it can return a type and field overview
 with counts and reusable paths. Exact retrieval and structural overview share
 the same parser and read boundary. JSON, TOML, YAML, and CSV use a shared
 tree model for selectors and profiles. XML keeps its namespaces, attributes,
-and text order in an XML-specific adapter.
-See the [Inspect contract](References.md#structured-file-inspection).
+and text order in an XML-specific adapter. Markdown uses heading levels and
+section line ranges to navigate a document and retrieve the original text.
+See the [file exploration contract](References.md#file-exploration).
 
 Repository Core's ColGREP provider searches code locally with a managed
 LateOn-Code-edge model and ONNX Runtime. The repository search tool forwards

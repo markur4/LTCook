@@ -73,6 +73,7 @@ await writeFile(path.join(optOutWorkspace, retryPath), retrySource);
 await writeFile(path.join(workspace, 'notes.txt'), material);
 await writeFile(path.join(workspace, 'settings.json'), '{"profiles":[{"name":"fixture"}]}');
 await writeFile(path.join(workspace, 'profiles.csv'), 'name,score\nfixture,7\n');
+await writeFile(path.join(workspace, 'guide.md'), '# Setup\n\nRun the fixture.\n# Cleanup\n');
 await writeFile(
   path.join(workspace, 'profiles.xml'),
   '<profiles xmlns="urn:fixture"><profile name="fixture"/></profiles>',
@@ -195,7 +196,7 @@ const provider = createServer(async (request, response) => {
     assert.match(instructions, /prefer ltcook_web_search for web searches/);
     assert.match(instructions, /ltcook_web_fetch to read sources/);
     assert.equal(
-      /For a structured file overview, call `ltcook_inspect` with a workspace-relative file path\./.test(
+      /For exploring a file such as JSON, YAML, TOML, XML, CSV, or Markdown, prefer `ltcook_explore_file`/.test(
         instructions,
       ),
       inspectExpected,
@@ -244,7 +245,7 @@ const provider = createServer(async (request, response) => {
         );
       if (!inspectExpected) {
         assert(
-          !names.some((name) => name?.endsWith('ltcook_inspect')),
+          !names.some((name) => name?.endsWith('ltcook_explore_file')),
           `${marker} must not expose Inspect without the required grant and setting.`,
         );
       }
@@ -601,6 +602,8 @@ async function exercise(
     | { action: 'status' }
     | { text: string }
     | { file: string; mode: 'get'; paths: string[] }
+    | { file: string; mode: 'get'; lines: { start: number; end: number } }
+    | { file: string }
     | { symbol: string; filter?: RepositoryFilterInput }
     | { location: { path: string; line: number } }
     | { trace: { question: string; mode: 'semantic' } }
@@ -619,7 +622,7 @@ async function exercise(
           : toolInput && 'query' in toolInput
             ? 'ltcook_repo_search'
             : toolInput && 'file' in toolInput
-              ? 'ltcook_inspect'
+              ? 'ltcook_explore_file'
               : toolInput
                 ? 'ltcook_summarize'
                 : 'ltcook_ried';
@@ -663,7 +666,7 @@ async function exerciseInspect(
     entries.some(
       ({ item }) =>
         item.type === 'tool_call' &&
-        item.name.endsWith('ltcook_inspect') &&
+        item.name.endsWith('ltcook_explore_file') &&
         item.status === 'completed',
     ),
     'Inspect needs a completed native tool event for Activity.',
@@ -811,6 +814,15 @@ try {
     'profiles.xml',
     '/Q{urn:fixture}profiles[1]/Q{urn:fixture}profile[1]/@name',
   );
+  await exercise(ordinaryCodex, 'codex_explores_markdown', { file: 'guide.md' }, (text) => {
+    const result = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+    assert.equal(result.format, 'markdown');
+    assert.deepEqual(result.entries[0], {
+      heading: 'Setup',
+      level: 1,
+      span: { startLine: 1, endLine: 3 },
+    });
+  });
   const ordinaryPi = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
@@ -818,6 +830,16 @@ try {
   await exercise(ordinaryPi, 'pi_fresh');
   await exerciseInspect(ordinaryPi, 'pi_inspects_file');
   await exerciseInspect(ordinaryPi, 'pi_inspects_csv', 'profiles.csv', "$['rows'][0]['name']");
+  await exercise(
+    ordinaryPi,
+    'pi_reads_markdown',
+    { file: 'guide.md', mode: 'get', lines: { start: 3, end: 3 } },
+    (text) => {
+      const result = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+      assert.equal(result.format, 'markdown');
+      assert.equal(result.entries[0]?.value.trimEnd(), 'Run the fixture.');
+    },
+  );
   for (const [harness, provider] of [
     ['pi', `pi/fixture/${model}`],
     ['codex', `codex/${model}`],

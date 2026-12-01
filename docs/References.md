@@ -259,7 +259,7 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_DATABASE` | Global `runtime.database`; defaults to `<LTCOOK_RUNTIME_STATE_DIR>/coordination.sqlite`. Incompatible schemas are rejected unchanged. |
 | `LTCOOK_GUIDANCE_DIR` | Global `runtime.guidance_dir`; defaults to `<AppRC config>/guidance` with `rules/` and `skills/`. |
 | `LTCOOK_RIED_CACHE_DIR` | Launch-derived `<AppRC cache>/projects`, holding the single versioned RIED cache. |
-| `LTCOOK_INSPECT_ENABLED` | `runtime.inspect_enabled`. Enables structured file inspection for agents with an existing workspace file-read grant. Defaults to `true`. Set `false` to opt out. |
+| `LTCOOK_INSPECT_ENABLED` | `runtime.inspect_enabled`. Enables file exploration for agents with an existing workspace file-read grant. Defaults to `true`. Set `false` to opt out. |
 | `LTCOOK_DELIVER_ENABLED` | `runtime.deliver_enabled`. Enables Deliver for Core-authorized managed Passes. Defaults to `false`. |
 | `LTCOOK_COLGREP_CACHE_DIR` | Launch-derived `<AppRC cache>/colgrep`, holding workspace-scoped ColGREP indexes. |
 | `LTCOOK_COLGREP_DEPLOYMENT` | Launch-derived `<global AppRC appdata>/deployment/colgrep`, holding the verified ColGREP executable, ONNX Runtime, and model snapshot. |
@@ -722,9 +722,9 @@ route can observe a merge and refuses unattended integration that requires an
 exact target guard the server cannot provide. Use Core's authenticated
 approval channel for these scopes.
 
-#### Structured file inspection
+#### File exploration
 
-`ltcook_inspect` reads one relative file path in the authenticated workspace.
+`ltcook_explore_file` reads one relative file path in the authenticated workspace.
 Ordinary Pi and Codex in Paseo can use it with a workspace read grant. Trusted
 standalone Pi can also use it. Managed Pi's workspace tool route currently has
 no direct file-read grant. Reporting a Git worktree for **Changes** affects
@@ -740,19 +740,25 @@ subset with member names, array indices, and child wildcards. For example,
 for keys such as `$['build-system']`. Follow returned source line ranges when
 available.
 
-Inspect accepts UTF-8 JSON files up to 16 MiB and other supported formats
+The explorer accepts UTF-8 JSON files up to 16 MiB and other supported formats
 up to 2 MiB, subject to depth, node, query-work, and parser resource limits.
 Large JSON overviews can report an exact collection count and
 selectors derived from sampled records. The overview identifies large strings
-by their selector and length. For bulk exports, a direct shell query can be
-more suitable.
+by their selector and length. Use a CLI fallback for a bulk export that exceeds
+the tool's output budget.
 
-Inspect detects JSON, TOML, YAML, XML, and CSV from their extensions. Use
+The explorer detects JSON, TOML, YAML, XML, CSV, and Markdown from their extensions. Use
 `options.format` for another extension. For multi-document YAML, select the
 zero-based document shown in the overview using `options.document`. A missing
 path is distinct from a path with a null value. Exact retrieval preserves
 numeric precision and TOML temporal types. Duplicate keys and unsupported
 YAML constructs return diagnostics.
+
+For Markdown (`.md` or `.markdown`), a file-only request or `mode: "structure"`
+returns heading text, level, and the 1-based inclusive section line range.
+An enclosing section includes its nested headings. Read a range with
+`{"file":"guide.md","mode":"get","lines":{"start":12,"end":20}}`.
+Pass a returned cursor with the same request to continue within the response budget.
 
 Use `select` with a filter such as `$.agents[?(@.enabled == true)]`.
 Each filter compares one member or index path with one scalar using
@@ -764,7 +770,7 @@ original record path remains reusable.
 
 Use `aggregate` with paths selecting numeric values in a JSON-compatible
 format. For example, `$.people[*].candidates[?(@.rank == 1)].match_score`
-selects top-ranked scores. Inspect reports the match count, numeric count,
+selects top-ranked scores. The explorer reports the match count, numeric count,
 minimum, maximum, sum, and mean using binary64 arithmetic. It flags numeric
 values it cannot represent faithfully and omits totals when calculation
 cannot complete within its bounds. For numeric CSV columns, use `profile`.
@@ -789,15 +795,16 @@ XML uses a safe XPath subset. For example, `/config/service[1]/@name` selects
 an attribute. Namespace-qualified paths include the URI, such as
 `/Q{urn:example}config[1]/Q{urn:example}service[1]`. The subset also supports
 child wildcards, text nodes, and attribute equality predicates.
-Select uses relative XML paths for projection. Inspect preserves mixed element
+Select uses relative XML paths for projection. The explorer preserves mixed element
 and text content. XML profiling reports element structure and counts.
 DTDs and external references are rejected.
 
-Use `depth` and `limit` to narrow an overview or page. The response budget
+Use `depth` and `limit` to narrow structured data overviews. Use `limit` to
+set the number of headings per Markdown outline page. The response budget
 defaults to about 1,000 tokens and accepts up to 4,000. The hard ceiling is
 16,000 serialized bytes. Exact values beyond the budget get a diagnostic.
 The response reports query completeness, sampling, and output omissions
-separately. When Inspect returns a cursor, repeat the same query with that
+separately. When the explorer returns a cursor, repeat the same query with that
 cursor. A changed file, workspace, or query invalidates it.
 
 #### Web retrieval

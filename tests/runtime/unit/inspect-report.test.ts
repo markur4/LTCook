@@ -79,7 +79,7 @@ function row(
     complete: true,
     correct: true,
     noToolUse: fixture === 'unused',
-    firstTool: fixture === 'unused' ? null : arm === 'C' ? 'ltcook_inspect' : 'bash',
+    firstTool: fixture === 'unused' ? null : arm === 'C' ? 'ltcook_explore_file' : 'bash',
     toolErrors: 0,
     usage: { totalTokens, inputTokens: totalTokens - 25 },
     elapsedMs: arm === 'C' ? 103 : 100,

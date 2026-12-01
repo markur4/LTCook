@@ -60,6 +60,7 @@ export interface InspectOptions {
   numericColumns?: string[];
   paths?: string[];
   document?: number;
+  lines?: { start: number; end: number };
   depth?: number;
   limit?: number;
   budgetBytes: number;
@@ -72,6 +73,7 @@ type Evidence = { path: string; document?: number; selector?: string; span?: Ins
 type ExactEntry = Evidence & { value: unknown; types?: ValueAnnotation[] };
 type Entry =
   | ExactEntry
+  | { heading: string; level: number; span: InspectSpan }
   | (Evidence &
       (
         | { structure: Structure }

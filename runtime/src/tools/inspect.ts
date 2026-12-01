@@ -20,7 +20,9 @@ const WORKER_TIMEOUT_MS = 5_000;
 const MAX_RESPONSE_BYTES = 16_000;
 const CURSOR_SPACE = 128;
 
-const formatSchema = Type.Enum(['json', 'toml', 'yaml', 'xml', 'csv'], { type: 'string' });
+const formatSchema = Type.Enum(['json', 'toml', 'yaml', 'xml', 'csv', 'markdown'], {
+  type: 'string',
+});
 const selectorsSchema = Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), {
   minItems: 1,
   maxItems: 16,
@@ -58,8 +60,11 @@ function inspectFormat(file: string, override?: InspectFormat): InspectFormat {
       return 'xml';
     case '.csv':
       return 'csv';
+    case '.md':
+    case '.markdown':
+      return 'markdown';
     default:
-      throw new Error('Inspect could not detect the format. Supply options.format.');
+      throw new Error('Unsupported file extension. Supply options.format for a supported format.');
   }
 }
 
@@ -102,7 +107,7 @@ function runInspectWorker(
         resolve({
           diagnostic: {
             code: 'parser-unavailable',
-            message: 'The Inspect parser exceeded a resource limit or could not complete.',
+            message: 'The file parser exceeded a resource limit or could not complete.',
           },
         });
       },
@@ -128,7 +133,7 @@ function pageOffset(secret: Buffer, scope: string, cursor?: string): number {
     expected.length !== cursor.length ||
     !timingSafeEqual(Buffer.from(expected), Buffer.from(cursor))
   ) {
-    throw new Error('Inspect cursor is stale or does not match this file and query.');
+    throw new Error('The cursor is stale or does not match this file and query.');
   }
   return offset;
 }
@@ -143,10 +148,11 @@ export function createInspectTool(
   return defineTool({
     name: INSPECT_TOOL_NAME,
     description:
-      'Explore workspace JSON, TOML, YAML, XML or CSV. Start with {"file":"data.json"}. ' +
-      'For an exact value, pass {"file":"config.toml","mode":"get","paths":["$.project.version"]}. ' +
-      'For aggregates, select numeric leaves, e.g. ' +
-      '{"file":"data.json","mode":"aggregate","paths":["$.items[?(@.score >= 85)].score"]}.',
+      'Explore JSON, YAML, TOML, XML, CSV, or Markdown by workspace-relative file path. ' +
+      'Start with {"file":"data.json"} for structure or {"file":"guide.md"} for headings and line ranges. ' +
+      'Read Markdown with {"file":"guide.md","mode":"get","lines":{"start":12,"end":20}}. ' +
+      'Retrieve values with {"file":"config.toml","mode":"get","paths":["$.project.version"]}. ' +
+      'Select numeric leaves with paths for aggregate.',
     inputSchema: Type.Object(
       {
         file: Type.String({ minLength: 1, maxLength: 1024 }),
@@ -156,6 +162,15 @@ export function createInspectTool(
           }),
         ),
         paths: Type.Optional(selectorsSchema),
+        lines: Type.Optional(
+          Type.Object(
+            {
+              start: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+              end: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+            },
+            { additionalProperties: false },
+          ),
+        ),
         fields: Type.Optional(selectorsSchema),
         match: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
         depth: Type.Optional(Type.Integer({ minimum: 0, maximum: 6 })),
@@ -194,8 +209,9 @@ export function createInspectTool(
       cursor: Type.Optional(Type.String()),
     }),
     async execute(input, context) {
-      if (!context.workspaceFileAccess) throw new Error('Inspect requires authorized file access.');
-      if (active >= MAX_WORKERS) throw new Error('Inspect is busy. Retry the request.');
+      if (!context.workspaceFileAccess)
+        throw new Error('File exploration requires authorized file access.');
+      if (active >= MAX_WORKERS) throw new Error('The file explorer is busy. Retry the request.');
       active++;
       let large = false;
       try {
@@ -209,8 +225,10 @@ export function createInspectTool(
             : process.execPath);
         const worker = configuration.workerPath ?? packagedWorker();
         if (!node || !path.isAbsolute(node) || !worker)
-          throw new Error('The packaged Inspect parser is unavailable.');
+          throw new Error('The packaged file explorer is unavailable.');
         const format = inspectFormat(input.file, input.options?.format);
+        if (input.lines && format !== 'markdown')
+          throw new Error('Line ranges apply only to Markdown get requests.');
         const maxSourceBytes = format === 'json' ? LARGE_JSON_BYTES : SMALL_INPUT_BYTES;
         const reader = new RepositorySourceReader(workspace, {
           preserveLineEndings: true,
@@ -220,11 +238,12 @@ export function createInspectTool(
         const snapshot = await reader.readSnapshot(input.file, context.signal);
         if (typeof snapshot === 'string')
           throw new Error(
-            `Inspect requires a readable regular UTF-8 file up to ${maxSourceBytes / 1024 ** 2} MiB in the authorized workspace.`,
+            `File exploration requires a readable regular UTF-8 file up to ${maxSourceBytes / 1024 ** 2} MiB in the authorized workspace.`,
           );
         const { source, identity } = snapshot;
         if (identity.size > BigInt(SMALL_INPUT_BYTES)) {
-          if (largeActive) throw new Error('Large Inspect requests are busy. Retry the request.');
+          if (largeActive)
+            throw new Error('The file explorer is processing a large file. Retry the request.');
           large = largeActive = true;
         }
         const { delimiter, header, numericColumns, document } = input.options ?? {};
@@ -243,6 +262,7 @@ export function createInspectTool(
           format,
           mode: input.mode ?? 'auto',
           paths: input.paths,
+          lines: input.lines,
           document,
           fields: input.fields,
           match: input.match,
@@ -275,7 +295,7 @@ export function createInspectTool(
         context.signal.throwIfAborted();
         await workspace.assertUnchanged();
         if (typeof (await reader.readSnapshot(input.file, context.signal)) === 'string')
-          throw new Error('The Inspect file changed during the request. Try again.');
+          throw new Error('The file changed during exploration. Try again.');
 
         const output =
           'result' in reply
@@ -298,7 +318,7 @@ export function createInspectTool(
                 diagnostics: [reply.diagnostic],
               };
         if (Buffer.byteLength(JSON.stringify(output)) > maxBytes)
-          throw new Error('Inspect response exceeds the requested budget.');
+          throw new Error('The file exploration result exceeds the requested budget.');
         return output;
       } finally {
         if (large) largeActive = false;

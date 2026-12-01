@@ -189,6 +189,7 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
   let inspectSettingUnavailable = false;
   await writeFile(path.join(first, 'source.ts'), 'export const firstWorkspace = true;\n');
   await writeFile(path.join(second, 'other.ts'), 'export const otherWorkspace = true;\n');
+  await writeFile(path.join(second, 'guide.md'), '# Setup\n\nUse the workspace fixture.\n');
   await writeFile(path.join(optOutWorkspace, 'other.ts'), 'export const otherWorkspace = true;\n');
   await writeFile(path.join(second, '.env'), 'otherWorkspace=fixture\n');
   await writeFile(path.join(second, 'private.pem'), 'otherWorkspace fixture\n');
@@ -353,23 +354,38 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     const codexTools = (await two.sdk.listTools()).tools;
     expect(codexTools).toEqual(piTools);
     expect(one.sdk.getInstructions()).toBe(
-      'For a structured file overview, call `ltcook_inspect` with a workspace-relative file path.',
+      'For exploring a file such as JSON, YAML, TOML, XML, CSV, or Markdown, prefer `ltcook_explore_file` with a workspace-relative path. Use CLI tools as a fallback if the explorer is unavailable, cannot access the file, or cannot answer the request. For a procedure-only request, describe the tool without opening the file.',
     );
     expect(two.sdk.getInstructions()).toBe(one.sdk.getInstructions());
-    expect(piTools.find(({ name }) => name === 'ltcook_inspect')?.description).toContain(
+    const markdown = await two.sdk.callTool({
+      name: 'ltcook_explore_file',
+      arguments: { file: 'guide.md' },
+    });
+    expect(markdown.isError).not.toBe(true);
+    expect(markdown.structuredContent).toMatchObject({
+      format: 'markdown',
+      entries: [{ heading: 'Setup', level: 1, span: { startLine: 1, endLine: 3 } }],
+    });
+    expect(piTools.find(({ name }) => name === 'ltcook_explore_file')?.description).toContain(
       '{"file":"config.toml","mode":"get","paths":["$.project.version"]}',
     );
     expect(unscoped.sdk.getInstructions()).toBeUndefined();
-    expect(codexTools.find(({ name }) => name === 'ltcook_inspect')?.annotations).toMatchObject({
+    expect(
+      codexTools.find(({ name }) => name === 'ltcook_explore_file')?.annotations,
+    ).toMatchObject({
       readOnlyHint: true,
       openWorldHint: false,
     });
     expect((await unscoped.sdk.listTools()).tools.map(({ name }) => name)).not.toContain(
-      'ltcook_inspect',
+      'ltcook_explore_file',
     );
     expect(
-      (await unscoped.sdk.callTool({ name: 'ltcook_inspect', arguments: { file: 'fixture.json' } }))
-        .isError,
+      (
+        await unscoped.sdk.callTool({
+          name: 'ltcook_explore_file',
+          arguments: { file: 'fixture.json' },
+        })
+      ).isError,
     ).toBe(true);
     expect(codexTools.map(({ name }) => name)).toContain('ltcook_ried');
     expect(codexTools.find(({ name }) => name === 'ltcook_repo_search')?.annotations).toMatchObject(
@@ -540,7 +556,7 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     await writeFile(path.join(second, 'fixture.json'), '{"marker":"second-inspect-value"}');
     const inspect = (sdk: Client, file = 'fixture.json') =>
       sdk.callTool({
-        name: 'ltcook_inspect',
+        name: 'ltcook_explore_file',
         arguments: { file, mode: 'get', paths: ['$.marker'] },
       });
     await writeFile(path.join(optOutWorkspace, 'fixture.json'), '{"marker":"inspect-opt-out"}');
@@ -562,7 +578,7 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     const optedOut = (await client(optOut.token)).sdk;
     expect(optedOut.getInstructions()).toBeUndefined();
     expect((await optedOut.listTools()).tools.map(({ name }) => name)).not.toContain(
-      'ltcook_inspect',
+      'ltcook_explore_file',
     );
     expect((await inspect(optedOut)).isError).toBe(true);
     const locateOptOutWorkspace = (sdk: Client) =>
@@ -718,13 +734,13 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
       'ltcook_repo_search',
     );
     expect((await reduced.sdk.listTools()).tools.map(({ name }) => name)).not.toContain(
-      'ltcook_inspect',
+      'ltcook_explore_file',
     );
     await rename(second, path.join(root, 'previous-second'));
     await mkdir(second);
     await writeFile(path.join(second, 'fixture.json'), '{"marker":"replaced-inspect-value"}');
     expect((await resumed.sdk.listTools()).tools.map(({ name }) => name)).not.toContain(
-      'ltcook_inspect',
+      'ltcook_explore_file',
     );
     const staleInspect = await inspect(resumed.sdk);
     expect(staleInspect.isError).toBe(true);

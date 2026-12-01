@@ -4,6 +4,7 @@ import { parseInspectCsv, type InspectCsvOptions } from './csv.js';
 import { InspectQueryError, inspectDocuments, type InspectOptions } from './engine.js';
 import { InspectSelectorError } from './selectors.js';
 import { inspectXml } from './xml.js';
+import { inspectMarkdown } from './markdown.js';
 
 // > The supervisor sends one bounded snapshot. The parser never opens the workspace.
 const input = readFileSync(0, 'utf8');
@@ -20,12 +21,14 @@ try {
   const result =
     options.format === 'xml'
       ? inspectXml(text, options)
-      : inspectDocuments(
-          options.format === 'csv'
-            ? parseInspectCsv(text, csv)
-            : parseInspectDocuments(text, options.format),
-          options,
-        );
+      : options.format === 'markdown'
+        ? inspectMarkdown(text, options)
+        : inspectDocuments(
+            options.format === 'csv'
+              ? parseInspectCsv(text, csv)
+              : parseInspectDocuments(text, options.format),
+            options,
+          );
   writeFileSync(1, JSON.stringify({ result }));
 } catch (error) {
   const diagnostic =
