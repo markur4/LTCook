@@ -341,22 +341,25 @@ async function openExplorerPanel(name: string): Promise<void> {
   await selectNewTabItem(`${explorer} [aria-label="New tab"]`, name);
 }
 async function openActivityPanel(): Promise<void> {
-  const snapshot = await browser('snapshot');
-  if (snapshot.includes('Recent conversation activity')) return;
-  if (snapshot.includes('button "Close menu"')) await clickButton('Close menu');
-  if (snapshot.includes('button "Activity"')) {
-    await clickButton('Activity');
-    return;
-  }
-  await browser('press', 'Control+k');
+  const toolbar = '[aria-label="Open Explorer sidebar"], [aria-label="Close Explorer sidebar"]';
   await browser(
-    'find',
-    'placeholder',
-    'Search commands, files, workspaces, and agents...',
-    'fill',
-    'Open Activity panel',
+    'wait',
+    '--fn',
+    `Array.from(document.querySelectorAll(${JSON.stringify(toolbar)})).some(
+      node => !node.closest('[aria-hidden="true"],[inert]') && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+    )`,
   );
-  await clickButton('Open Activity panel');
+  let current = await browser('snapshot');
+  if (current.includes('Recent conversation activity')) return;
+  if (current.includes('button "Close menu"')) await clickButton('Close menu');
+  if (current.includes('button "Open Explorer sidebar"')) {
+    await clickButton('Open Explorer sidebar');
+    await browser('wait', explorer);
+    current = await browser('snapshot');
+  }
+  if (current.includes('Recent conversation activity')) return;
+  if (current.includes('button "Activity"')) await clickButton('Activity');
+  else await openExplorerPanel('Activity');
 }
 async function tapNativeChoice(name: string): Promise<void> {
   const target = `native-touch-${randomUUID()}`;

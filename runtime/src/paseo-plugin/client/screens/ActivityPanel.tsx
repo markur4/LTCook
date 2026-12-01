@@ -652,7 +652,8 @@ function ActivityPanel(props: ActivityPanelProps) {
         : fallbackId
       : (props.focusedChatAgentId ?? undefined);
   const selectedAgentId = nativeChatId ?? workspaceView.selectedAgentId;
-  const selectedAgentWorkspaceId = useAgent(selectedAgentId ?? '', (agent) => agent.workspaceId);
+  const selectedAgentWorkspaceId =
+    useAgent(selectedAgentId ?? '', (agent) => agent.workspaceId) ?? undefined;
   const sidebar = useRef<NativeScrollView | null>(null);
   const sidebarSize = useRef({ viewport: 0, content: 0 });
   const pendingSidebarOffset = useRef(0);
