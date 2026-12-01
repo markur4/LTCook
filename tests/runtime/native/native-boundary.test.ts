@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -234,6 +234,26 @@ describe('native runtime boundary', () => {
           },
         ],
       });
+      const diagnostic = {
+        eventId: 'host-asset-failure',
+        timestamp: new Date().toISOString(),
+        code: 'repository-index.assets-invalid',
+        component: 'repository-index',
+        source: 'ltcook',
+        outcome: 'failure',
+        severity: 'error',
+      };
+      writeFileSync(join(root, 'diagnostics'), `${JSON.stringify(diagnostic)}\n`);
+      await scan.ingest();
+      expect(await history()).toMatchObject({
+        available: true,
+        diagnostics: {
+          findings: [{ scope: 'installation', code: diagnostic.code, status: 'open' }],
+          aggregates: [],
+        },
+        hunts: [],
+      });
+      expect(await history(root)).toEqual({ available: false, hunts: [] });
       const denied = await fetch(`${endpoint}/v1/activity/bugscan`, {
         method: 'POST',
         headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
@@ -280,7 +300,11 @@ describe('native runtime boundary', () => {
         expect(bugHunterDetailsSchema.parse(await history.json())).toMatchObject({
           available: true,
           installationScan: { status: 'idle', enabled: true },
-          diagnostics: { intake: 'waiting', aggregates: [] },
+          diagnostics: {
+            intake: 'waiting',
+            aggregates: [],
+            repairBlocker: 'No repair checkout configured.',
+          },
         });
       }
       const action = { scope: 'installation', action: 'run' };

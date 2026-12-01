@@ -103,3 +103,9 @@ observations to LTCook Telemetry. The forwarding hooks run independently of
 idle restart settings. They preserve tagged request identity when the client
 and daemon share it and leave handler duration separate from client reply
 outcome. The worker never waits for a diagnostic receipt.
+
+The managed loader also observes the pinned Codex app-server instruction-budget
+notification before Paseo deduplicates its timeline copy. Forwarding accepts the
+known warning shape and exports byte counts plus a validated native thread ID
+when present. The native ID identifies the observation only. It grants no
+checkout or instruction-source access.

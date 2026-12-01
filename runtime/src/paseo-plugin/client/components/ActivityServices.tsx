@@ -134,6 +134,42 @@ function ActivityTimestamp({
 }
 
 type Scan = NonNullable<ActivitySnapshot['bugScan']>;
+type ScanDiagnostics = NonNullable<Scan['diagnostics']>;
+
+export function BugScanDiagnosticFindings({
+  theme,
+  findings,
+}: {
+  theme: Theme;
+  findings: NonNullable<ScanDiagnostics['findings']>;
+}) {
+  return findings.map((finding) => (
+    <View key={finding.id} style={{ gap: 2 }}>
+      <ActivityText theme={theme} strong>
+        {finding.message}
+      </ActivityText>
+      <ActivityText theme={theme} tone="muted">
+        {finding.scope === 'installation' ? 'Installation' : 'Checkout'} · {finding.component} ·{' '}
+        {finding.status === 'open' ? 'Open' : 'Recovered'} · {finding.count}{' '}
+        {finding.count === 1 ? 'occurrence' : 'occurrences'} ·{' '}
+        {new Date(finding.lastAt).toLocaleString()}
+      </ActivityText>
+      {finding.status === 'open' && (
+        <ActivityField theme={theme} label="Next action">
+          {finding.nextAction}
+        </ActivityField>
+      )}
+      <ActivityField theme={theme} label="Recovery">
+        {finding.recovery}
+      </ActivityField>
+      {finding.coverage === 'incomplete' && (
+        <ActivityText theme={theme} tone="muted">
+          Evidence coverage is incomplete.
+        </ActivityText>
+      )}
+    </View>
+  ));
+}
 
 export function BugScanControls({
   theme,
@@ -251,17 +287,44 @@ export function BugHunterActivity({
   scan,
   onOpen,
   installation,
+  diagnostics = scan?.diagnostics,
 }: {
   theme: Theme;
   agentId?: string;
   scan?: Scan;
   onOpen?: () => void;
   installation?: boolean;
+  diagnostics?: ScanDiagnostics;
 }) {
   const [open, setOpen] = useState(false);
-  const blocker = scan?.diagnostics?.blocker;
+  const blocker = diagnostics?.blocker;
+  const findings = diagnostics?.findings ?? [];
+  const openCount = findings.filter(({ status }) => status === 'open').length;
+  const findingSummary = openCount === 1 ? '1 open finding' : `${openCount} open findings`;
+  const summary =
+    [
+      openCount > 0 ? findingSummary : undefined,
+      blocker,
+      diagnostics?.repairBlocker,
+      diagnostics?.intake === 'waiting' || diagnostics?.intake === 'error'
+        ? 'Diagnostic evidence unavailable'
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · ') ||
+    (scan?.findings.length ? `${scan.findings.length} investigation findings` : 'No open findings');
+  const status =
+    scan?.enabled === false
+      ? 'Disabled'
+      : scan && (scan.status === 'running' || scan.status === 'queued')
+        ? statusLabel(scan.status)
+        : openCount > 0
+          ? 'Finding open'
+          : scan && statusLabel(scan.status.replaceAll('-', ' '));
   const label = installation
-    ? 'Installation BugHunter controls'
+    ? scan
+      ? 'Installation BugHunter controls'
+      : 'Installation BugHunter findings'
     : onOpen
       ? 'Open BugHunter'
       : 'BugHunter controls';
@@ -292,18 +355,23 @@ export function BugHunterActivity({
             <ActivityText theme={theme} strong size={12}>
               BugHunter
             </ActivityText>
-            {scan && (
+            {(scan || findings.length > 0) && (
               <ActivityText theme={theme} tone="muted">
-                {blocker ??
-                  (scan.findings.length === 1 ? '1 finding' : `${scan.findings.length} findings`)}
+                {summary}
               </ActivityText>
             )}
           </View>
-          {scan && (
+          {status && (
             <ActivityStatus
               theme={theme}
-              label={scan.enabled ? statusLabel(scan.status.replaceAll('-', ' ')) : 'Disabled'}
-              tone={scan.status === 'running' ? 'running' : scan.failure ? 'warning' : 'muted'}
+              label={status}
+              tone={
+                scan?.status === 'running'
+                  ? 'running'
+                  : openCount > 0 || scan?.failure
+                    ? 'warning'
+                    : 'muted'
+              }
             />
           )}
           <Icon
@@ -322,14 +390,17 @@ export function BugHunterActivity({
           </ActivityButton>
         )}
       </View>
-      {open && scan && (
-        <View style={{ paddingHorizontal: 10, paddingBottom: 10 }}>
-          <BugScanControls
-            theme={theme}
-            scan={scan}
-            agentId={agentId}
-            installation={installation}
-          />
+      {open && (scan || findings.length > 0) && (
+        <View style={{ paddingHorizontal: 10, paddingBottom: 10, gap: 8 }}>
+          {scan && (
+            <BugScanControls
+              theme={theme}
+              scan={scan}
+              agentId={agentId}
+              installation={installation}
+            />
+          )}
+          <BugScanDiagnosticFindings theme={theme} findings={findings} />
         </View>
       )}
     </View>

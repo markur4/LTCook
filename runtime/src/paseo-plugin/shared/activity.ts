@@ -89,12 +89,31 @@ const handoff = z.object({
   sourceName: z.string().nullable(),
   aab: count,
 });
+const diagnosticFinding = z.object({
+  id,
+  code: id,
+  component: id,
+  source: z.enum(['ltcook', 'paseo']).optional(),
+  scope: z.enum(['installation', 'workspace']),
+  firstAt: timestamp,
+  lastAt: timestamp,
+  count,
+  status: z.enum(['open', 'recovered']),
+  message: z.string(),
+  nextAction: z.string(),
+  recovery: z.string(),
+  huntId: id.optional(),
+  coverage: z.enum(['complete', 'incomplete']).optional(),
+});
+
 export const bugScanDiagnostics = z.object({
   intake: z.enum(['waiting', 'ready', 'error']),
   lastSuccessfulIntake: timestamp.optional(),
   paseoLastObservedAt: timestamp.optional(),
   intakeError: z.string().optional(),
   blocker: z.string().optional(),
+  repairBlocker: z.string().optional(),
+  findings: z.array(diagnosticFinding).optional(),
   aggregates: z.array(
     z.object({
       key: id,

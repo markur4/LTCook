@@ -174,6 +174,19 @@ if (process.argv[2] === 'init') {
       const provider = createColgrepProvider(providerOptions);
       const workspace = await openRepositoryWorkspace(source);
       const signal = new AbortController().signal;
+      const library = path.join(root, 'library');
+      expect(await provider.verifyAssets(signal)).toBe(true);
+      await rm(library);
+      expect(await provider.verifyAssets(signal)).toBe(false);
+      await writeFile(library, 'invalid');
+      expect(await provider.verifyAssets(signal)).toBe(false);
+      await writeFile(library, 'asset');
+      expect(await provider.verifyAssets(signal)).toBe(true);
+      const cancelled = new AbortController();
+      cancelled.abort(new Error('Verification cancelled'));
+      await expect(provider.verifyAssets(cancelled.signal)).rejects.toThrow(
+        'Verification cancelled',
+      );
       const tool = createRepoSearchTool(provider);
       const context = {
         agentId: 'fixture',

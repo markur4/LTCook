@@ -10,6 +10,7 @@ import { SessionActivation } from '../../../runtime/src/integrations/session-act
 import { bugHunterDetailsSchema } from '../../../runtime/src/paseo-plugin/shared/bughunter.js';
 import { createPaseoDaemonDiagnosticReporter } from '../../../runtime/src/paseo-plugin/shared/paseo-diagnostic-forwarding.mjs';
 import {
+  createActivityTimelineWindows,
   createPaseoDiagnosticReporter,
   observePaseoTimeline,
 } from '../../../runtime/src/paseo-plugin/server/paseo-diagnostics.js';
@@ -120,6 +121,68 @@ test('Paseo producers forward observations and qualify only distinct connected t
     expect(JSON.stringify(observed)).not.toContain('caller-private-request-id');
     expect(JSON.stringify(observed)).not.toContain('sk-fixture-private');
 
+    const budget =
+      'Combined user instructions use 35949 bytes, above the 32768-byte `project_doc_max_bytes` setting. The total includes global and thread instructions. The limit applies only to project files.';
+    daemon.instructionBudget('warning with unrelated private text', 'private-thread');
+    daemon.instructionBudget(budget, 'private-thread');
+    let afterBudget = await waitForRows(observedCount + 1);
+    expect(afterBudget.at(-1)).toMatchObject({
+      code: 'paseo.codex.instruction-budget',
+      source: 'paseo',
+      context: { reportedBytes: 35949, limitBytes: 32768, provider: 'codex' },
+    });
+    expect(afterBudget.at(-1).context.nativeThreadId).toBeUndefined();
+    expect(scanner.list()).toHaveLength(0);
+    const first = scanner
+      .diagnostics(directory)
+      .findings.find(({ code }) => code === 'paseo.codex.instruction-budget');
+    expect(first).toMatchObject({ status: 'open', count: 1 });
+    expect(first?.recovery).toMatch(/unverified/i);
+
+    daemon.instructionBudget(budget);
+    afterBudget = await waitForRows(observedCount + 2);
+    expect(JSON.stringify(afterBudget)).not.toContain('private-thread');
+    expect(JSON.stringify(afterBudget)).not.toContain(budget);
+    const repeated = scanner
+      .diagnostics(directory)
+      .findings.filter(({ code }) => code === 'paseo.codex.instruction-budget');
+    expect(repeated).toEqual([expect.objectContaining({ id: first?.id, count: 2 })]);
+
+    const windowMs = 5 * 60_000;
+    const boundary = Math.floor(Date.now() / windowMs) * windowMs;
+    let measuredAt = boundary - 2 * windowMs + 1;
+    const record = createActivityTimelineWindows(report, () => measuredAt);
+    record('fixture-workspace', 600);
+    measuredAt = boundary - windowMs;
+    record('fixture-workspace', 342);
+    record('fixture-workspace', 2001);
+    measuredAt = boundary;
+    record('fixture-workspace', 525);
+    const afterWindows = await waitForRows(observedCount + 4);
+    expect(afterWindows.slice(-2)).toMatchObject([
+      {
+        code: 'paseo.activity.timeline-window',
+        context: {
+          paseoWorkspaceId: 'fixture-workspace',
+          windowStartedAt: boundary - 2 * windowMs,
+          requestCount: 1,
+          slowCount: 0,
+          complete: false,
+        },
+      },
+      {
+        code: 'paseo.activity.timeline-window',
+        context: {
+          paseoWorkspaceId: 'fixture-workspace',
+          windowStartedAt: boundary - windowMs,
+          requestCount: 2,
+          slowCount: 1,
+          complete: true,
+        },
+      },
+    ]);
+    expect(scanner.list()).toHaveLength(0);
+
     const sentIds: string[] = [];
     let receive: (data: unknown, binary: boolean) => void | Promise<void> = () => {};
     client = new DaemonClient({
@@ -200,7 +263,7 @@ test('Paseo producers forward observations and qualify only distinct connected t
         'Timeout waiting for message',
       );
 
-    const rows = await waitForRows(observedCount + 8);
+    const rows = await waitForRows(observedCount + 12);
     const timeouts = rows.filter((row) => row.code === 'paseo.timeline.timeout');
     expect(timeouts.map((row) => row.operationId)).toEqual(sentIds.slice(1));
     expect(timeouts.every((row) => row.context.progressDeadlineMs === 15)).toBe(true);
@@ -225,6 +288,13 @@ test('Paseo producers forward observations and qualify only distinct connected t
       available: true,
       installationScan: { status: 'running' },
       diagnostics: {
+        findings: expect.arrayContaining([
+          expect.objectContaining({
+            code: 'paseo.codex.instruction-budget',
+            count: 2,
+            status: 'open',
+          }),
+        ]),
         aggregates: expect.arrayContaining([
           expect.objectContaining({ code: 'paseo.timeline.timeout', status: 'running' }),
           expect.objectContaining({
@@ -234,6 +304,17 @@ test('Paseo producers forward observations and qualify only distinct connected t
         ]),
       },
     });
+
+    daemon.copilotLaunched('copilot', 'another-workspace');
+    await waitForRows(observedCount + 13);
+    expect(scanner.diagnostics(directory).findings).toContainEqual(
+      expect.objectContaining({ code: 'paseo.copilot.configuration', status: 'open' }),
+    );
+    daemon.copilotLaunched('copilot');
+    await waitForRows(observedCount + 14);
+    expect(scanner.diagnostics(directory).findings).toContainEqual(
+      expect.objectContaining({ code: 'paseo.copilot.configuration', status: 'recovered' }),
+    );
 
     const denied = await fetch(`${endpoint}/v1/diagnostics/paseo`, {
       method: 'POST',
