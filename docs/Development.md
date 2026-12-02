@@ -360,11 +360,17 @@ local model contention does not distort elapsed-time estimates. Ordinary CI runs
 tests, including scripted checks of the evaluation machinery; model-backed Agent
 Evals remain separately invoked.
 
-Run local model inference on GPU for the full development Agent Evals suite.
-Check actual GPU residency with `ollama ps` while the models are loaded. Run
-explicit CPU benchmarks separately and report their timings independently of
-the GPU suite. Use the hosted fallback below for routine Agent Evals when GPU
-inference is unavailable or Bonsai exceeds its safeguard.
+Run routine model-backed Agent Evals on usable GPU inference or through the
+authorized hosted route below. Check actual residency for the selected local
+model with `ollama ps` while it is loaded. Run explicitly local or CPU-only
+benchmarks separately and report their timings independently of general
+qualification.
+
+LTCook estimates tokens at three Unicode code points per token. Use the shared
+estimator for inference and context budgets, output compression routing and
+evaluation metrics. Identify estimates in reports and preserve historical
+methods. Provider-reported usage takes precedence when known. Keep independent
+hard byte bounds for storage, networking and security.
 
 Prettier is pinned as a development-only JavaScript dependency. Its commands cover
 authored runtime, team, and test TypeScript, excluding generated distributions.
@@ -564,9 +570,10 @@ handoff. Model storage stays under Ollama's own platform-specific location.
 Windows and macOS installation behavior requires verification on those platforms.
 
 Agent Evals uses the shared installed CLI and Paseo run service. Static audit
-needs no model. Team Behavior Evaluation and semantic Instruction Audit use the
-prepared local Bonsai model `ltcook-bonsai-2-27b-ctx65536:latest`. Evaluation
-runs use models that are already available.
+needs no model. Eligible local evaluations use the prepared Bonsai model
+`ltcook-bonsai-2-27b-ctx65536:latest` on GPU. The normal runner can use an
+authorized hosted equivalent for routine qualification. Evaluation runs use
+models that are already available.
 If the configured model is missing, setup uses `bonsai-2:27b` to create it with
 `num_ctx` set to 65,536, pulling the base tag if needed. Once the configured model
 exists, setup and `ltcook app doctor` work with that tag alone.
@@ -609,18 +616,15 @@ Audit and full summarization qualification.
 When the categories run together, semantic audit uses the prompt already
 captured during Behavior Evaluation rather than launching another agent task.
 
-Use hosted GPT-6 Luna for routine model-backed Agent Evals whenever the
-evaluation host has no usable GPU or Bonsai exhausts its safeguard. Default
-to high reasoning and use a case's specified hosted reasoning level when
-it has one. Run every arm of a matched comparison with the same model and
-reasoning, and report the selection. Explicitly local and CPU-only candidate
-comparisons keep their assigned models and inference settings.
-
-The built-in native agent cases in `ltcook eval run` require local Bonsai.
-On a host without a usable GPU, use an authorized equivalent hosted route
-when available and leave the case pending otherwise. For Renamer's workspace
-and agent-tab title instructions, `bun evals/renamer.ts` runs one synthetic
-case through hosted `@tiny` with GPT-6 Luna at low reasoning.
+Use the authorized hosted equivalent through `ltcook eval run` when the selected
+local model lacks usable GPU inference or Bonsai exhausts its safeguard. The
+default hosted model is GPT-6 Luna high. Honor explicitly selected evaluation
+models and reasoning. Keep the same agent model and reasoning across matched
+arms, and report the selection. If there is no equivalent authorized hosted
+route, leave the affected case pending. Keep explicitly local and CPU-only
+benchmarks on their assigned models and inference settings. For Renamer's
+workspace and agent-tab title instructions, `bun evals/renamer.ts` runs one
+synthetic case through hosted `@tiny` with GPT-6 Luna at low reasoning.
 
 ### Tool-selection Behavior Evaluation
 

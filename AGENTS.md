@@ -51,14 +51,19 @@ records.
 ## Verification
 - Review the diff for duplicate helpers, naming drift, unnecessary abstractions, and regressions.
 - Use Pi for native end-to-end checks and model-backed Agent Evals. Add targeted provider-specific Traditional Tests when adapter behavior or permissions require them. Live cross-harness comparisons are explicitly opt-in.
-- For routine model-backed Agent Evals, use hosted GPT-6 Luna whenever the
-  evaluation host has no usable GPU. Use high reasoning by default and honor a
-  case's specified hosted reasoning level. Apply the same fallback when Bonsai
-  cannot complete the workload within its safeguard. Use an authorized hosted
-  provider through a supported evaluation route. Run every matched arm with the
-  same model and reasoning and report the selection. If no equivalent hosted
-  route is available, leave the evaluation pending. Keep explicitly local or
-  CPU-only candidate workloads on their assigned models.
+- For routine model-backed Agent Evals, use the authorized hosted equivalent
+  through `ltcook eval run` when the selected local model lacks usable GPU
+  inference or cannot complete within its safeguard. Verify residency or actual
+  GPU inference for that model. The default hosted model is GPT-6 Luna high.
+  Honor explicit evaluation model and reasoning settings. Keep the same agent
+  model and reasoning across matched arms and report their selection. If no
+  equivalent authorized route is available, mark the case pending. Keep
+  explicitly local and CPU-only benchmarks separate from general model-backed
+  qualification. Use established execution routes for Traditional Tests.
+- Use the shared token estimator for inference budgets, context estimates,
+  compression routing, metrics and reports. Count three Unicode code points
+  per estimated token. Keep measured provider usage and hard byte limits, and
+  identify historical estimates by their original method.
 - Repository policy: keep pytest-xdist in the development dependency group and run Python tests with six workers by default. Do not remove the dependency or reduce this default without explicit user approval. A complete test-suite measurement includes both Traditional Tests and model-backed Agent Evals; report their times and outcomes separately and together.
 - Repository policy: call the two categories Traditional Tests and Agent Evals. Use the established labels Instruction Audit, Behavior Evaluation, and Bottleneck Attribution in interfaces, documentation, and reports. Routine Agent Evals use full instructions in the selected setup, with one repetition by default. Behavior Evaluation and Bottleneck Attribution share the same executions; do not add reduced-instruction runs or repeated timing runs by default.
 - Agent Evals safeguards use three times the slowest of the five most recent comparable successful attempts, with separate no-reasoning and low-reasoning histories. Preserve diagnostics before fallback, cancellation, or failure; failed attempts must not increase the safeguard. The 120-second safeguard applies only when there is no compatible successful history.
