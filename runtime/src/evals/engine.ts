@@ -13,7 +13,7 @@ import {
 } from './paseo-hosted.js';
 import { resolveModel } from '../models/aliases.js';
 import { captureSummarizationCode, evaluateSummarization } from './summarization.js';
-import type { OllamaSettings } from '../integrations/ollama.js';
+import { ollamaEndpoint, type OllamaSettings } from '../integrations/ollama.js';
 import { staticAudit } from './instruction-audit.js';
 import { analyzeInstructions } from '../services/instruction-audit/analyzer.js';
 import { evaluatePaseoComparison } from './paseo-comparison.js';
@@ -402,6 +402,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
       await flush();
       if (staticOnly) return { result: { preset, setup, results }, trace: null, metadata };
       const modelDigest = await gpuModel(endpoint, EVAL_MODEL, signal, EVAL_CONTEXT_WINDOW);
+      const localEndpoint = modelDigest ? ollamaEndpoint(endpoint).origin : endpoint;
       let hosted: StartHostedEvaluationRelay | undefined;
       let hostedUnavailable: string | undefined;
       const prepareHosted = async () => {
@@ -499,7 +500,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             arm: 'complete' as const,
             scenario,
             thinking,
-            endpoint,
+            endpoint: localEndpoint,
             timeoutMs: Math.max(1, allowance.timeoutMs - (performance.now() - started)),
             webConfiguration: context.webConfiguration,
           };
@@ -648,7 +649,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
                     allowance.timeoutMs,
                   )
                 : await completeLocalInstructionAudit(
-                    endpoint,
+                    localEndpoint,
                     { systemPrompt, userPrompt },
                     AbortSignal.any([
                       signal,

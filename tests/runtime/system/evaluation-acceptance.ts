@@ -383,7 +383,7 @@ try {
       webConfiguration: {},
       limitations: [],
     },
-    endpoint: `http://127.0.0.1:${address.port}`,
+    endpoint: `http://127.0.0.1:${address.port}/`,
   });
   let checkpoint: Awaited<ReturnType<typeof engine>> | undefined;
   const input = {
