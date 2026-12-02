@@ -218,7 +218,6 @@ export const ActivitySnapshotSchema = z.object({
   subagents: z.array(agentActivity).nullable(),
   subagentLifecycle: subagentLifecycleResponse.optional(),
   rag: ragStatus,
-  bugScan: bugScanActivity.optional(),
   lastHandoff: handoff.nullable(),
   activityScopeLabel: z.string(),
 });
@@ -237,18 +236,10 @@ export const activityToggleRpc = defineRpc({
 
 export const bugScanRunRpc = defineRpc({
   name: 'ltcook.activity.bugscan',
-  input: z.union([
-    z.strictObject({
-      agentId: id,
-      action: z.enum(['run', 'pause', 'resume', 'pause-fix', 'resume-fix']).optional(),
-      id: id.optional(),
-    }),
-    z.strictObject({
-      scope: z.literal('installation'),
-      action: z.enum(['run', 'pause', 'resume']),
-      id: id.optional(),
-    }),
-  ]),
+  input: z.strictObject({
+    action: z.enum(['run', 'pause', 'resume', 'pause-fix', 'resume-fix']),
+    id: id.optional(),
+  }),
   output: z.object({ accepted: z.literal(true) }),
 });
 

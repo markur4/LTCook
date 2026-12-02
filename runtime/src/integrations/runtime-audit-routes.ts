@@ -1,12 +1,17 @@
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { auditCommandSchema, auditScopeSchema } from '../paseo-plugin/shared/instruction-audit.js';
+import {
+  auditCommandSchema,
+  auditScopeSchema,
+  globalInstructionAuditRpc,
+} from '../paseo-plugin/shared/instruction-audit.js';
 import {
   auditScopeKey,
   type InstructionAuditService,
 } from '../services/instruction-audit/service.js';
 const routes = [
   '/v1/instruction-audit/command',
+  '/v1/instruction-audit/global',
   '/v1/instruction-audit/report',
   '/v1/instruction-audit/source',
   '/v1/instruction-audit/observe',
@@ -31,6 +36,10 @@ export async function handleAuditRoute(
   switch (path) {
     case '/v1/instruction-audit/command':
       respond(response, await service.command(auditCommandSchema.parse(body)));
+      return;
+    case '/v1/instruction-audit/global':
+      globalInstructionAuditRpc.input.parse(body);
+      respond(response, await service.checkGlobal());
       return;
     case '/v1/instruction-audit/report': {
       const { workspaceId, agentId, runId } = auditScopeSchema

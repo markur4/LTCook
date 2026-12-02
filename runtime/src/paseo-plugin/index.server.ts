@@ -7,7 +7,7 @@ import {
   auditReportRpc,
   auditSourceRpc,
   auditStatusSchema,
-  auditWorkspacesRpc,
+  globalInstructionAuditRpc,
   instructionAuditRpc,
   instructionAuditSubscription,
 } from './shared/instruction-audit';
@@ -21,7 +21,6 @@ import {
   activitySubscription,
   activityToggleRpc,
   activityToolCallRpc,
-  bugScanActivity,
   bugScanRunRpc,
   subagentLifecycleResponse,
   TURN_SKILLS_TIMELINE_KIND,
@@ -312,7 +311,6 @@ async function listSessions(input: z.infer<typeof SessionListRequestSchema>, pas
 }
 
 const activityServices = z.object({
-  bugScan: bugScanActivity.optional(),
   rag: z.object({
     indexingEnabled: z.boolean().nullable(),
     availability: z.enum(['ready', 'not-ready', 'unavailable', 'unknown']),
@@ -362,28 +360,11 @@ export default function contribute(server: PluginServerContext) {
     diagnosticEndpoint && diagnosticToken
       ? createPaseoDiagnosticReporter(diagnosticEndpoint, diagnosticToken)
       : undefined;
-  server.handle(auditWorkspacesRpc, async (_input, { paseo }) => {
-    const workspaces = [];
-    const seen = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const page = await paseo.workspaces.list({ page: { cursor, limit: 200 } });
-      for (const workspace of page.entries) {
-        const directory = workspace.workspaceDirectory ?? workspace.projectRootPath;
-        if (!directory || workspace.internal || workspace.archivingAt) continue;
-        workspaces.push({
-          id: workspace.id,
-          directory,
-          label: workspace.title || workspace.name || path.basename(directory),
-        });
-      }
-      cursor = page.pageInfo.nextCursor ?? undefined;
-      if (cursor && seen.has(cursor))
-        throw new Error('Paseo returned a repeated workspace cursor.');
-      if (cursor) seen.add(cursor);
-    } while (cursor);
-    return auditWorkspacesRpc.output.parse(workspaces);
-  });
+  server.handle(globalInstructionAuditRpc, async (input) =>
+    globalInstructionAuditRpc.output.parse(
+      await runtimeJson('/v1/instruction-audit/global', input, undefined, 30_000),
+    ),
+  );
   server.handle(instructionAuditRpc, async (input) =>
     auditStatusSchema.parse(await runtimeJson('/v1/instruction-audit/command', input)),
   );
@@ -448,41 +429,13 @@ export default function contribute(server: PluginServerContext) {
     );
   });
   server.handle(bugHunterSubscription, (input, { paseo, signal, push }) =>
-    observeBugHunter(paseo, input, signal, push, async () => {
-      if (!input.workspaceId)
-        return bugHunterDetailsSchema.parse(
-          await runtimeJson('/v1/activity/bughunter', {}, signal),
-        );
-      const workspace = await paseo.workspaces.ref(input.workspaceId).refresh();
-      if (workspace && !workspace.internal && !workspace.archivingAt) {
-        const roots = new Set([workspace.workspaceDirectory, workspace.projectRootPath]);
-        for (const workspaceRoot of roots) {
-          if (!workspaceRoot || signal.aborted) continue;
-          const details = bugHunterDetailsSchema.parse(
-            await runtimeJson('/v1/activity/bughunter', { workspaceRoot }, signal),
-          );
-          if (details.available) return details;
-        }
-      }
-      return { available: false, hunts: [] };
-    }),
+    observeBugHunter(paseo, input, signal, push, async () =>
+      bugHunterDetailsSchema.parse(await runtimeJson('/v1/activity/bughunter', {}, signal)),
+    ),
   );
-  server.handle(bugScanRunRpc, async (input, { paseo }) => {
-    if ('scope' in input)
-      return bugScanRunRpc.output.parse(await runtimeJson('/v1/activity/bugscan', input));
-    const current = await paseo.agents.ref(input.agentId).refresh();
-    if (!current) throw new Error('The selected agent is unavailable.');
-    const agent = current.agent;
-    const sessionId = agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'];
-    return bugScanRunRpc.output.parse(
-      await runtimeJson('/v1/activity/bugscan', {
-        nativeAgentId: agent.id,
-        sessionId,
-        action: input.action,
-        id: input.id,
-      }),
-    );
-  });
+  server.handle(bugScanRunRpc, async (input) =>
+    bugScanRunRpc.output.parse(await runtimeJson('/v1/activity/bugscan', input)),
+  );
   server.handle(
     repositoryQueryWorkspaceSubscription,
     async ({ workspaceId }, { paseo, signal, push }) => {
@@ -743,7 +696,6 @@ export default function contribute(server: PluginServerContext) {
                 aab: delivery.aab,
               }
             : null,
-          bugScan: services?.bugScan,
         };
       },
       registeredSkills,

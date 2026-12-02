@@ -1,6 +1,6 @@
 import { useRef, useState, type ElementRef } from 'react';
 import { Text, View } from 'react-native';
-import { useSubscription, type PluginWorkspacePanelProps } from '@getpaseo/plugin/client';
+import { useSubscription, type PluginScreenProps } from '@getpaseo/plugin/client';
 import { Icon, ScrollView, useToast } from '@getpaseo/plugin/client/ui';
 import { bugHunterSubscription, type BugHunterSnapshot as Snapshot } from '../../shared/bughunter';
 import {
@@ -13,7 +13,7 @@ import {
 import { BugScanControls, BugScanDiagnosticFindings } from '../components/ActivityServices';
 import { Card, Label, type Theme } from '../components/PanelChrome';
 
-export const BUG_HUNTER_PANEL_ID = 'bughunter';
+export const BUG_HUNTER_SCREEN = 'bughunter';
 
 type Hunt = Snapshot['hunts'][number];
 type Conversation = Hunt['conversations'][number];
@@ -146,12 +146,10 @@ function conversationLabel(conversation: Conversation): string {
 }
 
 function HuntChat({
-  workspaceId,
   huntId,
   conversation,
   theme,
 }: {
-  workspaceId: string;
   huntId: string;
   conversation: Conversation;
   theme: Theme;
@@ -161,7 +159,7 @@ function HuntChat({
   const followLatest = useRef(true);
   const stream = useSubscription(
     bugHunterSubscription,
-    { workspaceId, huntId, agentId: conversation.id },
+    { huntId, agentId: conversation.id },
     (event) => {
       setChat(
         event.available && event.chat?.agentId === conversation.id
@@ -236,11 +234,10 @@ function HuntChat({
 
 function HuntDetails({
   hunt,
-  workspaceId,
   theme,
   host,
   navigation,
-}: Pick<PluginWorkspacePanelProps, 'workspaceId' | 'theme' | 'host' | 'navigation'> & {
+}: Pick<PluginScreenProps, 'theme' | 'host' | 'navigation'> & {
   hunt: Hunt;
 }) {
   const [agentId, setAgentId] = useState<string>();
@@ -343,7 +340,6 @@ function HuntDetails({
             </View>
             <HuntChat
               key={conversation.id}
-              workspaceId={workspaceId}
               huntId={hunt.id}
               conversation={conversation}
               theme={theme}
@@ -399,12 +395,12 @@ function HuntDetails({
   );
 }
 
-function BugHunterWorkspace(props: PluginWorkspacePanelProps) {
-  const { theme, workspaceId, layout } = props;
+function BugHunterInstallation(props: PluginScreenProps) {
+  const { theme, layout } = props;
   const [width, setWidth] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [huntId, setHuntId] = useState<string>();
-  const stream = useSubscription(bugHunterSubscription, { workspaceId }, setSnapshot);
+  const stream = useSubscription(bugHunterSubscription, {}, setSnapshot);
   const stale = stream.status === 'closed' || stream.status === 'error';
   const hunts =
     snapshot?.hunts.slice().sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id)) ??
@@ -447,7 +443,7 @@ function BugHunterWorkspace(props: PluginWorkspacePanelProps) {
       )}
       {snapshot?.available === false && (
         <Label theme={theme} muted>
-          BugHunter is unavailable for this workspace.
+          BugHunter is unavailable for this installation.
         </Label>
       )}
       {snapshot?.installationScan && (
@@ -455,7 +451,7 @@ function BugHunterWorkspace(props: PluginWorkspacePanelProps) {
           <Label theme={theme} heading>
             Installation scan
           </Label>
-          <BugScanControls theme={theme} scan={snapshot.installationScan} installation />
+          <BugScanControls theme={theme} scan={snapshot.installationScan} />
         </Card>
       )}
       {snapshot?.diagnostics && <Diagnostics theme={theme} diagnostics={snapshot.diagnostics} />}
@@ -509,6 +505,6 @@ function BugHunterWorkspace(props: PluginWorkspacePanelProps) {
   );
 }
 
-export function BugHunter(props: PluginWorkspacePanelProps) {
-  return <BugHunterWorkspace key={`${props.host.id}:${props.workspaceId}`} {...props} />;
+export function BugHunter(props: PluginScreenProps) {
+  return <BugHunterInstallation key={props.host.id} {...props} />;
 }

@@ -268,6 +268,7 @@ function discoverySeed(root: InstructionRoot, relative: string): InstructionSeed
 async function discoverInstructions(
   root: InstructionRoot,
   signal: AbortSignal,
+  managedGlobalRules: boolean,
 ): Promise<{ seeds: InstructionSeed[]; complete: boolean }> {
   const seeds: InstructionSeed[] = [];
   const pending = ['.'];
@@ -287,7 +288,21 @@ async function discoverInstructions(
         const child = relative === '.' ? entry.name : path.posix.join(relative, entry.name);
         if (secretBasename.test(entry.name) || !isRepositoryPathVisible(child)) continue;
         if (entry.isDirectory()) directories.push(child);
-        if (entry.isFile() || entry.isSymbolicLink()) {
+        // > Full managed Pi loads regular Markdown files in the configured user rules directory.
+        if (
+          managedGlobalRules &&
+          entry.isFile() &&
+          child.startsWith('rules/') &&
+          child.endsWith('.md')
+        ) {
+          seeds.push({
+            rootId: root.id,
+            path: child,
+            kind: 'rule',
+            applicability: 'applies',
+            scope: { harnesses: ['pi'] },
+          });
+        } else if (entry.isFile() || entry.isSymbolicLink()) {
           const seed = discoverySeed(root, child);
           if (seed) seeds.push(seed);
         }
@@ -338,12 +353,14 @@ export async function collectInstructionInventory({
   seeds = [],
   observations = [],
   unavailable = [],
+  managedGlobalRules = false,
   signal = new AbortController().signal,
 }: {
   roots: readonly InstructionRoot[];
   seeds?: readonly InstructionSeed[];
   observations?: readonly InstructionObservation[];
   unavailable?: readonly InstructionCoverage[];
+  managedGlobalRules?: boolean;
   signal?: AbortSignal;
 }): Promise<InstructionInventory> {
   const sources: InstructionSource[] = [];
@@ -357,7 +374,11 @@ export async function collectInstructionInventory({
     JSON.stringify([rootId, relative]);
   for (const seed of seeds) candidates.set(keyOf(seed), { seed, depth: 0 });
   for (const root of [...roots].sort((a, b) => a.id.localeCompare(b.id))) {
-    const result = await discoverInstructions(root, signal);
+    const result = await discoverInstructions(
+      root,
+      signal,
+      managedGlobalRules && root.kind === 'global' && root.id === 'global-guidance',
+    );
     for (const seed of result.seeds.sort((a, b) => a.path.localeCompare(b.path))) {
       const key = keyOf(seed);
       if (!candidates.has(key)) candidates.set(key, { seed, depth: 0 });

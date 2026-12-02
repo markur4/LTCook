@@ -24,7 +24,10 @@ import type { RepositoryWorkspace } from './repository/workspace.js';
 import { InstructionAuditService } from './services/instruction-audit/service.js';
 import { InstructionAuditState } from './services/instruction-audit/state.js';
 import { continuousAuditLimitsFromEnvironment } from './services/instruction-audit/scheduler.js';
-import { resolveAuditWorkspaceSources } from './services/instruction-audit/sources.js';
+import {
+  resolveAuditWorkspaceSources,
+  resolveInstructionSources,
+} from './services/instruction-audit/sources.js';
 import { createPaseoCatalog } from './integrations/paseo.js';
 import {
   repositoryIndexDiagnosticEvent,
@@ -622,6 +625,13 @@ async function run(): Promise<void> {
     try {
       instructionAudit = new InstructionAuditService({
         session: resolveAuditSession,
+        globalSources: () =>
+          resolveInstructionSources({
+            appRoot,
+            environment: process.env,
+            teams,
+            selectTeam: () => false,
+          }),
         captureCatalog: (scope, source) => catalog.auditCapture(scope, source),
         state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
         continuous: continuousAuditLimitsFromEnvironment(process.env),

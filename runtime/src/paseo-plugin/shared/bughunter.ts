@@ -41,7 +41,6 @@ export const bugHunterDetailsSchema = z.object({
 export const bugHunterSubscription = defineSubscription({
   name: 'ltcook.bughunter.history',
   input: z.strictObject({
-    workspaceId: id.optional(),
     huntId: id.optional(),
     agentId: id.optional(),
   }),

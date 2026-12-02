@@ -240,18 +240,16 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   For Codex, Activity recognizes successful direct reads of `SKILL.md` with
   `cat`, `head`, or `sed -n` when the returned front matter names a
   skill in the provider's catalog.
-- **BugHunter** in **Activity → Services** opens a workspace tab with recent
-  hunts, findings, and repair progress. Select a hunt and an agent to follow
-  its read-only conversation. **Open native chat** opens the matching Paseo
-  agent tab when the conversation is available. The tab keeps messages it
-  already received after the session ends. Open the native chat for available
-  archived history.
+- **Services → BugHunter** in the left sidebar opens the installation’s hunts,
+  findings, scan controls, and repair progress. Select a hunt and an agent to
+  follow its read-only conversation. **Open native chat** opens the matching
+  Paseo agent tab when available. The BugHunter screen keeps messages it already
+  received after the session ends. Open the native chat for available archived
+  history.
   Diagnostic findings can appear before a hunt is queued. Open one to see the
   affected scope, evidence, next action, recovery status, and separate reasons
-  why an investigation or repair is waiting.
-  The left sidebar's **Services → BugHunter** row shows installation findings
-  and available scan controls when BugHunter is enabled. A checkout and the
-  existing authorization are required for source repairs.
+  why an investigation or repair is waiting. Source repairs require a registered
+  editable LTCook checkout and the existing repair authorization.
 - **Team** shows the focused LTCook Session's Leader, persistent and temporary
   members, available temporary roles, active Passes, progress, and blockers.
   **Agent Focus** shows role settings, assignments, handoffs, and reports.
@@ -500,13 +498,17 @@ exclusivity requires confirmed absence in the other captures.
 
 ## Audit written instructions in Paseo
 
-In the Explorer, expand **Instruction Audit** under **Activity → Services**,
-then select **Run** to audit the current Paseo workspace. In the main sidebar, the audit
-card under **Services** lets you choose a Paseo workspace. Manual Audit examines
-authorized file-backed instructions. It starts
-with `@mid` at high reasoning. Expand either model setting to choose an available
-model and an appropriate reasoning level. The two settings are saved separately
-for the selected Paseo workspace.
+In the left sidebar, open **Services → Instruction Audit** and select
+**Check global** to check authorized shared instructions and skills. This
+one-shot local check works without an open Paseo workspace. Expand **Findings**
+or **Coverage** to see what the check found and which categories need semantic
+analysis.
+
+To audit the active Paseo workspace, expand **Instruction Audit** under
+**Activity → Workspace Services** in the Explorer and select **Run**. Manual
+Audit examines authorized file-backed instructions and starts with `@mid` at high
+reasoning. Expand either model setting to choose a model and reasoning level.
+The two settings are saved separately for that Paseo workspace.
 
 Before sending instructions to a hosted provider, LTCook shows the provider,
 endpoint, data boundary and source scope. Allow a single run or remember
@@ -927,7 +929,7 @@ or tabs still waiting for their first prompt. Existing titles are preserved.
 
 Open **Services → Workspace Organizer** in the left sidebar and expand
 **Tagger**, **Renamer**, or **Auto-archive** for status. The same information is
-available in **Explorer → + → Workspace Services** and **Activity → Services**.
+available in **Explorer → + → Workspace Services**.
 Under **Auto-archive**, enter the number of inactive days and choose **Save**.
 The new period applies across that host's Paseo workspaces, with no restart
 required. Use AppRC for the service switches described below.

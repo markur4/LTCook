@@ -4,7 +4,7 @@ import { useRpc, useSubscription, type PluginSidebarItemProps } from '@getpaseo/
 import { Icon, Modal, SettingsSelect, SettingsSwitch } from '@getpaseo/plugin/client/ui';
 import {
   auditSourceRpc,
-  auditWorkspacesRpc,
+  globalInstructionAuditRpc,
   instructionAuditRpc,
   instructionAuditSubscription,
   type AuditCommand,
@@ -12,9 +12,10 @@ import {
   type AuditMode,
   type AuditModel,
   type AuditStatus,
+  type GlobalInstructionAuditResult,
 } from '../../shared/instruction-audit';
 import type { CatalogScope } from '../../shared/catalog';
-import { auditSourceNavigation, type AuditFileLocation } from '../audit-source-navigation';
+import type { AuditFileLocation } from '../audit-source-navigation';
 import { CATALOG_SCREEN } from '../screens/Catalog';
 import { ActivityButton, ActivityCard, ActivityStatus, ActivityText } from './ActivityCard';
 import type { Theme } from './PanelChrome';
@@ -353,20 +354,16 @@ export function WorkspaceInstructionAudit({
   theme,
   workspaceId,
   workspaceLabel,
-  workspaceSelector,
   selectedAgentId,
   selectedAgentWorkspaceId,
   openScreen,
   openFile,
-  collapsible = false,
 }: {
   theme: Theme;
   workspaceId: string;
   workspaceLabel: string;
-  workspaceSelector?: ReactNode;
   selectedAgentId?: string;
   selectedAgentWorkspaceId?: string;
-  collapsible?: boolean;
   openScreen: PluginSidebarItemProps['openScreen'];
   openFile?: (target: AuditFileLocation) => void;
 }) {
@@ -481,37 +478,23 @@ export function WorkspaceInstructionAudit({
   );
 
   function renderCard(controls: ReactNode) {
-    if (collapsible) {
-      return (
-        <ActivityCard
-          theme={theme}
-          title="Instruction Audit"
-          icon="ClipboardCheck"
-          summary={null}
-          summaryLabel={
-            agentId
-              ? `Session instruction conflicts · ${agentId}`
-              : 'Workspace instruction conflicts'
-          }
-          status={disconnected ? 'Unavailable' : status ? phaseLabel[status.phase] : 'Loading'}
-          open={expanded}
-          onToggle={() => setExpanded((open) => !open)}
-        >
-          {workspaceSelector}
-          {scopeSelector}
-          {catalogAction}
-          {controls}
-        </ActivityCard>
-      );
-    }
     return (
-      <View style={auditCardStyle(theme)}>
-        <AuditHeading theme={theme} phase={status?.phase} />
-        {workspaceSelector}
+      <ActivityCard
+        theme={theme}
+        title="Instruction Audit"
+        icon="ClipboardCheck"
+        summary={null}
+        summaryLabel={
+          agentId ? `Session instruction conflicts · ${agentId}` : 'Workspace instruction conflicts'
+        }
+        status={disconnected ? 'Unavailable' : status ? phaseLabel[status.phase] : 'Loading'}
+        open={expanded}
+        onToggle={() => setExpanded((open) => !open)}
+      >
         {scopeSelector}
         {catalogAction}
         {controls}
-      </View>
+      </ActivityCard>
     );
   }
 
@@ -823,23 +806,6 @@ function ReportButton({
   );
 }
 
-function AuditHeading({ theme, phase }: { theme: Theme; phase?: AuditStatus['phase'] }) {
-  return (
-    <View style={row}>
-      <View style={{ flex: 1 }}>
-        <ActivityText theme={theme} strong size={12}>
-          Instruction Audit
-        </ActivityText>
-      </View>
-      {phase && (
-        <View accessibilityLiveRegion="polite">
-          <ActivityStatus theme={theme} label={phaseLabel[phase]} />
-        </View>
-      )}
-    </View>
-  );
-}
-
 function AuditApprovalBoundary({
   theme,
   boundary,
@@ -888,68 +854,103 @@ function ConsentButton({
   );
 }
 
-export function InstructionAudit(props: PluginSidebarItemProps) {
-  const { theme } = props;
-  const list = useRpc(auditWorkspacesRpc);
-  const [workspaces, setWorkspaces] = useState<Awaited<ReturnType<typeof list>>>();
-  const [selected, setSelected] = useState('');
+export function GlobalInstructionAudit({ theme }: { theme: Theme }) {
+  const check = useRpc(globalInstructionAuditRpc);
+  const inFlight = useRef(false);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<GlobalInstructionAuditResult>();
   const [error, setError] = useState<string>();
 
-  useEffect(() => {
-    let active = true;
-    void list({}).then(
-      (entries) => {
-        if (active) setWorkspaces(entries);
-      },
-      (failure: unknown) => {
-        if (active) setError(errorMessage(failure));
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [list]);
-
-  const workspace =
-    workspaces?.find(({ id }) => id === selected) ??
-    (workspaces?.length === 1 ? workspaces[0] : undefined);
-  const workspaceSelector = workspaces?.length ? (
-    <SettingsSelect
-      label="Audit workspace"
-      options={[
-        ...(!workspace ? [{ value: '', label: 'Select workspace' }] : []),
-        ...workspaces.map(({ id, label, directory }) => ({
-          value: id,
-          label: `${label} · ${directory}`,
-        })),
-      ]}
-      value={workspace?.id ?? ''}
-      onValueChange={setSelected}
-    />
-  ) : null;
-
-  if (workspace) {
-    return (
-      <WorkspaceInstructionAudit
-        key={`${props.host.id}:${workspace.id}`}
-        theme={theme}
-        workspaceId={workspace.id}
-        workspaceLabel={workspace.label}
-        workspaceSelector={workspaceSelector}
-        openFile={auditSourceNavigation(props)}
-        openScreen={props.openScreen}
-      />
-    );
+  async function checkGlobal() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPending(true);
+    setError(undefined);
+    setResult(undefined);
+    try {
+      setResult(await check({}));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
   }
 
   return (
     <View style={auditCardStyle(theme)}>
-      <AuditHeading theme={theme} />
-      {workspaceSelector ?? (
-        <ActivityText theme={theme} tone={error ? 'warning' : 'muted'}>
-          {error ??
-            (workspaces ? 'No audit workspaces are available.' : 'Loading audit workspaces…')}
+      <ActivityText theme={theme} strong size={12}>
+        Instruction Audit
+      </ActivityText>
+      <ActivityButton
+        theme={theme}
+        label="Check global"
+        disabled={pending}
+        onPress={() => void checkGlobal()}
+      >
+        <ActivityText theme={theme} strong>
+          {pending ? 'Checking…' : 'Check global'}
         </ActivityText>
+      </ActivityButton>
+      <View accessibilityLiveRegion="polite">
+        {error && (
+          <ActivityText theme={theme} tone="warning">
+            {error}
+          </ActivityText>
+        )}
+        {result && (
+          <ActivityStatus
+            theme={theme}
+            label={
+              result.status === 'complete' ? 'Global check complete' : 'Global check incomplete'
+            }
+            tone={result.status === 'complete' ? 'success' : 'warning'}
+          />
+        )}
+      </View>
+      {result && (
+        <>
+          {result.findings.length === 0 ? (
+            <ActivityText theme={theme} tone="muted">
+              No findings
+            </ActivityText>
+          ) : (
+            <AuditSection
+              theme={theme}
+              label="Findings"
+              summary={
+                result.findings.length === 1 ? '1 finding' : `${result.findings.length} findings`
+              }
+            >
+              {result.findings.map((finding) => (
+                <View key={finding.id} style={sections}>
+                  <ActivityText theme={theme} strong>
+                    {categoryLabel[finding.category]} · {finding.confidence}
+                  </ActivityText>
+                  <ActivityText theme={theme}>{finding.explanation}</ActivityText>
+                  {finding.sources.map((source) => (
+                    <ActivityText key={source.id} theme={theme} tone="muted">
+                      {source.label}
+                    </ActivityText>
+                  ))}
+                </View>
+              ))}
+            </AuditSection>
+          )}
+          <AuditSection theme={theme} label="Coverage" summary="Coverage · Local static checks">
+            {result.coverage.map(({ category, status, detail }) => (
+              <View key={category} style={sections}>
+                <ActivityText theme={theme} strong>
+                  {category.includes('/') ? category : category.replaceAll('-', ' ')} ·{' '}
+                  {status.replaceAll('-', ' ')}
+                </ActivityText>
+                <ActivityText theme={theme} tone="muted">
+                  {detail}
+                </ActivityText>
+              </View>
+            ))}
+          </AuditSection>
+        </>
       )}
     </View>
   );

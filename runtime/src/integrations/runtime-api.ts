@@ -282,11 +282,11 @@ export class RuntimeApi {
   setBugScan(
     service: BugScanService,
     scope: string,
-    requireWorkspace: boolean,
+    hasEditableCheckout: boolean,
     conversations?: BugScanActivity['conversations'],
     mode?: BugScanActivity['mode'],
   ): void {
-    this.bugScan = { service, scope, requireWorkspace, conversations, mode };
+    this.bugScan = { service, scope, hasEditableCheckout, conversations, mode };
   }
 
   setBugHunterModelGate(gate: (sessionId: string, nativeAgentId: string) => boolean): void {

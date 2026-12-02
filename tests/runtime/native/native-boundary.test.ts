@@ -168,7 +168,7 @@ describe('native runtime boundary', () => {
     }
   });
 
-  test('BugHunter history is available only for its configured workspace', async () => {
+  test('BugHunter serves the registered checkout without a Paseo workspace or agent', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'ltcook-bughunter-panel-')));
     directories.push(root);
     const workspaceRoot = join(root, 'repository');
@@ -197,30 +197,55 @@ describe('native runtime boundary', () => {
             checkpoints: {},
             elapsedMs: 15,
           },
+          {
+            id: 'unrelated-hunt',
+            scope: root,
+            createdAt: 2,
+            automatic: false,
+            status: 'paused',
+            groups: [],
+            findings: [],
+            checkpoints: {},
+            elapsedMs: 0,
+          },
         ],
       }),
       save: () => undefined,
       scopeFor: () => workspaceRoot,
+      canStartHunt: () => false,
       resolveSource: async () => undefined,
       investigate: async () => ({ findings: [] }),
     });
-    api.setBugScan(scan, workspaceRoot, true);
+    api.setBugScan(
+      scan,
+      workspaceRoot,
+      true,
+      (_scope, hunts) =>
+        new Map(
+          hunts.map(({ id }) => [id, [{ id: 'scan-agent', role: 'investigator', stage: 'scan' }]]),
+        ),
+    );
     const endpoint = await api.listen();
-    const history = async (workspaceRoot?: string) => {
-      const response = await fetch(`${endpoint}/v1/activity/bughunter`, {
+    const post = (route: string, body: object) =>
+      fetch(`${endpoint}/v1/activity/${route}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ workspaceRoot }),
+        body: JSON.stringify(body),
       });
+    const history = async () => {
+      const response = await post('bughunter', {});
       expect(response.status).toBe(200);
       return bugHunterDetailsSchema.parse(await response.json());
     };
     try {
-      expect(await history()).toEqual({ available: false, hunts: [] });
-      expect(await history(root)).toEqual({ available: false, hunts: [] });
-      expect(await history(workspaceRoot)).toMatchObject({
+      expect((await post('bughunter', { workspaceRoot: root })).status).toBe(400);
+      expect((await post('bugscan', { action: 'run', nativeAgentId: 'other-agent' })).status).toBe(
+        400,
+      );
+      expect(await history()).toMatchObject({
         available: true,
         enabled: true,
+        installationScan: { id: 'hunt', status: 'completed', enabled: true },
         diagnostics: { intake: 'waiting', aggregates: [] },
         hunts: [
           {
@@ -230,10 +255,15 @@ describe('native runtime boundary', () => {
             status: 'completed',
             components: ['repository-index'],
             findings: [],
-            conversations: [],
+            conversations: [{ id: 'scan-agent', role: 'investigator', stage: 'scan' }],
           },
         ],
       });
+      expect((await post('bugscan', { action: 'resume', id: 'unrelated-hunt' })).status).toBe(200);
+      expect(scan.list().find(({ id }) => id === 'unrelated-hunt')?.status).toBe('paused');
+      expect((await post('bugscan', { action: 'run' })).status).toBe(200);
+      expect((await history()).installationScan?.status).toBe('queued');
+      expect(scan.list().find(({ status }) => status === 'queued')?.scope).toBe(workspaceRoot);
       const diagnostic = {
         eventId: 'host-asset-failure',
         timestamp: new Date().toISOString(),
@@ -245,6 +275,7 @@ describe('native runtime boundary', () => {
       };
       writeFileSync(join(root, 'diagnostics'), `${JSON.stringify(diagnostic)}\n`);
       await scan.ingest();
+      rmSync(workspaceRoot, { recursive: true });
       expect(await history()).toMatchObject({
         available: true,
         diagnostics: {
@@ -253,20 +284,14 @@ describe('native runtime boundary', () => {
         },
         hunts: [],
       });
-      expect(await history(root)).toEqual({ available: false, hunts: [] });
-      const denied = await fetch(`${endpoint}/v1/activity/bugscan`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ scope: 'installation', action: 'run' }),
-      });
-      expect(denied.status).toBe(403);
+      expect((await post('bugscan', { action: 'run' })).status).toBe(403);
     } finally {
       await api.close();
       await scan.close();
     }
   });
 
-  test('installation BugScan exposes read-only controls without a checkout or selected agent', async () => {
+  test('packaged BugScan can run without a checkout and denies repair controls', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'ltcook-bughunter-installation-')));
     directories.push(root);
     const secret = 'activity-installation-fixture';
@@ -294,25 +319,25 @@ describe('native runtime boundary', () => {
         body: JSON.stringify(body),
       });
     try {
-      for (const body of [{}, { workspaceRoot: join(root, 'non-git-paseo-workspace') }]) {
-        const history = await post('bughunter', body);
-        expect(history.status).toBe(200);
-        expect(bugHunterDetailsSchema.parse(await history.json())).toMatchObject({
-          available: true,
-          installationScan: { status: 'idle', enabled: true },
-          diagnostics: {
-            intake: 'waiting',
-            aggregates: [],
-            repairBlocker: 'Source repair requires a registered editable LTCook checkout.',
-          },
-        });
-      }
-      const action = { scope: 'installation', action: 'run' };
+      const history = await post('bughunter', {});
+      expect(history.status).toBe(200);
+      expect(bugHunterDetailsSchema.parse(await history.json())).toMatchObject({
+        available: true,
+        installationScan: { status: 'idle', enabled: true },
+        diagnostics: {
+          intake: 'waiting',
+          aggregates: [],
+          repairBlocker: 'Source repair requires a registered editable LTCook checkout.',
+        },
+      });
+      const action = { action: 'run' };
       const agentId = 'installation-agent';
       expect(
         (await post('bugscan', { ...action, nativeAgentId: agentId }, agentBearer(secret, agentId)))
           .status,
       ).toBe(403);
+      expect((await post('bugscan', { action: 'pause-fix', id: 'repair' })).status).toBe(403);
+      expect((await post('bugscan', { action: 'resume-fix', id: 'repair' })).status).toBe(403);
       expect((await post('bugfix-authorization', { operation: 'status' })).status).toBe(403);
       expect((await post('bugscan', action)).status).toBe(200);
       const queued = await post('bughunter', {});

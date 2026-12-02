@@ -39,8 +39,7 @@ import {
   type ActivityAgentView,
   type ActivityAgentViewUpdate,
 } from '../components/ActivityAgentCard';
-import { ActivityServices, BugHunterActivity } from '../components/ActivityServices';
-import { WorkspaceServices } from '../components/WorkspaceServices';
+import { ActivityServices } from '../components/ActivityServices';
 import { WorkspaceInstructionAudit } from '../components/InstructionAudit';
 import { auditSourceNavigation } from '../audit-source-navigation';
 import type { Theme } from '../components/PanelChrome';
@@ -49,7 +48,6 @@ import { openSkillDocument } from './SkillDocument';
 import { openRepositoryQuery } from './RepositoryQuery';
 import { openToolCall, timelineReveal } from './ToolCallDetails';
 import type { ToolOccurrence } from '../activity-call-groups';
-import { BUG_HUNTER_PANEL_ID } from './BugHunter';
 import { CATALOG_SCREEN, catalogCategorySummary } from './Catalog';
 
 type ActivityPanelProps = PluginWorkspacePanelProps & {
@@ -197,11 +195,9 @@ function ObservedActivity(
   props: ActivityPanelProps & {
     selectedAgentId: string;
     selectedWorkspaceId: string;
-    openBugHunter: () => void;
   },
 ) {
-  const { selectedAgentId, selectedWorkspaceId, theme, navigation, host, client, openBugHunter } =
-    props;
+  const { selectedAgentId, selectedWorkspaceId, theme, navigation, host, client } = props;
   const { workspaceView } = props;
   const toast = useToast();
   const catalogSelection = useAgent(selectedAgentId, ({ cwd, model, currentModeId, status }) =>
@@ -406,12 +402,6 @@ function ObservedActivity(
         selection.worktree.identity === ragWorktree?.id));
   return (
     <>
-      <BugHunterActivity
-        theme={theme}
-        agentId={selectedAgentId}
-        scan={unavailable ? undefined : snapshot?.bugScan}
-        onOpen={openBugHunter}
-      />
       <AgentCatalogSummary
         key={catalogSelection}
         agentId={selectedAgentId}
@@ -568,28 +558,12 @@ function ObservedActivity(
 }
 
 function FocusedActivity(props: ActivityPanelProps & { selectedAgentId?: string }) {
-  const toast = useToast();
   const selectedAgentId = props.selectedAgentId;
-
-  function openBugHunter() {
-    try {
-      props.client.openPanel(BUG_HUNTER_PANEL_ID, {
-        workspaceId: props.workspaceId,
-        location: 'workspace',
-      });
-    } catch {
-      toast.error('Could not open BugHunter.');
-    }
-  }
-
   if (!selectedAgentId) {
     return (
-      <>
-        <BugHunterActivity theme={props.theme} onOpen={openBugHunter} />
-        <ActivityText theme={props.theme} tone="muted">
-          Select an agent to view conversation activity.
-        </ActivityText>
-      </>
+      <ActivityText theme={props.theme} tone="muted">
+        Select an agent to view conversation activity.
+      </ActivityText>
     );
   }
   const review = props.reviewWorktreeContext;
@@ -606,7 +580,6 @@ function FocusedActivity(props: ActivityPanelProps & { selectedAgentId?: string 
       ])}
       selectedAgentId={selectedAgentId}
       selectedWorkspaceId={props.workspaceId}
-      openBugHunter={openBugHunter}
     />
   );
 }
@@ -749,8 +722,7 @@ function ActivityPanel(props: ActivityPanelProps) {
               if (!pendingSidebarOffset.current || y > 0) workspaceView.sidebarScrollOffset = y;
             }}
           >
-            <Section theme={props.theme} title="Services" />
-            <WorkspaceServices theme={props.theme} />
+            <Section theme={props.theme} title="Workspace Services" />
             <WorkspaceInstructionAudit
               key={JSON.stringify([
                 props.host.id,
@@ -763,7 +735,6 @@ function ActivityPanel(props: ActivityPanelProps) {
               workspaceLabel={workspaceLabel || 'this workspace'}
               selectedAgentId={selectedAgentId}
               selectedAgentWorkspaceId={selectedAgentWorkspaceId}
-              collapsible
               openFile={auditSourceNavigation(props)}
               openScreen={(input) => props.client.openScreen(input)}
             />

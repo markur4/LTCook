@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { PreparedAuditModel } from '../../../runtime/src/services/instruction-audit/authorization.js';
 import type { InstructionApplicability } from '../../../runtime/src/services/instruction-audit/inventory.js';
 import { InstructionAuditService } from '../../../runtime/src/services/instruction-audit/service.js';
+import { resolveInstructionSources } from '../../../runtime/src/services/instruction-audit/sources.js';
 import { InstructionAuditState } from '../../../runtime/src/services/instruction-audit/state.js';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 
@@ -100,6 +101,98 @@ async function withService(
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test('global static audit reports installation findings without consulting workspaces or models', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-global-instruction-audit-'));
+  const guidance = path.join(root, 'guidance');
+  const checkout = path.join(root, 'checkout');
+  const stateFile = path.join(root, 'state.json');
+  const core = path.join(root, 'runtime', 'resources');
+  const globalInstruction = path.join(guidance, 'rules', 'standing.md');
+  await Promise.all([
+    mkdir(core, { recursive: true }),
+    mkdir(path.dirname(globalInstruction), { recursive: true }),
+    mkdir(path.join(guidance, 'skills', 'example'), { recursive: true }),
+    mkdir(checkout),
+  ]);
+  await Promise.all([
+    writeFile(path.join(core, 'catalog.json'), '[]'),
+    writeFile(globalInstruction, 'Always run the global check.\nNever run the global check.\n'),
+    writeFile(
+      path.join(guidance, 'rules', 'uppercase.MD'),
+      'Always run the uppercase check.\nNever run the uppercase check.\n',
+    ),
+    writeFile(
+      path.join(guidance, 'skills', 'example', 'SKILL.md'),
+      'Always run the skill check.\nNever run the skill check.\n',
+    ),
+    writeFile(
+      path.join(checkout, 'AGENTS.md'),
+      'Always run the workspace check.\nNever run the workspace check.\n',
+    ),
+  ]);
+  const service = new InstructionAuditService({
+    state: new InstructionAuditState(stateFile),
+    environment: {},
+    async workspace() {
+      throw new Error('Global Instruction Audit consulted a Paseo workspace.');
+    },
+    async model() {
+      throw new Error('Global Instruction Audit prepared a model.');
+    },
+    async globalSources() {
+      const sources = await resolveInstructionSources({
+        appRoot: root,
+        environment: { LTCOOK_GUIDANCE_DIR: guidance },
+        teams: {
+          catalog: () => [],
+          resolve() {
+            throw new Error('Global Instruction Audit resolved a Team.');
+          },
+        },
+        selectTeam: () => false,
+        roots: [
+          {
+            id: 'workspace',
+            kind: 'workspace',
+            workspace: await openRepositoryWorkspace(checkout),
+          },
+        ],
+      });
+      return {
+        ...sources,
+        seeds: [
+          ...sources.seeds,
+          { rootId: 'workspace', path: 'AGENTS.md', applicability: 'applies' },
+        ],
+      };
+    },
+  });
+  try {
+    const result = await service.checkGlobal();
+    expect(result.status).toBe('complete');
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        category: 'contradiction',
+        confidence: 'confirmed',
+        sources: expect.arrayContaining([
+          expect.objectContaining({ label: 'global-guidance/rules/standing.md:1–1' }),
+          expect.objectContaining({ label: 'global-guidance/rules/standing.md:2–2' }),
+        ]),
+      }),
+    ]);
+    expect(result.coverage).toContainEqual(
+      expect.objectContaining({ category: 'verbosity', status: 'not-assessed' }),
+    );
+    expect(JSON.stringify(result)).not.toContain('Always run the global check.');
+    await writeFile(globalInstruction, 'Always run the global check.\n');
+    expect((await service.checkGlobal()).findings).toEqual([]);
+    await expect(readFile(stateFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('manual static coverage and model choices persist without a hosted grant', async () => {
   await withService(async ({ service, stateFile, requests, settled }) => {

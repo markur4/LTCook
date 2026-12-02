@@ -1,19 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { useRpc, useSubscription } from '@getpaseo/plugin/client';
+import { useRpc } from '@getpaseo/plugin/client';
 import { TextInput } from '@getpaseo/plugin/client/ui';
 import {
   AGENT_TAB_TITLE_LIMIT,
   archiveAfterDaysSchema,
   WORKSPACE_TITLE_LIMIT,
 } from '../../shared/workspace-service-policy';
-import { bugHunterSubscription, type BugHunterSnapshot } from '../../shared/bughunter';
 import {
   workspaceServicesRpc,
   type WorkspaceServicesStatus,
 } from '../../shared/workspace-services';
 import { ActivityButton, ActivityCard, ActivityField, ActivityText } from './ActivityCard';
-import { BugHunterActivity } from './ActivityServices';
 import type { Theme } from './PanelChrome';
 
 const refreshInterval = 30_000;
@@ -84,33 +82,6 @@ function ServiceObservations({
         Configure in AppRC. Restart the runtime to apply settings.
       </ActivityText>
     </>
-  );
-}
-
-export function InstallationBugHunter({ theme }: { theme: Theme }) {
-  const [snapshot, setSnapshot] = useState<BugHunterSnapshot>();
-  const stream = useSubscription(bugHunterSubscription, {}, setSnapshot);
-  const diagnostic =
-    snapshot?.detailsError ??
-    (stream.status === 'closed' || stream.status === 'error'
-      ? 'BugHunter updates are disconnected.'
-      : undefined);
-  if (diagnostic)
-    return (
-      <ActivityText theme={theme} tone="warning">
-        {diagnostic}
-      </ActivityText>
-    );
-  if (!snapshot?.installationScan)
-    return snapshot?.diagnostics?.findings?.length ? (
-      <BugHunterActivity theme={theme} diagnostics={snapshot.diagnostics} installation />
-    ) : null;
-  return (
-    <BugHunterActivity
-      theme={theme}
-      scan={{ ...snapshot.installationScan, diagnostics: snapshot.diagnostics }}
-      installation
-    />
   );
 }
 
