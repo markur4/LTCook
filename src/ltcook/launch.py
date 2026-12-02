@@ -32,6 +32,11 @@ from ltcook._runtime_client import (
 )
 from ltcook.config.app import APP_RC
 from ltcook.config.bundle import LtcookConfig
+from ltcook.config.model_aliases import (
+    edit_model_alias_setting,
+    global_model_alias_environment,
+    read_model_alias_settings,
+)
 from ltcook.config.pi_config import (
     PiConfigPublication,
     resolve_config,
@@ -309,9 +314,7 @@ def resolve_launch(
         _user_path(global_config.runtime.pi_auth_dir, home)
     )
     environment["LTCOOK_OLLAMA_ENDPOINT"] = global_config.runtime.ollama_endpoint
-    environment["LTCOOK_MODEL_TINY_LOCAL"] = global_config.runtime.tiny_local_model
-    environment["LTCOOK_MODEL_LOCAL_CPU"] = global_config.runtime.local_cpu_model
-    environment["LTCOOK_MODEL_LOCAL_EVALS"] = global_config.runtime.local_evals_model
+    environment.update(global_model_alias_environment(global_config.runtime))
     environment["LTCOOK_SUMMARIZER_KEEP_ALIVE"] = str(
         global_config.runtime.summarizer_keep_alive
     )
@@ -866,6 +869,43 @@ def bughunter_authorization(
         raise typer.BadParameter(
             "The authenticated LTCook runtime is unavailable."
         ) from error
+
+
+@launch_cli.command("model-alias-settings", hidden=True)
+def model_alias_settings_command(
+    workspace: Annotated[Path | None, typer.Option("--workspace")] = None,
+    *,
+    edit: Annotated[bool, typer.Option("--edit")] = False,
+) -> None:
+    """Inspect or edit model settings for the authenticated runtime."""
+    result: dict[str, object]
+    try:
+        shell = _shell_environment(os.environ)
+        if edit:
+            payload = json.load(sys.stdin)
+            if not isinstance(payload, dict) or set(payload) != {
+                "setting",
+                "value",
+                "expectedSavedValue",
+            }:
+                raise ValueError("Invalid model alias edit.")
+            setting, value, expected = (
+                payload["setting"],
+                payload["value"],
+                payload["expectedSavedValue"],
+            )
+            if (
+                workspace is not None
+                or not isinstance(setting, str)
+                or (value is not None and not isinstance(value, str))
+                or (expected is not None and not isinstance(expected, str))
+            ):
+                raise ValueError("Invalid model alias edit.")
+            edit_model_alias_setting(shell, setting, value, expected)
+        result = {"settings": read_model_alias_settings(shell, workspace)}
+    except ValueError as error:
+        result = {"error": str(error)}
+    typer.echo(json.dumps(result))
 
 
 @launch_cli.command("write-native-config")

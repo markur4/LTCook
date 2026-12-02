@@ -45,7 +45,10 @@ import type { ToolCatalog } from '../tools/catalog.js';
 import type { SessionWorktrees, WorktreeRequest } from './session-worktrees.js';
 import { z } from 'zod';
 import type { ResolvedModel } from '../models/aliases.js';
+import type { ModelAliasSettings } from './model-alias-settings.js';
 import {
+  ModelAliasSettingsEditSchema,
+  ModelAliasSettingsReadSchema,
   ModelCatalogRequestSchema,
   type ModelCatalogRequest,
   type ModelCatalogResponse,
@@ -203,12 +206,17 @@ export class RuntimeApi {
   }
   private modelSelection:
     | {
-        catalog(input: ModelCatalogRequest): ModelCatalogResponse;
+        catalog(input: ModelCatalogRequest): ModelCatalogResponse | Promise<ModelCatalogResponse>;
         resolve(input: z.infer<typeof modelSelectionRequest>): Promise<ResolvedModel>;
       }
     | undefined;
   setModelSelectionHandlers(handlers: NonNullable<RuntimeApi['modelSelection']>): void {
     this.modelSelection = handlers;
+  }
+
+  private modelAliasSettings?: Pick<ModelAliasSettings, 'read' | 'edit'>;
+  setModelAliasSettings(handlers: NonNullable<RuntimeApi['modelAliasSettings']>): void {
+    this.modelAliasSettings = handlers;
   }
   private lifecycle: RuntimeLifecycleIdentity | undefined;
   private shutdown: (() => Promise<void>) | undefined;
@@ -444,6 +452,8 @@ export class RuntimeApi {
       [
         '/v1/model/catalog',
         '/v1/model/resolve',
+        '/v1/model/aliases/read',
+        '/v1/model/aliases/edit',
         '/v1/activity/bughunter-model-request',
         '/v1/activity/bugfix-authorization',
         '/v1/activity/subagent-lifecycle/list',
@@ -606,6 +616,24 @@ export class RuntimeApi {
           : undefined;
       if (!actor) {
         response.writeHead(401).end('{"error":"unauthorized"}');
+        return;
+      }
+      if (request.url === '/v1/model/aliases/read' || request.url === '/v1/model/aliases/edit') {
+        if (actor.kind !== 'user') {
+          response.writeHead(403).end('{"error":"User authentication is required."}');
+          return;
+        }
+        if (!this.modelAliasSettings || this.stopping) {
+          response.writeHead(503).end('{"error":"Model alias settings are not ready."}');
+          return;
+        }
+        const result =
+          request.url === '/v1/model/aliases/read'
+            ? await this.modelAliasSettings.read(
+                ModelAliasSettingsReadSchema.parse(parsed).workspaceRoot,
+              )
+            : await this.modelAliasSettings.edit(ModelAliasSettingsEditSchema.parse(parsed));
+        response.writeHead(200).end(JSON.stringify(result));
         return;
       }
       if (request.url === '/v1/activity/bughunter-model-request') {
@@ -962,7 +990,7 @@ export class RuntimeApi {
         if (!this.modelSelection) throw new Error('Model selection is not ready');
         const result =
           request.url === '/v1/model/catalog'
-            ? this.modelSelection.catalog(ModelCatalogRequestSchema.parse(parsed))
+            ? await this.modelSelection.catalog(ModelCatalogRequestSchema.parse(parsed))
             : await this.modelSelection.resolve(modelSelectionRequest.parse(parsed));
         response.writeHead(200).end(JSON.stringify(result));
         return;

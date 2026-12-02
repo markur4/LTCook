@@ -1687,3 +1687,87 @@ def test_runtime_requests_never_forward_credentials_across_redirects(
             server.server_close()
         for thread in threads:
             thread.join()
+
+
+def test_model_alias_settings_share_launch_precedence_and_save_only_user_values(
+    tmp_path: Path,
+) -> None:
+    from ltcook.config.app import APP_RC
+
+    shell = {
+        "HOME": str(tmp_path / "home"),
+        "USERPROFILE": str(tmp_path / "home"),
+        "APPDATA": str(tmp_path / "config"),
+        "LOCALAPPDATA": str(tmp_path / "data"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+    }
+    user_file = APP_RC.manage(environment=shell).setup().user_dotenv
+    assert user_file is not None
+    user_file.write_text(
+        "LTCOOK_TEAM=kept-team\nLTCOOK_MODEL_SMART=openai/user-model\n",
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    marker = workspace / APP_RC.schema.workspace_dotenv_filename
+    marker_text = (
+        "LTCOOK_MODEL_SMART=openai/workspace-model\n"
+        "LTCOOK_MODEL_TINY_LOCAL=workspace-ollama:tag\n"
+    )
+    marker.write_text(marker_text, encoding="utf-8")
+    key = "LTCOOK_MODEL_SMART"
+
+    def request(*args: str, payload: dict[str, str | None] | None = None):
+        result = CliRunner().invoke(
+            launch.launch_cli,
+            ["model-alias-settings", *args],
+            env={
+                "LTCOOK_SHELL_PROVENANCE": json.dumps(shell),
+                key: "ignored-startup-model",
+            },
+            input=json.dumps(payload) if payload is not None else None,
+        )
+        assert result.exit_code == 0, result.output
+        return json.loads(result.stdout)
+
+    scoped = request("--workspace", str(workspace))["settings"]
+    assert scoped[key] == {
+        "savedValue": "openai/user-model",
+        "effectiveValue": "openai/workspace-model",
+        "source": "workspace",
+    }
+    assert scoped["LTCOOK_MODEL_TINY_LOCAL"]["source"] == "default"
+    assert (
+        scoped["LTCOOK_MODEL_TINY_LOCAL"]["effectiveValue"]
+        == launch.resolve_launch(workspace, original_environment=shell).environment[
+            "LTCOOK_MODEL_TINY_LOCAL"
+        ]
+    )
+
+    edit = {
+        "setting": key,
+        "value": "openai/new-release",
+        "expectedSavedValue": "openai/user-model",
+    }
+    shell[key] = "openai/shell-model"
+    result = request("--edit", payload=edit)["settings"][key]
+    assert result == {
+        "savedValue": "openai/new-release",
+        "effectiveValue": "openai/shell-model",
+        "source": "shell",
+    }
+    assert "Refresh the editor" in request("--edit", payload=edit)["error"]
+    shell.pop(key)
+    assert request()["settings"][key]["effectiveValue"] == "openai/new-release"
+    reset = {**edit, "value": None, "expectedSavedValue": "openai/new-release"}
+    result = request("--edit", payload=reset)["settings"][key]
+    assert result["savedValue"] is None
+    assert result["source"] == "default"
+    assert (
+        request("--workspace", str(workspace))["settings"][key]["source"] == "workspace"
+    )
+    assert "LTCOOK_TEAM=kept-team" in user_file.read_text(encoding="utf-8")
+    assert marker.read_text(encoding="utf-8") == marker_text

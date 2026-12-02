@@ -42,6 +42,7 @@ import { createPaseoMemorySource } from './integrations/paseo-memory.js';
 import { ConversationRecords } from './session-memory/conversation.js';
 import { PastedDocuments } from './session-memory/pasted-documents.js';
 import { catalogModelAliases, resolveModel } from './models/aliases.js';
+import { createModelAliasSettings } from './integrations/model-alias-settings.js';
 import { redactDiagnosticText, Telemetry } from './diagnostics/telemetry.js';
 import { cleanSourceRevision, startBugScan } from './services/bugscan-integration.js';
 import { startBugFix } from './services/bugfix-integration.js';
@@ -985,9 +986,15 @@ async function run(): Promise<void> {
       if (!leader) throw new Error('Selected Team has no Leader');
       return leader;
     };
+    const modelAliasSettings = createModelAliasSettings({
+      python,
+      signal: nativePreparation.signal,
+    });
+    api.setModelAliasSettings(modelAliasSettings);
     api.setModelSelectionHandlers({
-      catalog({ teamSelection }) {
-        return catalogModelAliases(leaderFor(teamSelection), process.env);
+      async catalog({ teamSelection }) {
+        const leader = leaderFor(teamSelection);
+        return catalogModelAliases(leader, await modelAliasSettings.environment());
       },
       async resolve({ teamSelection, workspaceRoot, alias, reasoning }) {
         return backend.resolveSelection(workspaceRoot, leaderFor(teamSelection), alias, reasoning);

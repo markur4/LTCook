@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test';
 import {
   catalogModelAliases,
+  modelAliasGroups,
   reasoningOptions,
   resolveModel,
   ResolvedModelSchema,
+  validateModelAliasSetting,
 } from '../../../runtime/src/models/aliases.js';
 import { modelCommand } from '../../../runtime/src/models/adapters.js';
 
@@ -208,4 +210,29 @@ test.each([
   expect(() =>
     modelCommand('codex', selected, { LTCOOK_OLLAMA_ENDPOINT: 'https://ollama.example' }),
   ).toThrow('HTTP loopback');
+});
+
+test('a shared model edit validates reasoning for every affected built-in alias', () => {
+  const group = modelAliasGroups.find(({ aliases }) =>
+    aliases.some(({ alias }) => alias === 'smart'),
+  );
+  if (!group) throw new Error('Expected the model setting for @smart.');
+  expect(group.aliases.map(({ alias }) => alias)).toEqual(['smart', 'plan']);
+  expect(validateModelAliasSetting(group, 'openai/new-model-release')).toEqual({
+    provider: 'openai',
+    model: 'new-model-release',
+  });
+  expect(() => validateModelAliasSetting(group, 'ollama/custom')).toThrow('@plan');
+  expect(() => validateModelAliasSetting(group, 'new-model-release')).toThrow('provider/model');
+});
+
+test('the local model setting accepts an Ollama ID without a provider prefix', () => {
+  const group = modelAliasGroups.find(({ aliases }) =>
+    aliases.some(({ alias }) => alias === 'local-tiny'),
+  );
+  if (!group) throw new Error('Expected the model setting for @local-tiny.');
+  expect(validateModelAliasSetting(group, environment.LTCOOK_MODEL_TINY_LOCAL)).toEqual({
+    provider: 'ollama',
+    model: environment.LTCOOK_MODEL_TINY_LOCAL,
+  });
 });
