@@ -1,7 +1,8 @@
 # Implementation plan for Model aliases
 
 - **Design** · The agreed first-version design is reflected in the scope below.
-- **Status** · Approved and executing.
+- **Status** · Implementation, combined review, and local verification complete.
+- **Delivery** · [PR #178](https://github.com/markur4/LTCook/pull/178)
 - **Goal** · Make occasional model upgrades possible from LTCook and show which model each alias resolves to.
 - **Issue** · https://github.com/markur4/LTCook/issues/176
 
