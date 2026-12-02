@@ -1,3 +1,5 @@
+import { countCharacters, estimateTokens } from '../../shared/token-estimation';
+
 /**
  * Pure per-agent turn meter. No SDK, no timers, no I/O: every action carries
  * its own timestamp so the whole reducer is unit-testable with `node --test`.
@@ -22,20 +24,6 @@
  * inside decode/wait windows, because a delegated call is just another tool
  * run between the agent's model calls.
  *
- * Thinking tokens: some providers (measured on OpenCode + local reasoning
- * models) report `output` with the reasoning tokens subtracted while the
- * thinking itself streams as reasoning text and its decode time sits in the
- * step window. Counting only `output` then under-reports rates by the whole
- * thinking share. When a closed step shows far more reasoning characters
- * than its output tokens could pay for, the meter marks the turn as
- * `thinkingExcluded` and credits an estimate of the thinking tokens (reasoning
- * characters divided by the reasoning-specific chars/token ratio, measured
- * well above the visible-text one), marked approximate: reasoning that streamed
- * from the step start covers its own window time and enters the decode rate;
- * reasoning delivered as a late bulk (after the step's visible text began)
- * has no measured time, so it only enters turn totals and the whole-turn
- * rate. Providers that report thinking inside `output` never trigger this.
- *
  * Usage deltas the plausibility guard rejects are not dropped: they land in
  * `unattributedTokens`, counted in token totals and the whole-turn rate
  * without a decode window of their own.
@@ -43,7 +31,6 @@
 
 /** A live-window text gap longer than this is treated as a stall. */
 export const MAX_TEXT_GAP_MS = 2000;
-export const DEFAULT_CHARS_PER_TOKEN = 3.6;
 /** Steps implying a faster decode than this are treated as misattributed
  * usage (e.g. a previous message's late step-finish landing in this turn)
  * and folded into the baseline instead of opening a step. */
@@ -57,36 +44,6 @@ export const MIN_MEASURABLE_WINDOW_MS = 100;
 /** Message keys remembered across turns, so a snapshot of an older message
  * arriving late is recognised as "no growth" instead of a fresh text flood. */
 const MAX_TEXT_KEYS = 32;
-export const CAL_MIN = 2;
-export const CAL_MAX = 8;
-export const CAL_MIN_CHARS = 40;
-/** A closed step whose reasoning characters exceed its output tokens by this
- * much cannot be reporting thinking inside `output`: mark the turn as one
- * where the provider excludes reasoning tokens from the reported numbers. */
-export const EXCLUDED_EVIDENCE_RATIO = 8;
-/** Below this many reasoning characters the evidence above is too noisy. */
-export const EXCLUDED_MIN_CHARS = 200;
-/** Reasoning prose encodes more characters per token than visible answers,
- * and the calibrated visible ratio is additionally biased low: usage
- * `output` counts tool-call arguments, which never stream as text. Measured
- * across ~41k reasoning tokens of real OpenCode + local reasoning sessions:
- * streamed reasoning text runs ~3.7 characters per reasoning token, so the
- * thinking estimate uses this dedicated ratio instead of the model's
- * visible-text calibration. */
-export const REASONING_CHARS_PER_TOKEN = 3.7;
-/** A closed step whose reported output tokens already pay for its streamed
- * reasoning characters — at most 1.4× the reasoning ratio, headroom for
- * token-dense prose — says thinking is inside `output`: excluded heavy
- * thinking could not be this cheap to report. Between this and
- * EXCLUDED_EVIDENCE_RATIO sits a neutral band that concludes nothing. A
- * single such step can also be a tool-heavy fluke on an excluding provider,
- * so a streak of them is needed to revoke the verdict — e.g. after the
- * provider config started including usage differently. One excluding-style
- * step re-arms it, so a wrong revocation costs at most a step of
- * undercounting; without revocation a wrong verdict double-counts forever. */
-export const INCLUSION_EVIDENCE_RATIO = REASONING_CHARS_PER_TOKEN * 1.4;
-export const INCLUSION_EVIDENCE_STEPS = 3;
-
 export interface UsageSnapshot {
   input?: number | null;
   /** Prompt tokens served from the provider's cache (cache reads). */
@@ -117,13 +74,6 @@ export interface StepRecord {
   inputTokens: number;
   /** Cached prompt tokens this call reported. */
   cachedTokens: number;
-  /** Reasoning characters streamed during this step (thinking estimate). */
-  thinkingChars: number;
-  /** The subset that arrived late (after the step's visible text started):
-   * a bulk delivery of the reasoning block, whose generation time the step
-   * window never saw. Their tokens count in turn totals but not in the
-   * decode-window rate. */
-  thinkingLateChars: number;
   /** Prompt tokens this call wrote into the cache; 0 when unreported. */
   cacheWriteTokens: number;
   /** Prefill/TTFT measured on the first step only, else 0. */
@@ -155,9 +105,9 @@ export interface MeterState {
   stepFirstReasoningAt: number | null;
   /** Usage arrival of the last completed step. */
   prevStepEndAt: number | null;
-  /** Per-message observed text length (snapshot vs delta normalised). */
+  /** Per-message observed length in Unicode code points. */
   textLens: Readonly<Record<string, number>>;
-  /** Last text seen per key, to tell snapshots from deltas. */
+  /** Previous snapshot or last code unit of a delta for each key. */
   textTails: Readonly<Record<string, string>>;
   /** Last usage seen, for display. */
   usageOut: number | null;
@@ -177,22 +127,8 @@ export interface MeterState {
   totalChars: number;
   /** Reasoning-only characters since the last step boundary (⊆ liveChars). */
   liveReasoningChars: number;
-  /** Reasoning-only characters streamed this turn (⊆ totalChars). */
-  totalReasoningChars: number;
   /** Usage tokens the plausibility guard rejected, kept for whole-turn totals. */
   unattributedTokens: number;
-  /** Set once a step showed reasoning characters no `output` figure could
-   * pay for: this provider excludes thinking from its reported output, so
-   * rates add an estimate from the streamed reasoning text. */
-  thinkingExcluded: boolean;
-  /** Model id (`model_changed`) the verdict belongs to: an exclusion is a
-   * provider-model property, so switching to a model that reports thinking
-   * inside `output` must not double-count it. Null while the identity was
-   * not yet known when the verdict was learned. */
-  thinkingExcludedModel: string | null;
-  /** Consecutive closed steps whose `output` already paid for the streamed
-   * reasoning characters; enough of them revoke a stale verdict. */
-  inclusionStreak: number;
   /** Completed user-wait intervals inside this turn. */
   userWaits: readonly UserWaitInterval[];
   /** Start of the open user-wait interval, null when the model is live. */
@@ -211,8 +147,6 @@ export interface MeterState {
   sawUsage: boolean;
   /** Set when a usage delta was dropped as physically impossible. */
   stepRejected: { tokens: number; windowMs: number } | null;
-  /** Set on each usage step for the store to fold into calibration. */
-  calibInput: { chars: number; tokens: number } | null;
   endedAt: number | null;
   endNote: string | null;
   /** Ended from an agent snapshot rather than a terminal event: the clock is
@@ -258,9 +192,6 @@ export type MeterAction =
       turnId?: string | null;
       provisional?: boolean;
     }
-  /** The agent switched model (or its identity just became known): a
-   * thinking-exclusion verdict learned on another model must not carry. */
-  | { t: 'model_changed'; model: string | null }
   /** Drop the locally observed turn (epoch replacement, reconnect, reload). */
   | { t: 'reset' };
 
@@ -290,11 +221,7 @@ export function initialMeterState(): MeterState {
     liveChars: 0,
     totalChars: 0,
     liveReasoningChars: 0,
-    totalReasoningChars: 0,
     unattributedTokens: 0,
-    thinkingExcluded: false,
-    thinkingExcludedModel: null,
-    inclusionStreak: 0,
     userWaits: [],
     pausedAt: null,
     delegatedWaits: [],
@@ -303,7 +230,6 @@ export function initialMeterState(): MeterState {
     toolAt: null,
     sawUsage: false,
     stepRejected: null,
-    calibInput: null,
     endedAt: null,
     endNote: null,
     provisional: false,
@@ -320,25 +246,24 @@ function growText(
   state: MeterState,
   key: string,
   text: string,
+  isDelta: boolean,
 ): { lens: Record<string, number>; tails: Record<string, string>; growth: number } {
   const prevLen = state.textLens[key] ?? 0;
   const prevText = state.textTails[key] ?? '';
   let growth: number;
   let nextLen: number;
-  if (prevText !== '' && text.startsWith(prevText)) {
-    // Snapshot: the item carries the whole accumulated text.
-    growth = Math.max(0, text.length - prevLen);
-    nextLen = text.length;
-  } else if (prevText === '') {
-    growth = text.length;
-    nextLen = text.length;
+  if (!isDelta && prevText !== '' && text.startsWith(prevText)) {
+    // Count the whole snapshot so a split surrogate pair is counted once.
+    nextLen = countCharacters(text);
+    growth = Math.max(0, nextLen - prevLen);
   } else {
-    // Delta fragment or a fresh part (e.g. a new reasoning block).
-    growth = text.length;
-    nextLen = prevLen + text.length;
+    // Counting across the fragment boundary handles a split surrogate pair.
+    const last = prevText.slice(-1);
+    growth = countCharacters(last + text) - last.length;
+    nextLen = prevLen + growth;
   }
   const lens = { ...state.textLens, [key]: nextLen };
-  const tails = { ...state.textTails, [key]: text };
+  const tails = { ...state.textTails, [key]: isDelta ? text.slice(-1) : text };
   // Bound the map: keys survive turn boundaries (late snapshots of older
   // messages must not re-count), so evict the oldest ones.
   const keys = Object.keys(lens);
@@ -358,14 +283,11 @@ function applyText(
   isDelta: boolean,
 ): MeterState {
   if (state.phase !== 'running' || text.length === 0) return state;
-  const { lens, tails, growth } = isDelta
-    ? { lens: state.textLens, tails: state.textTails, growth: text.length }
-    : growText(state, key, text);
-  if (growth <= 0) return state;
+  const { lens, tails, growth } = growText(state, key, text, isDelta);
+  const withText = { ...state, textLens: lens, textTails: tails };
+  if (growth <= 0) return withText;
   return {
-    ...state,
-    textLens: lens,
-    textTails: tails,
+    ...withText,
     firstTextAt: state.firstTextAt === null ? at : state.firstTextAt,
     stepFirstTextAt: state.stepFirstTextAt === null ? at : state.stepFirstTextAt,
     stepFirstVisibleAt:
@@ -376,9 +298,6 @@ function applyText(
     liveChars: state.liveChars + growth,
     totalChars: state.totalChars + growth,
     liveReasoningChars: isReasoning ? state.liveReasoningChars + growth : state.liveReasoningChars,
-    totalReasoningChars: isReasoning
-      ? state.totalReasoningChars + growth
-      : state.totalReasoningChars,
   };
 }
 
@@ -505,7 +424,7 @@ function applyUsage(
   if (state.phase !== 'running') return { ...withCounters };
   if (outDelta.amount <= 0) {
     // No new answer tokens: refresh counters without opening a step.
-    return { ...withCounters, calibInput: null, stepRejected: null };
+    return { ...withCounters, stepRejected: null };
   }
   const stepStart = state.stepFirstTextAt ?? state.prevStepEndAt ?? state.startedAt ?? at;
   const stepDecodeMs = Math.max(0, at - stepStart - waitOverlap(state, stepStart, at));
@@ -531,10 +450,12 @@ function applyUsage(
   if (stepDecodeMs < MIN_MEASURABLE_WINDOW_MS || impliedRate > threshold) {
     return {
       ...withCounters,
-      calibInput: null,
       // Real tokens with no trustworthy window of their own: keep them in
-      // the turn totals instead of letting them vanish from every rate.
+      // the turn totals instead of estimating the same output again.
       unattributedTokens: state.unattributedTokens + outDelta.amount,
+      liveChars: 0,
+      liveReasoningChars: 0,
+      sawUsage: true,
       stepRejected: { tokens: outDelta.amount, windowMs: stepDecodeMs },
     };
   }
@@ -542,41 +463,15 @@ function applyUsage(
     state.steps.length === 0 && state.firstTextAt !== null && state.startedAt !== null
       ? Math.max(0, state.firstTextAt - state.startedAt)
       : 0;
-  // Reasoning that showed up only after this step's visible text was already
-  // streaming is a bulk delivery of the finished block: the window missed
-  // its generation. Reasoning that led (or carried) the window covered it.
-  const reasoningLate =
-    state.liveReasoningChars > 0 &&
-    state.stepFirstVisibleAt !== null &&
-    (state.stepFirstReasoningAt === null || state.stepFirstReasoningAt > state.stepFirstVisibleAt);
   const step: StepRecord = {
     outTokens: outDelta.amount,
     decodeMs: stepDecodeMs,
     waitMs: stepWaitMs,
     inputTokens: inDelta.amount,
     cachedTokens: cachedDelta.amount,
-    thinkingChars: state.liveReasoningChars,
-    thinkingLateChars: reasoningLate ? state.liveReasoningChars : 0,
     cacheWriteTokens: cacheWriteDelta.amount,
     prefillMs,
   };
-  // More streamed reasoning characters than this step's output tokens could
-  // possibly contain: the provider subtracts thinking from `output`.
-  const thinkingEvidence =
-    state.liveReasoningChars >= EXCLUDED_MIN_CHARS &&
-    state.liveReasoningChars > outDelta.amount * EXCLUDED_EVIDENCE_RATIO;
-  // The opposite signal: this step streamed meaningful reasoning yet its
-  // reported output tokens alone already pay for those characters, meaning
-  // the thinking is inside `output`. A single such step can also be a
-  // tool-heavy step on an excluding provider, so a streak of them is needed
-  // to revoke the verdict; one excluding-style step re-arms it.
-  const inclusionEvidence =
-    state.thinkingExcluded &&
-    !thinkingEvidence &&
-    state.liveReasoningChars >= EXCLUDED_MIN_CHARS &&
-    state.liveReasoningChars <= outDelta.amount * INCLUSION_EVIDENCE_RATIO;
-  const inclusionStreak = inclusionEvidence ? state.inclusionStreak + 1 : 0;
-  const revoked = inclusionStreak >= INCLUSION_EVIDENCE_STEPS;
   return {
     ...withCounters,
     steps: [...state.steps, step],
@@ -587,15 +482,7 @@ function applyUsage(
     liveChars: 0,
     liveReasoningChars: 0,
     sawUsage: true,
-    thinkingExcluded: revoked ? false : state.thinkingExcluded || thinkingEvidence,
-    inclusionStreak: revoked ? 0 : inclusionStreak,
     stepRejected: null,
-    // Calibration pairs visible characters with visible tokens: reasoning
-    // text must not enter it, or the ratio saturates against excluded output.
-    calibInput: {
-      chars: state.liveChars - state.liveReasoningChars,
-      tokens: outDelta.amount,
-    },
   };
 }
 
@@ -679,13 +566,6 @@ export function reduceMeter(state: MeterState, action: MeterAction): MeterState 
         prevUsageIn: state.prevUsageIn,
         prevUsageCached: state.prevUsageCached,
         prevUsageCacheWrite: state.prevUsageCacheWrite,
-        // A provider-level property: survives turns like the usage baseline
-        // — but only when it has a known owner. A verdict that never got a
-        // model identity cannot tell an unchanged provider from an invisible
-        // model switch, so each new turn re-derives it from fresh evidence.
-        thinkingExcluded: state.thinkingExcludedModel === null ? false : state.thinkingExcluded,
-        thinkingExcludedModel: state.thinkingExcludedModel,
-        inclusionStreak: state.thinkingExcludedModel === null ? 0 : state.inclusionStreak,
       };
     }
     case 'text':
@@ -757,29 +637,7 @@ export function reduceMeter(state: MeterState, action: MeterAction): MeterState 
         prevUsageIn: state.prevUsageIn,
         prevUsageCached: state.prevUsageCached,
         prevUsageCacheWrite: state.prevUsageCacheWrite,
-        thinkingExcluded: state.thinkingExcluded,
-        thinkingExcludedModel: state.thinkingExcludedModel,
-        inclusionStreak: state.inclusionStreak,
       };
-    case 'model_changed': {
-      const model = action.model;
-      // An unknown identity must never clear a learned verdict: the model
-      // simply is not on record yet.
-      if (model === null || model === state.thinkingExcludedModel) return state;
-      // A verdict learned before identity was known belongs to it: adopt
-      // rather than revoke, the first concrete model is what we observed.
-      if (state.thinkingExcluded && state.thinkingExcludedModel === null) {
-        return { ...state, thinkingExcludedModel: model };
-      }
-      // Another model: the exclusion verdict was its property, not this
-      // model's. Steps of the current turn stay; only the verdict resets.
-      return {
-        ...state,
-        thinkingExcluded: false,
-        thinkingExcludedModel: model,
-        inclusionStreak: 0,
-      };
-    }
     default:
       return state;
   }
@@ -790,9 +648,9 @@ export function reduceMeter(state: MeterState, action: MeterAction): MeterState 
 // ---------------------------------------------------------------------------
 
 export interface TurnSummary {
-  /** Real output tokens this turn, or null when nothing real was seen. */
+  /** Provider-reported output this turn, or null when no measured tokens arrived. */
   outTokens: number | null;
-  /** Estimated output tokens: real where available, chars/cpt for the tail. */
+  /** Estimated output tokens: measured where available, Unicode code points for the tail. */
   estTokens: number;
   /** True when any part of the numbers is character-estimated. */
   approx: boolean;
@@ -833,9 +691,6 @@ export interface TurnSummary {
   /** Cached prompt tokens of the first step: with a warm cache the prompt
    * was restored, not prefilled, so the prefill rate is hidden then. */
   firstStepCachedTokens: number | null;
-  /** Thinking tokens estimated from streamed reasoning characters (0 when
-   * the provider reports thinking inside `output` or none was streamed). */
-  thinkingTokens: number;
   /** Tokens from rejected usage bursts, counted in totals without a window. */
   unattributedTokens: number;
 }
@@ -895,16 +750,15 @@ export function cacheStats(
 
 export function summarizeTurn(
   state: MeterState,
-  charsPerToken: number,
   now: number,
   cacheCounting: CacheCountingMode = 'auto',
 ): TurnSummary {
-  const realOut = state.steps.reduce((sum, s) => sum + s.outTokens, 0);
+  const realOut = state.steps.reduce((sum, s) => sum + s.outTokens, state.unattributedTokens);
   const inputTokens = state.steps.reduce((sum, s) => sum + s.inputTokens, 0);
   const cachedTokens = state.steps.reduce((sum, s) => sum + s.cachedTokens, 0);
   const cacheWriteTokens = state.steps.reduce((sum, s) => sum + s.cacheWriteTokens, 0);
   const waitMs = state.steps.reduce((sum, s) => sum + s.waitMs, 0);
-  const hasReal = state.sawUsage && realOut > 0;
+  const hasReal = state.sawUsage;
   // Without any usage step there is no anchored window; the span of streamed
   // text stands in for it so estimate-only providers still get a decode rate.
   // While a step is open, its streamed characters already sit in `estTokens`
@@ -921,50 +775,19 @@ export function summarizeTurn(
       : state.firstTextAt !== null && state.lastTextAt !== null
         ? Math.max(0, state.lastTextAt - state.firstTextAt)
         : 0;
-  // Thinking estimate for providers detected as excluding reasoning from
-  // `output`: reasoning characters converted with the reasoning-specific
-  // chars/token ratio (visible-text calibration is biased by tool args).
-  // Early thinking (reasoning led the step window) both adds tokens and was
-  // paid for by window time; late bulks add tokens only, so they may count
-  // in turn totals but never in the decode-window rate.
-  const stepThinkingChars = state.steps.reduce((sum, s) => sum + s.thinkingChars, 0);
-  const earlyThinking = state.thinkingExcluded
-    ? state.steps.reduce((sum, s) => sum + (s.thinkingChars - s.thinkingLateChars), 0) /
-      REASONING_CHARS_PER_TOKEN
-    : 0;
-  const lateThinking = state.thinkingExcluded
-    ? state.steps.reduce((sum, s) => sum + s.thinkingLateChars, 0) / REASONING_CHARS_PER_TOKEN
-    : 0;
-  // Live reasoning characters enter the tail estimate only while reasoning
-  // leads the open step (its arrival was paced with generation). A trailing
-  // bulk of a finished reasoning block would fake a token burst.
+  // Live reasoning enters the decode rate only when it leads the open step.
+  // A trailing block belongs in the turn estimate, without a decode window.
   const liveReasoningEarly =
     state.stepFirstReasoningAt !== null &&
     (state.stepFirstVisibleAt === null || state.stepFirstReasoningAt <= state.stepFirstVisibleAt);
-  const thinkingTokens =
-    state.thinkingExcluded && hasReal
-      ? (stepThinkingChars + (liveReasoningEarly ? state.liveReasoningChars : 0)) /
-        REASONING_CHARS_PER_TOKEN
-      : 0;
-  const tailEst =
-    (state.liveChars - state.liveReasoningChars) / charsPerToken +
-    (liveReasoningEarly ? state.liveReasoningChars / REASONING_CHARS_PER_TOKEN : 0);
-  const wholeEst =
-    (state.totalChars - state.totalReasoningChars) / charsPerToken +
-    (state.totalReasoningChars - (liveReasoningEarly ? 0 : state.liveReasoningChars)) /
-      REASONING_CHARS_PER_TOKEN;
-  let outTokens: number | null = null;
-  let estTokens: number;
-  let approx: boolean;
-  if (hasReal) {
-    outTokens = realOut;
-    estTokens = realOut + earlyThinking + lateThinking + tailEst + state.unattributedTokens;
-    approx =
-      state.liveChars > 0 || earlyThinking + lateThinking > 0 || state.unattributedTokens > 0;
-  } else {
-    estTokens = wholeEst;
-    approx = true;
-  }
+  const lateReasoningChars = liveReasoningEarly ? 0 : state.liveReasoningChars;
+  const tailTokens = estimateTokens(state.liveChars);
+  const wholeTokens = estimateTokens(state.totalChars);
+  // Measured output wins for every closed call. The native feed may omit
+  // reasoning from that counter; no amount is fabricated from streamed text.
+  const outTokens = hasReal ? realOut : null;
+  const estTokens = hasReal ? realOut + tailTokens : wholeTokens;
+  const approx = !hasReal || tailTokens > 0;
   const prefillMs =
     state.firstTextAt !== null && state.startedAt !== null
       ? Math.max(0, state.firstTextAt - state.startedAt)
@@ -998,10 +821,10 @@ export function summarizeTurn(
     totalMs !== null && state.startedAt !== null && end !== null
       ? Math.max(0, totalMs - unionOverlapMs(asleep, state.startedAt, end))
       : null;
-  // Rejected bursts and late thinking bulks have no decode window of their
-  // own, so they count in the whole-turn totals but never inflate the
-  // decode-window rate.
-  const decodeTokens = hasReal ? estTokens - state.unattributedTokens - lateThinking : estTokens;
+  // Unattributed usage and late reasoning bulks cannot supply a decode window.
+  const decodeTokens = hasReal
+    ? realOut - state.unattributedTokens + estimateTokens(state.liveChars - lateReasoningChars)
+    : estimateTokens(state.totalChars - lateReasoningChars);
   const tokPerSecDecode =
     decodeMs > 0 && decodeTokens > 0 ? decodeTokens / (decodeMs / 1000) : null;
   const tokPerSecTurn =
@@ -1049,29 +872,6 @@ export function summarizeTurn(
       state.steps.length > 0 && state.steps[0].cachedTokens > 0
         ? state.steps[0].cachedTokens
         : null,
-    thinkingTokens,
     unattributedTokens: state.unattributedTokens,
   };
-}
-
-/** Blend a new chars/token measurement: EMA 0.7/0.3, clamped to CAL..CAL.
- * Small or nonsensical samples (mostly tool arguments, no visible text) are
- * rejected instead of poisoning the model's calibration. */
-export function calibrate(
-  prev: number | undefined,
-  chars: number,
-  tokens: number,
-  minChars = CAL_MIN_CHARS,
-): number | null {
-  if (!(tokens > 0) || !(chars >= minChars)) return null;
-  const observed = chars / tokens;
-  // Below 1.5 char/token the sample is dominated by tool-call arguments
-  // (counted in `output` but never streamed as text), not this model's text
-  // ratio; above 12 it is usage bookkeeping noise (misattributed deltas).
-  // Either end poisons the EMA toward the clamps (a single 20+ sample used to
-  // pin the blend at CAL_MAX).
-  if (!Number.isFinite(observed) || observed < 1.5 || observed > 12) return null;
-  const base = typeof prev === 'number' && Number.isFinite(prev) ? prev : DEFAULT_CHARS_PER_TOKEN;
-  const next = 0.7 * base + 0.3 * observed;
-  return Math.min(CAL_MAX, Math.max(CAL_MIN, next));
 }

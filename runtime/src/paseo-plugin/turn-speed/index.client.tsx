@@ -7,15 +7,7 @@ import { parentAgentIdOf } from './client/links';
 import { reconcileSnapshot, turnStartFromEvent } from './client/lifecycle';
 import { summarizeTeam, type TeamMemberInput } from './client/team';
 import { makeSettingsScreen } from './client/settings';
-import {
-  DEFAULT_METER_STATE,
-  DEFAULT_PREFERENCES,
-  meterState,
-  preferences,
-  type MeterStateDoc,
-  type Preferences,
-} from './shared/preferences';
-import { DEFAULT_CHARS_PER_TOKEN, CAL_MAX } from './client/meter';
+import { DEFAULT_PREFERENCES, preferences, type Preferences } from './shared/preferences';
 
 // Structural type derivation keeps `@getpaseo/client` out of the client
 // bundle: only types provided through the plugin context are used.
@@ -62,13 +54,9 @@ interface OpenCalls {
   onToolChange(): void;
 }
 
-const CAL_FLUSH_MS = 2000;
-
 export default function contribute(client: PluginClientContext) {
   const lifetime = new AbortController();
   const attached = new Map<string, Attachment>();
-  const calibration = new Map<string, number>();
-  const pendingCalibration = new Map<string, number>();
   // Subagent topology, fed by the agent-list subscription: the latest
   // snapshot per agent, which agent is whose child, which provider session
   // id belongs to which agent, and each attachment's team-change callback.
@@ -77,7 +65,6 @@ export default function contribute(client: PluginClientContext) {
   const sessionOwners = new Map<string, string>();
   const teamWatchers = new Map<string, Set<() => void>>();
   let prefs: Preferences = DEFAULT_PREFERENCES;
-  let calFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let listSubscription: { release(): Promise<void> } | null = null;
 
   const aborted = () => lifetime.signal.aborted;
@@ -159,15 +146,6 @@ export default function contribute(client: PluginClientContext) {
     return members;
   };
 
-  const effectiveCpt = (model: string | null): number => {
-    if (prefs.manualCharsPerToken !== null) return prefs.manualCharsPerToken;
-    if (model) {
-      const learned = calibration.get(model);
-      if (learned !== undefined) return learned;
-    }
-    return DEFAULT_CHARS_PER_TOKEN;
-  };
-
   const refreshPrefs = async (): Promise<void> => {
     try {
       const read = await client.rpc(settingsRpc(preferences.id).read, {});
@@ -184,76 +162,6 @@ export default function contribute(client: PluginClientContext) {
     } catch (error) {
       logError('reading preferences failed', error);
     }
-  };
-
-  const refreshCalibration = async (): Promise<void> => {
-    try {
-      const read = await client.rpc(settingsRpc(meterState.id).read, {});
-      if (read.status === 'ready') {
-        const parsed = meterState.schema.safeParse(read.values);
-        if (parsed.success) {
-          calibration.clear();
-          const saturated: string[] = [];
-          for (const [model, cpt] of Object.entries(parsed.data.calibration)) {
-            // Entries pinned at CAL_MAX were produced by the pre-1.2 bug
-            // that charged reasoning characters against reasoning-free
-            // output tokens: drop them and let them relearn cleanly.
-            if (cpt >= CAL_MAX) saturated.push(model);
-            else calibration.set(model, cpt);
-          }
-          if (saturated.length > 0) {
-            void mutateDoc(meterState, (doc) => {
-              const next = { ...doc.calibration };
-              for (const model of saturated) delete next[model];
-              return { calibration: next };
-            });
-          }
-        }
-      }
-    } catch (error) {
-      logError('reading calibration failed', error);
-    }
-  };
-
-  /** Read-modify-write a settings document; one retry on revision conflict. */
-  const mutateDoc = async (
-    def: typeof meterState,
-    mutate: (values: MeterStateDoc) => MeterStateDoc,
-  ): Promise<void> => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const read = await client.rpc(settingsRpc(def.id).read, {});
-        if (read.status !== 'ready') return;
-        const parsed = def.schema.safeParse(read.values);
-        const current = parsed.success ? parsed.data : DEFAULT_METER_STATE;
-        const next = mutate(current);
-        const write = await client.rpc(settingsRpc(def.id).write, {
-          revision: read.revision,
-          values: JSON.parse(JSON.stringify(next)),
-        });
-        if (write.status === 'saved') return;
-        if (write.status !== 'conflict') return;
-      } catch (error) {
-        logError('settings write failed', error);
-        return;
-      }
-    }
-  };
-
-  const flushCalibration = (): void => {
-    calFlushTimer = null;
-    if (aborted() || pendingCalibration.size === 0) return;
-    const batch = Object.fromEntries(pendingCalibration);
-    pendingCalibration.clear();
-    void mutateDoc(meterState, (doc) => ({
-      calibration: { ...doc.calibration, ...batch },
-    })).then(refreshPrefs);
-  };
-
-  const onCalibration = (model: string, charsPerToken: number): void => {
-    calibration.set(model, charsPerToken);
-    pendingCalibration.set(model, charsPerToken);
-    if (calFlushTimer === null) calFlushTimer = setTimeout(flushCalibration, CAL_FLUSH_MS);
   };
 
   function mapUsage(usage: {
@@ -460,9 +368,6 @@ export default function contribute(client: PluginClientContext) {
     const handle = client.paseo.agents.ref(agent.id);
     const store = createAgentSpeedStore({
       agentId: agent.id,
-      charsPerToken: (model) => effectiveCpt(model),
-      learnedCharsPerToken: (model) => calibration.get(model),
-      onCalibration,
       cacheCounting: () => prefs.cacheCounting,
       now: () => Date.now(),
     });
@@ -619,7 +524,6 @@ export default function contribute(client: PluginClientContext) {
     const details = makeSpeedDetails(
       store,
       () => prefs,
-      () => effectiveCpt(store.model),
       () => {
         void refreshPrefs();
       },
@@ -744,7 +648,7 @@ export default function contribute(client: PluginClientContext) {
 
   async function boot(): Promise<void> {
     try {
-      await Promise.all([refreshPrefs(), refreshCalibration()]);
+      await refreshPrefs();
       if (aborted()) return;
       const list = await client.paseo.agents.list({
         subscribe: {},
@@ -795,10 +699,6 @@ export default function contribute(client: PluginClientContext) {
 
   return () => {
     lifetime.abort();
-    if (calFlushTimer !== null) {
-      clearTimeout(calFlushTimer);
-      calFlushTimer = null;
-    }
     for (const agentId of [...attached.keys()]) detach(agentId);
     snapshots.clear();
     childParents.clear();
