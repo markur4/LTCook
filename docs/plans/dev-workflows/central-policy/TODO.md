@@ -6,7 +6,7 @@ See the [Pass plan](PLAN.md) and [Goal plan](../Goal-Plan.md).
 - [x] P1.1 — Route routine `ltcook eval run` cases to authorized hosted inference when needed.
 - [x] P1.2 — Apply the shared Unicode code-point token estimate to non-Turn Speed consumers.
 - [x] P1.3 — Remove Turn Speed ratios and preserve measured usage.
-- [ ] P1.4 — Align policy, verify synthetic hosted and local selection, and run Traditional Tests.
+- [x] P1.4 — Align policy, verify synthetic hosted and local selection, and run Traditional Tests.
 - [ ] P1.5 — Complete combined review, integration and cleanup.
 
 The focused INSPECT, Session Memory and conversation record checks passed.
@@ -24,3 +24,8 @@ Pinned Paseo can omit separate reasoning usage. Turn Speed labels that limit
 and does not fabricate measured tokens. The historic CPU extraction report
 retains its four-character estimate. Future recorded evaluator reports identify
 the new code-point convention.
+
+`just test` passed with 771 Bun tests, two optional skips, and 310 Python
+tests. Three native offline system cases passed. Combined review accepted
+code head `232f43a`, tree `9b80bd`. Hosted CI and branch integration are
+recorded separately in the Pass PR.
