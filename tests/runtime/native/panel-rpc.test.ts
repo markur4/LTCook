@@ -45,6 +45,44 @@ const catalogEntry = {
 };
 
 describe('Paseo Team RPC', () => {
+  test('reads a workflow document with the exact selected Session, Plan and Pass', async () => {
+    const restoreEnvironment = runtimeEnvironment();
+    const originalFetch = globalThis.fetch;
+    const request = {
+      sessionId: 'session',
+      leaderAgentId: 'leader',
+      planId: 'plan',
+      passId: 'pass',
+      document: 'tasks',
+      tasksScopeId: 'f'.repeat(64),
+    };
+    const url = 'https://github.com/owner/repo/pull/42#issuecomment-99';
+    const { handlers, dispose } = await registerHandlers();
+    let response: unknown = { kind: 'local', markdown: '# Selected Tasks' };
+    globalThis.fetch = (async (input, init) => {
+      expect(String(input)).toBe('http://runtime.invalid/v1/session/workflow-document');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer private-runtime-token');
+      expect(JSON.parse(String(init?.body))).toEqual(request);
+      return Response.json(response);
+    }) as typeof fetch;
+    try {
+      const read = () =>
+        handlers.get('ltcook.team.workflow-document')!(request as never, { paseo: {} } as never);
+      expect(await read()).toEqual(response);
+      response = { kind: 'published', url };
+      expect(await read()).toEqual(response);
+      response = {
+        kind: 'published',
+        url: 'https://another.example/owner/repo/pull/42#issuecomment-99',
+      };
+      await expect(read()).rejects.toThrow();
+    } finally {
+      dispose();
+      globalThis.fetch = originalFetch;
+      restoreEnvironment();
+    }
+  });
+
   test('forwards workspace activity and status through user-authenticated service routes', async () => {
     const restoreEnvironment = runtimeEnvironment();
     const originalFetch = globalThis.fetch;

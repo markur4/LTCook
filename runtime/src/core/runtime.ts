@@ -33,6 +33,11 @@ import {
 import { PassScheduler } from './pass-scheduler.js';
 import { SubagentLifecycle } from './subagent-lifecycle.js';
 import { projectSessionSnapshot } from './session-snapshot.js';
+import {
+  readWorkflowDocument,
+  resolveWorkflow,
+  workflowAnchorCheckout,
+} from './workflow-documents.js';
 import { taskGateBlockers } from './task-gates.js';
 import {
   BugFixAuthorization,
@@ -52,6 +57,8 @@ import type {
   RuntimeEvent,
   Session,
   SessionSnapshot,
+  WorkflowDocumentResult,
+  WorkflowDocumentSelection,
   SubagentLifecycleStatus,
   Task,
   TeamPackage,
@@ -804,15 +811,19 @@ export class RuntimeController implements RuntimeControllerContract {
     signal.throwIfAborted();
     const plan = binding.planId && this.planning.get(binding.sessionId, binding.planId);
     if (!plan || !input.document) return undefined;
-    const primary =
-      binding.scopeId === this.preparationCheckoutId(plan.id) ||
-      (binding.passId === plan.passIds?.[0] &&
-        binding.repositoryRoot === plan.passSpecs?.[0]?.repositories[0]?.root);
     const document = input.document;
     let markdown: string;
     let revision: string | undefined;
+    if (document === 'plan' || document === 'design') {
+      const anchor = workflowAnchorCheckout(
+        plan,
+        this.store.records<PassWorktreeRecord>(binding.sessionId, passWorktreeRecords),
+        this.preparationCheckoutId(plan.id),
+      );
+      if (binding.scopeId !== (anchor?.deliveryScopeId ?? anchor?.id) || input.body !== undefined)
+        return undefined;
+    }
     if (document === 'plan') {
-      if (!primary || input.body !== undefined) return undefined;
       const presented = this.planning.presented(binding.sessionId, plan.id);
       if (!presented) return undefined;
       if (input.path && path.resolve(binding.worktree, input.path) !== plan.plan.path)
@@ -820,7 +831,7 @@ export class RuntimeController implements RuntimeControllerContract {
       markdown = presented.markdown;
       revision = presented.revision;
     } else if (document === 'design') {
-      if (!primary || input.body !== undefined || binding.worktreeRetired) return undefined;
+      if (binding.worktreeRetired) return undefined;
       if (
         !isWithin(binding.worktree, plan.design.path) ||
         (input.path && path.resolve(binding.worktree, input.path) !== plan.design.path)
@@ -938,6 +949,7 @@ export class RuntimeController implements RuntimeControllerContract {
     const session = this.session(sessionId);
     const agentId = this.leaderBinding(session)?.nativeAgentId;
     if (!agentId || !this.options.invokeDelivery) return;
+    const observedRemotes = new Map<string, DeliverRemoteResult>();
     for (const scope of this.deliveryScopeIds(sessionId)) {
       if (this.closed) return;
       let binding: DeliverBinding;
@@ -947,19 +959,26 @@ export class RuntimeController implements RuntimeControllerContract {
         continue;
       }
       try {
-        await this.publishWorkflowScope(binding, scope);
+        await this.publishWorkflowScope(binding, scope, observedRemotes);
       } catch {
         this.emit({ type: 'delivery.publication-pending', sessionId });
       }
     }
   }
 
-  private async publishWorkflowScope(binding: DeliverBinding, scope: string): Promise<void> {
+  private async publishWorkflowScope(
+    binding: DeliverBinding,
+    scope: string,
+    observedRemotes: Map<string, DeliverRemoteResult>,
+  ): Promise<void> {
     const { sessionId, agentId } = binding;
     this.writeDeliveryTasks(binding);
     if (!binding.remoteRepository || !binding.planId) return;
     const plan = this.planning.get(sessionId, binding.planId);
     if (plan.preparationOnly && binding.phase !== 'abandoned') return;
+    const checkouts = this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords);
+    const primary = workflowAnchorCheckout(plan, checkouts, this.preparationCheckoutId(plan.id));
+    const anchorScope = primary?.deliveryScopeId ?? primary?.id;
     const context: ToolContext = {
       sessionId,
       agentId,
@@ -1040,7 +1059,7 @@ export class RuntimeController implements RuntimeControllerContract {
         label: plan.stage === 'awaiting-approval' ? 'planned' : 'preparing',
       });
     } else {
-      if (binding.passId === plan.passIds?.[0])
+      if (binding.scopeId === anchorScope)
         await invoke({ action: 'publish-document', document: 'plan' });
       await invoke({ action: 'publish-document', document: 'tasks' });
       const currentLabel = (status.publication as DeliverPublicationState | undefined)?.lifecycle;
@@ -1053,26 +1072,25 @@ export class RuntimeController implements RuntimeControllerContract {
     const state = status.publication as DeliverPublicationState | undefined;
     if (!state || status.status !== 'success') return;
     const published = status.remote as DeliverRemoteResult | undefined;
-    const worktrees = this.store
-      .records<PassWorktreeRecord>(sessionId, passWorktreeRecords)
-      .filter((record) => record.passId && plan.passIds?.includes(record.passId));
-    const primary = worktrees.find(
-      (record) =>
-        record.passId === plan.passIds?.[0] &&
-        record.repositoryRoot === plan.passSpecs?.[0]?.repositories[0]?.root,
+    if (published?.status === 'success') observedRemotes.set(scope, published);
+    const worktrees = checkouts.filter(
+      (record) => record.passId && plan.passIds?.includes(record.passId),
     );
-    const anchorScope = primary && (primary.deliveryScopeId ?? primary.id);
     const anchor =
       anchorScope && anchorScope !== binding.scopeId
         ? await invoke({ action: 'status', deliveryScopeId: anchorScope })
         : undefined;
     const anchorPublication = anchor?.publication as DeliverPublicationState | undefined;
     const anchorRemote = anchor?.remote as DeliverRemoteResult | undefined;
+    if (anchorScope && anchorRemote?.status === 'success')
+      observedRemotes.set(anchorScope, anchorRemote);
     const sameRepository = primary?.remoteRepository === binding.remoteRepository;
+    const isPublicLink = (remote: DeliverRemoteResult | undefined, url: string) =>
+      remote?.status === 'success' && remote.privateRepository === false && remote.url === url;
     const anchorVisible =
       sameRepository ||
       published?.privateRepository === true ||
-      anchorRemote?.privateRepository === false;
+      (anchorPublication && isPublicLink(anchorRemote, anchorPublication.url));
     const publishedLinks = worktrees.flatMap((record) => {
       if (!record.passId || !record.remoteRepository) return [];
       const history = this.deliverJournal({
@@ -1085,21 +1103,44 @@ export class RuntimeController implements RuntimeControllerContract {
           outcome.status === 'success' && Boolean(outcome.url || outcome.publication?.url),
       );
       const url = last?.outcome.publication?.url ?? last?.outcome.url;
-      return url ? [{ url, repository: record.remoteRepository }] : [];
+      return url
+        ? [{ url, repository: record.remoteRepository, scope: record.deliveryScopeId ?? record.id }]
+        : [];
     });
+    const publicLinks = new Set<string>();
+    if (published?.privateRepository === false || anchorRemote?.privateRepository === false) {
+      await Promise.all(
+        publishedLinks.map(async (link) => {
+          let remote = observedRemotes.get(link.scope);
+          if (!remote) {
+            try {
+              const status = await invoke({ action: 'status', deliveryScopeId: link.scope });
+              remote = status.remote as DeliverRemoteResult | undefined;
+              if (remote?.status === 'success') observedRemotes.set(link.scope, remote);
+            } catch {
+              // > A publication target may link only to public PRs with verified visibility.
+              return;
+            }
+          }
+          if (isPublicLink(remote, link.url)) publicLinks.add(link.url);
+        }),
+      );
+    }
     const siblings = publishedLinks
       .filter(
         ({ url, repository }) =>
           url !== state.url &&
-          (published?.privateRepository === true || repository === binding.remoteRepository),
+          (published?.privateRepository === true ||
+            repository === binding.remoteRepository ||
+            publicLinks.has(url)),
       )
       .map(({ url }) => url);
     if (anchorPublication?.url && anchorVisible && anchorPublication.url !== state.url)
       siblings.push(anchorPublication.url);
     const title =
-      anchorScope && anchorScope !== scope
-        ? `Pass ${(plan.passIds?.indexOf(binding.passId) ?? -1) + 1} of ${plan.passIds?.length ?? 0}`
-        : plan.title;
+      anchorScope === scope
+        ? plan.title
+        : `Pass ${(plan.passIds?.indexOf(binding.passId) ?? -1) + 1} of ${plan.passIds?.length ?? 0}`;
     await invoke({
       action: 'publish-index',
       body: this.workflowIndex(plan, title, state, siblings),
@@ -1110,13 +1151,15 @@ export class RuntimeController implements RuntimeControllerContract {
       anchorPublication.url !== state.url &&
       (sameRepository ||
         anchorRemote?.privateRepository === true ||
-        published?.privateRepository === false)
+        isPublicLink(published, state.url))
     ) {
       const known = publishedLinks
         .filter(
           ({ url, repository }) =>
             url !== anchorPublication.url &&
-            (anchorRemote?.privateRepository === true || repository === primary?.remoteRepository),
+            (anchorRemote?.privateRepository === true ||
+              repository === primary?.remoteRepository ||
+              publicLinks.has(url)),
         )
         .map(({ url }) => url);
       await invoke({
@@ -2746,6 +2789,59 @@ Task to register: ${input.description}`,
   }
 
   snapshot(sessionId: string): SessionSnapshot {
+    const snapshot = this.sessionSnapshot(sessionId);
+    const workflow = this.resolveSessionWorkflow(snapshot)?.snapshot;
+    return workflow ? { ...snapshot, workflow } : snapshot;
+  }
+
+  workflowDocument(
+    sessionId: string,
+    selection: WorkflowDocumentSelection,
+  ): WorkflowDocumentResult {
+    const workflow = this.resolveSessionWorkflow(this.sessionSnapshot(sessionId));
+    if (
+      !workflow ||
+      selection.planId !== workflow.snapshot.planId ||
+      selection.passId !== workflow.snapshot.pass?.id ||
+      (selection.tasksScopeId !== undefined &&
+        (selection.document !== 'tasks' ||
+          selection.tasksScopeId !== workflow.snapshot.tasksScopeId))
+    )
+      return { kind: 'unavailable' };
+    return readWorkflowDocument(workflow.documents[selection.document]);
+  }
+
+  private resolveSessionWorkflow(snapshot: SessionSnapshot) {
+    const sessionId = snapshot.session.id;
+    const leader = this.leaderBinding(snapshot.session);
+    const leaderId = leader?.nativeAgentId ?? undefined;
+    const leaderAgentIds = this.passAgents(sessionId).flatMap((binding) =>
+      binding.memberKey === snapshot.definition.leaderKey &&
+      binding.state === 'bound' &&
+      binding.nativeAgentId
+        ? [binding.nativeAgentId]
+        : [],
+    );
+    if (leaderId && leader?.state === 'bound') leaderAgentIds.push(leaderId);
+    return resolveWorkflow(snapshot, {
+      checkouts: this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords),
+      leaderAgentIds,
+      leaderWorkspace:
+        leaderId && leader?.state === 'bound'
+          ? this.nativeById.get(leaderId)?.workspaceRoot
+          : undefined,
+      preparationId: (planId) => this.preparationCheckoutId(planId),
+      presented: (planId) => this.planning.presented(sessionId, planId),
+      journal: (checkout) =>
+        this.deliverJournal({
+          sessionId,
+          passId: checkout.passId ?? checkout.id,
+          scopeId: checkout.deliveryScopeId ?? checkout.id,
+        }),
+    });
+  }
+
+  private sessionSnapshot(sessionId: string): SessionSnapshot {
     this.assertOpen();
     const session = this.session(sessionId);
     return {

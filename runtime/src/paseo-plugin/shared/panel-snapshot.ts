@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { PluginAgentSnapshot } from '@getpaseo/plugin';
+import { WorkflowSnapshotSchema } from './workflow';
 
 const work = z.object({ id: z.string(), title: z.string(), status: z.string() });
 export const PanelSnapshotSourceSchema = z.object({
@@ -39,6 +40,7 @@ export const PanelSnapshotSourceSchema = z.object({
     }),
   ),
   blockers: z.array(z.string()),
+  workflow: WorkflowSnapshotSchema.optional(),
 });
 export type PanelSnapshotSource = z.infer<typeof PanelSnapshotSourceSchema>;
 
@@ -112,6 +114,7 @@ export const TeamStatusSnapshotSchema = z.object({
     }),
   ),
   issues: z.array(z.string()),
+  workflow: WorkflowSnapshotSchema.optional(),
 });
 export type TeamStatusSnapshot = z.infer<typeof TeamStatusSnapshotSchema>;
 export const TeamSnapshotResponseSchema = TeamStatusSnapshotSchema.nullable();
@@ -214,5 +217,6 @@ export function panelSnapshot(snapshot: PanelSnapshotSource): TeamStatusSnapshot
       status: assignment.status,
     })),
     issues,
+    ...(snapshot.workflow && { workflow: snapshot.workflow }),
   };
 }

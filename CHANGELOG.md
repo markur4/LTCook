@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- The Paseo Tasks pane shows the native workflow phase, approval state,
+  Pass position, and Task progress. Open the registered Design, Plan, Tasks,
+  and Pull Request there, including published records after local retirement.
+
 - A managed Plan can authorize multiple Passes on its exact presented revision.
   Core can adopt a preparation checkout, schedule intermediate review, and
   finish cleanup before advancing to the next eligible Pass.

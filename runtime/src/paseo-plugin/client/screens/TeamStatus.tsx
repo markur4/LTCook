@@ -14,11 +14,12 @@ import { Action, Card, Label } from '../components/PanelChrome';
 import { StatusBadge } from '../components/StatusBadge';
 import { TeamOverview } from './TeamOverview';
 import { TaskBoard } from './TaskBoard';
+import { WorkflowStatus } from './WorkflowStatus';
 import { AgentFocus } from './AgentFocus';
 import { Diagnostics } from './Diagnostics';
 
 type TeamStatusProps = PluginWorkspacePanelProps & {
-  client: Pick<PluginClientContext, 'composers'>;
+  client: Pick<PluginClientContext, 'composers' | 'openPanel'>;
   mode: 'team' | 'tasks';
 };
 
@@ -38,11 +39,7 @@ export function TeamStatus(props: TeamStatusProps) {
   return <TeamStatusContent {...props} key={leader?.id} leaderId={leader?.id} />;
 }
 
-function TeamStatusContent({
-  leaderId,
-  mode,
-  ...props
-}: PluginWorkspacePanelProps & { leaderId?: string; mode: TeamStatusProps['mode'] }) {
+function TeamStatusContent({ leaderId, mode, ...props }: TeamStatusProps & { leaderId?: string }) {
   const agent = useAgent(leaderId ?? '', (value) => ({
     provider: value.provider,
     metadata: value.metadata,
@@ -234,14 +231,28 @@ function TeamStatusContent({
             />
           )}
           {view === 'tasks' && (
-            <TaskBoard
-              theme={theme}
-              snapshot={snapshot}
-              compact={compact}
-              selectedTask={taskId}
-              onTask={setTask}
-              detail={detail}
-            />
+            <>
+              {snapshot.workflow && sessionId && leaderId && (
+                <WorkflowStatus
+                  key={JSON.stringify([snapshot.workflow.planId, snapshot.workflow.pass?.id])}
+                  workflow={snapshot.workflow}
+                  theme={theme}
+                  client={props.client}
+                  hostId={props.host.id}
+                  workspaceId={props.workspaceId}
+                  sessionId={sessionId}
+                  leaderAgentId={leaderId}
+                />
+              )}
+              <TaskBoard
+                theme={theme}
+                snapshot={snapshot}
+                compact={compact}
+                selectedTask={taskId}
+                onTask={setTask}
+                detail={detail}
+              />
+            </>
           )}
           {view === 'agent' && (
             <AgentFocus
