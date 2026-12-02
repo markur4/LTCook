@@ -64,7 +64,8 @@ export function sameCheckout(left: PassCheckoutIntent, right: PassCheckoutIntent
     left.path === right.path &&
     left.branch === right.branch &&
     left.startRevision === right.startRevision &&
-    left.targetBranch === right.targetBranch
+    left.targetBranch === right.targetBranch &&
+    (left.signaturesRequired === true) === (right.signaturesRequired === true)
   );
 }
 

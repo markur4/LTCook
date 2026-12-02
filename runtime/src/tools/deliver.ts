@@ -12,6 +12,10 @@ const action = Type.Union([
   Type.Literal('commit'),
   Type.Literal('push'),
   Type.Literal('pr'),
+  Type.Literal('publish-document'),
+  Type.Literal('publish-index'),
+  Type.Literal('set-lifecycle'),
+  Type.Literal('abandon'),
   Type.Literal('sync'),
   Type.Literal('verify'),
   Type.Literal('integrate'),
@@ -38,7 +42,22 @@ const limit = Type.Integer({ minimum: 1, maximum: 25 });
 const message = Type.String({ minLength: 1, maxLength: 16_384 });
 const file = Type.String({ minLength: 1, maxLength: 4096 });
 const title = Type.String({ minLength: 1, maxLength: 256 });
-const text = Type.String({ minLength: 1, maxLength: 32_768 });
+const text = Type.String({ minLength: 1, maxLength: 262_144 });
+const document = Type.Union([
+  Type.Literal('design'),
+  Type.Literal('plan'),
+  Type.Literal('tasks'),
+  Type.Literal('report'),
+]);
+const label = Type.Union([
+  Type.Literal('preparing'),
+  Type.Literal('planned'),
+  Type.Literal('in-progress'),
+  Type.Literal('failed-implementation'),
+  Type.Literal('failed-integration'),
+  Type.Literal('abandoned'),
+  Type.Null(),
+]);
 const operationId = Type.String({ format: 'uuid' });
 const strict = { additionalProperties: false };
 
@@ -59,7 +78,11 @@ export const deliverInput = Type.Object(
     title: Type.Optional(title),
     body: Type.Optional(text),
     bodyFile: Type.Optional(file),
+    document: Type.Optional(document),
+    path: Type.Optional(file),
+    label: Type.Optional(label),
     operationId: Type.Optional(operationId),
+    deliveryScopeId: Type.Optional(Type.String({ minLength: 1, maxLength: 8192 })),
   },
   strict,
 );
@@ -67,22 +90,27 @@ export const deliverInput = Type.Object(
 export type DeliverInput = Static<typeof deliverInput>;
 
 const actionFields: Record<DeliverAction, ReadonlySet<keyof DeliverInput>> = {
-  status: new Set(),
+  status: new Set(['deliveryScopeId']),
   prepare: new Set(),
   diff: new Set(['paths', 'scope', 'detail', 'from', 'to']),
   history: new Set(['limit']),
   commit: new Set(['paths', 'staged', 'message', 'messageFile', 'push']),
   push: new Set(),
   pr: new Set(['title', 'body', 'bodyFile']),
+  'publish-document': new Set(['document', 'path', 'body', 'deliveryScopeId']),
+  'publish-index': new Set(['body', 'deliveryScopeId']),
+  'set-lifecycle': new Set(['label', 'deliveryScopeId']),
+  abandon: new Set(['deliveryScopeId']),
   sync: new Set(),
   verify: new Set(),
   integrate: new Set(),
   cleanup: new Set(),
-  recover: new Set(['operationId']),
+  recover: new Set(['operationId', 'deliveryScopeId']),
 };
 
 export function validDeliverInput(input: unknown): input is DeliverInput {
   if (!Value.Check(deliverInput, input)) return false;
+  if (input.deliveryScopeId && /[\0\r\n]/.test(input.deliveryScopeId)) return false;
   if (
     Object.keys(input).some(
       (key) => key !== 'action' && !actionFields[input.action].has(key as keyof DeliverInput),
@@ -100,7 +128,15 @@ export function validDeliverInput(input: unknown): input is DeliverInput {
         (input.message === undefined) !== (input.messageFile === undefined)
       );
     case 'pr':
-      return input.body === undefined || input.bodyFile === undefined;
+      return (
+        input.body === undefined || (input.bodyFile === undefined && input.body.length <= 16_000)
+      );
+    case 'publish-document':
+      return input.document !== undefined && (input.path === undefined || input.body === undefined);
+    case 'publish-index':
+      return input.body !== undefined && input.body.length <= 16_000;
+    case 'set-lifecycle':
+      return input.label !== undefined;
     default:
       return true;
   }
@@ -121,24 +157,17 @@ const deliverOutput = Type.Object({
 
 export type DeliverResult = Static<typeof deliverOutput> & Record<string, unknown>;
 
-export class DeliverApprovalRequired extends Error {
-  constructor(readonly approval: { action: string; resourceId: string; revision: string }) {
-    super('This delivery mutation requires a trusted Core action approval.');
-  }
-}
-
-export function isDeliverEnabled(environment: NodeJS.ProcessEnv = process.env): boolean {
-  return environment.LTCOOK_DELIVER_ENABLED === 'true';
-}
+export const deliverDescription =
+  'Manage the draft PR and delivery for an authorized preparation or Pass checkout. ' +
+  'Use status to inspect the binding, publish-document for managed records, and recover for interrupted operations. ' +
+  'Ordinary authorized Git remains available.';
 
 export function createDeliverTool(
   invoke: (input: DeliverInput, context: ToolContext) => Promise<DeliverResult>,
 ) {
   return defineTool({
     name: DELIVER_TOOL_NAME,
-    description:
-      'Deliver changes from an authorized managed Pass. Use status first. ' +
-      'Commit requires paths or staged and a message or messageFile. Recover reconciles interrupted operations.',
+    description: deliverDescription,
     inputSchema: deliverInput,
     outputSchema: deliverOutput,
     execute(input, context) {

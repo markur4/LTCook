@@ -16,6 +16,9 @@ export type PassWorktreeRecord = {
   id: string;
   passId?: string;
   repositoryRoot?: string;
+  remoteRepository?: string;
+  deliveryScopeId?: string;
+  abandoned?: boolean;
   intent: PassCheckoutIntent;
   repository: string;
   identity?: string;
@@ -239,6 +242,7 @@ export async function confirmPassWorktreeReleased(
   record: PassWorktreeRecord,
   integratedRevision: string | undefined,
   signal?: AbortSignal,
+  confirmedRemote?: string,
 ) {
   const { source, entries, entry } = await inspectPassWorktree(workspaceRoot, record, signal);
   if (entry) throw new Error('The Pass checkout is still registered with Git or present on disk');
@@ -261,12 +265,29 @@ export async function confirmPassWorktreeReleased(
   if (integratedRevision !== undefined && integratedRevision !== verified)
     throw new Error('The integration revision must be the full verified commit ID');
   const committed = await git(source, ['merge-base', '--is-ancestor', verified, target], signal);
+  const tracked =
+    committed.code && confirmedRemote === 'origin' && record.remoteRepository
+      ? await git(
+          source,
+          [
+            'merge-base',
+            '--is-ancestor',
+            verified,
+            `refs/remotes/origin/${record.intent.targetBranch}`,
+          ],
+          signal,
+        )
+      : undefined;
   const reviewed = await git(
     source,
     ['merge-base', '--is-ancestor', record.reviewedHead, verified],
     signal,
   );
-  if (committed.code || reviewed.code || record.reviewedHead === record.intent.startRevision)
+  if (
+    (committed.code && tracked?.code !== 0) ||
+    reviewed.code ||
+    record.reviewedHead === record.intent.startRevision
+  )
     throw new Error('The verified Pass revision has not been integrated into the approved target');
   return { entries, integratedRevision: verified };
 }

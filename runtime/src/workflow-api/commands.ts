@@ -65,6 +65,7 @@ const PassCheckoutIntentSchema = Type.Object(
     branch: Type.String({ minLength: 1 }),
     startRevision: Type.String({ pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }),
     targetBranch: Type.String({ minLength: 1 }),
+    signaturesRequired: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -104,7 +105,22 @@ export const RuntimeCommandSchema = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { type: Type.Literal('planning.continue'), ...planContext },
+    {
+      type: Type.Literal('planning.continue'),
+      ...planContext,
+      checkout: Type.Optional(PassCheckoutIntentSchema),
+      validationPaths: Type.Optional(
+        Type.Array(MinimumString, { maxItems: 100, uniqueItems: true }),
+      ),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal('planning.abandon'), ...planContext },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal('pass.abandon'), passId: MinimumString },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -397,6 +413,8 @@ const AgentNonTaskCommandSchema = Type.Exclude(
     type: Type.Union([
       Type.Literal('planning.start'),
       Type.Literal('planning.continue'),
+      Type.Literal('planning.abandon'),
+      Type.Literal('pass.abandon'),
       Type.Literal('planning.approve'),
       Type.Literal('planning.reject'),
       Type.Literal('decision.answer'),

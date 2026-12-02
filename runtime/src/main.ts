@@ -9,7 +9,7 @@ import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
-import { DELIVER_TOOL_NAME, isDeliverEnabled } from './tools/deliver.js';
+import { DELIVER_TOOL_NAME, type DeliverResult } from './tools/deliver.js';
 import { managedDeliverTool } from './integrations/deliver-runtime.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
@@ -505,9 +505,7 @@ async function run(): Promise<void> {
             })
         : undefined;
     const inspect = createInspectTool({ nodeExecutable: node });
-    const deliver = isDeliverEnabled()
-      ? managedDeliverTool(() => runtime, stateDirectory)
-      : undefined;
+    const deliver = managedDeliverTool(() => runtime, stateDirectory);
     const tools = createTools(
       ried,
       summarization,
@@ -539,7 +537,7 @@ async function run(): Promise<void> {
         );
         return stdout.trim() === 'true';
       },
-      deliver ? (agentId) => runtime?.deliverSession(agentId) : undefined,
+      (agentId) => runtime?.deliverSession(agentId),
       () => readInspectGuidance(path.join(appRoot, 'runtime', 'resources')),
     );
     api.setWorkspaceTools(tools);
@@ -574,12 +572,14 @@ async function run(): Promise<void> {
       teams,
       agents: backend,
       memory,
-      deliverEnabled: Boolean(deliver),
+      invokeDelivery: (input, context) => deliver.invoke(input, context) as Promise<DeliverResult>,
       memoryDelegation: process.env.LTCOOK_SESSION_MEMORY_DELEGATION === 'true',
       onEvent(event) {
         if (
           event.type === 'assignment.sent' ||
           event.type === 'assignment.reported' ||
+          event.type === 'planning.changed' ||
+          event.type === 'session.initialized' ||
           event.type === 'worktree.changed'
         )
           workspaceMcp.refreshDeliverAvailability();

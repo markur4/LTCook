@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,7 +16,11 @@ import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
-import { DELIVER_TOOL_NAME, validDeliverInput } from '../../../runtime/src/tools/deliver.js';
+import {
+  DELIVER_TOOL_NAME,
+  validDeliverInput,
+  type DeliverInput,
+} from '../../../runtime/src/tools/deliver.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import type { CreateAgentOptions, Task } from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture, LifecycleAgents } from './runtime-fixtures.js';
@@ -71,7 +75,7 @@ test('Deliver validates the selected action and rejects cross-action or ambiguou
   expect(validDeliverInput({ action: 'pr', body: 'Fixture', bodyFile: 'body.md' })).toBe(false);
 });
 
-test('Deliver refuses cleanup if a checkout switched branches at the same commit', async () => {
+test('Deliver verifies target ancestry and refuses switched-branch cleanup at the same commit', async () => {
   const root = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-cleanup-branch-'));
   const checkout = path.join(root, 'checkout');
   const source = path.join(root, 'source');
@@ -107,12 +111,294 @@ test('Deliver refuses cleanup if a checkout switched branches at the same commit
     };
     const signal = new AbortController().signal;
     await requireCleanIntegratedCheckout(binding, head, head, signal);
-    git('-C', checkout, 'switch', '-c', 'other');
-    await expect(requireCleanIntegratedCheckout(binding, head, head, signal)).rejects.toThrow(
-      'Cleanup requires a clean checkout',
+
+    git(
+      '-C',
+      checkout,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--allow-empty',
+      '--no-gpg-sign',
+      '-m',
+      'Integration fixture',
     );
+    const integrated = git('-C', checkout, 'rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', integrated);
+    await expect(
+      requireCleanIntegratedCheckout(binding, integrated, integrated, signal),
+    ).rejects.toThrow('confirmed integration');
+    const remoteBinding = { ...binding, remoteRepository: 'fixture/repository' };
+    await requireCleanIntegratedCheckout(remoteBinding, integrated, integrated, signal);
+    expect(git('rev-parse', 'main')).toBe(head);
+    git('-C', checkout, 'switch', '-c', 'other');
+    await expect(
+      requireCleanIntegratedCheckout(remoteBinding, integrated, integrated, signal),
+    ).rejects.toThrow('Cleanup requires a clean checkout');
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Deliver exposes scoped preparation and leaves local work available after origin drift', async () => {
+  const fixture = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-deliver-prepare-'));
+  const original = path.join(fixture, 'original');
+  const checkout = path.join(fixture, 'checkout');
+  const stateDirectory = path.join(fixture, 'runtime');
+  const sessionId = 'deliver-preparation';
+  const runtime = createRuntime({
+    databasePath: ':memory:',
+    stateDirectory,
+    agents: new CheckoutAgents(),
+    team,
+  });
+  try {
+    await mkdir(original);
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: original, encoding: 'utf8' }).trim();
+    git('init', '-b', 'main');
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--allow-empty',
+      '--no-gpg-sign',
+      '-m',
+      'Fixture base',
+    );
+    git('remote', 'add', 'origin', 'https://github.com/fixture/repository.git');
+    const head = git('rev-parse', 'HEAD');
+    const snapshot = await runtime.openSession({ id: sessionId, workspaceRoot: original });
+    const agentId = snapshot.members.find(({ member }) => member.key === 'leader')!.binding!
+      .nativeAgentId!;
+    expect(runtime.deliverSession(agentId)).toBeUndefined();
+
+    const designPath = path.join(
+      snapshot.documentsDirectory,
+      'designs/Design-2026_11_14-16_00-deliver.md',
+    );
+    await writeFile(designPath, '# Deliver preparation');
+    await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'planning.start',
+        designPath,
+        title: 'Deliver preparation',
+        prepareOnly: true,
+        validationPaths: ['experiment.txt'],
+        checkout: {
+          kind: 'create',
+          path: checkout,
+          branch: 'deliver-prepare',
+          startRevision: head,
+          targetBranch: 'main',
+        },
+      },
+    );
+    expect(runtime.deliverSession(agentId)).toBe(sessionId);
+    expect(runtime.deliverBinding(sessionId, agentId, 'status')).toMatchObject({
+      phase: 'preparation',
+      worktree: checkout,
+      remoteRepository: 'fixture/repository',
+    });
+    expect(() => runtime.deliverBinding(sessionId, agentId, 'integrate')).toThrow();
+    expect(() =>
+      runtime.deliverBinding(sessionId, agentId, 'commit', {
+        step: 'commit',
+        head,
+        paths: ['unrelated.txt'],
+      }),
+    ).toThrow();
+
+    git('remote', 'set-url', '--push', 'origin', 'https://github.com/fixture/elsewhere.git');
+    const catalog = new ToolCatalog([managedDeliverTool(() => runtime, stateDirectory)]);
+    const status = await catalog.invoke(
+      DELIVER_TOOL_NAME,
+      { action: 'status' },
+      {
+        sessionId,
+        agentId,
+        workspaceRoot: original,
+        workspaceFileAccess: false,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(status).toMatchObject({ status: 'success', local: { branch: 'deliver-prepare', head } });
+    expect(status.remote).toBeUndefined();
+    const otherDesign = path.join(
+      snapshot.documentsDirectory,
+      'designs/Design-2026_11_14-16_01-other.md',
+    );
+    await writeFile(otherDesign, '# A separate Design');
+    await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'planning.start',
+        title: 'Separate preparation',
+        designPath: otherDesign,
+        prepareOnly: true,
+        checkout: {
+          kind: 'create',
+          path: path.join(fixture, 'other'),
+          branch: 'deliver-other',
+          startRevision: head,
+          targetBranch: 'main',
+        },
+      },
+    );
+    expect(runtime.deliverSession(agentId)).toBe(sessionId);
+    const choices = await catalog.invoke(
+      DELIVER_TOOL_NAME,
+      { action: 'status' },
+      {
+        sessionId,
+        agentId,
+        workspaceRoot: original,
+        workspaceFileAccess: false,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(choices.status).toBe('success');
+    expect(choices.deliveryScopes).toMatchObject([
+      { phase: 'preparation' },
+      { phase: 'preparation' },
+    ]);
+  } finally {
+    await runtime.close();
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test('settling a registered Design creates its draft without granting integration', async () => {
+  const fixture = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-draft-publication-'));
+  const original = path.join(fixture, 'original');
+  const checkout = path.join(fixture, 'checkout');
+  const sessionId = 'deliver-draft';
+  const calls: DeliverInput[] = [];
+  let published = false;
+  const runtime = createRuntime({
+    databasePath: ':memory:',
+    stateDirectory: path.join(fixture, 'runtime'),
+    agents: new CheckoutAgents(),
+    team,
+    async invokeDelivery(input) {
+      calls.push(input);
+      if (input.action === 'pr') {
+        published = true;
+        return { status: 'success', pullRequest: 17 };
+      }
+      if (input.action === 'status' && published)
+        return { status: 'success', remote: { status: 'success', pullRequest: 17 } };
+      return { status: 'success' };
+    },
+  });
+  try {
+    await mkdir(original);
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: original, encoding: 'utf8' }).trim();
+    git('init', '-b', 'main');
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--allow-empty',
+      '--no-gpg-sign',
+      '-m',
+      'Fixture base',
+    );
+    git('remote', 'add', 'origin', 'https://github.com/fixture/repository.git');
+    const snapshot = await runtime.openSession({ id: sessionId, workspaceRoot: original });
+    const leader = snapshot.members.find(({ member }) => member.key === 'leader')!.binding!
+      .nativeAgentId!;
+    const designPath = path.join(
+      snapshot.documentsDirectory,
+      'designs/Design-2026_11_14-18_00-draft.md',
+    );
+    await writeFile(designPath, '# A settled Design\n');
+    const registration = (await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'planning.start',
+        title: 'Draft fixture',
+        designPath,
+        prepareOnly: true,
+      },
+    )) as { id: string };
+    expect(calls).toEqual([]);
+    await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'planning.continue',
+        planId: registration.id,
+        checkout: {
+          kind: 'create',
+          path: checkout,
+          branch: 'draft-fixture',
+          startRevision: git('rev-parse', 'HEAD'),
+          targetBranch: 'main',
+        },
+      },
+    );
+    for (
+      let count = 0;
+      count < 60 && !calls.some(({ action }) => action === 'set-lifecycle');
+      count++
+    )
+      await Bun.sleep(20);
+    expect(calls.map(({ action }) => action).filter((action) => action !== 'status')).toEqual([
+      'commit',
+      'push',
+      'pr',
+      'publish-document',
+      'set-lifecycle',
+    ]);
+    const binding = runtime.deliverBinding(sessionId, leader, 'status');
+    expect(calls.find(({ action }) => action === 'publish-document')?.deliveryScopeId).toBe(
+      binding.scopeId,
+    );
+    expect(() =>
+      runtime.deliverBinding(sessionId, leader, 'pr', {
+        step: 'pr-content',
+        prContent: `Repository checkout ${original}`,
+      }),
+    ).toThrow('publication-ready');
+    expect(() =>
+      runtime.deliverBinding(
+        sessionId,
+        leader,
+        'set-lifecycle',
+        {
+          step: 'publication-pending',
+          publication: { kind: 'lifecycle', label: 'in-progress' },
+        },
+        binding.scopeId,
+      ),
+    ).toThrow('preparation lifecycle');
+    expect(runtime.snapshot(sessionId).passes).toEqual([]);
+    expect(() => runtime.deliverBinding(sessionId, leader, 'integrate')).toThrow();
+    await expect(
+      runtime.execute(
+        sessionId,
+        { kind: 'agent', nativeAgentId: leader },
+        {
+          type: 'planning.abandon',
+          planId: registration.id,
+        },
+      ),
+    ).rejects.toThrow('authenticated user');
+  } finally {
+    await runtime.close();
+    await rm(fixture, { recursive: true, force: true });
   }
 });
 
@@ -127,7 +413,6 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     stateDirectory: path.join(fixture, 'runtime'),
     agents: new CheckoutAgents(),
     team,
-    deliverEnabled: true,
   });
   const authority = await localAuthority();
   const api = new RuntimeApi(runtime, secret, authority, new SessionActivation());
@@ -142,12 +427,14 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     ),
   );
   const clients: Client[] = [];
-  const user = { kind: 'user' as const };
   try {
     await mkdir(original);
     const git = (...args: string[]) =>
       execFileSync('git', args, { cwd: original, encoding: 'utf8' }).trim();
     git('init', '-b', 'main');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.test');
+    git('config', 'commit.gpgSign', 'false');
     git(
       '-c',
       'user.name=Fixture',
@@ -272,20 +559,26 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
         .structuredContent,
     ).toMatchObject({ status: 'success', local: { branch: 'deliver-fixture', head } });
 
-    const mutation = { step: 'commit', head };
-    expect(() => runtime.deliverBinding(sessionId, agent, 'commit', mutation)).toThrow();
-    await runtime.execute(sessionId, user, {
-      type: 'approval.create',
-      scope: { action: 'deliver.commit', resourceId: execution.id, revision: head },
-      decision: 'approved',
+    expect(
+      runtime.authorizeTool(sessionId, agent, 'bash', { command: 'git status --short' }).allowed,
+    ).toBe(true);
+    await writeFile(path.join(checkout, 'ordinary.txt'), 'Ordinary Git change\n');
+    git('-C', checkout, 'add', '--', 'ordinary.txt');
+    git('-C', checkout, 'commit', '-m', 'Ordinary authorized change');
+    const ordinary = git('-C', checkout, 'rev-parse', 'HEAD');
+    await writeFile(path.join(checkout, 'deliver.txt'), 'Deliver change\n');
+    const committed = await bound.callTool({
+      name: DELIVER_TOOL_NAME,
+      arguments: { action: 'commit', paths: ['deliver.txt'], message: 'Deliver authorized change' },
     });
-    expect(runtime.deliverBinding(sessionId, agent, 'commit', mutation)).toMatchObject({
-      passId: execution.id,
-      taskId: task.id,
-      worktree: checkout,
+    expect(committed.structuredContent).toMatchObject({
+      status: 'success',
+      revision: git('-C', checkout, 'rev-parse', 'HEAD'),
     });
+    expect(git('-C', checkout, 'rev-parse', 'HEAD^')).toBe(ordinary);
+    expect(git('-C', checkout, 'show', 'HEAD:deliver.txt')).toBe('Deliver change');
     expect(() =>
-      runtime.deliverBinding(sessionId, agent, 'push', { step: 'push', head }),
+      runtime.deliverBinding(sessionId, agent, 'integrate', { step: 'integrate', head }),
     ).toThrow();
 
     await runtime.execute(

@@ -19,6 +19,27 @@ Plan = Annotated[
     str,
     typer.Option("--plan", help="Registered Plan ID."),
 ]
+Checkout = Annotated[
+    Path | None,
+    typer.Option("--checkout", help="JSON file describing the preparation checkout."),
+]
+ValidationPaths = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--validation-path",
+        help="Authorize a repository-relative preparation validation path.",
+    ),
+]
+
+
+def _checkout_intent(checkout: Path) -> dict[str, object]:
+    try:
+        intent = json.loads(checkout.expanduser().read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as error:
+        raise typer.BadParameter(f"Cannot read the checkout intent: {error}") from error
+    if not isinstance(intent, dict):
+        raise typer.BadParameter("The checkout intent must be a JSON object.")
+    return intent
 
 
 def _result(session: str, command: dict[str, object]) -> object:
@@ -42,25 +63,14 @@ def start(
     title: Annotated[
         str, typer.Option("--title", help="Concise title for the new Plan.")
     ],
-    checkout: Annotated[
-        Path | None,
-        typer.Option(
-            "--checkout", help="JSON file describing the preparation checkout."
-        ),
-    ] = None,
+    checkout: Checkout = None,
     prepare_only: Annotated[
         bool,
         typer.Option(
             "--prepare-only", help="Register preparation before starting Planning."
         ),
     ] = False,
-    validation_paths: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--validation-path",
-            help="Authorize a repository-relative preparation validation path.",
-        ),
-    ] = None,
+    validation_paths: ValidationPaths = None,
 ) -> None:
     """Register preparation or start Planning for an explicit Design."""
     command: dict[str, object] = {
@@ -69,15 +79,7 @@ def start(
         "title": title,
     }
     if checkout is not None:
-        try:
-            intent = json.loads(checkout.expanduser().read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError) as error:
-            raise typer.BadParameter(
-                f"Cannot read the checkout intent: {error}"
-            ) from error
-        if not isinstance(intent, dict):
-            raise typer.BadParameter("The checkout intent must be a JSON object.")
-        command["checkout"] = intent
+        command["checkout"] = _checkout_intent(checkout)
     if prepare_only:
         command["prepareOnly"] = True
     if validation_paths:
@@ -86,9 +88,34 @@ def start(
 
 
 @planning_cli.command("continue")
-def continue_planning(session: Session, plan: Plan) -> None:
+def continue_planning(
+    session: Session,
+    plan: Plan,
+    checkout: Checkout = None,
+    validation_paths: ValidationPaths = None,
+) -> None:
     """Start Planning from registered preparation."""
-    _command(session, {"type": "planning.continue", "planId": plan})
+    command: dict[str, object] = {"type": "planning.continue", "planId": plan}
+    if checkout is not None:
+        command["checkout"] = _checkout_intent(checkout)
+    if validation_paths:
+        command["validationPaths"] = validation_paths
+    _command(session, command)
+
+
+@planning_cli.command("abandon")
+def abandon(
+    session: Session,
+    plan: Annotated[str | None, typer.Option("--plan")] = None,
+    pass_id: Annotated[str | None, typer.Option("--pass")] = None,
+) -> None:
+    """Discontinue an identified preparation or Pass with its records preserved."""
+    if plan and not pass_id:
+        _command(session, {"type": "planning.abandon", "planId": plan})
+    elif pass_id and not plan:
+        _command(session, {"type": "pass.abandon", "passId": pass_id})
+    else:
+        raise typer.BadParameter("Choose one registered Plan or Pass.")
 
 
 @planning_cli.command("show")

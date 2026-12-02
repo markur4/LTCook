@@ -71,9 +71,8 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 - **Issue:** https://github.com/markur4/LTCook/issues/144
 - **Area:** Core, the shared runtime tool catalog, native Pi and Codex adapters, and RIED.
 - **Observed while:** Qualifying routine delivery and verification workflows.
-- **Why not fixed now:** The approved work spans three successive Passes.
-- **Evidence:** Core owns scoped Pass authority. BugFix has bounded delivery primitives, and ordinary workspace MCP grants cover reads.
-- **Suggested next step:** Integrate Deliver and the process primitive, then Run, then trusted evidence and the combined evaluation.
+- **Evidence:** [PR #182](https://github.com/markur4/LTCook/pull/182) qualifies Deliver for eligible managed preparation and execution. It records PR publication, merge, and checkout cleanup using the existing Core authority and journal.
+- **Remaining work:** [Run PR #147](https://github.com/markur4/LTCook/pull/147), Run's trusted gating evidence, release asset verification, and the remaining matched Agent Evals.
 
 <br>
 

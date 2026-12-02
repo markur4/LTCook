@@ -363,7 +363,14 @@ export interface PlanningRecord {
   design: DocumentReference;
   plan: DocumentReference;
   title: string;
-  stage: 'preparing' | 'prefill' | 'finalize' | 'awaiting-approval' | 'approved' | 'rejected';
+  stage:
+    | 'preparing'
+    | 'prefill'
+    | 'finalize'
+    | 'awaiting-approval'
+    | 'approved'
+    | 'rejected'
+    | 'abandoned';
   taskId?: string;
   assignmentId?: string;
   passId?: string;

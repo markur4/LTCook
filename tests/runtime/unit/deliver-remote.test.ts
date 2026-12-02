@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
+import { readFile } from 'node:fs/promises';
 import {
   createDeliverRemote,
   type DeliverIntegrationIntent,
+  type DeliverPublicationRequest,
   type DeliverRemoteScope,
 } from '../../../runtime/src/operations/deliver-remote.js';
 import type {
@@ -40,7 +42,13 @@ const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 const absent = { code: 2, stdout: '', stderr: '' };
 const at = (revision: string, branch = branchRef) => ok(`${revision}\t${branch}\n`);
 
-type Step = [match: string, result: OperationalCommandResult | Error];
+type Step = [
+  match: string,
+  result:
+    | OperationalCommandResult
+    | Error
+    | ((input: OperationalCommandInput) => Promise<OperationalCommandResult>),
+];
 
 function backend(plan: Step[], options: Partial<Parameters<typeof createDeliverRemote>[0]> = {}) {
   const calls: OperationalCommandInput[] = [];
@@ -51,7 +59,7 @@ function backend(plan: Step[], options: Partial<Parameters<typeof createDeliverR
     if (!step || !input.args.join(' ').includes(step[0]))
       throw new Error('Unexpected mocked command.');
     if (step[1] instanceof Error) throw step[1];
-    return step[1];
+    return typeof step[1] === 'function' ? step[1](input) : step[1];
   };
   return {
     service: createDeliverRemote({
@@ -66,24 +74,29 @@ function backend(plan: Step[], options: Partial<Parameters<typeof createDeliverR
   };
 }
 
-test('existing remote tip advances only after fast-forward proof and with the exact ref lease', async () => {
+test('existing remote tip advances with an ordinary push after fast-forward proof', async () => {
   const steps: Step[] = [
     ['ls-remote', at(previous)],
     [`merge-base --is-ancestor ${previous} ${head}`, ok()],
     ['push', ok()],
     ['ls-remote', at(head)],
   ];
-  const leases: (string | null | undefined)[] = [];
+  const observedHeads: (string | null | undefined)[] = [];
   const { service, calls } = backend(steps, {
     beforeMutation: (_, action, precondition) => {
       expect(action).toBe('push');
-      leases.push(precondition?.remoteHead);
+      observedHeads.push(precondition?.remoteHead);
     },
   });
   expect(await service.push(scope, head)).toEqual({ status: 'success', remoteHead: head });
-  expect(calls[2]?.args).toContain(`--force-with-lease=${branchRef}:${previous}`);
-  expect(calls[2]?.args).toContain(`${head}:${branchRef}`);
-  expect(leases).toEqual([previous]);
+  expect(calls[2]?.args).toEqual([
+    'push',
+    '--porcelain',
+    '--',
+    scope.remote,
+    `${head}:${branchRef}`,
+  ]);
+  expect(observedHeads).toEqual([previous]);
   expect(steps).toHaveLength(0);
 });
 
@@ -122,8 +135,13 @@ test('refuses a divergent ref and observes a lost reply after exact branch creat
     status: 'success',
     remoteHead: head,
   });
-  expect(creation.calls[1]?.args).toContain(`--force-with-lease=${branchRef}:`);
-  expect(creation.calls[1]?.args).toContain(`${head}:${branchRef}`);
+  expect(creation.calls[1]?.args).toEqual([
+    'push',
+    '--porcelain',
+    '--',
+    scope.remote,
+    `${head}:${branchRef}`,
+  ]);
 });
 
 test('distinguishes a server rejection from an unverified push and cannot bypass authorization', async () => {
@@ -266,15 +284,17 @@ test('a PR operation with no verified comment marker remains partial during reco
   expect(recovery.mutations).toEqual([]);
 });
 
-test('a live reviewed PR is insufficient to initiate an exact merge, but integration can be observed', async () => {
-  const candidate = backend([['pr list', ok(JSON.stringify([draft]))]]);
-  expect(await candidate.service.integrate(scope, intent)).toMatchObject({
-    status: 'blocked',
-    code: 'REMOTE_EXACT_INTEGRATION_UNAVAILABLE',
-  });
-  expect(candidate.mutations).toEqual([]);
-
+test('makes the exact draft ready and reads back the ordinary GitHub merge after a lost response', async () => {
   const integrated = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['ls-remote', at(target, 'refs/heads/main')],
+    ['pr ready 12 --repo github.com/example/project', ok()],
+    ['pr list', ok(JSON.stringify([{ ...draft, isDraft: false }]))],
+    ['ls-remote', at(target, 'refs/heads/main')],
+    [
+      `pulls/12/merge --method PUT -f sha=${head} -f merge_method=merge`,
+      new Error('lost response'),
+    ],
     ['pr list', ok(JSON.stringify([{ ...draft, state: 'MERGED', mergeCommit: { oid: merged } }]))],
     [
       `commits/${merged}`,
@@ -289,9 +309,50 @@ test('a live reviewed PR is insufficient to initiate an exact merge, but integra
     ['ls-remote', at(previous, 'refs/heads/main')],
     [`compare/${merged}...${previous}`, ok(JSON.stringify({ merge_base_commit: { sha: merged } }))],
   ]);
-  expect(await integrated.service.integration(scope, intent)).toMatchObject({
+  expect(await integrated.service.integrate(scope, intent)).toMatchObject({
     status: 'success',
     integration: { revision: merged, head, target, tree },
+  });
+  expect(integrated.mutations).toEqual(['integrate', 'integrate']);
+  expect(
+    integrated.calls.some(({ command, args }) => command === 'git' && args[0] === 'push'),
+  ).toBe(false);
+});
+
+test('checks the target again after readiness and records actual parents if a concurrent merge changed it', async () => {
+  const ready = { ...draft, isDraft: false };
+  const changed = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['ls-remote', at(target, 'refs/heads/main')],
+    ['pr ready', ok()],
+    ['pr list', ok(JSON.stringify([ready]))],
+    ['ls-remote', at(previous, 'refs/heads/main')],
+  ]);
+  expect(await changed.service.integrate(scope, intent)).toMatchObject({
+    status: 'blocked',
+    code: 'REMOTE_INTEGRATION_TARGET_CHANGED',
+  });
+  expect(changed.calls.some(({ args }) => args.some((arg) => arg.endsWith('/merge')))).toBe(false);
+  const race = backend([
+    ['pr list', ok(JSON.stringify([ready]))],
+    ['ls-remote', at(target, 'refs/heads/main')],
+    ['pulls/12/merge --method PUT', ok()],
+    ['pr list', ok(JSON.stringify([{ ...ready, state: 'MERGED', mergeCommit: { oid: merged } }]))],
+    [
+      `commits/${merged}`,
+      ok(
+        JSON.stringify({
+          sha: merged,
+          parents: [{ sha: previous }, { sha: head }],
+          commit: { tree: { sha: tree } },
+        }),
+      ),
+    ],
+  ]);
+  expect(await race.service.integrate(scope, intent)).toMatchObject({
+    status: 'blocked',
+    code: 'REMOTE_INTEGRATION_REVISION_MISMATCH',
+    observedMerge: { revision: merged, target: previous, head, tree },
   });
 });
 
@@ -344,4 +405,178 @@ test('preserves verified PR readiness when the integration response goes missing
     code: 'REMOTE_PR_READY_INTEGRATION_UNCONFIRMED',
     draft: false,
   });
+});
+
+function comment(id: number, body: string) {
+  return { id, html_url: `${draft.url}#issuecomment-${id}`, body };
+}
+
+async function publicationBody({ args }: OperationalCommandInput) {
+  const file = args[args.indexOf('--input') + 1];
+  if (!file) throw new Error('Missing publication request body.');
+  return JSON.parse(await readFile(file, 'utf8')) as { body: string };
+}
+
+test('reconciles an uncertain Tasks comment and rejects conflicting external edits', async () => {
+  const request: DeliverPublicationRequest = {
+    kind: 'document',
+    document: 'tasks',
+    markdown: '- [ ] Review the combined Pass',
+  };
+  let created: ReturnType<typeof comment>;
+  const repo = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['issues/12/comments?', ok('[]')],
+    [
+      'issues/12/comments --method POST',
+      async (input) => {
+        created = comment(21, (await publicationBody(input)).body);
+        throw new Error('write response lost');
+      },
+    ],
+    ['issues/12/comments?', async () => ok(JSON.stringify([created]))],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['issues/12/comments?', async () => ok(JSON.stringify([created]))],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['issues/12/comments?', async () => ok(JSON.stringify([created]))],
+    [
+      'issues/comments/21 --method PATCH',
+      async (input) => {
+        created = comment(21, (await publicationBody(input)).body);
+        return ok(JSON.stringify(created));
+      },
+    ],
+    ['issues/comments/21', async () => ok(JSON.stringify(created))],
+    ['pr list', ok(JSON.stringify([draft]))],
+    [
+      'issues/12/comments?',
+      async () => ok(JSON.stringify([{ ...created, body: created.body + '\nHuman edit' }])),
+    ],
+  ]);
+
+  const first = await repo.service.publish(scope, request);
+  const reference = first.publication?.documents?.tasks?.parts[0];
+  expect(first).toMatchObject({ status: 'success', publication: { pullRequest: 12 } });
+  expect(reference).toMatchObject({ id: 21, url: `${draft.url}#issuecomment-21` });
+  expect(await repo.service.observePublication(scope, request)).toEqual(first);
+  const updated = await repo.service.publish(
+    scope,
+    { ...request, markdown: '- [x] Review the combined Pass' },
+    first.publication,
+  );
+  expect(updated.status).toBe('success');
+  expect(updated.publication?.documents?.tasks?.parts[0]?.id).toBe(reference?.id);
+  expect(updated.publication?.documents?.tasks?.parts[0]?.digest).not.toBe(reference?.digest);
+  expect(await repo.service.publish(scope, request, updated.publication)).toMatchObject({
+    status: 'blocked',
+    code: 'REMOTE_PUBLICATION_CONFLICT',
+  });
+  expect(repo.mutations).toEqual(['publish', 'publish']);
+});
+
+test('publishes the whole oversized Plan revision and keeps each part addressable', async () => {
+  const markdown = 'å🙂'.repeat(2500) + '\nDetails follow\n' + 'x'.repeat(9000);
+  const rows: ReturnType<typeof comment>[] = [];
+  const create = async (input: OperationalCommandInput) => {
+    const row = comment(rows.length + 30, (await publicationBody(input)).body);
+    rows.push(row);
+    return ok(JSON.stringify(row));
+  };
+  const repo = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['issues/12/comments?', ok('[]\n')],
+    ['issues/12/comments --method POST', create],
+    ['issues/comments/30', async () => ok(JSON.stringify(rows[0]))],
+    ['issues/12/comments --method POST', create],
+    ['issues/comments/31', async () => ok(JSON.stringify(rows[1]))],
+    ['issues/12/comments --method POST', create],
+    ['issues/comments/32', async () => ok(JSON.stringify(rows[2]))],
+  ]);
+  const result = await repo.service.publish(scope, {
+    kind: 'document',
+    document: 'plan',
+    revision: 'plan-1',
+    markdown,
+  });
+  expect(result).toMatchObject({ status: 'success' });
+  expect(result.publication?.documents?.plan?.parts.map(({ id }) => id)).toEqual([30, 31, 32]);
+  const published = rows
+    .map(({ body }) =>
+      body.slice(
+        body.indexOf('</summary>\n\n') + '</summary>\n\n'.length,
+        body.lastIndexOf('\n\n</details>'),
+      ),
+    )
+    .join('');
+  expect(published).toBe(markdown);
+});
+
+test('updates only the managed description section and reads back after a lost reply', async () => {
+  const start = '<!-- ltcook-deliver-managed:index:start -->';
+  const end = '<!-- ltcook-deliver-managed:index:end -->';
+  let body = 'Human introduction.';
+  const edit = async (input: OperationalCommandInput) => {
+    body = (await publicationBody(input)).body;
+    throw new Error('write response lost');
+  };
+  const repo = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', async () => ok(JSON.stringify({ body }))],
+    ['pulls/12 --method PATCH', edit],
+    ['pulls/12', async () => ok(JSON.stringify({ body }))],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', async () => ok(JSON.stringify({ body }))],
+    ['pulls/12 --method PATCH', edit],
+    ['pulls/12', async () => ok(JSON.stringify({ body }))],
+  ]);
+  const first = await repo.service.publish(scope, { kind: 'index', markdown: 'Previous plan' });
+  const human = '\n\nHuman follow-up.';
+  body += human;
+  expect(first.status).toBe('success');
+  const next = await repo.service.publish(
+    scope,
+    { kind: 'index', markdown: 'Plan and [Pass 2](https://github.com/example/project/pull/13)' },
+    first.publication,
+  );
+  expect(next.status).toBe('success');
+  expect(body).toBe(
+    `Human introduction.\n\n${start}\nPlan and [Pass 2](https://github.com/example/project/pull/13)\n${end}${human}`,
+  );
+});
+
+test('provisions a missing lifecycle label and preserves unrelated labels while closing', async () => {
+  const labels = (names: string[]) => ok(JSON.stringify(names.map((name) => ({ name }))));
+  const definitions = [
+    'preparing',
+    'planned',
+    'in-progress',
+    'failed-implementation',
+    'failed-integration',
+  ];
+  const closed = { ...draft, state: 'CLOSED' };
+  const repo = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['issues/12/labels?', labels(['planned', 'bug'])],
+    ['labels?', labels(definitions)],
+    ['labels --method POST', ok()],
+    ['labels?', labels([...definitions, 'abandoned'])],
+    ['issues/12/labels/planned --method DELETE', ok()],
+    ['issues/12/labels --method POST', ok()],
+    ['issues/12/labels?', labels(['abandoned', 'bug'])],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12 --method PATCH', new Error('write response lost')],
+    ['pr list', ok(JSON.stringify([closed]))],
+    ['pr list', ok(JSON.stringify([closed]))],
+    ['issues/12/labels?', labels(['abandoned', 'bug'])],
+  ]);
+  const result = await repo.service.publish(scope, { kind: 'abandon' });
+  expect(result).toMatchObject({
+    status: 'success',
+    pullRequestState: 'CLOSED',
+    publication: { lifecycle: 'abandoned' },
+  });
+  expect(
+    await repo.service.observePublication(scope, { kind: 'abandon' }, result.publication),
+  ).toMatchObject({ status: 'success', pullRequestState: 'CLOSED' });
+  expect(repo.mutations).toEqual(['publish', 'publish', 'publish', 'publish']);
 });

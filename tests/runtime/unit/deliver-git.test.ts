@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -80,6 +80,62 @@ test('explicit path commits preserve unrelated staged changes and include exact 
   const intent = intents.find((item) => item.action === 'commit');
   expect(intent).toBeDefined();
   if (intent) expect(await deliver.reconcileCommit(context, intent)).toEqual(result);
+});
+
+test('detects tracked preparation artifacts on the exact candidate', async () => {
+  const { deliver, context, git, put } = fixture();
+  expect(await deliver.hasPreparationFiles(context, context.baseRevision)).toBe(false);
+  mkdirSync(join(context.worktree, 'agents/draft-pr'), { recursive: true });
+  put('agents/draft-pr/DESIGN.md', '# Design\n');
+  git('add', 'agents/draft-pr/DESIGN.md');
+  git('commit', '-qm', 'Temporary Design snapshot');
+  const draft = git('rev-parse', 'HEAD');
+  git('rm', '--cached', 'agents/draft-pr/DESIGN.md');
+  expect(await deliver.hasPreparationFiles(context, draft)).toBe(true);
+  git('commit', '-qm', 'Retire preparation artifacts');
+  expect(await deliver.hasPreparationFiles(context, git('rev-parse', 'HEAD'))).toBe(false);
+  put('agents/draft-pr/scratch.txt', 'Unrelated untracked data');
+  expect(await deliver.status(context)).toMatchObject({ untracked: 2 });
+  expect(await deliver.status(context, { allowUntrackedPreparationDocuments: true })).toMatchObject(
+    {
+      untracked: 1,
+    },
+  );
+});
+
+test('recognizes an already committed file and distinguishes a missing selection', async () => {
+  const { deliver, context, git, intents } = fixture();
+  expect(
+    await deliver.commit(context, { paths: ['selected.txt'], message: 'Record a snapshot' }),
+  ).toMatchObject({
+    status: 'blocked',
+    code: 'NOTHING_TO_COMMIT',
+  });
+  expect(
+    await deliver.commit(context, { paths: ['missing.txt'], message: 'Record a snapshot' }),
+  ).toMatchObject({
+    status: 'blocked',
+    reason: 'Select changed files by their exact repository-relative names.',
+  });
+  expect(git('rev-parse', 'HEAD')).toBe(context.baseRevision);
+  expect(intents).toEqual([]);
+});
+
+test('preparation publication includes paths from experiments later removed', async () => {
+  const { deliver, context, git, put } = fixture();
+  put('temporary.txt', 'Experimental result\n');
+  git('add', 'temporary.txt');
+  git('commit', '-qm', 'Record experiment');
+  git('rm', 'temporary.txt');
+  put('selected.txt', 'Durable result\n');
+  git('add', 'selected.txt');
+  git('commit', '-qm', 'Remove experiment and keep result');
+  const head = git('rev-parse', 'HEAD');
+  expect(git('diff', '--name-only', context.baseRevision, head)).toBe('selected.txt');
+  expect(await deliver.preparationHistoryPaths(context, head)).toEqual([
+    'selected.txt',
+    'temporary.txt',
+  ]);
 });
 
 test('refuses selected partial index changes and preserves the exact staged variant when explicit', async () => {

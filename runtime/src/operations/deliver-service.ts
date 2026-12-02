@@ -1,12 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { assertRepositoryPathVisible, readBoundedFile } from '../repository/filesystem.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
-import {
-  DeliverApprovalRequired,
-  type DeliverAction,
-  type DeliverInput,
-  type DeliverResult,
-} from '../tools/deliver.js';
+import type { DeliverAction, DeliverInput, DeliverResult } from '../tools/deliver.js';
 import type { ToolContext } from '../tools/types.js';
 import { createDeliverGit, type DeliverGitContext, type DeliverGitIntent } from './deliver-git.js';
 import {
@@ -16,6 +11,7 @@ import {
   type DeliverRemoteResult,
   type DeliverRemoteScope,
 } from './deliver-remote.js';
+import type { DeliverPublicationRequest, DeliverPublicationState } from './deliver-publication.js';
 import type { OperationalCommandRunner } from './process.js';
 
 export interface DeliverBinding {
@@ -23,8 +19,12 @@ export interface DeliverBinding {
   agentId: string;
   passId: string;
   taskId: string;
+  scopeId?: string;
+  planId?: string;
+  phase?: 'preparation' | 'execution' | 'cleanup' | 'abandoned';
   repositoryRoot: string;
   repositoryIdentity: string;
+  remoteRepository?: string;
   gitDirectory?: string;
   worktree: string;
   branch: string;
@@ -33,12 +33,15 @@ export interface DeliverBinding {
   allowUnsigned?: boolean;
   passRevision?: number;
   worktreeIncarnation?: string;
+  worktreeRetired?: boolean;
 }
 
 export type DeliverMutation = {
   step: string;
   head?: string;
   paths?: readonly string[];
+  publication?: DeliverPublicationRequest;
+  prContent?: string;
 };
 
 export type DeliverIntegrationProof = NonNullable<DeliverRemoteResult['integration']>;
@@ -47,21 +50,29 @@ type RemotePorts = Pick<
   Parameters<typeof createDeliverRemote>[0],
   'integrate' | 'queued' | 'transport'
 >;
-type OperationAction = 'prepare' | 'commit' | 'push' | 'pr' | 'sync' | 'integrate' | 'cleanup';
+type PublicationAction = 'publish-document' | 'publish-index' | 'set-lifecycle' | 'abandon';
+type OperationAction =
+  'prepare' | 'commit' | 'push' | 'pr' | 'sync' | 'integrate' | 'cleanup' | PublicationAction;
 type Checkpoint = {
   step: string;
   head?: string;
   git?: DeliverGitIntent;
   remote?: Pick<RemoteBinding, 'remote' | 'repository'>;
-  // > null records a checked, absent branch. Omission means there is no recorded lease.
+  // > null records a checked, absent branch. Omission means there is no recorded observation.
   remoteHead?: string | null;
   unsigned?: true;
   integration?: DeliverIntegrationIntent;
   proof?: DeliverIntegrationProof;
   comment?: boolean;
   titleDigest?: string;
+  publicationRequest?: DeliverPublicationRequest;
+  publication?: DeliverPublicationState;
 };
-type RecoveryResult = DeliverResult & { integration?: DeliverIntegrationProof };
+type OperationResult = DeliverResult & {
+  integration?: DeliverIntegrationProof;
+  publication?: DeliverPublicationState;
+  observedMerge?: DeliverRemoteResult['observedMerge'];
+};
 
 type JournalOutcome = {
   status: DeliverResult['status'];
@@ -69,6 +80,9 @@ type JournalOutcome = {
   revision?: string;
   unsigned?: true;
   pullRequest?: number;
+  url?: string;
+  publication?: DeliverPublicationState;
+  observedMerge?: DeliverRemoteResult['observedMerge'];
 };
 
 export interface DeliverRecord {
@@ -76,10 +90,12 @@ export interface DeliverRecord {
   action: OperationAction;
   passId: string;
   taskId: string;
+  scopeId?: string;
   agentId: string;
   passRevision?: number;
   repositoryIdentity: string;
   worktree: string;
+  worktreeIncarnation?: string;
   branch: string;
   baseRevision: string;
   targetBranch: string;
@@ -95,6 +111,7 @@ export interface DeliverServiceOptions extends RemotePorts {
     action: DeliverAction,
     expected?: DeliverBinding,
     mutation?: DeliverMutation,
+    selection?: string,
   ): DeliverBinding | Promise<DeliverBinding>;
   records(binding: DeliverBinding): readonly DeliverRecord[];
   save(binding: DeliverBinding, record: DeliverRecord): void;
@@ -103,6 +120,11 @@ export interface DeliverServiceOptions extends RemotePorts {
     signal: AbortSignal,
   ): RemoteBinding | undefined | Promise<RemoteBinding | undefined>;
   localEnvironment?(binding: DeliverBinding): NodeJS.ProcessEnv | undefined;
+  publicationDocument?(
+    binding: DeliverBinding,
+    input: DeliverInput,
+    signal: AbortSignal,
+  ): Promise<{ markdown: string; revision?: string } | undefined>;
   prepare(binding: DeliverBinding, signal: AbortSignal): Promise<DeliverResult>;
   observePrepare?(binding: DeliverBinding, signal: AbortSignal): Promise<DeliverResult>;
   verify(
@@ -125,25 +147,22 @@ export interface DeliverServiceOptions extends RemotePorts {
     proof: DeliverIntegrationProof,
     signal: AbortSignal,
   ): Promise<DeliverResult>;
+  cleanupAbandoned?(binding: DeliverBinding, signal: AbortSignal): Promise<boolean>;
 }
 
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const checksOnly = new Set<DeliverAction>(['status', 'diff', 'history', 'verify', 'recover']);
 
-function sameScope(
-  left: Pick<
-    DeliverBinding,
-    'passId' | 'repositoryIdentity' | 'worktree' | 'branch' | 'baseRevision' | 'targetBranch'
-  >,
-  right: DeliverBinding,
-) {
+function sameScope(left: DeliverRecord | DeliverBinding, right: DeliverBinding) {
   return (
-    left.passId === right.passId &&
+    (left.scopeId ?? left.passId) === (right.scopeId ?? right.passId) &&
     left.repositoryIdentity === right.repositoryIdentity &&
     left.worktree === right.worktree &&
     left.branch === right.branch &&
     left.baseRevision === right.baseRevision &&
-    left.targetBranch === right.targetBranch
+    left.targetBranch === right.targetBranch &&
+    (left.worktreeIncarnation === undefined ||
+      left.worktreeIncarnation === right.worktreeIncarnation)
   );
 }
 
@@ -153,10 +172,14 @@ function sameBinding(left: DeliverBinding, right: DeliverBinding) {
     left.sessionId === right.sessionId &&
     left.agentId === right.agentId &&
     left.taskId === right.taskId &&
+    left.passId === right.passId &&
+    left.planId === right.planId &&
+    left.phase === right.phase &&
     left.repositoryRoot === right.repositoryRoot &&
+    left.remoteRepository === right.remoteRepository &&
     left.gitDirectory === right.gitDirectory &&
-    left.passRevision === right.passRevision &&
     left.worktreeIncarnation === right.worktreeIncarnation &&
+    left.worktreeRetired === right.worktreeRetired &&
     left.allowUnsigned === right.allowUnsigned
   );
 }
@@ -166,7 +189,7 @@ function needsRecovery(record: DeliverRecord) {
   return status === 'pending' || status === 'unknown';
 }
 
-function outcome(result: DeliverResult): JournalOutcome {
+function outcome(result: OperationResult): JournalOutcome {
   return {
     status: result.status,
     ...(result.code && /^[A-Z0-9_]{1,80}$/.test(result.code) && { code: result.code }),
@@ -177,7 +200,47 @@ function outcome(result: DeliverResult): JournalOutcome {
     ...(typeof result.pullRequest === 'number' && Number.isSafeInteger(result.pullRequest)
       ? { pullRequest: result.pullRequest }
       : {}),
+    ...(typeof result.url === 'string' && /^https:\/\/github\.com\//.test(result.url)
+      ? { url: result.url }
+      : {}),
+    ...(result.publication && { publication: result.publication }),
+    ...(result.observedMerge && { observedMerge: result.observedMerge }),
   };
+}
+
+function publicationResource(operation: DeliverPublicationRequest) {
+  if (operation.kind === 'document') return operation.document;
+  return operation.kind === 'index' ? 'index' : 'lifecycle';
+}
+
+function publicationAction(operation: DeliverPublicationRequest): PublicationAction {
+  switch (operation.kind) {
+    case 'document':
+      return 'publish-document';
+    case 'index':
+      return 'publish-index';
+    case 'lifecycle':
+      return 'set-lifecycle';
+    case 'abandon':
+      return 'abandon';
+  }
+}
+
+function relatedRecovery(
+  record: DeliverRecord,
+  action: DeliverAction,
+  publication?: DeliverPublicationRequest,
+) {
+  if (!needsRecovery(record)) return false;
+  const pending = record.checkpoint.publicationRequest;
+  if (publication) {
+    if (pending) return publicationResource(pending) === publicationResource(publication);
+    return record.action === 'pr';
+  }
+  if (pending) return false;
+  // > Local Git mutations share a checkout and its index. An uncertain PR-only
+  // > operation has its own recovery lane.
+  return record.action === 'pr' ? action === 'pr' : action !== 'pr';
 }
 
 function blocked(code: string): DeliverResult {
@@ -206,7 +269,7 @@ function localCommit(
     };
   return {
     status: result.status,
-    code: 'LOCAL_COMMIT_UNCONFIRMED',
+    code: result.code ?? 'LOCAL_COMMIT_UNCONFIRMED',
     message: result.reason,
     ...(result.status === 'partial' && { recoveryRequired: true }),
   };
@@ -228,7 +291,13 @@ export function createDeliverService(options: DeliverServiceOptions) {
 
   return async (input: DeliverInput, context: ToolContext): Promise<DeliverResult> => {
     const { action } = input;
-    const binding = await options.authorize(context, action);
+    const binding = await options.authorize(
+      context,
+      action,
+      undefined,
+      undefined,
+      input.deliveryScopeId,
+    );
     const signal = context.signal;
     signal.throwIfAborted();
 
@@ -240,7 +309,8 @@ export function createDeliverService(options: DeliverServiceOptions) {
     let active: DeliverRecord | undefined;
     let knownCommit: { revision: string; unsigned?: true } | undefined;
     let remoteCleanupConfirmed = false;
-    const id = randomUUID();
+    let abandoned = action === 'abandon';
+    let id: string = randomUUID();
     let remoteScope: DeliverRemoteScope | undefined;
 
     function records() {
@@ -253,9 +323,42 @@ export function createDeliverService(options: DeliverServiceOptions) {
         );
     }
 
+    function publishedState() {
+      let state: DeliverPublicationState | undefined;
+      for (const { checkpoint, outcome } of records()) {
+        if (outcome.status !== 'success') continue;
+        const published = outcome.publication;
+        const request = checkpoint.publicationRequest;
+        if (!published) {
+          if (outcome.pullRequest && outcome.url) {
+            if (state && state.pullRequest !== outcome.pullRequest)
+              throw new Error('Deliver records refer to different pull requests.');
+            state ??= { pullRequest: outcome.pullRequest, url: outcome.url };
+          }
+          continue;
+        }
+        if (state && state.pullRequest !== published.pullRequest)
+          throw new Error('Deliver records refer to different pull requests.');
+        state ??= { pullRequest: published.pullRequest, url: published.url };
+        if (request?.kind === 'document') {
+          const document = published.documents?.[request.document];
+          if (document) state.documents = { ...state.documents, [request.document]: document };
+        } else if (request?.kind === 'index') {
+          if (published.indexDigest !== undefined) state.indexDigest = published.indexDigest;
+        } else if (published.lifecycle !== undefined) state.lifecycle = published.lifecycle;
+      }
+      return state;
+    }
+
     async function authorizeMutation(actionName: DeliverAction, mutation: DeliverMutation) {
       signal.throwIfAborted();
-      const current = await options.authorize(context, actionName, binding, mutation);
+      const current = await options.authorize(
+        context,
+        actionName,
+        binding,
+        mutation,
+        input.deliveryScopeId,
+      );
       signal.throwIfAborted();
       if (!sameBinding(binding, current)) throw new Error('Delivery authorization changed.');
     }
@@ -268,17 +371,23 @@ export function createDeliverService(options: DeliverServiceOptions) {
     ) {
       await authorizeMutation(
         authorizationAction,
-        mutation ?? { step: intent.step, ...(intent.head && { head: intent.head }) },
+        mutation ?? {
+          step: intent.step,
+          ...(intent.head && { head: intent.head }),
+          ...(intent.publicationRequest && { publication: intent.publicationRequest }),
+        },
       );
       const next: DeliverRecord = {
         id,
         action: actionName,
         passId: binding.passId,
         taskId: binding.taskId,
+        scopeId: binding.scopeId,
         agentId: binding.agentId,
         passRevision: binding.passRevision,
         repositoryIdentity: binding.repositoryIdentity,
         worktree: binding.worktree,
+        worktreeIncarnation: binding.worktreeIncarnation,
         branch: binding.branch,
         baseRevision: binding.baseRevision,
         targetBranch: binding.targetBranch,
@@ -293,10 +402,14 @@ export function createDeliverService(options: DeliverServiceOptions) {
     async function scope() {
       if (remoteScope) return remoteScope;
       const remote = await options.remote(binding, signal);
-      if (!remote) return undefined;
+      if (
+        !remote ||
+        (binding.remoteRepository !== undefined && binding.remoteRepository !== remote.repository)
+      )
+        return undefined;
       remoteScope = {
         ...remote,
-        cwd: binding.worktree,
+        cwd: binding.worktreeRetired ? binding.repositoryRoot : binding.worktree,
         branch: binding.branch,
         targetBranch: binding.targetBranch,
         signal,
@@ -334,10 +447,18 @@ export function createDeliverService(options: DeliverServiceOptions) {
             current.repositoryRoot !== remote.repositoryRoot
           )
             throw new Error('The authorized remote changed before delivery.');
+          const mutation =
+            step === 'push' && binding.phase === 'preparation' && intent.head
+              ? {
+                  step,
+                  head: intent.head,
+                  paths: await git.preparationHistoryPaths(local, intent.head),
+                }
+              : undefined;
           await checkpoint(
             actionName,
             { ...intent, ...precondition, step, remote: remoteIdentity(remote) },
-            undefined,
+            mutation,
             actionName === 'commit' && step === 'push' ? 'push' : actionName,
           );
         },
@@ -354,9 +475,11 @@ export function createDeliverService(options: DeliverServiceOptions) {
     });
 
     async function verification() {
-      const current = await git.status(local);
+      const current = await git.status(local, { allowUntrackedPreparationDocuments: true });
       if (current.staged || current.modified || current.untracked)
         return { result: blocked('VERIFICATION_REQUIRES_CLEAN_CHECKOUT') };
+      if (await git.hasPreparationFiles(local, current.head))
+        return { result: blocked('TRACKED_PREPARATION_DOCUMENTS') };
       const remote = await scope();
       const observed = remote && (await observeRemote.status(remote));
       return options.verify(
@@ -366,7 +489,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
       );
     }
 
-    async function recover(record: DeliverRecord): Promise<RecoveryResult> {
+    async function recover(record: DeliverRecord): Promise<OperationResult> {
       const intent = record.checkpoint;
       if (!needsRecovery(record)) return record.outcome;
       if (record.action === 'prepare')
@@ -394,6 +517,15 @@ export function createDeliverService(options: DeliverServiceOptions) {
           remote.repository !== intent.remote.repository)
       )
         return blocked('DELIVERY_REMOTE_CHANGED');
+      if (intent.publicationRequest) {
+        if (!remote) return uncertain('PUBLICATION_UNCONFIRMED');
+        const result = await observeRemote.observePublication(
+          remote,
+          intent.publicationRequest,
+          intent.publication,
+        );
+        return { ...result };
+      }
 
       if (intent.step === 'sync' && intent.git?.action === 'sync') {
         return (await git.status(local)).head === intent.git.to
@@ -433,10 +565,8 @@ export function createDeliverService(options: DeliverServiceOptions) {
           : uncertain('PR_UNCONFIRMED');
       }
       if (record.action === 'integrate' && remote && intent.integration) {
-        if (record.passRevision !== binding.passRevision)
-          return intent.step === 'observe-integration'
-            ? { status: 'failure', code: 'INTEGRATION_PASS_REVISION_CHANGED', next: 'verify' }
-            : blocked('INTEGRATION_PASS_REVISION_CHANGED');
+        if ((await git.status(local)).head !== intent.integration.head)
+          return blocked('INTEGRATION_CANDIDATE_CHANGED');
         const result = await observeRemote.integration(remote, intent.integration);
         if (result.integration) {
           await authorizeMutation('integrate', {
@@ -446,6 +576,9 @@ export function createDeliverService(options: DeliverServiceOptions) {
           await options.recordIntegration(binding, result.integration, signal);
           return { ...result, revision: result.integration.revision };
         }
+        if (result.code === 'REMOTE_INTEGRATION_NOT_MERGED')
+          return { status: 'failure', code: 'INTEGRATION_RETRY_ALLOWED', next: 'integrate' };
+        if (result.observedMerge) return { ...result };
         return result.status === 'pending' ? { ...result } : uncertain('INTEGRATION_UNCONFIRMED');
       }
       if (record.action === 'cleanup' && remote && intent.proof) {
@@ -459,14 +592,54 @@ export function createDeliverService(options: DeliverServiceOptions) {
       return uncertain('OPERATION_UNCONFIRMED');
     }
 
-    async function perform(): Promise<DeliverResult> {
+    async function publish(
+      request: DeliverPublicationRequest,
+      previous = publishedState(),
+    ): Promise<OperationResult> {
+      const actionName = publicationAction(request);
+      const intent = {
+        step: 'publication-pending',
+        publicationRequest: request,
+        publication: previous,
+      };
+      await authorizeMutation(actionName, { step: intent.step, publication: request });
+      const remote = await scope().catch(() => undefined);
+      if (!remote) {
+        await checkpoint(actionName, intent);
+        return { status: 'pending', code: 'PUBLICATION_DEFERRED' };
+      }
+      const result = await remoteClient(actionName, intent).publish(remote, request, previous);
+      if (
+        !active &&
+        result.status === 'success' &&
+        JSON.stringify(result.publication) === JSON.stringify(previous)
+      )
+        return { ...result };
+      if (
+        result.status === 'success' &&
+        (!active || active.checkpoint.step === 'publication-pending')
+      ) {
+        // > A previously published record can be adopted without a remote write.
+        await checkpoint(actionName, {
+          ...intent,
+          step: 'publication-observed',
+          remote: remoteIdentity(remote),
+        });
+      } else if (!active && result.status !== 'blocked') await checkpoint(actionName, intent);
+      return { ...result };
+    }
+
+    async function perform(): Promise<OperationResult> {
       if (action === 'status') {
-        const current = await git.status(local);
+        const current = binding.worktreeRetired ? undefined : await git.status(local);
         const remote = await scope();
         const recordsNeedingRecovery = records().filter(needsRecovery);
+        const publication = publishedState();
         return {
           status: 'success',
-          local: current,
+          deliveryScopeId: binding.scopeId ?? binding.passId,
+          ...(current && { local: current }),
+          ...(publication && { publication }),
           ...(remote && { remote: await observeRemote.status(remote) }),
           ...(recordsNeedingRecovery.length && {
             recoveryCount: recordsNeedingRecovery.length,
@@ -485,8 +658,26 @@ export function createDeliverService(options: DeliverServiceOptions) {
           ? existing.find(({ id }) => id === input.operationId)
           : existing.filter(needsRecovery).at(-1);
         if (!record) return blocked('DELIVERY_OPERATION_NOT_FOUND');
+        abandoned = record.action === 'abandon';
+        if (
+          record.checkpoint.step === 'publication-pending' &&
+          record.checkpoint.publicationRequest &&
+          needsRecovery(record)
+        ) {
+          id = record.id;
+          active = record;
+          return publish(record.checkpoint.publicationRequest);
+        }
         const result = await recover(record);
-        if (result.status !== 'blocked' && needsRecovery(record))
+        if (result.code === 'REMOTE_PUBLICATION_PENDING' && record.checkpoint.publicationRequest) {
+          id = record.id;
+          active = record;
+          return publish(
+            record.checkpoint.publicationRequest,
+            result.publication ?? record.checkpoint.publication,
+          );
+        }
+        if ((result.status !== 'blocked' || result.observedMerge) && needsRecovery(record))
           options.save(binding, {
             ...record,
             ...(result.integration && {
@@ -499,8 +690,19 @@ export function createDeliverService(options: DeliverServiceOptions) {
         return { ...result, operationId: record.id };
       }
 
-      const previous = records().find(needsRecovery);
+      let publication: DeliverPublicationRequest | undefined;
+      if (action === 'publish-document' && input.document) {
+        const document = await options.publicationDocument?.(binding, input, signal);
+        if (!document) return blocked('PUBLICATION_DOCUMENT_UNAVAILABLE');
+        publication = { kind: 'document', document: input.document, ...document };
+      } else if (action === 'publish-index' && input.body)
+        publication = { kind: 'index', markdown: input.body };
+      else if (action === 'set-lifecycle' && input.label !== undefined)
+        publication = { kind: 'lifecycle', label: input.label };
+      else if (action === 'abandon') publication = { kind: 'abandon' };
+      const previous = records().find((record) => relatedRecovery(record, action, publication));
       if (previous) return { ...blocked('DELIVERY_RECOVERY_REQUIRED'), operationId: previous.id };
+      if (publication) return publish(publication);
 
       if (action === 'prepare') {
         await checkpoint(action, { step: 'prepare' });
@@ -560,20 +762,8 @@ export function createDeliverService(options: DeliverServiceOptions) {
           head: intent.head,
           integration: intent,
         }).integrate(remote, intent);
-        if (result.code === 'REMOTE_EXACT_INTEGRATION_UNAVAILABLE') {
-          await checkpoint(action, {
-            step: 'observe-integration',
-            head: intent.head,
-            integration: intent,
-            remote: remoteIdentity(remote),
-          });
-          return {
-            ...result,
-            next: 'recover',
-            recoveryRequired: true,
-          };
-        }
-        if (!result.integration) return { ...result };
+        if (!result.integration)
+          return { ...result, ...(result.status === 'partial' && { recoveryRequired: true }) };
         await checkpoint(action, {
           step: 'record-integration',
           head: intent.head,
@@ -634,6 +824,11 @@ export function createDeliverService(options: DeliverServiceOptions) {
       if (action === 'pr') {
         const body =
           input.bodyFile === undefined ? input.body : await readBody(binding, input.bodyFile);
+        await authorizeMutation(action, {
+          step: 'pr-content',
+          head: current.head,
+          prContent: [input.title, body].filter(Boolean).join('\n'),
+        });
         const result = await remoteClient(action, {
           step: 'pr',
           head: current.head,
@@ -643,6 +838,13 @@ export function createDeliverService(options: DeliverServiceOptions) {
           ...(input.title !== undefined && { title: input.title }),
           ...(body !== undefined && { comment: body }),
         });
+        if (!active && result.status === 'success' && result.pullRequest) {
+          await checkpoint(action, {
+            step: 'pr-observed',
+            head: current.head,
+            remote: remoteIdentity(remote),
+          });
+        }
         return {
           ...result,
           ...(result.code === 'REMOTE_PR_COMMENT_UNCONFIRMED' && { recoveryRequired: true }),
@@ -681,11 +883,10 @@ export function createDeliverService(options: DeliverServiceOptions) {
     }
 
     try {
-      let result: DeliverResult;
+      let result: OperationResult;
       try {
         result = await perform();
       } catch (error) {
-        const approval = error instanceof DeliverApprovalRequired ? error.approval : undefined;
         if (error instanceof DeliverTransportBlocked)
           result = {
             ...knownCommit,
@@ -699,7 +900,6 @@ export function createDeliverService(options: DeliverServiceOptions) {
             code: 'LOCAL_CLEANUP_UNCONFIRMED',
             remoteBranchRemoved: true,
             recoveryRequired: Boolean(active),
-            ...(approval && { approval }),
           };
         else if (knownCommit)
           result = {
@@ -707,23 +907,32 @@ export function createDeliverService(options: DeliverServiceOptions) {
             status: 'partial',
             code: 'DELIVERY_PUSH_UNCONFIRMED',
             recoveryRequired: active?.checkpoint.step === 'push',
-            ...(approval && { approval }),
           };
         else
           result = active
-            ? {
-                ...uncertain('DELIVERY_OPERATION_INTERRUPTED'),
-                ...(approval && { approval }),
-              }
-            : approval
-              ? { ...blocked('CORE_APPROVAL_REQUIRED'), approval }
-              : blocked('DELIVERY_UNAVAILABLE');
+            ? uncertain('DELIVERY_OPERATION_INTERRUPTED')
+            : blocked('DELIVERY_UNAVAILABLE');
       }
-      if (!active) return result;
+      const retireAbandoned =
+        binding.phase === 'abandoned' && abandoned && result.status === 'success';
+      if (!active) {
+        if (retireAbandoned && options.cleanupAbandoned)
+          return {
+            ...result,
+            worktreeRetired: await options.cleanupAbandoned(binding, signal).catch(() => false),
+          };
+        return result;
+      }
       const saved = outcome(
         result.recoveryRequired === true ? { ...result, status: 'unknown' } : result,
       );
       options.save(binding, { ...active, outcome: saved });
+      if (retireAbandoned && options.cleanupAbandoned)
+        return {
+          ...result,
+          operationId: active.id,
+          worktreeRetired: await options.cleanupAbandoned(binding, signal).catch(() => false),
+        };
       return { ...result, operationId: active.id };
     } finally {
       if (exclusive) locked.delete(binding.repositoryIdentity);

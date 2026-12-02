@@ -843,12 +843,7 @@ export default function contribute(server: PluginServerContext) {
         throw new Error('The saved @medium model alias is now @mid. Start a new Session.');
       if (!isLtcook) {
         const managed = Boolean(request.labels['ltcook.session']);
-        if (
-          !['pi', 'codex'].includes(request.provider) ||
-          (managed &&
-            (request.provider !== 'codex' || process.env.LTCOOK_DELIVER_ENABLED !== 'true'))
-        )
-          return;
+        if (!['pi', 'codex'].includes(request.provider) || isManagedPi) return;
         const { token, inspectGuidance } = z
           .object({ token: z.string(), inspectGuidance: z.string().optional() })
           .parse(

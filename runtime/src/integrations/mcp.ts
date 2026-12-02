@@ -362,7 +362,7 @@ export class WorkspaceMcp {
           const deliver = params.name === DELIVER_TOOL_NAME;
           const sessionId = deliver ? this.deliverSession?.(grant.agentId) : undefined;
           if (deliver && !sessionId)
-            throw new Error('Deliver requires an authorized managed Pass.');
+            throw new Error('Deliver requires authorized LTCook preparation or Pass work.');
           const inspect = params.name === INSPECT_TOOL_NAME;
           const repositoryWorkspace = inspect ? await this.inspectWorkspace(grant) : undefined;
           if (inspect && !repositoryWorkspace)

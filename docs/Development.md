@@ -301,11 +301,17 @@ Core file exploration rule for Paseo sessions with an eligible file-read grant
 and for trusted standalone Pi when the explorer is enabled. Keep usage examples in
 the tool help.
 
-Deliver uses the authenticated managed Task and approved checkout for every
-operation. The repository process primitive owns bounded execution, while
-Core records action authorization and recovery. The GitHub adapter requires
-provider enforcement of the exact reviewed head and target before initiating
-an unattended merge. Test that independent of integration observation.
+Deliver uses the authenticated preparation context or managed Task and its
+verified checkout. Core pins the effective GitHub repository when it registers
+the checkout. The adapter checks that pin at each remote mutation. The existing
+operation journal stores managed record references and pending writes.
+
+Integration follows the approved Task prerequisites and the Team's current
+review. Deliver uses GitHub's merge-commit action with the reviewed head SHA.
+It rechecks the target before submission and confirms the merge's parents, tree
+and reachability afterward. Preserve repository protections and use ordinary
+authorized Git commands where the repository requires its configured hooks.
+Cleanup follows integration and preserves useful ignored or untracked work.
 
 ---
 
@@ -1019,8 +1025,9 @@ in the no-tool case. The recovery attempt reached the correct published
 commit. The model chose separate operations, so deterministic checks provide
 the evidence for the combined commit-and-push partial response. Both arms
 of that initial run included the same Inspect cue. The pilot setup now keeps
-that cue out of sessions without Inspect. The initial result supports keeping
-Deliver opt-in and precedes the full qualification workload.
+that cue out of sessions without Inspect. The initial observation predates
+default scoped Deliver availability. Current qualification uses the
+deterministic Core, GitHub transport, and native MCP acceptance tests.
 
 #### File exploration comparison
 

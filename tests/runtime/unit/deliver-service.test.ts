@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -68,6 +68,7 @@ function localStatus(args: string[]) {
   if (args.includes('--symbolic-full-name')) return commandResult('', 1);
   if (args.includes('rev-parse')) return commandResult(head);
   if (args.includes('status')) return commandResult();
+  if (args.includes('ls-tree')) return commandResult();
   throw new Error('Unexpected mocked Git command.');
 }
 
@@ -299,14 +300,15 @@ test('permits explicit synchronization retry after a journaled fetch interruptio
   expect(fetches).toBe(2);
 });
 
-test('a later Pass revision cannot recover the earlier integration as its own evidence', async () => {
+test('checks the exact checkout before recovering integration evidence', async () => {
   let observations = 0;
   const { deliver, journal } = fixture({
     authorize: () => ({ ...binding, passRevision: 3 }),
     remote: () => remote,
-    async run() {
-      observations++;
-      throw new Error('No remote observation is needed for evidence from the wrong revision.');
+    async run({ command, args }) {
+      if (command === 'gh') observations++;
+      if (args.includes('rev-parse') && args.includes('HEAD')) return commandResult('e'.repeat(40));
+      return localStatus(args);
     },
   });
   const operationId = 'earlier-integration';
@@ -330,13 +332,159 @@ test('a later Pass revision cannot recover the earlier integration as its own ev
     outcome: { status: 'pending' },
   });
   expect(await deliver({ action: 'recover', operationId }, context)).toMatchObject({
-    status: 'failure',
-    code: 'INTEGRATION_PASS_REVISION_CHANGED',
-    next: 'verify',
+    status: 'blocked',
+    code: 'INTEGRATION_CANDIDATE_CHANGED',
   });
-  expect(journal.get(operationId)?.outcome.status).toBe('failure');
-  expect(await deliver({ action: 'prepare' }, context)).toMatchObject({ status: 'success' });
+  expect(journal.get(operationId)?.outcome.status).toBe('pending');
   expect(observations).toBe(0);
+});
+
+test('a tracked preparation document blocks final verification before remote checks', async () => {
+  let verifyCalls = 0;
+  const { deliver } = fixture({
+    async run({ args }) {
+      if (args.includes('ls-tree')) return commandResult('040000 tree fixture\tagents/draft-pr\0');
+      return localStatus(args);
+    },
+    async verify() {
+      verifyCalls++;
+      return { result: { status: 'success' } };
+    },
+  });
+  expect(await deliver({ action: 'verify' }, context)).toEqual({
+    status: 'blocked',
+    code: 'TRACKED_PREPARATION_DOCUMENTS',
+  });
+  expect(verifyCalls).toBe(0);
+});
+
+test('keeps offline publication pending across worktree adoption without blocking local work', async () => {
+  const publication = {
+    kind: 'document',
+    document: 'plan',
+    markdown: '# Approved scope',
+    revision: 'plan-4',
+  };
+  let active: DeliverBinding = {
+    ...binding,
+    phase: 'preparation',
+    passId: 'preparation',
+    scopeId: 'same-checkout',
+    worktreeIncarnation: 'original-worktree',
+  };
+  const { deliver, journal, options } = fixture({
+    authorize: () => active,
+    async publicationDocument() {
+      return { markdown: publication.markdown, revision: publication.revision };
+    },
+  });
+  const deferred = await deliver({ action: 'publish-document', document: 'plan' }, context);
+  expect(deferred).toMatchObject({ status: 'pending', code: 'PUBLICATION_DEFERRED' });
+  expect(journal.get(deferred.operationId!)?.checkpoint).toMatchObject({
+    step: 'publication-pending',
+    publicationRequest: publication,
+  });
+  expect(await deliver({ action: 'prepare' }, context)).toMatchObject({ status: 'success' });
+
+  active = { ...active, phase: 'execution', passId: 'approved-pass', taskId: 'execution-task' };
+  const restarted = createDeliverService(options);
+  expect(
+    await restarted({ action: 'recover', operationId: deferred.operationId }, context),
+  ).toEqual(deferred);
+  expect(journal.get(deferred.operationId!)?.passId).toBe('approved-pass');
+  expect(await restarted({ action: 'publish-document', document: 'plan' }, context)).toMatchObject({
+    status: 'blocked',
+    code: 'DELIVERY_RECOVERY_REQUIRED',
+    operationId: deferred.operationId,
+  });
+
+  active = { ...active, worktreeIncarnation: 'different-worktree' };
+  expect(
+    await restarted({ action: 'recover', operationId: deferred.operationId }, context),
+  ).toEqual({
+    status: 'blocked',
+    code: 'DELIVERY_OPERATION_NOT_FOUND',
+  });
+});
+
+test('recovers the exact published comment from a retired checkout without replay', async () => {
+  const url = 'https://github.com/owner/repo/pull/7';
+  const commentId = 42;
+  let connectionLost = false;
+  let worktreeRetired = false;
+  let writes = 0;
+  let comment: { id: number; html_url: string; body: string } | undefined;
+  const { deliver, options, journal } = fixture({
+    authorize(_caller, _action, _expected, _mutation, selection) {
+      expect(selection).toBe(worktreeRetired ? 'anchor-scope' : undefined);
+      return { ...binding, worktreeRetired };
+    },
+    remote: () => remote,
+    async publicationDocument() {
+      return { markdown: '# Approved scope', revision: 'plan-4' };
+    },
+    async run({ command, args, cwd }) {
+      expect(command).toBe('gh');
+      expect(cwd).toBe(worktreeRetired ? binding.repositoryRoot : binding.worktree);
+      if (args.includes('list'))
+        return commandResult(
+          JSON.stringify([
+            {
+              number: 7,
+              title: 'Prepared change',
+              url,
+              state: worktreeRetired ? 'MERGED' : 'OPEN',
+              headRefOid: head,
+              headRefName: binding.branch,
+              baseRefName: binding.targetBranch,
+              isDraft: !worktreeRetired,
+              isCrossRepository: false,
+              mergeCommit: worktreeRetired ? { oid: 'd'.repeat(40) } : null,
+            },
+          ]),
+        );
+      if (args.includes('POST')) {
+        writes++;
+        const { body } = JSON.parse(await readFile(args[args.indexOf('--input') + 1]!, 'utf8'));
+        comment = { id: commentId, html_url: `${url}#issuecomment-${commentId}`, body };
+        connectionLost = true;
+        throw new Error('Uncertain remote response');
+      }
+      if (args.includes('--paginate')) {
+        if (connectionLost) throw new Error('Uncertain remote readback');
+        return commandResult(JSON.stringify(comment ? [comment] : []));
+      }
+      throw new Error('Unexpected mocked GitHub command.');
+    },
+  });
+  const first = await deliver({ action: 'publish-document', document: 'plan' }, context);
+  expect(first).toMatchObject({ status: 'unknown', code: 'REMOTE_PUBLICATION_UNCONFIRMED' });
+  expect(writes).toBe(1);
+  expect(journal.get(first.operationId!)?.checkpoint).toMatchObject({ step: 'publish', remote });
+
+  connectionLost = false;
+  worktreeRetired = true;
+  const restarted = createDeliverService(options);
+  expect(
+    await restarted(
+      { action: 'recover', operationId: first.operationId, deliveryScopeId: 'anchor-scope' },
+      context,
+    ),
+  ).toMatchObject({
+    status: 'success',
+    publication: {
+      pullRequest: 7,
+      url,
+      documents: {
+        plan: {
+          revision: 'plan-4',
+          parts: [{ id: commentId, url: `${url}#issuecomment-${commentId}` }],
+        },
+      },
+    },
+  });
+  expect(journal.get(first.operationId!)?.outcome.status).toBe('success');
+  expect(writes).toBe(1);
 });
 
 test('keeps partial local cleanup recoverable and reauthorizes the bounded resume', async () => {
