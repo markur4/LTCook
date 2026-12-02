@@ -1473,7 +1473,7 @@ try {
   await browser('wait', '--text', 'Model aliases');
   await browser('wait', '--text', '@smart · @plan');
   await clickButton('Settings view');
-  await browser('find', 'text', workspace, 'click', '--exact');
+  await clickButton(workspace);
   await browser('wait', '--text', 'fixture/workspace');
   await browser(
     'wait',
@@ -1485,7 +1485,7 @@ try {
     'Workspace overrides remain read-only in the model alias screen',
   );
   await clickButton('Settings view');
-  await browser('find', 'text', 'User defaults', 'click', '--exact');
+  await clickButton('User defaults');
   const editSmartMapping =
     '[aria-label="Edit @smart and @plan"]:not([aria-disabled="true"]):not(:disabled)';
   await browser('wait', editSmartMapping);

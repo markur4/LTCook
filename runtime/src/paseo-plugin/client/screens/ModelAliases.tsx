@@ -72,14 +72,14 @@ export function ModelAliases(props: PluginScreenProps) {
     void paseo.workspaces.list().then(
       (result) => {
         if (!active) return;
-        setWorkspaces(
-          result.entries
-            .filter((workspace) => !workspace.internal && !workspace.archivingAt)
-            .map((workspace) => ({
-              id: workspace.id,
-              label: workspace.workspaceDirectory || workspace.projectRootPath || workspace.id,
-            })),
-        );
+        const scopes = new Map<string, string>();
+        for (const workspace of result.entries) {
+          const directory = workspace.workspaceDirectory || workspace.projectRootPath;
+          if (!directory || workspace.internal || workspace.archivingAt || scopes.has(directory))
+            continue;
+          scopes.set(directory, workspace.id);
+        }
+        setWorkspaces([...scopes].map(([label, id]) => ({ id, label })));
       },
       (failure: unknown) => {
         if (active) setError(errorMessage(failure));
