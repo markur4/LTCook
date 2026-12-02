@@ -1,6 +1,6 @@
 # Goal Plan — Agent-owned development workflows and Output Compression
 
-- **Status** — Pass 1 is integrated. Pass 2 is active.
+- **Status** — Passes 1 and 2 are integrated. Pass 3 is active.
 - **Goal** — Reduce tokens, tool calls, repeated operational reasoning, and recovery effort while preserving native execution authority.
 - **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168).
 - **Prior investigation** — [Native interception findings](output-interception/Findings.md) and [historical checklist](output-interception/TODO.md).
@@ -371,9 +371,15 @@ Output Compression changes are outside this Plan.
   was unavailable. The shared estimator and Turn Speed changes passed local
   checks. The user's existing local document move was preserved. The merged Pass
   checkout remains eligible for the repository helper once local main can sync.
-- Pass 2 uses one checkout per repository. The canonical skill is tracked in
-  [dotfiles #23](https://github.com/markur4/dotfiles/issues/23) and
-  [draft PR #24](https://github.com/markur4/dotfiles/pull/24).
+- Pass 2 merged through [dotfiles #24](https://github.com/markur4/dotfiles/pull/24)
+  and [LTCook #177](https://github.com/markur4/LTCook/pull/177). Both native
+  catalogues showed the replacement exactly once. RIED distinguishes literal
+  script invocations from documentation leads without assigning authority.
+  See the [Pass 2 checklist](agent-owned/TODO.md).
+- Pass 3 follows the [Buildben scaffold plan](buildben-scaffold/PLAN.md).
+  [Buildben #13](https://github.com/HisQu/buildben/pull/13) passed the final
+  local suite. Both wheel-generated variants ran their documented examples
+  and exposed them through RIED. Review and integration remain pending.
 - Pass 1 started from LTCook `main` at
   `796061a08aa5e38206a9d1ca65244e1c362e0c2c`. Its branch is
   `codex/dev-workflow-discovery`.
