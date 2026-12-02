@@ -1,10 +1,10 @@
 # Goal Plan — Agent-owned development workflows and Output Compression
 
-- **Status** — Follow-up execution approved. Pass 1 is active.
+- **Status** — Pass 1 is integrated. Pass 2 is active.
 - **Goal** — Reduce tokens, tool calls, repeated operational reasoning, and recovery effort while preserving native execution authority.
 - **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168).
 - **Prior investigation** — [Native interception findings](output-interception/Findings.md) and [historical checklist](output-interception/TODO.md).
-- **Active Pass** — [Central LTCook policies plan](central-policy/PLAN.md) and [checklist](central-policy/TODO.md).
+- **Active Pass** — [Agent-owned development workflows plan](agent-owned/PLAN.md) and [checklist](agent-owned/TODO.md).
 
 ## Table of contents
 
@@ -182,12 +182,12 @@ procedures for testing, building, linting, environment preparation, and
 releasing. Higher-priority repository policies and current approvals govern
 what can run.
 
-## Development workflow automation skill
+## Agent-owned development workflow skill
 
 Teach when to consolidate recurring procedures into maintained automation and
 how to make it discoverable. Keep existing repository owners such as
-`scripts/`, `src/self_dev/`, or `src/<project>_dev/`. Use `agents/dev/`
-when a suitable owner is absent. Reuse shell, task runners, standalone Python
+`scripts/`, `src/self_dev/`, or `src/<project>_dev/`. Keep maintained
+agent-owned workflows in `agents/dev/` and disposable work in scratch. Reuse shell, task runners, standalone Python
 or existing development packages. Prefer standard-library-only Python where
 practical. PEP 723 is available when appropriate, with explicit dependency
 resolution and installation cost, and uv stays optional for project use.
@@ -365,7 +365,15 @@ Output Compression changes are outside this Plan.
 - The user approved execution of the original discovery and skill Passes and
   native interception study. Issue #168 retains that delivery history.
 - The user accepted seven refinements and approved execution of the complete
-  follow-up Plan. The central LTCook policy Pass is in progress.
+  follow-up Plan. Central policies merged in [LTCook #175](https://github.com/markur4/LTCook/pull/175)
+  as `a2bb32527f22c7ad4f64e9ec974d8b1e4f143b2e`. See the [Pass 1 checklist](central-policy/TODO.md).
+  The normal CLI passed the packaged no-op on hosted GPT-6 Luna high while Ollama
+  was unavailable. The shared estimator and Turn Speed changes passed local
+  checks. The user's existing local document move was preserved. The merged Pass
+  checkout remains eligible for the repository helper once local main can sync.
+- Pass 2 uses one checkout per repository. The canonical skill is tracked in
+  [dotfiles #23](https://github.com/markur4/dotfiles/issues/23) and
+  [draft PR #24](https://github.com/markur4/dotfiles/pull/24).
 - Pass 1 started from LTCook `main` at
   `796061a08aa5e38206a9d1ca65244e1c362e0c2c`. Its branch is
   `codex/dev-workflow-discovery`.
