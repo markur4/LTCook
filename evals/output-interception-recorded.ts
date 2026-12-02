@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import { z } from 'zod';
-import {
-  CHARS_PER_TOKEN,
-  countCharacters,
-  estimateTokens,
-} from '../runtime/src/paseo-plugin/shared/token-estimation.js';
+import { CHARS_PER_TOKEN, countCharacters, estimateTokens } from '@ltcook/model-contracts';
 
 // Synthetic recorded output comparison. No repository files, secrets, or hosted endpoint are used.
 const budget = { lines: 16, bytes: 1800 };

@@ -1448,6 +1448,7 @@ try {
   await openTeamsForFixtureWorkspace();
   await clickTeamAction('Default Minimal', 'Open Leader chat');
   await waitForComposer(leader.agent.title ?? undefined);
+  stage = 'model-alias-settings';
   const workspaceDotenvFilename = (
     await run(
       settingsPython,
@@ -1478,12 +1479,17 @@ try {
   );
   await clickButton('Settings view');
   await browser('find', 'text', 'User defaults', 'click', '--exact');
-  await browser('wait', '--text', 'fixture/test');
+  const editSmartMapping =
+    '[aria-label="Edit @smart and @plan"]:not([aria-disabled="true"]):not(:disabled)';
+  await browser('wait', editSmartMapping);
   await rm(workspaceDotenv);
   await clickButton('Edit @smart and @plan');
   await browser('fill', '[aria-label="Model ID for @smart and @plan"]', 'fixture/upgraded');
   await clickButton('Save @smart and @plan');
-  await browser('wait', '--text', 'fixture/upgraded');
+  await browser('wait', '--text', 'Model mapping saved for new Sessions.');
+  await openTeamsForFixtureWorkspace();
+  await clickTeamAction('Default Minimal', 'Open Leader chat');
+  await waitForComposer(leader.agent.title ?? undefined);
   const unchangedLeader = await host.api.agents.ref(leaderId).refresh();
   assert.deepEqual(
     ResolvedModelDtoSchema.parse(unchangedLeader?.agent.metadata[RESOLVED_MODEL_METADATA_KEY]),
@@ -2695,6 +2701,7 @@ try {
   await browser('wait', '--text', 'The current source differs from the captured document.');
   await writeFile(sessionAuditSource, catalogSourceText);
 
+  stage = 'model-alias-reset';
   await clickButton('Model aliases');
   await browser('wait', '--text', '@smart · @plan');
   await clickButton('Edit @smart and @plan');

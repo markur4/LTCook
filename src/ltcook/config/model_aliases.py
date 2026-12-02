@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import TypedDict
 
 from apprc import ResolvedConfig
-from apprc.files import StaleEditError
+
+# > AppRC exports StaleEditError through an imported __all__.
+from apprc.files import StaleEditError  # pyright: ignore[reportPrivateImportUsage]
 
 from ltcook.config.app import APP_RC
 from ltcook.config.pi_config import resolve_config, resolve_global_config

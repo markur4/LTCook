@@ -1,4 +1,4 @@
-import { countCharacters } from '../../paseo-plugin/shared/token-estimation.js';
+import { countCharacters } from '@ltcook/model-contracts';
 
 type Size = { bytes: number; characters: number };
 

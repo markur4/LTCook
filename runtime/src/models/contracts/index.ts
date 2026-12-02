@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+export {
+  CHARS_PER_TOKEN,
+  countCharacters,
+  estimateCharacters,
+  estimateTokens,
+} from './token-estimation.js';
+
 export const MODEL_ALIAS_METADATA_KEY = 'ltcook.model-alias';
 export const MODEL_REASONING_METADATA_KEY = 'ltcook.reasoning';
 export const RESOLVED_MODEL_METADATA_KEY = 'ltcook.resolved-model';

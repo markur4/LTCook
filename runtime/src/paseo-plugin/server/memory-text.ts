@@ -1,4 +1,4 @@
-import { countCharacters, estimateCharacters, estimateTokens } from '../shared/token-estimation.js';
+import { countCharacters, estimateCharacters, estimateTokens } from '@ltcook/model-contracts';
 
 export type { MemoryMessage } from './memory-source.js';
 
