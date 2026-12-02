@@ -45,6 +45,8 @@ import { catalogModelAliases, resolveModel } from './models/aliases.js';
 import { redactDiagnosticText, Telemetry } from './diagnostics/telemetry.js';
 import { cleanSourceRevision, startBugScan } from './services/bugscan-integration.js';
 import { startBugFix } from './services/bugfix-integration.js';
+import { BugFixGitSafetyError } from './services/bugfix-delivery.js';
+import type { BugHunterIssueEntry } from './services/bughunter-issues.js';
 import { reserveBugHunterModelRequest } from './services/bughunter-model-usage.js';
 const EX_TEMPFAIL = 75;
 const restartResult = z.looseObject({ state: z.string(), message: z.string() });
@@ -785,14 +787,21 @@ async function run(): Promise<void> {
             }
           },
         });
+        const scanScope = bugScan.scope;
+        const issuePublications = editableCheckout
+          ? runtimeController.bugHunterRecords<BugHunterIssueEntry[]>(
+              scanScope,
+              'issue-publication',
+            )
+          : undefined;
         api.setBugScan(
           bugScan.service,
           bugScan.scope,
           editableCheckout !== undefined,
           (scope, hunts) => runtimeController.bugHunterConversations(scope, hunts),
           mode,
+          issuePublications?.load,
         );
-        const scanScope = bugScan.scope;
         const modelUsage = runtimeController.bugHunterRecords<Record<string, number>>(
           scanScope,
           'model-requests',
@@ -830,6 +839,11 @@ async function run(): Promise<void> {
             });
             api.setBugFix(bugFix);
           } catch (error) {
+            api.setBugFixSetupBlocker(
+              error instanceof BugFixGitSafetyError
+                ? error.message
+                : 'BugFix could not verify the registered LTCook repository. See diagnostics for details.',
+            );
             await telemetry
               .record({
                 code: 'bugfix.setup-blocked',

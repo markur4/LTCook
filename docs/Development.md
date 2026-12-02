@@ -456,6 +456,10 @@ outcomes. Source analysis opens the verified affected revision in the
 authorized repository. Paseo-origin evidence retains its own provenance.
 
 Dev mode additionally supports eligible source fixes under a standing grant.
+BugHunter shows why repair setup is blocked. A configured Git filter can coexist
+with BugFix when no file the operation touches uses it. BugFix blocks applicable
+external filters, external filesystem monitors, and configurations it cannot
+verify safely.
 Use `ltcook services bughunter-authorization status` to inspect its current
 scope and results. Use `grant --file` to supply a JSON scope with `targetBranch`,
 `repairKinds`, `allowedPaths`, `actions`, and `maxModelRequests`.
@@ -467,7 +471,9 @@ If the grant permits `issue.write`, use `publish-issue --file` to publish a
 repository-policy-compliant issue for a confirmed actionable finding. The JSON
 file supplies the finding `id` from status, a `title`, and the issue `body`.
 BugHunter checks existing issues before creating one and keeps an uncertain
-publication pending until it can reconcile the result.
+publication pending until it can reconcile the result. A finding with a saved
+issue shows **Open GitHub issue** in the BugHunter screen, including while
+repair setup is blocked.
 
 The supported repair classes are `proper-fix` and `workaround`. Actions include
 `worktree.create`, `source.edit`, `verify`, `git.commit`, `git.push`,

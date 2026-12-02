@@ -1,5 +1,5 @@
 import { useRef, useState, type ElementRef } from 'react';
-import { Text, View } from 'react-native';
+import { Linking, Text, View } from 'react-native';
 import { useSubscription, type PluginScreenProps } from '@getpaseo/plugin/client';
 import { Icon, ScrollView, useToast } from '@getpaseo/plugin/client/ui';
 import { bugHunterSubscription, type BugHunterSnapshot as Snapshot } from '../../shared/bughunter';
@@ -360,12 +360,26 @@ function HuntDetails({
             No findings recorded.
           </ActivityText>
         )}
-        {hunt.findings.map((finding, index) => (
+        {hunt.findings.map(({ issueUrl, ...finding }, index) => (
           <View key={`${hunt.id}:${index}`} style={{ gap: 5, paddingVertical: 5 }}>
             <ActivityText theme={theme} strong size={13}>
               {finding.confidence === 'demonstrated' ? 'Confirmed cause' : 'Hypothesis'}
             </ActivityText>
             <Label theme={theme}>{finding.cause}</Label>
+            {issueUrl && (
+              <ActivityButton
+                theme={theme}
+                label="Open GitHub issue"
+                onPress={() => {
+                  void Linking.openURL(issueUrl).catch(() => {
+                    toast.error('Could not open the GitHub issue.');
+                  });
+                }}
+              >
+                <ActivityText theme={theme}>Open GitHub issue</ActivityText>
+                <Icon name="ArrowUpRight" color={theme.colors.foregroundMuted} size={13} />
+              </ActivityButton>
+            )}
             <ActivityText theme={theme} size={14}>
               Expected behavior · {finding.expectedBehavior}
             </ActivityText>

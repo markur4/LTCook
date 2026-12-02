@@ -14,9 +14,29 @@ const conversation = z.object({
 
 export type BugHunterConversation = z.infer<typeof conversation>;
 
+export const githubIssueUrlSchema = z
+  .string()
+  .max(2048)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return (
+        url.origin === 'https://github.com' &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash &&
+        /^\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*$/.test(url.pathname)
+      );
+    } catch {
+      return false;
+    }
+  });
+
 const finding = bugScanActivity.shape.findings.element.extend({
   expectedBehavior: z.string(),
   mechanism: z.string(),
+  issueUrl: githubIssueUrlSchema.optional(),
   acceptanceCriteria: z.array(z.string()),
 });
 

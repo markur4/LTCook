@@ -140,6 +140,149 @@ async function createFixture(root: string) {
   return { batch, delivery, calls, state };
 }
 
+async function withGitFilterRepo(
+  verify: (fixture: {
+    delivery: ReturnType<typeof createBugFixDelivery>;
+    root: string;
+    batch: BugFixBatch;
+    git: (...args: string[]) => string;
+    configureFilters: () => void;
+    calls: string[];
+  }) => Promise<void>,
+) {
+  const parent = await realpath(await mkdtemp(path.join(tmpdir(), 'ltcook-git-filters-')));
+  try {
+    const root = path.join(parent, 'repo');
+    await mkdir(root);
+    const globalConfig = path.join(parent, 'gitconfig');
+    const gitEnvironment = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+      GIT_CONFIG_GLOBAL: globalConfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    const calls: string[] = [];
+    function runGit(args: string[], cwd = root) {
+      const result = Bun.spawnSync(['git', ...args], { cwd, env: gitEnvironment });
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    }
+    function git(...args: string[]) {
+      const { code, stdout, stderr } = runGit(args);
+      if (code !== 0) throw new Error(stderr);
+      return stdout.trim();
+    }
+    git('init', '-b', 'main');
+    git('config', 'user.name', 'BugFix fixture');
+    git('config', 'user.email', 'bugfix@example.invalid');
+    git('remote', 'add', 'origin', remote);
+    await writeFile(path.join(root, 'outside scope.dat'), 'untouched');
+    git('add', '--', 'outside scope.dat');
+    git('commit', '-m', 'fixture target');
+    const delivery = createBugFixDelivery({
+      worktreeDirectory: path.join(parent, 'worktrees'),
+      authorize: () => true,
+      allowedPath: () => false,
+      expectedRemote: () => remote,
+      qualified: () => false,
+      async run({ command, args, cwd }) {
+        calls.push([command, ...args].join(' '));
+        if (command !== 'git')
+          throw new Error('A Git filter fixture must not run a worktree recipe.');
+        if (args[0] === 'ls-remote')
+          return {
+            code: 0,
+            stdout: `${git('rev-parse', args.at(-1)!)}\t${args.at(-1)}\n`,
+            stderr: '',
+          };
+        return runGit(args, cwd);
+      },
+    });
+    const batch: BugFixBatch = {
+      id,
+      huntId: 'hunt',
+      scope: root,
+      targetBranch: 'main',
+      targetRevision: git('rev-parse', 'HEAD'),
+      grantRevision: 'grant',
+      status: 'running',
+      elapsedMs: 0,
+      remedies: [],
+      operations: [],
+      recoveredRemedies: [],
+    };
+    function configureFilters() {
+      for (const phase of ['clean', 'smudge', 'process'])
+        git('config', '--file', globalConfig, `filter.lfs.${phase}`, 'touch filter-ran');
+    }
+    await verify({ delivery, root, batch, git, configureFilters, calls });
+    expect(await Bun.file(path.join(root, 'filter-ran')).exists()).toBe(false);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+}
+
+test('binds a repository with unused global Git LFS filters', async () => {
+  await withGitFilterRepo(async ({ delivery, root, configureFilters }) => {
+    configureFilters();
+    expect(await delivery.inspectRepository(root, signal)).toEqual({ root, remote });
+    await writeFile(path.join(root, '.gitattributes'), '*.dat filter=lfs\n');
+    await expect(delivery.inspectRepository(root, signal)).rejects.toThrow(
+      'An external Git filter applies',
+    );
+  });
+});
+
+test('checks the entire committed target for filters before preparing a worktree', async () => {
+  await withGitFilterRepo(async ({ delivery, root, batch, git, configureFilters, calls }) => {
+    git('switch', '-c', 'repair-target');
+    await writeFile(path.join(root, '.gitattributes'), '*.dat filter=lfs\n');
+    git('add', '.gitattributes');
+    git('commit', '-m', 'attributes in target');
+    const targetRevision = git('rev-parse', 'HEAD');
+    git('switch', 'main');
+    configureFilters();
+    await expect(delivery.inspectRepository(root, signal)).resolves.toMatchObject({ root });
+    expect(
+      await delivery.perform(
+        { ...batch, targetBranch: 'repair-target', targetRevision },
+        { kind: 'prepare' },
+        signal,
+      ),
+    ).toMatchObject({
+      status: 'blocked',
+      evidence: expect.stringContaining('external Git filter'),
+    });
+    expect(calls.some((call) => call.startsWith('just '))).toBe(false);
+  });
+});
+
+test('blocks a configured external filesystem monitor before inspecting tracked files', async () => {
+  await withGitFilterRepo(async ({ delivery, root, git, calls }) => {
+    await writeFile(path.join(root, 'monitor'), '#!/bin/sh\ntouch filter-ran\n', { mode: 0o700 });
+    git('config', 'core.fsmonitor', './monitor');
+    await expect(delivery.inspectRepository(root, signal)).rejects.toThrow(
+      'An external Git filesystem monitor',
+    );
+    expect(calls.some((call) => call.startsWith('git ls-files '))).toBe(false);
+  });
+});
+
+test('blocks a branch-specific Git configuration before creating a worktree', async () => {
+  await withGitFilterRepo(async ({ delivery, root, batch, git, calls }) => {
+    await writeFile(path.join(root, 'repair.gitconfig'), '[core]\nfsmonitor = ./monitor\n');
+    git('config', 'includeIf.onbranch:bughunter/**.path', path.join(root, 'repair.gitconfig'));
+    await expect(delivery.inspectRepository(root, signal)).resolves.toMatchObject({ root });
+    expect(await delivery.perform(batch, { kind: 'prepare' }, signal)).toMatchObject({
+      status: 'blocked',
+      evidence: expect.stringContaining('worktree-specific Git configuration'),
+    });
+    expect(calls.some((call) => call.startsWith('just '))).toBe(false);
+  });
+});
+
 test('verifies and commits the exact scoped tree before review can gate integration', async () => {
   await fixture(async ({ batch, delivery, calls, state }) => {
     const verification = await delivery.perform(batch, { kind: 'verify' }, signal);

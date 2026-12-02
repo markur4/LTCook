@@ -26,6 +26,21 @@ type CommandRunner = (input: CommandInput) => Promise<CommandResult>;
 
 class DeliveryBlocked extends Error {}
 
+const gitSafetyReasons = {
+  filter: 'An external Git filter applies to a file BugFix would touch.',
+  monitor: 'An external Git filesystem monitor is configured for this checkout.',
+  configuration: 'BugFix could not verify the effective Git filter or monitor settings.',
+  attributes: 'BugFix could not verify which Git filters apply to this checkout.',
+  worktree: 'Branch- or worktree-specific Git configuration prevents safe checkout preparation.',
+};
+
+export class BugFixGitSafetyError extends DeliveryBlocked {
+  constructor(reason: keyof typeof gitSafetyReasons) {
+    super(gitSafetyReasons[reason]);
+    this.name = 'BugFixGitSafetyError';
+  }
+}
+
 interface DeliveryOptions {
   worktreeDirectory: string;
   authorize(batch: BugFixBatch, action: BugFixStage): boolean | void;
@@ -368,25 +383,98 @@ export function createBugFixDelivery(options: DeliveryOptions) {
     await noInterruptedHistory(batch.scope, signal);
   }
 
-  async function requireNoGitProcessFilters(directory: string, signal: AbortSignal) {
+  async function requireNoGitProcessFilters(
+    directory: string,
+    signal: AbortSignal,
+    revision?: string,
+  ) {
     const config = await invoke(
       'git',
-      ['config', '--get-regexp', '^(filter\\..*\\.(clean|smudge|process)|core\\.fsmonitor)$'],
+      [
+        'config',
+        '--null',
+        '--get-regexp',
+        '^(filter\\..*\\.(clean|smudge|process)|core\\.fsmonitor)$',
+      ],
       directory,
       signal,
-    );
-    if (
-      config.code === 1 ||
-      (config.code === 0 &&
-        config.stdout
-          .trim()
-          .split('\n')
-          .every((line) => /^core\.fsmonitor (true|false)$/i.test(line)))
-    )
-      return;
-    throw new DeliveryBlocked(
-      'BugFix cannot safely invoke configured external Git filters or monitors.',
-    );
+    ).catch(() => undefined);
+    signal.throwIfAborted();
+    if (config?.code === 1) return;
+    if (config?.code !== 0 || !config.stdout.endsWith('\0'))
+      throw new BugFixGitSafetyError('configuration');
+
+    const filters = new Set<string>();
+    for (const entry of config.stdout.slice(0, -1).split('\0')) {
+      const separator = entry.indexOf('\n');
+      if (separator < 0) throw new BugFixGitSafetyError('configuration');
+      const key = entry.slice(0, separator);
+      const value = entry.slice(separator + 1);
+      if (key === 'core.fsmonitor') {
+        if (!/^(?:true|false)$/i.test(value)) throw new BugFixGitSafetyError('monitor');
+      } else {
+        const name = /^filter\.(.+)\.(?:clean|smudge|process)$/.exec(key)?.[1];
+        if (!name) throw new BugFixGitSafetyError('configuration');
+        filters.add(name);
+      }
+    }
+    if (!filters.size) return;
+
+    try {
+      const output = await read(
+        'git',
+        revision
+          ? ['ls-tree', '-rz', '--name-only', revision]
+          : ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+        directory,
+        signal,
+      );
+      if (!output) return;
+      // > The command runner decodes Git output as UTF-8. Refuse ambiguous path bytes.
+      if (!output.endsWith('\0') || output.includes('\uFFFD'))
+        throw new BugFixGitSafetyError('attributes');
+      const files = [...new Set(output.slice(0, -1).split('\0'))];
+      // > Bound command arguments while preserving exact Git paths and spaces.
+      const attributes = revision ? [['--source', revision]] : [[], ['--cached']];
+      for (const flags of attributes) {
+        for (let offset = 0; offset < files.length; offset += 64) {
+          const paths = files.slice(offset, offset + 64);
+          const result = await read(
+            'git',
+            ['check-attr', '-z', ...flags, 'filter', '--', ...paths],
+            directory,
+            signal,
+          );
+          const fields = result.split('\0');
+          if (fields.pop() !== '' || fields.length !== paths.length * 3)
+            throw new BugFixGitSafetyError('attributes');
+          for (const [index, file] of paths.entries()) {
+            const field = index * 3;
+            if (fields[field] !== file || fields[field + 1] !== 'filter')
+              throw new BugFixGitSafetyError('attributes');
+            const driver = fields[field + 2]!;
+            if (filters.has(driver)) throw new BugFixGitSafetyError('filter');
+          }
+        }
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof BugFixGitSafetyError) throw error;
+      throw new BugFixGitSafetyError('attributes');
+    }
+  }
+
+  async function requireStableWorktreeConfig(directory: string, signal: AbortSignal) {
+    // > Git evaluates these includes again in the new checkout and branch.
+    const result = await invoke(
+      'git',
+      ['config', '--name-only', '--get-regexp', '^includeif\\.(gitdir(/i)?:|onbranch:)'],
+      directory,
+      signal,
+    ).catch(() => undefined);
+    signal.throwIfAborted();
+    if (result?.code === 0) throw new BugFixGitSafetyError('worktree');
+    if (result?.code !== 1) throw new BugFixGitSafetyError('configuration');
   }
 
   async function requireNoGitHooks(directory: string, names: string[], signal: AbortSignal) {
@@ -489,6 +577,8 @@ export function createBugFixDelivery(options: DeliveryOptions) {
     switch (action.kind) {
       case 'prepare': {
         const base = await expectedTarget(batch, signal);
+        await requireStableWorktreeConfig(batch.scope, signal);
+        await requireNoGitProcessFilters(batch.scope, signal, base);
         await requireNoGitHooks(
           batch.scope,
           ['post-checkout', 'post-index-change', 'reference-transaction'],
@@ -712,6 +802,7 @@ export function createBugFixDelivery(options: DeliveryOptions) {
         await requireNoGitHooks(batch.scope, ['post-index-change'], signal);
         await requireCleanTarget(batch, base, signal);
         if (!origin) {
+          await requireNoGitProcessFilters(batch.scope, signal, hash(batch.commitRevision ?? ''));
           await requireNoGitHooks(
             batch.scope,
             [
