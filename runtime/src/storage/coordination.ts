@@ -584,7 +584,7 @@ export class CoordinationStore implements CoordinationApi {
   createStep(sessionId: string, input: CreateStepInput): Step {
     return this.transaction(() => {
       const task = this.getTask(sessionId, input.taskId);
-      this.bumpPassForTask(sessionId, task.passId);
+      this.recordTaskRevision(sessionId, task, task.phase === 'cleanup');
       const position =
         input.position ??
         (this.rows<{ max: number | null }>(
@@ -622,7 +622,7 @@ export class CoordinationStore implements CoordinationApi {
     return this.transaction(() => {
       const step = this.getStep(sessionId, input.stepId);
       const task = this.getTask(sessionId, step.taskId);
-      this.bumpPassForTask(sessionId, task.passId);
+      this.recordTaskRevision(sessionId, task, task.phase === 'cleanup');
       this.database.prepare('UPDATE steps SET status = ? WHERE id = ?').run(input.status, step.id);
       return this.getStep(sessionId, step.id);
     });

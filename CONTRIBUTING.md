@@ -45,7 +45,7 @@ unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md).
 | --- | --- |
 | GitHub Issues | Durable work and its details, evidence, scope, discussion, labels, and resolution. |
 | `BACKLOG.md` | Concise issue summaries grouped into ordered planned Passes. Every actionable entry links to its GitHub Issue. |
-| `PLAN.md` | The scope and approach of the active Pass. |
+| `agents/draft-pr/PLAN.md` | The scope and implementation approach of the active Plan, including every approved Pass. |
 | `agents/draft-pr/TODO.md` | The active Pass's operational checklist for reproduction, implementation, tests, documentation, and delivery as applicable. |
 | `CHANGELOG.md` | Notable delivered changes. |
 | `CONTRIBUTING.md` | Shared rules for maintaining these records. |

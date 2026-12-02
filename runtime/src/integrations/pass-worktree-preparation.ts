@@ -174,7 +174,7 @@ export async function preparePassWorktree(workspaceRoot: string, record: PassWor
       throw new Error('The checkout creation has no confirmed absence checkpoint');
     // Git can register a worktree before its post-checkout hook fails.
     const hook = await git(
-      observed.source,
+      await openRepositoryWorkspace(intent.path),
       ['rev-parse', '--path-format=absolute', '--git-path', 'hooks/post-checkout'],
       undefined,
       true,

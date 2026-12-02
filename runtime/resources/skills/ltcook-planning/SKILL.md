@@ -16,8 +16,8 @@ Use the returned Plan ID for `ltcook planning show` and `ltcook planning questio
 Authorized preparation may include an exact checkout and explicitly scoped
 validation file paths. Use `ltcook planning continue` to continue preparation
 or revise a presented Plan. Agents use their bound `ltcook_team` operations.
-The authenticated user's CLI and native dialogs handle start, decisions and
-approval.
+The authenticated user's CLI starts planning. Use the CLI or native dialogs to
+record decisions and approval.
 
 Adjutant prefills the Plan. Leader resolves feasibility and finalizes the work,
 including the exact repository and checkout scope, Pass sequence, and Task

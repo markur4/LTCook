@@ -235,8 +235,10 @@ export class RuntimeController implements RuntimeControllerContract {
       reviewRepositories: (session, pass) =>
         this.passSpec(session.id, pass.id)?.repositories.map(({ root }) => root) ?? [],
       reviewedCheckoutCurrent: async (session, task) => {
-        if (!task.passId || !task.repositoryRoot) return false;
-        const record = this.checkoutRecord(session.id, task.passId, task.repositoryRoot);
+        if (!task.passId) return false;
+        const [repository] = this.passSpec(session.id, task.passId)?.repositories ?? [];
+        const root = task.repositoryRoot ?? repository?.root ?? session.workspaceRoot;
+        const record = this.checkoutRecord(session.id, task.passId, root);
         if (!record?.reviewedHead) return false;
         if (record.state === 'released') return record.integratedRevision !== undefined;
         if (
@@ -245,17 +247,16 @@ export class RuntimeController implements RuntimeControllerContract {
             .some(
               (item) =>
                 item.passId === task.passId &&
-                item.repositoryRoot === task.repositoryRoot &&
+                (item.repositoryRoot ?? repository?.root ?? session.workspaceRoot) === root &&
                 item.phase === 'integration' &&
                 item.status === 'completed',
             )
         )
           return true;
-        const observed = await inspectPassWorktree(task.repositoryRoot, record).catch(
-          () => undefined,
-        );
+        const observed = await inspectPassWorktree(root, record).catch(() => undefined);
+        if (!observed) return undefined;
         return (
-          observed?.entry?.head === record.reviewedHead &&
+          observed.entry?.head === record.reviewedHead &&
           observed.incarnation === record.incarnation
         );
       },
@@ -848,11 +849,10 @@ export class RuntimeController implements RuntimeControllerContract {
       };
     try {
       const { identity, incarnation, entry } = await inspectPassWorktree(root, record, signal);
-      const pass = this.store.getPass(session.id, passId);
       if (
         !entry &&
         record.reviewedHead &&
-        pass.status === 'completed' &&
+        this.store.getPass(session.id, passId).status === 'completed' &&
         !this.hasDeliverRemovalCheckpoint(session.id, passId) &&
         (await this.passCanRelease(session.id, passId, record.intent.path))
       ) {
@@ -2169,9 +2169,10 @@ Task to register: ${input.description}`,
         continue;
       const record = this.checkoutRecord(session.id, pass.id);
       if (record?.state !== 'ready' || record.reviewedHead) continue;
-      const verified = await inspectPassWorktree(session.workspaceRoot, record).catch(
-        () => undefined,
-      );
+      const verified = await inspectPassWorktree(
+        record.repositoryRoot ?? session.workspaceRoot,
+        record,
+      ).catch(() => undefined);
       if (
         verified?.identity === record.identity &&
         verified?.incarnation === record.incarnation &&
@@ -2415,13 +2416,16 @@ Task to register: ${input.description}`,
           )
             throw new Error('Task requires a repository in the approved Pass scope');
           if (command.phase === 'cleanup') {
+            const repositoryRoot =
+              command.repositoryRoot ?? repositories?.[0]?.root ?? session.workspaceRoot;
             if (
               !command.dependencyIds?.some((id) => {
                 const task = this.store.getTask(sessionId, id);
                 return (
                   task.passId === command.passId &&
                   task.phase === 'integration' &&
-                  task.repositoryRoot === command.repositoryRoot
+                  (task.repositoryRoot ?? repositories?.[0]?.root ?? session.workspaceRoot) ===
+                    repositoryRoot
                 );
               })
             )
@@ -2530,8 +2534,11 @@ Task to register: ${input.description}`,
         if (
           this.planning
             .list(sessionId)
-            .some((record) =>
-              [`${record.id}:prefill`, `${record.id}:finalize`].includes(requestId ?? ''),
+            .some(
+              ({ id, taskId }) =>
+                taskId === reportedTask.id ||
+                (requestId?.startsWith(`${id}:`) &&
+                  /^(?:prefill|finalize)(?::\d+)?$/.test(requestId.slice(id.length + 1))),
             )
         )
           throw new Error('Planning stages require planning.submit with validated document output');
@@ -3427,22 +3434,13 @@ Task to register: ${input.description}`,
 
   private async scheduleExecution(session: Session, record: PlanningRecord): Promise<void> {
     const passIds = record.passIds ?? (record.passId ? [record.passId] : []);
-    for (const [index, passId] of passIds.entries()) {
+    for (const passId of passIds) {
       let pass = this.store.getPass(session.id, passId);
+      if (!this.executionAllowed(session.id, passId)) continue;
       if (pass.status === 'pending') {
-        const dependencies = record.passSpecs?.[index]?.dependsOn;
-        const required =
-          dependencies === undefined
-            ? passIds.slice(0, index)
-            : dependencies.map(
-                (key) => passIds[record.passSpecs!.findIndex((spec) => spec.key === key)]!,
-              );
-        if (required.some((id) => this.store.getPass(session.id, id).status !== 'completed'))
-          continue;
-        if (!this.executionAllowed(session.id, passId)) continue;
         pass = this.store.updatePass(session.id, { passId, status: 'running' });
       }
-      if (pass.status !== 'running' || !this.executionAllowed(session.id, passId)) continue;
+      if (pass.status !== 'running') continue;
       let operation = this.executionHandoffs.get(passId);
       if (!operation) {
         operation = this.schedulePass(session, record, passId);

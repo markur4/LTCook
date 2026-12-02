@@ -47,7 +47,7 @@ type SchedulerDependencies = {
   completesAfterReview?(session: Session, pass: Pass): boolean;
   reviewBeforeIntegration?(session: Session, pass: Pass): boolean;
   reviewRepositories?(session: Session, pass: Pass): string[];
-  reviewedCheckoutCurrent?(session: Session, task: Task): Promise<boolean>;
+  reviewedCheckoutCurrent?(session: Session, task: Task): Promise<boolean | undefined>;
   onPassCompleted?(session: Session, pass: Pass): void;
 };
 
@@ -146,7 +146,7 @@ export class PassScheduler {
                 : 'Review the complete verified tree. Use read-only source inspection. Request changes if a correction is required. Record review.create with this assignmentId and the current Pass revision.',
             acceptance: 'Current-revision Pass-wide acceptance by the declared reviewer',
             ...(postReview &&
-              repositoryRoot === undefined && {
+              repositories.length === 0 && {
                 verificationRequirements: ['deliver.reviewed-head'],
               }),
           });
@@ -156,16 +156,18 @@ export class PassScheduler {
           reviewComplete = false;
           continue;
         }
-        if (
-          postReview &&
-          gate.status === 'completed' &&
-          !(await this.currentReviewAccepted(session, gate))
-        )
-          gate = this.store.reopenStaleReview(session.id, gate.id, repositoryRoot !== undefined);
+        const accepted =
+          gate.status === 'completed' && (await this.currentReviewAccepted(session, gate));
+        if (postReview && gate.status === 'completed' && accepted === false)
+          gate = this.store.reopenStaleReview(
+            session.id,
+            gate.id,
+            repositories.length > 0 && this.dependencies.reviewedCheckoutCurrent !== undefined,
+          );
         if (gate.status !== 'completed') {
           if (gate.status !== 'failed') await this.dispatchScheduled(session, gate);
           reviewComplete = false;
-        } else if (!(await this.currentReviewAccepted(session, gate))) {
+        } else if (!accepted) {
           reviewComplete = false;
         }
       }
@@ -190,7 +192,7 @@ export class PassScheduler {
     );
   }
 
-  private async currentReviewAccepted(session: Session, task: Task): Promise<boolean> {
+  private async currentReviewAccepted(session: Session, task: Task): Promise<boolean | undefined> {
     if (!task.passId) return false;
     const assignments = new Set(
       this.store
@@ -208,12 +210,11 @@ export class PassScheduler {
       );
     if (latest?.outcome !== 'accepted') return false;
     const pass = this.store.getPass(session.id, task.passId);
-    if (
-      (this.dependencies.reviewRepositories?.(session, pass).length ?? 0) > 1 &&
-      this.dependencies.reviewedCheckoutCurrent
-    )
+    const repositories = this.dependencies.reviewRepositories?.(session, pass) ?? [];
+    if (repositories.length <= 1 && latest.revision !== pass.revision) return false;
+    if (repositories.length > 0 && this.dependencies.reviewedCheckoutCurrent)
       return this.dependencies.reviewedCheckoutCurrent(session, task);
-    return latest.revision === pass.revision;
+    return true;
   }
 
   private async integrationReviewReady(session: Session, task: Task): Promise<boolean> {
@@ -231,7 +232,7 @@ export class PassScheduler {
     if (!gate) return !this.dependencies.teamFor(session).definition.reviewPolicy.required;
     return (
       gate.status === 'completed' &&
-      (await this.currentReviewAccepted(session, gate)) &&
+      (await this.currentReviewAccepted(session, gate)) === true &&
       taskGateBlockers(this.store, session.id, gate).length === 0
     );
   }
@@ -384,7 +385,7 @@ export class PassScheduler {
     if (this.dependencies.canAssign?.(session, binding, previous) === false) return;
     if (
       !this.isActiveExecutionPass(session.id, task.passId) ||
-      !this.integrationReviewReady(session, task) ||
+      !(await this.integrationReviewReady(session, task)) ||
       this.dependencies.canDispatch?.(session, task) === false ||
       taskGateBlockers(this.store, session.id, this.store.getTask(session.id, task.id)).length
     )

@@ -222,6 +222,13 @@ test('cleanup waits for integration and Pass completion waits for cleanup', asyn
     f.finishTask(integration);
     await f.scheduler.schedule(f.session);
     expect(f.assignments(cleanup.id)).toHaveLength(1);
+    const cleanupStep = f.store.createStep(f.session.id, {
+      taskId: cleanup.id,
+      title: 'Release the checked worktree',
+    });
+    f.store.updateStep(f.session.id, { stepId: cleanupStep.id, status: 'completed' });
+    await f.scheduler.schedule(f.session);
+    expect(f.assignments(finalReview.id)).toHaveLength(1);
     expect(f.store.getPass(f.session.id, f.pass.id).status).toBe('running');
     expect(f.store.getPass(f.session.id, f.pass.id).revision).toBe(accepted.revision);
     expect(completed).toEqual([]);

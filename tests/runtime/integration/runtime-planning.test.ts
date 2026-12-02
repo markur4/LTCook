@@ -225,6 +225,11 @@ describe('authoritative planning workflow', () => {
       expect(f.plan.stage).toBe('preparing');
       expect(f.plan.design.path).toBe(join(checkout.path, 'agents/draft-pr/DESIGN.md'));
       expect(readFileSync(f.plan.design.path, 'utf8')).toBe('# Design\n');
+      expect(await f.runtime.resolvePassWorktree(id, leaderId)).toMatchObject({
+        kind: 'assigned',
+        path: checkout.path,
+        branch: checkout.branch,
+      });
       expect(
         f.runtime.authorizeWorkspaceTool(id, leaderId, 'edit', { path: 'validation.txt' }),
       ).toMatchObject({ allowed: true, workspaceRoot: checkout.path });
@@ -259,6 +264,9 @@ describe('authoritative planning workflow', () => {
       await answerMandatory(f);
       const approved = (await f.runtime.execute(id, user, approval(f))) as typeof f.plan;
       const [first, next] = approved.passIds!;
+      await expect(
+        f.runtime.execute(id, user, { type: 'pass.update', passId: next!, status: 'running' }),
+      ).rejects.toThrow('Plan approval');
       expect(git('worktree', 'list', '--porcelain')).toBe(prepared);
       expect(existsSync(nextPath)).toBe(false);
       const handoff = f.runtime.snapshot(id).tasks.find((item) => item.passId === first)!;
@@ -1167,6 +1175,26 @@ describe('authoritative planning workflow', () => {
       expect(f.runtime.snapshot(f.snapshot.session.id).planning[0]?.stage).toBe(
         'awaiting-approval',
       );
+      const revised = (await f.runtime.execute(
+        f.snapshot.session.id,
+        { kind: 'user' },
+        { type: 'planning.continue', planId: f.plan.id },
+      )) as typeof f.plan;
+      const revisionAssignment = f.runtime
+        .snapshot(f.snapshot.session.id)
+        .assignments.find((item) => item.id === revised.assignmentId)!;
+      await expect(
+        f.runtime.execute(
+          f.snapshot.session.id,
+          { kind: 'agent', nativeAgentId: revisionAssignment.nativeAgentId },
+          {
+            type: 'report.create',
+            assignmentId: revisionAssignment.id,
+            summary: 'Done',
+            evidence: 'No revised Plan written',
+          },
+        ),
+      ).rejects.toThrow('planning.submit');
     } finally {
       await f.runtime.close();
     }

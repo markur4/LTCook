@@ -522,9 +522,13 @@ export class PlanningWorkflow {
     if (record.stage !== 'prefill' && record.stage !== 'finalize') return;
     if (record.assignmentId) return;
     const assignment = await this.dependencies.dispatch(session, record, record.stage);
-    record.taskId = assignment.taskId;
-    record.assignmentId = assignment.id;
-    this.save(record);
+    const current = this.get(session.id, record.id);
+    if (
+      current.stage === record.stage &&
+      current.planningAttempt === record.planningAttempt &&
+      !current.assignmentId
+    )
+      this.save({ ...current, taskId: assignment.taskId, assignmentId: assignment.id });
   }
   async recover(session: Session): Promise<void> {
     for (let record of this.list(session.id)) {
@@ -605,8 +609,19 @@ export class PlanningWorkflow {
       (item) =>
         (item.passIds?.includes(passId) ?? item.passId === passId) && item.stage === 'approved',
     );
+    if (!record) return false;
+    const passIds = record.passIds ?? [];
+    const index = passIds.indexOf(passId);
+    const specs = record.passSpecs ?? [];
+    const dependencies = specs[index]?.dependsOn;
+    const requiredPasses =
+      dependencies === undefined
+        ? passIds.slice(0, Math.max(0, index))
+        : dependencies.map((key) => passIds[specs.findIndex((spec) => spec.key === key)]);
     return (
-      record !== undefined &&
+      requiredPasses.every(
+        (id) => id !== undefined && this.store.getPass(sessionId, id).status === 'completed',
+      ) &&
       (record.revision === undefined ||
         this.store
           .listApprovals(sessionId)

@@ -301,6 +301,14 @@ test('every native call requires runtime authorization and runtime failures bloc
       ),
     ).toBeUndefined();
     expect(paths.at(-1)).toBe('/different/plans/Plan.md');
+    expect(
+      (
+        await guard(
+          { toolName: 'write', input: { path: '@/documents/plans/Plan.md' } },
+          { cwd: '/different/project' },
+        )
+      )?.block,
+    ).toBe(true);
     failure = true;
     expect((await guard({ toolName: 'bash', input: { command: 'anything' } }))?.block).toBe(true);
     expect((await guard({ toolName: 'ltcook_worktree', input: {} }))?.block).toBe(true);

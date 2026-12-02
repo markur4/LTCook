@@ -446,9 +446,20 @@ export default async function activate(
     // > Repository and web tools use their existing invocation-time authorization.
     if (isWebTool(event.toolName) || isRepositoryTool(event.toolName)) return;
     try {
+      const mutatesPath = event.toolName === 'write' || event.toolName === 'edit';
+      if (mutatesPath && 'path' in event.input && typeof event.input.path === 'string') {
+        const file = event.input.path;
+        // > Pi rewrites these aliases after the policy hook. Authorize a literal path.
+        if (
+          /^(@|~(?:\/|\\|$)|file:\/\/)/.test(file) ||
+          /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(file) ||
+          (process.platform === 'win32' && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(file))
+        )
+          return { block: true, reason: 'Use a literal path for a managed file edit.' };
+      }
       // > Native new/resume may change cwd; authorize exactly the path the tool will use.
       const input =
-        (['write', 'edit'].includes(event.toolName) || (bugScan && event.toolName === 'read')) &&
+        (mutatesPath || (bugScan && event.toolName === 'read')) &&
         'path' in event.input &&
         typeof event.input.path === 'string' &&
         !(bugScan && /^[@~]/.test(event.input.path)) &&
