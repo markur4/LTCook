@@ -26,7 +26,8 @@ The recorded-output evaluator can adopt the estimator here. The hosted
 compression comparison and any new extraction behavior belong to the separate
 investigation. PR #147 and its checkout remain outside the Pass.
 
-The shared estimator is `runtime/src/token-estimation.ts`. Run authorization
+The shared estimator is `runtime/src/paseo-plugin/shared/token-estimation.ts`,
+so the packaged Turn Speed plugin and the runtime use the same source. Run authorization
 and actual execution evidence is maintained by the coordinator. Keep worker
 file ownership disjoint, and record actual review, verification and integration
 in the draft PR. Pass 2 follows verified integration without further approval.

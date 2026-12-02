@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { Type } from 'typebox';
+import { estimateCharacters } from '../paseo-plugin/shared/token-estimation.js';
 import type { InspectFormat } from '../repository/inspect/adapters.js';
 import type { InspectCsvOptions } from '../repository/inspect/csv.js';
 import type { InspectOptions, InspectResult } from '../repository/inspect/engine.js';
@@ -256,7 +257,11 @@ export function createInspectTool(
         if ((input.mode === 'find') !== (input.match !== undefined))
           throw new Error('Supply a literal match for find.');
         const csv = format === 'csv' ? { delimiter, header } : undefined;
-        const maxBytes = Math.min(MAX_RESPONSE_BYTES, (input.maxOutputTokens ?? 1000) * 4);
+        // > A byte limit also bounds code points in UTF-8, conservatively for non-ASCII text.
+        const maxBytes = Math.min(
+          MAX_RESPONSE_BYTES,
+          estimateCharacters(input.maxOutputTokens ?? 1000),
+        );
         const options: InspectOptions = {
           file: source.path,
           format,

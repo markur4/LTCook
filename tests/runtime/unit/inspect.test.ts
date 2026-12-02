@@ -131,7 +131,7 @@ test('the packaged parser enforces response budgets and binds cursors to the fil
       entries: [],
       diagnostics: [expect.objectContaining({ code: 'result-budget' })],
     });
-    expect(Buffer.byteLength(JSON.stringify(small))).toBeLessThanOrEqual(1024);
+    expect(Buffer.byteLength(JSON.stringify(small))).toBeLessThanOrEqual(768);
 
     await writeFile(path.join(workspaceRoot, 'multiple.yaml'), 'name: first\n---\nname: second\n');
     expect(await tool.invoke({ file: 'multiple.yaml' }, context)).toMatchObject({

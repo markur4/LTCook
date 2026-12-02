@@ -3,11 +3,23 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
+  estimateMemoryTokens,
+  memoryPreview,
+} from '../../../runtime/src/paseo-plugin/server/memory-text.js';
+import {
   ConversationRecords,
   type MemorySource,
 } from '../../../runtime/src/session-memory/conversation.js';
 import { PastedDocuments } from '../../../runtime/src/session-memory/pasted-documents.js';
 import type { MemorySourceMessage } from '../../../runtime/src/session-memory/units.js';
+
+test('shares the code-point estimate and preserves a whole Unicode preview around evidence', () => {
+  expect(estimateMemoryTokens('é𝄞🧪x')).toBe(2);
+  expect(memoryPreview('🧪é𝄞x', 1)).toBe('🧪é𝄞');
+  expect(memoryPreview('前🧪src/check.ts 次の記録', 5, '', ['src/check.ts'])).toBe(
+    '🧪src/check.ts 次',
+  );
+});
 
 function timeline(get: () => { epoch: string; messages: MemorySourceMessage[] }): MemorySource {
   return {
