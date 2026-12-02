@@ -1,3 +1,5 @@
+import { estimateCharacters } from '../runtime/src/paseo-plugin/shared/token-estimation.js';
+
 export type Fixture = {
   name: string;
   command: string;
@@ -124,7 +126,7 @@ function boundary(tokens: number): Fixture {
   const warning = 'WARNING: verification used a deprecated fixture option.';
   const final = 'Verification complete.';
   const lines = [final];
-  let remaining = 3 * tokens - warning.length - final.length - 1;
+  let remaining = estimateCharacters(tokens) - warning.length - final.length - 1;
   for (let index = 1; remaining > 1; index++) {
     const length = Math.min(60, remaining - 1);
     lines.unshift(`Verification case ${index}: passed `.padEnd(length, '.').slice(0, length));

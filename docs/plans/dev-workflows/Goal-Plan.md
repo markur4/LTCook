@@ -1,6 +1,7 @@
 # Goal Plan — Agent-owned development workflows and Output Compression
 
-- **Status** — Passes 1–3 are integrated. Hosted Output Compression investigation is active.
+- **Status** — Passes 1–3 are integrated. The hosted investigation recommends
+  deferring production Output Compression and retaining native handling.
 - **Goal** — Reduce tokens, tool calls, repeated operational reasoning, and recovery effort while preserving native execution authority.
 - **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168).
 - **Prior investigation** — [Native interception findings](output-interception/Findings.md) and [historical checklist](output-interception/TODO.md).
@@ -383,6 +384,14 @@ Output Compression changes are outside this Plan.
   [completed checklist](buildben-scaffold/TODO.md).
 - The [hosted investigation plan](hosted-output-compression/PLAN.md) records
   the prespecified comparison budget and evaluation criteria.
+- The [hosted findings](hosted-output-compression/Findings.md) show that
+  deterministic bounds lost important diagnostics and hosted extraction
+  missed each band's latency screen. The Pi fixture proved invocation-specific
+  bypass and original retrieval with its native tool gate. The managed Core
+  path remains unqualified for those controls. Stock Codex remains unsupported.
+  No production implementation or upstream patch is justified by this Goal.
+  The [investigation PR](https://github.com/markur4/LTCook/pull/180) retains
+  exact verification, review and integration evidence.
 - Pass 1 started from LTCook `main` at
   `796061a08aa5e38206a9d1ca65244e1c362e0c2c`. Its branch is
   `codex/dev-workflow-discovery`.

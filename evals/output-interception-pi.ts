@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, open as openFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   createAgentSession,
+  createBashToolDefinition,
   DefaultResourceLoader,
   type ExtensionFactory,
   ModelRuntime,
@@ -28,7 +29,8 @@ const model = 'output-interception-fixture';
 const modeList = ['native', 'tool_result', 'context', 'context_edit'] as const;
 type Mode = (typeof modeList)[number];
 
-let planned: { name: string; args: object } | undefined;
+type PlannedCall = { name: string; args: object };
+let planned: PlannedCall | PlannedCall[] | undefined;
 let responseId = 0;
 const requests: string[] = [];
 const server = Bun.serve({
@@ -44,14 +46,12 @@ const server = Bun.serve({
     const chunk = (delta: object, finish_reason: 'tool_calls' | 'stop' | null = null) =>
       `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     const tool = next && {
-      tool_calls: [
-        {
-          index: 0,
-          type: 'function',
-          id: `${id}-call`,
-          function: { name: next.name, arguments: JSON.stringify(next.args) },
-        },
-      ],
+      tool_calls: (Array.isArray(next) ? next : [next]).map((call, index) => ({
+        index,
+        type: 'function',
+        id: `${id}-call-${index}`,
+        function: { name: call.name, arguments: JSON.stringify(call.args) },
+      })),
     };
     return new Response(
       chunk({ role: 'assistant' }) +
@@ -73,6 +73,25 @@ function markers(text: string) {
 
 const tempPaths = new Set<string>();
 const recordedOutputs: NativeRecordedOutput[] = [];
+
+async function readableFile(file: string) {
+  const handle = await openFile(file, 'r').catch(() => undefined);
+  if (!handle) return false;
+  try {
+    return (await handle.stat()).isFile();
+  } finally {
+    await handle.close();
+  }
+}
+const wireRequest = z.object({
+  messages: z.array(
+    z.object({
+      role: z.string(),
+      tool_call_id: z.string().optional(),
+      content: z.unknown().optional(),
+    }),
+  ),
+});
 async function probe(parent: string, mode: Mode) {
   const root = path.join(parent, mode);
   await mkdir(root, { mode: 0o700 });
@@ -115,12 +134,13 @@ async function probe(parent: string, mode: Mode) {
   const endResults: { structured: unknown; content: string; isError: boolean }[] = [];
   let nestedStructured: unknown;
   let streamVisible = false;
-  let nextCallNative = false;
-  let uncompressedId: string | undefined;
+  const uncompressed = new Set<string>();
+  const retainedOutputs = new Map<string, { session: string; file: string }>();
+  const callEvents: ('start' | 'finish')[] = [];
   const extension: ExtensionFactory = (pi) => {
     pi.on('tool_call', (event) => {
       if (event.toolName !== 'bash') return;
-      const args = event.input as { command?: string };
+      const args = event.input as { command?: string; nativeOutput?: boolean };
       if (
         args.command !== command &&
         args.command !== failedCommand &&
@@ -131,17 +151,23 @@ async function probe(parent: string, mode: Mode) {
         return { block: true, reason: 'Fixture command denied by the native tool gate.' };
       }
       approvals.push(`allow:${args.command}`);
-      if (args.command === command && nextCallNative) {
-        uncompressedId = event.toolCallId;
-        nextCallNative = false;
-      }
+      if (args.nativeOutput === true) uncompressed.add(event.toolCallId);
     });
-    pi.on('tool_result', (event) => {
+    pi.on('tool_result', async (event, ctx) => {
       if (event.toolName !== 'bash') return;
       const details = event.details as { fullOutputPath?: string } | undefined;
       if (details?.fullOutputPath) tempPaths.add(details.fullOutputPath);
       if (event.parentToolCallId) return;
       const content = JSON.stringify(event.content);
+      if (
+        mode === 'context_edit' &&
+        details?.fullOutputPath &&
+        (await readableFile(details.fullOutputPath))
+      )
+        retainedOutputs.set(event.toolCallId, {
+          session: ctx.sessionManager.getSessionId(),
+          file: details.fullOutputPath,
+        });
       originals.push({
         structured: event.structuredContent,
         content,
@@ -155,8 +181,12 @@ async function probe(parent: string, mode: Mode) {
         };
       }
     });
+    pi.on('tool_execution_start', (event) => {
+      if (event.toolName === 'bash') callEvents.push('start');
+    });
     pi.on('tool_execution_end', (event) => {
       if (event.toolName === 'bash' && !event.parentToolCallId) {
+        callEvents.push('finish');
         endResults.push({
           structured: event.result.structuredContent,
           content: JSON.stringify(event.result.content),
@@ -184,10 +214,37 @@ async function probe(parent: string, mode: Mode) {
       });
     }
     if (mode === 'context_edit') {
-      pi.registerCommand('fixture-native-output', {
-        description: 'Keep the next fixture Bash result native.',
-        async handler() {
-          nextCallNative = true;
+      const nativeBash = createBashToolDefinition(root);
+      pi.registerTool({
+        ...nativeBash,
+        parameters: Type.Object({
+          ...nativeBash.parameters.properties,
+          nativeOutput: Type.Optional(
+            Type.Boolean({ description: 'Keep this call’s native output.' }),
+          ),
+        }),
+      });
+      pi.registerTool({
+        name: 'fixture_original_output',
+        label: 'Fixture original output',
+        description: 'Retrieve an original line for a retained output reference in this session.',
+        parameters: Type.Object({ reference: Type.String(), line: Type.Integer({ minimum: 1 }) }),
+        async execute(_id, input, _signal, _update, ctx) {
+          const record = retainedOutputs.get(input.reference);
+          let text = 'Original output unavailable for this reference.';
+          if (record?.session === ctx.sessionManager.getSessionId()) {
+            try {
+              const retained = await readFile(record.file, 'utf8');
+              text = retained.split('\n')[input.line - 1] ?? 'Requested line unavailable.';
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+                text = 'Original output reference expired.';
+            }
+          }
+          return {
+            content: [{ type: 'text', text }],
+            details: undefined,
+          };
         },
       });
       pi.on('turn_end', (event, ctx) => {
@@ -197,15 +254,18 @@ async function probe(parent: string, mode: Mode) {
             entry?.type !== 'message' ||
             entry.message.role !== 'toolResult' ||
             entry.message.toolName !== 'bash' ||
-            entry.message.toolCallId === uncompressedId ||
+            uncompressed.has(entry.message.toolCallId) ||
             !JSON.stringify(entry.message.content).includes(rawVisible)
           )
             return [];
+          const reference = retainedOutputs.has(entry.message.toolCallId)
+            ? `\nOriginal reference: ${entry.message.toolCallId}`
+            : '';
           return [
             {
               type: 'context_edit' as const,
               targetId: id,
-              replacement: { content: [{ type: 'text' as const, text: compact }] },
+              replacement: { content: [{ type: 'text' as const, text: compact + reference }] },
             },
           ];
         });
@@ -253,7 +313,11 @@ async function probe(parent: string, mode: Mode) {
         resourceLoader: resources,
         sessionManager: manager,
         settingsManager: settings,
-        tools: ['bash', 'fixture_nested'],
+        tools: [
+          'bash',
+          'fixture_nested',
+          ...(mode === 'context_edit' ? ['fixture_original_output'] : []),
+        ],
       })
     ).session;
   };
@@ -292,7 +356,10 @@ async function probe(parent: string, mode: Mode) {
     const compaction = requests.slice(start).map(markers);
     assert(compaction.length > 0);
     const afterCompaction = await act('Turn after compaction.');
-    const denied = await act('Denied command.', { name: 'bash', args: { command: deniedCommand } });
+    const denied = await act('Denied command.', {
+      name: 'bash',
+      args: { command: deniedCommand, ...(mode === 'context_edit' && { nativeOutput: true }) },
+    });
     await assert.rejects(readFile(path.join(root, 'denied-ran')), { code: 'ENOENT' });
     await act('Failed command.', { name: 'bash', args: { command: failedCommand } });
     await act('Nested command.', { name: 'fixture_nested', args: {} });
@@ -334,18 +401,66 @@ async function probe(parent: string, mode: Mode) {
     );
     assert(!afterCompaction.nativeHead && !afterCompaction.nativeVisible);
     let nativeOptOut: boolean | undefined;
+    let parallelExecutionObserved: boolean | undefined;
+    let originalOutputRetrieval: boolean | undefined;
+    let foreignReferenceRejected: boolean | undefined;
     let timeoutPassThrough: boolean | undefined;
     let cancellationPassThrough: boolean | undefined;
     if (mode === 'context_edit') {
-      const beforeToggle = requests.length;
-      await session.prompt('/fixture-native-output');
-      assert.equal(requests.length, beforeToggle);
-      const exact = await act('Run with the user-selected native result.', {
-        name: 'bash',
-        args: { command },
-      });
-      assert(exact.nativeVisible && !exact.projected);
+      const beforeBatch = requests.length;
+      const beforeEvents = callEvents.length;
+      planned = [
+        { name: 'bash', args: { command, nativeOutput: true } },
+        { name: 'bash', args: { command } },
+      ];
+      await session.prompt('Run the two native Bash calls in the same model response.');
+      assert.equal(requests.length, beforeBatch + 2);
+      const toolMessages = () =>
+        wireRequest
+          .parse(JSON.parse(requests.at(-1)!))
+          .messages.filter((message) => message.role === 'tool');
+      const batch = toolMessages().slice(-2);
+      const exact = batch.find((message) => uncompressed.has(message.tool_call_id ?? ''));
+      const compressed = batch.find((message) => !uncompressed.has(message.tool_call_id ?? ''));
+      assert(exact && compressed && exact.tool_call_id !== compressed.tool_call_id);
+      assert(markers(JSON.stringify(exact.content)).nativeVisible);
+      assert(!markers(JSON.stringify(exact.content)).projected);
+      assert(!markers(JSON.stringify(compressed.content)).nativeVisible);
+      assert(markers(JSON.stringify(compressed.content)).projected);
+      const reference = compressed.tool_call_id;
+      assert(
+        reference &&
+          JSON.stringify(compressed.content).includes(`Original reference: ${reference}`),
+      );
+      const retainedOutput = retainedOutputs.get(reference);
+      assert(retainedOutput);
+      assert.deepEqual(approvals.slice(-2), [`allow:${command}`, `allow:${command}`]);
+      assert.equal(await readFile(path.join(root, 'witness'), 'utf8'), 'ran\nran\nran\nran\n');
       nativeOptOut = true;
+      const lifecycle = callEvents.slice(beforeEvents);
+      assert.equal(lifecycle.length, 4);
+      parallelExecutionObserved = lifecycle.slice(0, 2).every((event) => event === 'start');
+      const retrieve = { name: 'fixture_original_output', args: { reference, line: 1 } };
+      await act('Retrieve the first retained line of the projected call.', retrieve);
+      assert.equal(toolMessages().at(-1)?.content, rawHead);
+      const ownedSession = session;
+      session = await open(SessionManager.create(root, root));
+      try {
+        await act('Try a supplied reference from another session.', retrieve);
+        assert.equal(
+          toolMessages().at(-1)?.content,
+          'Original output unavailable for this reference.',
+        );
+        foreignReferenceRejected = true;
+      } finally {
+        session.dispose();
+        session = ownedSession;
+      }
+      await rm(retainedOutput.file);
+      await act('Try the expired native output reference.', retrieve);
+      assert.equal(toolMessages().at(-1)?.content, 'Original output reference expired.');
+      assert.equal(await readFile(path.join(root, 'witness'), 'utf8'), 'ran\nran\nran\nran\n');
+      originalOutputRetrieval = true;
       // Separate native exception paths should keep their original result and status.
       await act('Run the native timeout witness.', {
         name: 'bash',
@@ -382,11 +497,7 @@ async function probe(parent: string, mode: Mode) {
           `cat ./${file}.txt\nexit ${fixture.status}\n`,
         );
         await act('Run the recorded output fixture.', { name: 'bash', args: { command: cmd } });
-        const request = z
-          .object({
-            messages: z.array(z.object({ role: z.string(), content: z.unknown().optional() })),
-          })
-          .parse(JSON.parse(requests.at(-1)!));
+        const request = wireRequest.parse(JSON.parse(requests.at(-1)!));
         const content = request.messages.findLast((message) => message.role === 'tool')?.content;
         const modelFacing = z.string().parse(content);
         const original = originals.at(-1);
@@ -423,6 +534,9 @@ async function probe(parent: string, mode: Mode) {
       failedExitCode: 23,
       approvalAndEffectsMatch: true,
       nativeOptOut,
+      parallelExecutionObserved,
+      originalOutputRetrieval,
+      foreignReferenceRejected,
       timeoutPassThrough,
       cancellationPassThrough,
     };
