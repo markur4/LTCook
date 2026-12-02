@@ -90,6 +90,7 @@ test('RIED reports evidenced commands and leads from a checkout without a Justfi
             kind: 'invocation',
             name: 'test',
             source: 'package.json',
+            ownership: 'repository-owned',
             argv: ['npm', 'run', 'test'],
           }),
           expect.objectContaining({
@@ -98,11 +99,32 @@ test('RIED reports evidenced commands and leads from a checkout without a Justfi
             source: 'Makefile',
             argv: ['make', '-f', 'Makefile', 'check-local'],
           }),
-          expect.objectContaining({ kind: 'lead', source: 'agents/dev/verify-release.sh' }),
-          expect.objectContaining({ kind: 'lead', source: 'scripts/verify.sh' }),
-          expect.objectContaining({ kind: 'lead', source: 'src/self_dev' }),
-          expect.objectContaining({ kind: 'lead', source: 'src/fixture_dev' }),
-          expect.objectContaining({ kind: 'lead', name: 'Testing', source: 'README.md' }),
+          expect.objectContaining({
+            kind: 'lead',
+            source: 'agents/dev/verify-release.sh',
+            ownership: 'agent-owned',
+          }),
+          expect.objectContaining({
+            kind: 'lead',
+            source: 'scripts/verify.sh',
+            ownership: 'repository-owned',
+          }),
+          expect.objectContaining({
+            kind: 'lead',
+            source: 'src/self_dev',
+            ownership: 'repository-owned',
+          }),
+          expect.objectContaining({
+            kind: 'lead',
+            source: 'src/fixture_dev',
+            ownership: 'repository-owned',
+          }),
+          expect.objectContaining({
+            kind: 'lead',
+            name: 'Testing',
+            source: 'README.md',
+            ownership: 'unclassified',
+          }),
           expect.objectContaining({
             kind: 'lead',
             name: 'Checks',
@@ -119,6 +141,130 @@ test('RIED reports evidenced commands and leads from a checkout without a Justfi
   });
   expect(JSON.stringify(result)).not.toContain(sentinel);
   expect(existsSync(sentinel)).toBe(false);
+});
+
+test('RIED reports literal documented launchers without inferring commands from mixed shell blocks', async () => {
+  const fixture = workflowFixture();
+  const sentinel = join(fixture.home, 'project-command-ran');
+  fixture.write('agents/dev/example.sh', `#!/bin/bash\ntouch "${sentinel}"\n`);
+  fixture.write('agents/dev/example.py', 'print("check")\n');
+  fixture.write('agents/dev/mixed.sh', 'echo mixed\n');
+  fixture.write('agents/dev/ambiguous.sh', 'echo ambiguous\n');
+  fixture.write('agents/dev/commented.sh', 'echo commented\n');
+  fixture.write('agents/dev/indented.sh', 'echo indented\n');
+  fixture.write('scripts/README.txt', 'Local test procedures.\n');
+  fixture.write('agents/dev/justfile', 'check-agent:\n    @true\n');
+  fixture.write('scripts/repository.sh', 'echo check\n');
+  const outside = join(fixture.home, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'outside.sh'), 'echo outside\n');
+  symlinkSync(outside, join(fixture.workspaceRoot, 'agents/dev/linked'), 'junction');
+  fixture.write(
+    'agents/dev/README.md',
+    [
+      '## Checks',
+      'Run these commands from the repository root:',
+      '',
+      '```bash',
+      'bash agents/dev/example.sh',
+      'uv run --script agents/dev/example.py',
+      '```',
+      'Run from the repository root:',
+      '```bash',
+      'cd scripts',
+      'bash agents/dev/mixed.sh',
+      '```',
+      'Run from the repository root:',
+      '```bash',
+      'bash agents/dev/mixed.sh && echo extra',
+      '```',
+      'Run from the repository root:',
+      '```bash',
+      'bash agents/dev/missing.sh',
+      'bash agents/dev/linked/outside.sh',
+      '```',
+      'From the samples directory:',
+      '```bash',
+      'bash agents/dev/ambiguous.sh',
+      '```',
+      '<!--',
+      'Run from the repository root:',
+      '```bash',
+      'bash agents/dev/commented.sh',
+      '```',
+      '-->',
+      '    Run from the repository root:',
+      '```bash',
+      'bash agents/dev/indented.sh',
+      '```',
+    ].join('\n'),
+  );
+  fixture.write(
+    'docs/Development.md',
+    '## Checks\nRun these commands from the repository root:\n```sh\nbash scripts/repository.sh\nbash agents/dev/example.sh\n```\n',
+  );
+  const result = await fixture.read();
+  expect(result).toMatchObject({
+    value: {
+      value: {
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'lead',
+            name: 'Checks',
+            source: 'agents/dev/README.md',
+            ownership: 'unclassified',
+          }),
+          expect.objectContaining({
+            kind: 'lead',
+            source: 'scripts/README.txt',
+            ownership: 'unclassified',
+          }),
+          expect.objectContaining({
+            kind: 'invocation',
+            source: 'agents/dev/README.md',
+            workflowSource: 'agents/dev/example.py',
+            ownership: 'agent-owned',
+            argv: ['uv', 'run', '--script', 'agents/dev/example.py'],
+            cwd: '.',
+          }),
+          expect.objectContaining({
+            kind: 'invocation',
+            source: 'agents/dev/README.md',
+            workflowSource: 'agents/dev/example.sh',
+            ownership: 'agent-owned',
+            argv: ['bash', 'agents/dev/example.sh'],
+          }),
+          expect.objectContaining({
+            kind: 'invocation',
+            source: 'docs/Development.md',
+            workflowSource: 'agents/dev/example.sh',
+            ownership: 'agent-owned',
+          }),
+          expect.objectContaining({
+            kind: 'invocation',
+            source: 'docs/Development.md',
+            workflowSource: 'scripts/repository.sh',
+            ownership: 'repository-owned',
+          }),
+          expect.objectContaining({
+            kind: 'invocation',
+            source: 'agents/dev/justfile',
+            ownership: 'agent-owned',
+          }),
+        ]),
+      },
+    },
+  });
+  const serialized = JSON.stringify(result);
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/mixed.sh"');
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/ambiguous.sh"');
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/commented.sh"');
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/indented.sh"');
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/missing.sh"');
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/linked/outside.sh"');
+  expect(existsSync(sentinel)).toBe(false);
+  rmSync(join(fixture.workspaceRoot, 'agents/dev', 'example.py'));
+  expect(JSON.stringify(await fixture.read())).not.toContain('agents/dev/example.py');
 });
 
 test('RIED observes created, changed, and deleted workflows with a warm inventory cache', async () => {

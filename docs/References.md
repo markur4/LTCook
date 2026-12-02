@@ -509,6 +509,12 @@ grant. RIED reads the current checkout on demand, including uncommitted changes,
 and reports bounded evidence from task runners, package scripts, development
 directories, documentation, and CI. An invocation includes literal arguments
 when the source supports them. A lead points to a source that needs inspection.
+The `ownership` field classifies the evidenced location as `agent-owned`,
+`repository-owned`, or `unclassified`. It grants no trust or execution
+authority. For a documented Bash or uv script invocation, `source` identifies
+the guide and `workflowSource` identifies the verified script in the checkout.
+RIED requires an explicit repository-root instruction immediately before the
+shell block, such as “Run these commands from the repository root:”.
 The inventory returns at most 40 entries, interleaved by source. Use text or
 regular expression filters on workflow names to focus a large source.
 The inventory does not execute recipes or grant permission to run them.

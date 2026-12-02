@@ -1,4 +1,4 @@
-# Active checklist — Central LTCook policies
+# Delivery checklist — Central LTCook policies
 
 See the [Pass plan](PLAN.md) and [Goal plan](../Goal-Plan.md).
 
@@ -7,7 +7,7 @@ See the [Pass plan](PLAN.md) and [Goal plan](../Goal-Plan.md).
 - [x] P1.2 — Apply the shared Unicode code-point token estimate to non-Turn Speed consumers.
 - [x] P1.3 — Remove Turn Speed ratios and preserve measured usage.
 - [x] P1.4 — Align policy, verify synthetic hosted and local selection, and run Traditional Tests.
-- [ ] P1.5 — Complete combined review, integration and cleanup.
+- [x] P1.5 — Complete combined review and integration.
 
 The focused INSPECT, Session Memory and conversation record checks passed.
 INSPECT's serialized code-point paging and independent byte ceiling also
@@ -29,3 +29,9 @@ the new code-point convention.
 tests. Three native offline system cases passed. Combined review accepted
 code head `232f43a`, tree `9b80bd`. Hosted CI and branch integration are
 recorded separately in the Pass PR.
+
+LTCook #175 merged as `a2bb32527f22c7ad4f64e9ec974d8b1e4f143b2e`.
+The merged parents and reviewed tree `0bd99b` were verified. The local main
+checkout still contains the original user documentation move in progress.
+Retain the merged Pass checkout until main can be synchronized and the normal
+cleanup helper can establish local ancestry.
