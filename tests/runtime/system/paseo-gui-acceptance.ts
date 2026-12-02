@@ -1545,6 +1545,31 @@ try {
   );
   await inspectStage('separate-native-leader-chat');
 
+  stage = 'model-alias-reset';
+  const separateLeaderUrl = (await browser('get', 'url')).trim();
+  await clickButton('Model aliases');
+  await browser('wait', editSmartMapping);
+  await clickButton('Edit @smart and @plan');
+  await clickButton('Reset to inherited value');
+  await browser('wait', '--text', 'User override reset.');
+  const smartMapping = (result: Awaited<ReturnType<typeof modelAliasSettings.read>>) =>
+    result.groups.find((group) => group.setting === 'LTCOOK_MODEL_SMART');
+  const resetSmartMapping = smartMapping(await modelAliasSettings.read());
+  assert.equal(resetSmartMapping?.savedValue, null, 'Reset removes the user model default');
+  assert.equal(
+    resetSmartMapping?.effectiveValue,
+    smartMapping(initialModelSettings)?.effectiveValue,
+    'Reset reveals the inherited AppRC default',
+  );
+  // > Keep the rest of the maintained browser scenarios on their loopback model.
+  await modelAliasSettings.edit({
+    alias: 'smart',
+    value: 'fixture/test',
+    expectedSavedValue: null,
+  });
+  await browser('open', separateLeaderUrl);
+  await waitForComposer(separateLeader.agent.title);
+
   stage = 'native-team-temporary-archive';
   const desktopLeaderUrl = (await browser('get', 'url')).trim();
   await openTeamsForFixtureWorkspace();
@@ -2707,19 +2732,6 @@ try {
   await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
   await browser('wait', '--text', 'The current source differs from the captured document.');
   await writeFile(sessionAuditSource, catalogSourceText);
-
-  stage = 'model-alias-reset';
-  await clickButton('Model aliases');
-  await browser('wait', '--text', '@smart · @plan');
-  await clickButton('Edit @smart and @plan');
-  await clickButton('Reset to inherited value');
-  await browser('wait', '--text', 'User override reset.');
-  const resetModelSettings = await modelAliasSettings.read();
-  assert.equal(
-    resetModelSettings.groups.find((group) => group.setting === 'LTCOOK_MODEL_SMART')?.savedValue,
-    null,
-    'Reset removes the user model default after the fresh Session check',
-  );
 
   stage = 'native-idle-restart';
   const rejected = await fetch(`http://${host.listen}/api/ltcook/idle-restart`, {
