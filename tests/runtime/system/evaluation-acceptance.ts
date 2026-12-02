@@ -476,7 +476,7 @@ try {
       scenario === 'no-scheduled-work' ||
       scenario === 'unfinished-handoff'
     ) {
-      await assert.rejects(engine(input), /failed after its low-reasoning fallback/);
+      await assert.rejects(engine(input), { name: 'Error', message: /^targeted-fix failed: \S/ });
       assert(checkpoint, 'Failed attempts must be checkpointed before the run rejects');
       result = checkpoint;
     } else result = await engine(input);
