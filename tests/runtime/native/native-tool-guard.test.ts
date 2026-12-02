@@ -464,6 +464,8 @@ test('evaluation standing context requires matching authenticated runtime scope 
       expect(request.headers.get('authorization')).toBe('Bearer fixture-agent-token');
       const body = (await request.json()) as Record<string, unknown>;
       if (new URL(request.url).pathname === '/v1/command') return Response.json({});
+      if (new URL(request.url).pathname === '/v1/tool/authorize')
+        return Response.json({ allowed: false });
       observed.push(body);
       return body.kind === 'scope.request'
         ? Response.json(confirmation, { status })
@@ -486,17 +488,26 @@ test('evaluation standing context requires matching authenticated runtime scope 
     for (const evaluation of [false, true]) {
       if (evaluation) process.env.LTCOOK_EVAL_ARM = 'complete';
       else delete process.env.LTCOOK_EVAL_ARM;
-      const handlers = new Map<string, (event: unknown, context?: unknown) => Promise<unknown>>();
+      type Handler = (event: unknown, context?: unknown) => Promise<unknown>;
+      const handlers = new Map<string, Handler[]>();
       await activate(
         {
           on(name: string, handler: unknown) {
-            handlers.set(name, handler as (event: unknown, context?: unknown) => Promise<unknown>);
+            handlers.set(name, [...(handlers.get(name) ?? []), handler as Handler]);
           },
           registerTool() {},
+          getActiveTools: () => [],
+          setActiveTools() {},
         } as unknown as ExtensionAPI,
         () => ({ resources: [], diagnostics: [] }),
       );
-      const result = await handlers.get('before_agent_start')!({ systemPrompt: originalPrompt });
+      const beforeStart = async () => {
+        let result: unknown;
+        for (const handler of handlers.get('before_agent_start') ?? [])
+          result = (await handler({ systemPrompt: originalPrompt })) ?? result;
+        return result;
+      };
+      const result = await beforeStart();
       if (!evaluation) {
         expect(result).toBeUndefined();
         expect(observed).toEqual([]);
@@ -512,7 +523,8 @@ test('evaluation standing context requires matching authenticated runtime scope 
         nativeAgentId: 'native',
       });
       expect(observed[0]).not.toHaveProperty('passId');
-      await handlers.get('agent_start')!({}, { getSystemPrompt: () => prompt });
+      for (const handler of handlers.get('agent_start') ?? [])
+        await handler({}, { getSystemPrompt: () => prompt });
       expect(observed.find((item) => item.kind === 'prompt')?.prompt).toBe(prompt);
       for (const invalid of [
         {},
@@ -522,9 +534,9 @@ test('evaluation standing context requires matching authenticated runtime scope 
       ]) {
         confirmation = invalid;
         status = 'error' in invalid ? 403 : 200;
-        await expect(
-          handlers.get('before_agent_start')!({ systemPrompt: originalPrompt }),
-        ).rejects.toThrow('Authenticated evaluation execution scope confirmation failed');
+        await expect(beforeStart()).rejects.toThrow(
+          'Authenticated evaluation execution scope confirmation failed',
+        );
         expect(observed.at(-1)).toMatchObject({
           kind: 'runtime.error',
           operation: 'evaluation.scope',

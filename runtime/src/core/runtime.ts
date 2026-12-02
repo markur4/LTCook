@@ -439,7 +439,7 @@ export class RuntimeController implements RuntimeControllerContract {
         checkout &&
         plan.stage === 'abandoned' &&
         (action === 'abandon' || deliverRetiredActions.has(action))
-      )
+      ) {
         const binding = this.boundDelivery(
           session,
           nativeAgentId,
@@ -450,8 +450,9 @@ export class RuntimeController implements RuntimeControllerContract {
           action,
           plan,
         );
-      this.validateDeliveryPublication(binding, mutation);
-      return binding;
+        this.validateDeliveryPublication(binding, mutation);
+        return binding;
+      }
       if (checkout && plan.stage !== 'abandoned' && deliverPreparationActions.has(action)) {
         if (
           plan.preparationOnly &&
