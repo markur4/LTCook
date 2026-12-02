@@ -622,7 +622,11 @@ default hosted model is GPT-6 Luna high. Honor explicitly selected evaluation
 models and reasoning. Keep the same agent model and reasoning across matched
 arms, and report the selection. If there is no equivalent authorized hosted
 route, leave the affected case pending. Keep explicitly local and CPU-only
-benchmarks on their assigned models and inference settings. For Renamer's
+benchmarks on their assigned models and inference settings. The built-in hosted
+fallback uses packaged Synthetic Setup and the managed Codex subscription route.
+Current Setup can contain a registered checkout and user guidance. Its no-GPU
+case remains pending when there is no applicable hosted workspace authorization.
+An explicitly local summarization case can still be run separately. For Renamer's
 workspace and agent-tab title instructions, `bun evals/renamer.ts` runs one
 synthetic case through hosted `@tiny` with GPT-6 Luna at low reasoning.
 

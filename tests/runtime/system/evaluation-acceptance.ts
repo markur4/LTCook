@@ -38,6 +38,22 @@ const compactionScenario = [
 const controller = new AbortController();
 const server = createServer(async (request, response) => {
   try {
+    if (request.url === '/api/ps') {
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({
+          models: [
+            {
+              name: EVAL_MODEL,
+              digest: 'fixture',
+              size_vram: 1,
+              context_length: EVAL_CONTEXT_WINDOW,
+            },
+          ],
+        }),
+      );
+      return;
+    }
     if (request.url === '/api/tags') {
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ models: [{ name: EVAL_MODEL }] }));

@@ -679,7 +679,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
       LTCOOK_MODEL_SMART: `${provider}/${model}`,
       LTCOOK_MODEL_SMOL: `${provider}/${model}`,
       LTCOOK_MODEL_EXPENSIVE: `${provider}/${model}`,
-      ...(comparison
+      ...(comparison || job.hostedModel
         ? {
             LTCOOK_MODEL_PLAN: `${provider}/${model}`,
             LTCOOK_MODEL_MEDIUM: `${provider}/${model}`,
@@ -694,6 +694,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
       LTCOOK_EVAL_ARM: job.arm,
       LTCOOK_EVAL_ENDPOINT: inferenceEndpoint,
       ...(job.hostedModel ? { LTCOOK_EVAL_HOSTED: JSON.stringify(job.hostedModel) } : {}),
+      ...(job.hostedModel && !comparison ? { LTCOOK_EVAL_ROUTINE_HOSTED: '1' } : {}),
       ...(comparison?.arm === 'D' && captureFixture
         ? { LTCOOK_EVAL_STATUS_URL: `${captureFixture.endpoint}/status` }
         : {}),

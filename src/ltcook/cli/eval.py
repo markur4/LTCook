@@ -157,7 +157,18 @@ def _run_verdict(report: dict) -> str:
     }
     if "failed" in qualifications:
         return "failed"
-    if summary["status"] in {"cancelled", "interrupted"} or "blocked" in qualifications:
+    results = (report.get("result") or {}).get("results", {})
+    pending = any(
+        value.get("pending") is True
+        or any(task.get("pending") is True for task in value.get("tasks", []))
+        for value in results.values()
+        if isinstance(value, dict)
+    )
+    if (
+        summary["status"] in {"cancelled", "interrupted"}
+        or "blocked" in qualifications
+        or pending
+    ):
         return "blocked"
     return "passed" if summary["status"] == "completed" else "failed"
 
@@ -180,6 +191,9 @@ def _print_report(report: dict) -> None:
     for name, raw_value in result.get("results", {}).items():
         value = raw_value if isinstance(raw_value, dict) else {}
         tasks = raw_value if isinstance(raw_value, list) else value.get("tasks", [])
+        if value.get("pending") is True:
+            table.add_row(labels.get(name, name), "Pending", value.get("reason", ""))
+            continue
         if name == "paseo-comparison":
             status = value.get("liveStatus", "pending")
             table.add_row(
@@ -227,6 +241,8 @@ def _print_report(report: dict) -> None:
             table.add_row(labels.get(name, name.replace("-", " ")), "Completed", "")
     if table.row_count:
         console.print(table)
+    if model := result.get("model"):
+        console.print(f"Behavior Evaluation model · {model}", markup=False)
     comparison = result.get("results", {}).get("paseo-comparison", {})
     if model := comparison.get("hostedModel"):
         console.print(

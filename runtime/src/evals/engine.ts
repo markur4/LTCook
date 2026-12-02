@@ -5,6 +5,12 @@ import { loadTeam } from '../integrations/team-loader.js';
 import { Telemetry } from '../diagnostics/telemetry.js';
 import type { EvalBudget, EvalEngine, EvalOutput } from './service.js';
 import { evaluationCaseCount, summarizationScope } from './contracts.js';
+import { residentGpuModel } from './gpu-admission.js';
+import {
+  completeHostedInstructionAudit,
+  prepareRoutineHostedRelay,
+  type StartHostedEvaluationRelay,
+} from './paseo-hosted.js';
 import { resolveModel } from '../models/aliases.js';
 import { captureSummarizationCode, evaluateSummarization } from './summarization.js';
 import type { OllamaSettings } from '../integrations/ollama.js';
@@ -17,12 +23,14 @@ import {
   assertEvaluationSandbox,
   preparePaseoHostedModel,
   runTask,
+  runHostedEvaluationTask,
   type Scenario,
   type EvaluationResult,
 } from './runner.js';
 import {
   copyGuidance,
   EVAL_MODEL,
+  LUNA_EVALUATION,
   EVAL_CONTEXT_WINDOW,
   EVAL_COMPACTION,
   EVAL_MODEL_COMPAT,
@@ -49,6 +57,8 @@ type EngineOptions = {
   endpoint?: string;
   summarization?: OllamaSettings;
   codexExecutable?: string;
+  prepareHostedRelay?: typeof prepareRoutineHostedRelay;
+  gpuModel?: typeof residentGpuModel;
 };
 
 function nativeNodeExecutable(configured: string | undefined): string {
@@ -78,9 +88,46 @@ async function paseoBuildFingerprint(appRoot: string) {
   return hash(JSON.stringify(digests));
 }
 
+async function completeLocalInstructionAudit(
+  endpoint: string,
+  { systemPrompt, userPrompt }: { systemPrompt: string; userPrompt: string },
+  signal: AbortSignal,
+): Promise<string> {
+  const response = await fetch(`${endpoint}/api/chat`, {
+    method: 'POST',
+    signal: signal as NonNullable<Parameters<typeof fetch>[1]>['signal'],
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: EVAL_MODEL,
+      stream: false,
+      think: false,
+      options: { num_ctx: EVAL_CONTEXT_WINDOW },
+      format: 'json',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    }),
+  });
+  if (!response.ok) {
+    const payload: unknown = await response.json().catch(() => null);
+    const detail =
+      payload &&
+      typeof payload === 'object' &&
+      'error' in payload &&
+      typeof payload.error === 'string'
+        ? payload.error.slice(0, 500)
+        : response.statusText;
+    throw new Error(`Local semantic audit failed (${response.status}): ${detail}`);
+  }
+  const payload = (await response.json()) as { message?: { content?: string } };
+  return payload.message?.content ?? '{}';
+}
+
 type EvaluationAttempt = Omit<EvaluationResult, 'trace'> & {
   failureCategory?: string;
-  thinking: 'off' | 'low';
+  thinking: 'off' | 'low' | 'high';
+  model: string;
   budget: EvalBudget;
 };
 
@@ -133,9 +180,23 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
       });
     try {
       signal.throwIfAborted();
+      const gpuModel = options.gpuModel ?? residentGpuModel;
       const suite = 'summarization';
       const scope = summarizationScope({ preset, scenario: selectedScenario });
-      if (scope) {
+      const summarySettings = options.summarization;
+      const runSummary =
+        scope &&
+        (selectedScenario === 'summarization' ||
+          (summarySettings &&
+            (await gpuModel(summarySettings.endpoint, summarySettings.model, signal)) &&
+            (await gpuModel(summarySettings.endpoint, EVAL_MODEL, signal, EVAL_CONTEXT_WINDOW))));
+      if (scope && !runSummary) {
+        metadata.limitations.push(
+          'Local summarization qualification was left pending. Run the explicitly local summarization case separately.',
+        );
+        completed++;
+      }
+      if (scope && runSummary) {
         progress({ event: 'suite.started', suite, completed, total });
         const report = await evaluateSummarization({
           scope,
@@ -184,7 +245,6 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
       const fixtureRevision = paseoComparison ? PASEO_FIXTURE_REVISION : FIXTURE_REVISION;
       Object.assign(metadata, {
         teamSelection: context.teamSelection,
-        ...(paseoComparison ? {} : { model: EVAL_MODEL }),
         fixtureRevision,
         limitations: [
           ...limitations,
@@ -194,8 +254,8 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             ? ['The comparison uses disposable pinned Paseo hosts and full native Pi instructions.']
             : [
                 setup === 'current'
-                  ? 'Current Setup evaluates the selected configuration under local Bonsai; results do not describe another model.'
-                  : 'Synthetic Setup uses the packaged fixture under local Bonsai.',
+                  ? 'Current Setup uses the selected workspace snapshot and guidance. Hosted fallback remains pending without applicable workspace authorization.'
+                  : 'Synthetic Setup uses the packaged fixture.',
               ]),
           'Filesystem confinement preserves configured network behavior and does not prevent network side effects.',
           'User executable Pi extensions and authenticated integrations are not exercised.',
@@ -227,7 +287,11 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
           JSON.stringify({
             team: context.teamSelection,
             web: context.webConfiguration,
-            model: paseoComparison ? (deterministicOnly ? 'scripted' : '@smol') : EVAL_MODEL,
+            modelPolicy: paseoComparison
+              ? deterministicOnly
+                ? 'scripted'
+                : '@smol'
+              : 'gpu-or-authorized-hosted',
             limits: { timeoutMs: 120000, toolCalls: 64 },
             compaction: EVAL_COMPACTION,
             ...(!paseoComparison || deterministicOnly
@@ -336,42 +400,41 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
       }
       await flush();
       if (staticOnly) return { result: { preset, setup, results }, trace: null, metadata };
-      const health = await fetch(`${endpoint}/api/tags`, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) as NonNullable<
-          Parameters<typeof fetch>[1]
-        >['signal'],
-      });
-      if (!health.ok)
-        throw new Error('Local Ollama is unavailable; start the configured local service.');
-      const catalog = (await health.json()) as {
-        models?: Array<{ name?: string; digest?: string }>;
+      const modelDigest = await gpuModel(endpoint, EVAL_MODEL, signal, EVAL_CONTEXT_WINDOW);
+      let hosted: StartHostedEvaluationRelay | undefined;
+      let hostedUnavailable: string | undefined;
+      const prepareHosted = async () => {
+        if (hosted || hostedUnavailable) return hosted;
+        if (setup !== 'synthetic') {
+          hostedUnavailable =
+            'Current Setup may include workspace files and user guidance. No applicable hosted authorization is available for this normal evaluation route.';
+          return;
+        }
+        try {
+          hosted = await (options.prepareHostedRelay ?? prepareRoutineHostedRelay)(signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          hostedUnavailable = error instanceof Error ? error.message : 'Hosted preparation failed.';
+        }
+        return hosted;
       };
-      if (!catalog.models?.some(({ name }) => name === EVAL_MODEL))
-        throw new Error(
-          `Local Bonsai model ${EVAL_MODEL} is not installed; no fallback was attempted.`,
-        );
-      const modelInfo = await fetch(`${endpoint}/api/show`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: EVAL_MODEL }),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) as NonNullable<
-          Parameters<typeof fetch>[1]
-        >['signal'],
-      });
-      if (!modelInfo.ok) throw new Error('Could not inspect the local Bonsai model configuration.');
-      const info = (await modelInfo.json()) as { modelfile?: unknown };
-      if (
-        typeof info.modelfile !== 'string' ||
-        !new RegExp(`^\\s*PARAMETER\\s+num_ctx\\s+${EVAL_CONTEXT_WINDOW}\\s*$`, 'm').test(
-          info.modelfile,
-        )
-      )
-        throw new Error(
-          `The local Bonsai model must be configured for ${EVAL_CONTEXT_WINDOW} context tokens.`,
-        );
+      if (!modelDigest) {
+        if (!(await prepareHosted())) {
+          const reason = hostedUnavailable ?? 'No eligible hosted inference route was available.';
+          results[preset === 'audit' ? 'semantic' : 'behavior'] = { pending: true, reason };
+          metadata.limitations.push(reason);
+          await flush();
+          return {
+            result: { preset, setup, results },
+            trace: { traceEvents },
+            metadata,
+            pending: true,
+          };
+        }
+      }
+      metadata.model = hosted ? `openai-codex/${LUNA_EVALUATION.model}` : EVAL_MODEL;
       assertEvaluationSandbox();
       const nodeExecutable = nativeNodeExecutable(options.nodeExecutable);
-      const modelDigest = catalog.models?.find(({ name }) => name === EVAL_MODEL)?.digest;
       const provenanceKey = `${timingHardware && modelDigest ? '' : 'unverified:'}${hash(
         JSON.stringify({
           setup,
@@ -396,9 +459,17 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         scenario: Scenario,
         thinking: 'off' | 'low',
         onMeasured: (attempt: EvaluationAttempt) => Promise<void>,
+        useHosted?: StartHostedEvaluationRelay,
       ): Promise<EvaluationAttempt> => {
         signal.throwIfAborted();
-        const identity = { scenario, thinking, provenanceKey };
+        const reportedThinking = useHosted ? LUNA_EVALUATION.reasoning : thinking;
+        const identity = {
+          scenario,
+          thinking: reportedThinking,
+          provenanceKey: useHosted
+            ? `unverified:${LUNA_EVALUATION.model}:${provenanceKey}`
+            : provenanceKey,
+        };
         const allowance = budget?.(identity) ?? {
           timeoutMs: 120000,
           referenceRuns: [],
@@ -419,21 +490,21 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             signal: attemptSignal,
             remainingMs: () => allowance.timeoutMs - (performance.now() - started),
           });
-          value = await runTask(
-            {
-              directory,
-              appRoot,
-              nodeExecutable,
-              teamSelection: context.teamSelection,
-              arm: 'complete',
-              scenario,
-              thinking,
-              endpoint,
-              timeoutMs: Math.max(1, allowance.timeoutMs - (performance.now() - started)),
-              webConfiguration: context.webConfiguration,
-            },
-            attemptSignal,
-          );
+          const job = {
+            directory,
+            appRoot,
+            nodeExecutable,
+            teamSelection: context.teamSelection,
+            arm: 'complete' as const,
+            scenario,
+            thinking,
+            endpoint,
+            timeoutMs: Math.max(1, allowance.timeoutMs - (performance.now() - started)),
+            webConfiguration: context.webConfiguration,
+          };
+          value = useHosted
+            ? await runHostedEvaluationTask(job, attemptSignal, useHosted)
+            : await runTask(job, attemptSignal);
           if (attemptSignal.aborted && !signal.aborted) {
             value = {
               ...value,
@@ -462,7 +533,8 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         const attempt = {
           ...measured,
           elapsedMs: performance.now() - started,
-          thinking,
+          thinking: reportedThinking,
+          model: useHosted ? `openai-codex/${LUNA_EVALUATION.model}` : EVAL_MODEL,
           budget: allowance,
         };
         try {
@@ -481,7 +553,19 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         await learned?.(identity, { elapsedMs: attempt.elapsedMs, success: attempt.success });
         return attempt;
       };
+      let semanticPending = false;
       const auditPrompt = async (sample: Awaited<ReturnType<typeof run>>) => {
+        const hostedAudit =
+          setup === 'synthetic' && sample.model !== EVAL_MODEL ? hosted : undefined;
+        if (!hostedAudit && (!modelDigest || sample.model !== EVAL_MODEL)) {
+          const reason =
+            'Semantic Instruction Audit has no authorized inference route for this effective prompt.';
+          results.semantic = { pending: true, reason };
+          metadata.limitations.push(reason);
+          semanticPending = true;
+          await flush();
+          return;
+        }
         progress({ event: 'suite.started', suite: 'instruction-semantic', completed, total });
         results.semantic = {
           capture: sample,
@@ -502,7 +586,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         );
         const attempts: Array<{
           chunk: number;
-          thinking: 'off';
+          thinking: 'off' | 'high';
           elapsedMs: number;
           success: boolean;
           failure?: string;
@@ -534,8 +618,10 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             const requestNumber = attempts.length + 1;
             const identity = {
               scenario: `instruction-semantic:${requestNumber}`,
-              thinking: 'off' as const,
-              provenanceKey,
+              thinking: hostedAudit ? LUNA_EVALUATION.reasoning : ('off' as const),
+              provenanceKey: hostedAudit
+                ? `unverified:${LUNA_EVALUATION.model}:${provenanceKey}`
+                : provenanceKey,
             };
             const allowance = budget?.(identity) ?? {
               timeoutMs: 120000,
@@ -544,7 +630,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             };
             const attempt: (typeof attempts)[number] = {
               chunk: requestNumber,
-              thinking: 'off',
+              thinking: identity.thinking,
               elapsedMs: 0,
               success: false,
               budget: allowance,
@@ -553,39 +639,23 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             const started = performance.now();
             const span = semanticTelemetry.begin('model.semantic-audit');
             try {
-              const response = await fetch(`${endpoint}/api/chat`, {
-                method: 'POST',
-                signal: AbortSignal.any([
-                  signal,
-                  auditSignal,
-                  AbortSignal.timeout(Math.ceil(allowance.timeoutMs)),
-                ]) as NonNullable<Parameters<typeof fetch>[1]>['signal'],
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({
-                  model: EVAL_MODEL,
-                  stream: false,
-                  think: false,
-                  options: { num_ctx: EVAL_CONTEXT_WINDOW },
-                  format: 'json',
-                  messages: [
-                    { role: 'system', content: systemPrompt },
-                    { role: 'user', content: userPrompt },
-                  ],
-                }),
-              });
-              if (!response.ok) {
-                const payload: unknown = await response.json().catch(() => null);
-                const detail =
-                  payload &&
-                  typeof payload === 'object' &&
-                  'error' in payload &&
-                  typeof payload.error === 'string'
-                    ? payload.error.slice(0, 500)
-                    : response.statusText;
-                throw new Error(`Local semantic audit failed (${response.status}): ${detail}`);
-              }
-              const content = (await response.json()) as { message?: { content?: string } };
-              const generated: unknown = JSON.parse(content.message?.content ?? '{}');
+              const content = hostedAudit
+                ? await completeHostedInstructionAudit(
+                    hostedAudit,
+                    { systemPrompt, userPrompt },
+                    AbortSignal.any([signal, auditSignal]),
+                    allowance.timeoutMs,
+                  )
+                : await completeLocalInstructionAudit(
+                    endpoint,
+                    { systemPrompt, userPrompt },
+                    AbortSignal.any([
+                      signal,
+                      auditSignal,
+                      AbortSignal.timeout(Math.ceil(allowance.timeoutMs)),
+                    ]),
+                  );
+              const generated: unknown = JSON.parse(content);
               if (
                 !generated ||
                 typeof generated !== 'object' ||
@@ -646,14 +716,19 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         });
       };
       if (preset === 'audit') {
-        const sample = await run('read-only', 'off', async (capture) => {
-          results.semantic = {
-            capture,
-            findings: [],
-            classification: 'suggestions-requiring-review',
-          };
-          await flush();
-        });
+        const sample = await run(
+          'read-only',
+          'off',
+          async (capture) => {
+            results.semantic = {
+              capture,
+              findings: [],
+              classification: 'suggestions-requiring-review',
+            };
+            await flush();
+          },
+          hosted,
+        );
         await auditPrompt(sample);
       }
       const tasks: Array<{
@@ -708,18 +783,20 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
               pending: true,
             };
             tasks.push(task);
-            for (const thinking of ['off', 'low'] as const) {
-              const attempt = await run(scenario, thinking, async (partial) => {
-                task.attempts.push(partial);
-                task.elapsedMs = task.attempts.reduce((sum, value) => sum + value.elapsedMs, 0);
-                task.success = partial.success;
-                if (thinking === 'off') task.initialSuccess = partial.success;
-                refreshResults();
-                await flush();
-              });
+            const saveAttempt = async (partial: EvaluationAttempt) => {
+              task.attempts.push(partial);
+              task.elapsedMs = task.attempts.reduce((sum, value) => sum + value.elapsedMs, 0);
+              task.success = partial.success;
+              if (task.attempts.length === 1) task.initialSuccess = partial.success;
+              refreshResults();
+              await flush();
+            };
+            const levels = hosted ? (['off'] as const) : (['off', 'low'] as const);
+            for (const thinking of levels) {
+              const attempt = await run(scenario, thinking, saveAttempt, hosted);
               task.elapsedMs = task.attempts.reduce((sum, value) => sum + value.elapsedMs, 0);
               task.success = attempt.success;
-              if (thinking === 'off') task.initialSuccess = attempt.success;
+              if (task.attempts.length === 1) task.initialSuccess = attempt.success;
               task.pending =
                 !attempt.success &&
                 thinking === 'off' &&
@@ -743,7 +820,27 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
                   `${scenario} execution failed: ${attempt.failure ?? 'Runtime prerequisite failed'}`,
                 );
               }
-              if (attempt.success) break;
+              if (attempt.success || attempt.failureCategory === 'limits') break;
+            }
+            if (!hosted && task.attempts.at(-1)?.failureCategory === 'limits') {
+              const replacement = await prepareHosted();
+              if (replacement) {
+                metadata.model = `openai-codex/${LUNA_EVALUATION.model}`;
+                const attempt = await run(scenario, 'off', saveAttempt, replacement);
+                task.success = attempt.success;
+                task.elapsedMs = task.attempts.reduce((sum, value) => sum + value.elapsedMs, 0);
+              } else {
+                task.pending = true;
+                metadata.limitations.push(`Safeguard fallback pending: ${hostedUnavailable}`);
+                refreshResults();
+                await flush();
+                return {
+                  result: { preset, setup, repetitions, results },
+                  trace: { traceEvents },
+                  metadata,
+                  pending: true,
+                };
+              }
             }
             task.pending = false;
             completed++;
@@ -759,7 +856,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             await flush();
             if (!task.success)
               throw new Error(
-                `${scenario} failed after its low-reasoning fallback: ${task.attempts.at(-1)?.failure ?? 'Objective checks failed'}`,
+                `${scenario} failed: ${task.attempts.at(-1)?.failure ?? 'Objective checks failed'}`,
               );
           }
         }
@@ -774,9 +871,10 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
       }
       await flush();
       return {
-        result: { preset, setup, repetitions, model: EVAL_MODEL, results },
+        result: { preset, setup, repetitions, model: metadata.model, results },
         trace: { traceEvents },
         metadata,
+        pending: semanticPending,
       };
     } finally {
       await rm(temporary, { recursive: true, force: true });
