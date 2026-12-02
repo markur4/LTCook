@@ -334,7 +334,10 @@ and shells use their harness permissions for operations in other checkouts.
   available base branch or commit for comparison.
 - Ask for the workflows section to find existing checks, builds, environment
   setup, or release procedures. Inspect a lead before acting on it and follow
-  the current execution and release approvals.
+  the current execution and release approvals. RIED distinguishes agent-owned
+  workflows under `agents/dev/` from repository tooling such as `scripts/`,
+  `src/*_dev/`, and declared task runners. These categories describe the source.
+  A verified documented invocation identifies the guide and the script it runs.
 - Ask RIED to map a directory for a bounded file tree or outline a specific
   source file or directory. See the [RIED operations and limits](References.md#repository-inventory).
 - Ask the agent to explore an unfamiliar JSON, TOML, YAML, XML, CSV, or Markdown

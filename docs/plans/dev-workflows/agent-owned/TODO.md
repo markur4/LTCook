@@ -2,7 +2,7 @@
 
 See the [Pass plan](PLAN.md) and [Goal plan](../Goal-Plan.md).
 
-- [ ] P2.0 — Prepare both shared checkouts and publish their draft PRs.
+- [x] P2.0 — Prepare both shared checkouts and publish their draft PRs.
 - [x] P2.1 — Rename the canonical skill and retire its exact former managed target.
 - [x] P2.2 — Implement ownership, scratch, maintenance and promotion guidance.
 - [ ] P2.3 — Classify RIED workflow sources and verify documented scaffold invocations.

@@ -8,12 +8,15 @@ import type { RepositoryWorkspace } from '../workspace.js';
 interface WorkflowEvidence {
   source: string;
   name: string;
+  ownership: WorkflowOwnership;
   purpose?: string;
   prerequisites?: string[];
 }
 
+type WorkflowOwnership = 'agent-owned' | 'repository-owned' | 'unclassified';
+
 export type DevelopmentWorkflow = WorkflowEvidence &
-  ({ kind: 'invocation'; argv: string[]; cwd: string } | { kind: 'lead' });
+  ({ kind: 'invocation'; argv: string[]; cwd: string; workflowSource?: string } | { kind: 'lead' });
 
 export interface DevelopmentWorkflows {
   source: 'workflows';
@@ -63,6 +66,13 @@ function visible(source: string): boolean {
   );
 }
 
+function workflowOwnership(source: string, runner = false): WorkflowOwnership {
+  if (source.startsWith('agents/dev/')) return 'agent-owned';
+  if (runner || source.startsWith('scripts/') || /^src\/[a-zA-Z_][\w-]*_dev(?:\/|$)/.test(source))
+    return 'repository-owned';
+  return 'unclassified';
+}
+
 class WorkflowDiscovery {
   private readonly itemsBySource = new Map<string, Map<string, DevelopmentWorkflow>>();
   private readonly sources = new Map<string, Promise<string | undefined>>();
@@ -98,20 +108,33 @@ class WorkflowDiscovery {
       items = new Map<string, DevelopmentWorkflow>();
       this.itemsBySource.set(item.source, items);
     }
-    if (items.has(item.name)) return;
+    const key =
+      item.kind === 'invocation' && item.workflowSource
+        ? `${item.name}\0${item.workflowSource}`
+        : item.name;
+    if (items.has(key)) return;
     if (items.size === maximumItems) {
       this.result.truncated = true;
       return;
     }
-    items.set(item.name, item);
+    items.set(key, item);
   }
 
-  lead(source: string, name: string, purpose: string) {
-    this.add({ kind: 'lead', source, name, purpose });
+  lead(source: string, name: string, purpose: string, runner = false) {
+    this.add({ kind: 'lead', source, name, purpose, ownership: workflowOwnership(source, runner) });
   }
 
-  invocation(source: string, name: string, argv: string[], cwd = '.') {
-    this.add({ kind: 'invocation', source, name, argv, cwd, prerequisites: [argv[0]!] });
+  invocation(source: string, name: string, argv: string[], workflowSource?: string) {
+    this.add({
+      kind: 'invocation',
+      source,
+      name,
+      argv,
+      cwd: '.',
+      prerequisites: [argv[0]!],
+      ownership: workflowOwnership(workflowSource ?? source, workflowSource === undefined),
+      ...(workflowSource !== undefined && { workflowSource }),
+    });
   }
 
   private async resolve(source: string, kind: 'file' | 'directory') {
@@ -249,7 +272,7 @@ async function discoverPackageScripts(scan: WorkflowDiscovery) {
   for (const [name, script] of Object.entries(scripts)) {
     if (typeof script !== 'string' || !script.trim() || !taskName.test(name)) continue;
     if (manager) scan.invocation(source, name, [manager, 'run', name]);
-    else scan.lead(source, name, 'Package script with no unambiguous package manager.');
+    else scan.lead(source, name, 'Package script with no unambiguous package manager.', true);
   }
 }
 
@@ -267,7 +290,12 @@ async function discoverMake(scan: WorkflowDiscovery) {
   const recipePrefix =
     /^(?!\t)\s*(?:(?:override|export|private)\s+)*\.RECIPEPREFIX\s*(?::+|[+?!])?=/;
   if (lines.some((line) => recipePrefix.test(line))) {
-    scan.lead(source, path.posix.basename(source), 'Make recipe prefixes require inspection.');
+    scan.lead(
+      source,
+      path.posix.basename(source),
+      'Make recipe prefixes require inspection.',
+      true,
+    );
     return;
   }
   for (const [index, raw] of lines.entries()) {
@@ -300,7 +328,12 @@ async function discoverMake(scan: WorkflowDiscovery) {
   const recipes = [...rules].filter(([name, body]) => body || phony.has(name));
   for (const [name] of recipes) scan.invocation(source, name, ['make', '-f', source, name]);
   if (dynamic || !recipes.length)
-    scan.lead(source, path.posix.basename(source), 'Additional Make targets require inspection.');
+    scan.lead(
+      source,
+      path.posix.basename(source),
+      'Additional Make targets require inspection.',
+      true,
+    );
 }
 
 type JustSource = { source: string; modules: string[]; uncertain?: true };
@@ -409,11 +442,16 @@ async function discoverJust(scan: WorkflowDiscovery, directory: string) {
       if (!incomplete && evidence.length === 1 && item.known)
         scan.invocation(item.source, name, ['just', '--justfile', root, name]);
       else
-        scan.lead(item.source, name, 'Just recipe arguments or applicability require inspection.');
+        scan.lead(
+          item.source,
+          name,
+          'Just recipe arguments or applicability require inspection.',
+          true,
+        );
     }
   }
   if (incomplete || !recipes.size)
-    scan.lead(root, path.posix.basename(root), 'Additional Just recipes require inspection.');
+    scan.lead(root, path.posix.basename(root), 'Additional Just recipes require inspection.', true);
 }
 
 function developmentScript(name: string) {
@@ -494,23 +532,62 @@ const developmentDocuments = [
   'scripts/README.md',
 ];
 
+const maximumDocumentInvocations = 5;
+
+function documentedScript(line: string) {
+  const command =
+    /^(bash|uv[ \t]+run[ \t]+--script)[ \t]+((?:[a-zA-Z0-9_][\w.-]*\/)+[a-zA-Z0-9_][\w.-]*)$/.exec(
+      line.trim(),
+    );
+  const launcher = command?.[1];
+  const target = command?.[2];
+  if (!launcher || !target || workflowOwnership(target) === 'unclassified') return;
+  if (launcher === 'bash' ? !/\.(?:sh|bash)$/.test(target) : !target.endsWith('.py')) return;
+  return { target, argv: [...launcher.split(/[ \t]+/), target] };
+}
+
 async function discoverDocumentation(scan: WorkflowDiscovery) {
   for (const source of developmentDocuments) {
     const input = await scan.text(source);
     if (input === undefined) continue;
     let headings = 0;
+    let invocations = 0;
     let fence: string | undefined;
+    let scripts: NonNullable<ReturnType<typeof documentedScript>>[] | undefined;
     for (const line of input.split(/\r?\n/)) {
-      const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-      if (marker) {
-        if (!fence) fence = marker;
-        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fence) {
+        const closing = marker?.[1];
+        if (
+          closing &&
+          closing[0] === fence[0] &&
+          closing.length >= fence.length &&
+          !marker?.[2]?.trim()
+        ) {
+          for (const { target, argv } of scripts ?? []) {
+            if (invocations === maximumDocumentInvocations) break;
+            invocations++;
+            if (await scan.file(target))
+              scan.invocation(source, path.posix.basename(target), argv, target);
+          }
+          fence = undefined;
+          scripts = undefined;
+        } else if (scripts && line.trim()) {
+          const script = documentedScript(line);
+          if (script && scripts.length < maximumDocumentInvocations) scripts.push(script);
+          else scripts = undefined;
+        }
         continue;
       }
-      const heading = !fence && /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
-      if (!heading || !developmentPurpose.test(heading)) continue;
+      if (marker?.[1]) {
+        fence = marker[1];
+        if (/^(?:bash|sh|shell)$/.test(marker[2]?.trim() ?? '')) scripts = [];
+        continue;
+      }
+      const heading = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
+      if (headings === 5 || !heading || !developmentPurpose.test(heading)) continue;
       scan.lead(source, heading, 'Documented procedure. Inspect its invocation and prerequisites.');
-      if (++headings === 5) break;
+      headings++;
     }
     if (!headings && !/^readme\./i.test(path.posix.basename(source)))
       scan.lead(
@@ -581,7 +658,7 @@ export async function readDevelopmentWorkflows(
   await discoverDocumentation(scan);
   await discoverCi(scan);
   for (const [source, purpose] of runnerEvidence)
-    if (await scan.file(source)) scan.lead(source, path.posix.basename(source), purpose);
+    if (await scan.file(source)) scan.lead(source, path.posix.basename(source), purpose, true);
   await workspace.assertUnchanged();
   return scan.finish();
 }

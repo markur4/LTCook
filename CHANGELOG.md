@@ -36,6 +36,9 @@ All notable changes to `ltcook` will be documented in this file.
 - RIED discovers repository development workflows on demand, with evidenced
   invocations, source leads, and live worktree updates.
 
+- RIED distinguishes agent-owned and repository-owned workflow sources and
+  verifies declared literal Bash and `uv run --script` invocations.
+
 - Paseo Activity separates Recent tool and shell calls, groups shell calls by
   executable, and opens the recorded command and output in a reusable Tool Call tab.
 
