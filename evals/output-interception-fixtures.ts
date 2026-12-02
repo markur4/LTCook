@@ -1,4 +1,4 @@
-import { estimateCharacters } from '../runtime/src/paseo-plugin/shared/token-estimation.js';
+import { estimateCharacters } from '@ltcook/model-contracts';
 
 export type Fixture = {
   name: string;

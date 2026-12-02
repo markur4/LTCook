@@ -122,6 +122,48 @@ function snapshotFor(
 }
 
 describe('native runtime boundary', () => {
+  test('allows model alias settings edits only with user authority and a valid request', async () => {
+    const secret = 'model-alias-settings-test-secret';
+    const nativeAgentId = 'agent-trying-to-edit-models';
+    const api = new RuntimeApi(
+      undefined,
+      secret,
+      `127.0.0.1:${await freePort()}`,
+      new SessionActivation(),
+    );
+    const endpoint = await api.listen();
+    const initialModel = 'openai-codex/gpt-6.2-sol';
+    const replacement = 'openai-codex/test-release';
+    let savedModel: string | null = initialModel;
+    api.setModelAliasSettings({
+      async read() {
+        return { groups: [] };
+      },
+      async edit(input) {
+        savedModel = input.value;
+        return { groups: [] };
+      },
+    });
+    const edit = (bearer: string, input: object) =>
+      fetch(`${endpoint}/v1/model/aliases/edit`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+    const request = { alias: 'smart', value: replacement, expectedSavedValue: initialModel };
+    try {
+      expect(
+        (await edit(agentBearer(secret, nativeAgentId), { ...request, nativeAgentId })).status,
+      ).toBe(403);
+      expect((await edit(secret, { ...request, workspaceRoot: '/unrelated' })).status).toBe(400);
+      expect(savedModel).toBe(initialModel);
+      expect((await edit(secret, request)).status).toBe(200);
+      expect(savedModel).toBe(replacement);
+    } finally {
+      await api.close();
+    }
+  });
+
   test('applies Activity user authority and route validation before runtime readiness', async () => {
     const secret = 'activity-family-secret';
     const nativeAgentId = 'ordinary-agent';

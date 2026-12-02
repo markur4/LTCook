@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { Type } from 'typebox';
-import { estimateCharacters } from '../paseo-plugin/shared/token-estimation.js';
+import { estimateCharacters } from '@ltcook/model-contracts';
 import type { InspectFormat } from '../repository/inspect/adapters.js';
 import type { InspectCsvOptions } from '../repository/inspect/csv.js';
 import type { InspectOptions, InspectResult } from '../repository/inspect/engine.js';

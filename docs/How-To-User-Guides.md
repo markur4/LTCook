@@ -738,6 +738,24 @@ management commands rather than inventing another configuration editor.
 
 ## Choose a model alias
 
+Open **Model aliases** next to **Teams** in Paseo, or choose **Manage aliases**
+from the LTCook new-conversation model picker. The screen shows the model each
+alias points to, its reasoning preset, and where the model setting came from.
+
+To switch to a new model, select **Edit** on the shared mapping and enter the
+exact model ID. Enter `provider/model` for a hosted mapping and the Ollama
+model ID for a local mapping. The editor shows every alias affected by the
+change. For instance, changing the model for `@smart` also changes the model
+for `@plan`. Select **Save** to write the user default to AppRC. Select
+**Reset** to remove that saved override and use the inherited value.
+
+Select a Paseo workspace to inspect the effective AppRC values for its working
+directory. A workspace setting or shell export can take precedence over a user
+default. The three Ollama mappings use global AppRC settings. The
+`@local-tiny` setting also supplies the model used by `ltcook_summarize`,
+which picks up the new model when LTCook restarts. Workspace Organizer and
+Renamer pick up changes to the `@smol` / `@tiny` mapping on restart as well.
+
 | Alias | Model | Preset reasoning |
 | --- | --- | --- |
 | `@smol` | GPT-6 Luna | Provider default |
@@ -758,9 +776,10 @@ preset, and the provider default, in that order. The composer shows when a
 setting overrides the alias preset. For example, the default Team's Reviewer
 uses `@plan` with its explicit high effort. Spark supports off, low, and high.
 
-The draft previews runtime defaults. Workspace AppRC settings are applied at
-launch. Paseo saves the resolved provider, model, and reasoning with the
-conversation. Reopening it uses the last saved native settings even after the
+The draft previews current user defaults. Reopen or refresh the picker after
+editing a mapping. At launch LTCook resolves the current AppRC settings for
+the target directory. Paseo saves the resolved provider, model, and reasoning
+with the conversation. Reopening it uses the last saved native settings even after the
 configured model for an alias changes. A live change through Paseo's native
 controls updates the settings shown in the running conversation.
 

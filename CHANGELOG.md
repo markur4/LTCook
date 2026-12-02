@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Model aliases in Paseo shows shared model mappings and their reasoning
+  presets, and lets you edit or reset LTCook user defaults.
+
 - RIED discovers repository development workflows on demand, with evidenced
   invocations, source leads, and live worktree updates.
 

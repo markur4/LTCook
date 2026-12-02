@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+export {
+  CHARS_PER_TOKEN,
+  countCharacters,
+  estimateCharacters,
+  estimateTokens,
+} from './token-estimation.js';
+
 export const MODEL_ALIAS_METADATA_KEY = 'ltcook.model-alias';
 export const MODEL_REASONING_METADATA_KEY = 'ltcook.reasoning';
 export const RESOLVED_MODEL_METADATA_KEY = 'ltcook.resolved-model';
@@ -76,3 +83,36 @@ export const ModelCatalogResponseSchema = z
     }
   });
 export type ModelCatalogResponse = z.infer<typeof ModelCatalogResponseSchema>;
+
+export const ModelAliasSettingsReadSchema = z.strictObject({
+  workspaceRoot: z.string().min(1).max(8192).optional(),
+});
+export type ModelAliasSettingsRead = z.infer<typeof ModelAliasSettingsReadSchema>;
+
+export const ModelAliasSettingsEditSchema = z.strictObject({
+  alias: ModelAliasSchema,
+  value: z.string().max(4096).nullable(),
+  expectedSavedValue: z.string().nullable(),
+});
+export type ModelAliasSettingsEdit = z.infer<typeof ModelAliasSettingsEditSchema>;
+
+export const ModelAliasSettingValueSchema = z.object({
+  savedValue: z.string().nullable(),
+  effectiveValue: z.string().nullable(),
+  source: z.enum(['default', 'user', 'workspace', 'shell', 'dotenv']),
+});
+
+export const ModelAliasSettingsResponseSchema = z.object({
+  groups: z.array(
+    ModelAliasSettingValueSchema.extend({
+      setting: z.string().min(1),
+      aliases: z
+        .array(z.object({ alias: ModelAliasSchema, preset: ReasoningEffortSchema.optional() }))
+        .min(1),
+      provider: z.string().optional(),
+      model: z.string().optional(),
+      error: z.string().optional(),
+    }),
+  ),
+});
+export type ModelAliasSettingsResponse = z.infer<typeof ModelAliasSettingsResponseSchema>;

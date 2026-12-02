@@ -1,4 +1,4 @@
-import { countCharacters, estimateTokens } from '../../shared/token-estimation';
+import { countCharacters, estimateTokens } from '@ltcook/model-contracts';
 
 /**
  * Pure per-agent turn meter. No SDK, no timers, no I/O: every action carries

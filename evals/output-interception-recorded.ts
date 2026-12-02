@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import { z } from 'zod';
-import {
-  CHARS_PER_TOKEN,
-  countCharacters,
-  estimateTokens,
-} from '../runtime/src/paseo-plugin/shared/token-estimation.js';
+import { CHARS_PER_TOKEN, countCharacters, estimateTokens } from '@ltcook/model-contracts';
 import { fixtures, recorded, type Fixture } from './output-interception-fixtures.js';
 
 // Synthetic recorded output comparison. No repository files, secrets, or hosted endpoint are used.

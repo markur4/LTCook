@@ -4,11 +4,7 @@ import type { Usage } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import { assertOfficialEndpoint } from '../runtime/src/integrations/codex-auth.js';
 import { resolveModel } from '../runtime/src/models/aliases.js';
-import {
-  CHARS_PER_TOKEN,
-  countCharacters,
-  estimateTokens,
-} from '../runtime/src/paseo-plugin/shared/token-estimation.js';
+import { CHARS_PER_TOKEN, countCharacters, estimateTokens } from '@ltcook/model-contracts';
 import { openServiceModelRuntime } from '../runtime/src/services/workspace-metadata-inference.js';
 import { hostedFixtures, type Fixture } from './output-interception-fixtures.js';
 

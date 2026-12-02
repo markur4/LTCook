@@ -198,10 +198,18 @@ writer lock makes the next request resolve configuration again.
 
 Model alias policy and strict runtime validation live in
 `runtime/src/models/aliases.ts`. The `@ltcook/model-contracts` workspace
-owns the shared model fields, reasoning values, and catalog schema. Asset
+owns the shared model fields, reasoning values, catalog, and settings schemas.
+`runtime/src/integrations/model-alias-settings.ts` validates grouped edits and
+calls the AppRC settings helper through the launch CLI. The authenticated Runtime
+API exposes the seven shared model mappings and their sources. AppRC owns
+user-scope writes and the effective setting for each launch. Asset
 staging includes the package and its compiled entry so the installed Paseo
 plugin can resolve it. The plugin projects native model changes onto that
 shared contract.
+
+The Linux Paseo GUI acceptance exercises model alias editing with disposable
+AppRC settings and a loopback model provider. It checks new and saved Session
+settings independently.
 
 Purpose-named contracts live in `runtime/src/team-api`, `guidance-api` and
 `workflow-api`. Core guidance lives in `runtime/resources`; imported bodies and

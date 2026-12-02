@@ -163,3 +163,30 @@ export function catalogModelAliases(
     }),
   };
 }
+
+type AliasGroup = {
+  setting: string;
+  aliases: { alias: ModelAlias; preset?: ReasoningEffort }[];
+};
+
+export const modelAliasGroups: readonly AliasGroup[] = [
+  ...new Set(MODEL_ALIASES.map((alias) => aliases[alias].setting)),
+].map((setting) => ({
+  setting,
+  aliases: MODEL_ALIASES.filter((alias) => aliases[alias].setting === setting).map((alias) => ({
+    alias,
+    preset: aliases[alias].preset,
+  })),
+}));
+
+export function modelAliasSetting(alias: ModelAlias): string {
+  return aliases[alias].setting;
+}
+
+/** Validate a candidate against all built-in aliases that share this setting. */
+export function validateModelAliasSetting(group: AliasGroup, value: string | null) {
+  const environment = { [group.setting]: value ?? undefined };
+  const display = aliasModel(group.aliases[0]?.alias, environment);
+  for (const { alias } of group.aliases) resolveModel(alias, environment);
+  return { provider: display.provider, model: display.model };
+}

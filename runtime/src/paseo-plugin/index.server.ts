@@ -55,6 +55,8 @@ import {
   ModelAliasSchema,
   ModelCatalogRequestSchema,
   ModelCatalogResponseSchema,
+  ModelAliasSettingsEditSchema,
+  ModelAliasSettingsResponseSchema,
   ResolvedModelDtoSchema,
   MODEL_ALIAS_METADATA_KEY,
   MODEL_REASONING_METADATA_KEY,
@@ -101,6 +103,16 @@ const modelCatalog = defineRpc({
   name: 'ltcook.model.catalog',
   input: ModelCatalogRequestSchema,
   output: ModelCatalogResponseSchema,
+});
+const modelAliasSettingsRead = defineRpc({
+  name: 'ltcook.model-aliases.read',
+  input: z.object({ workspaceId: z.string().optional() }),
+  output: ModelAliasSettingsResponseSchema,
+});
+const modelAliasSettingsEdit = defineRpc({
+  name: 'ltcook.model-aliases.edit',
+  input: ModelAliasSettingsEditSchema,
+  output: ModelAliasSettingsResponseSchema,
 });
 const sessionList = defineRpc({
   name: 'ltcook.session.list',
@@ -909,6 +921,19 @@ export default function contribute(server: PluginServerContext) {
   );
   server.handle(modelCatalog, async (input) =>
     ModelCatalogResponseSchema.parse(await runtimeJson('/v1/model/catalog', input)),
+  );
+  server.handle(modelAliasSettingsRead, async (input, { paseo }) => {
+    const workspaceRoot = input.workspaceId
+      ? await repositoryWorkspaceRoot(paseo, input.workspaceId)
+      : undefined;
+    if (input.workspaceId && !workspaceRoot)
+      throw new Error('The selected Paseo workspace is unavailable.');
+    return ModelAliasSettingsResponseSchema.parse(
+      await runtimeJson('/v1/model/aliases/read', { ...(workspaceRoot ? { workspaceRoot } : {}) }),
+    );
+  });
+  server.handle(modelAliasSettingsEdit, async (input) =>
+    ModelAliasSettingsResponseSchema.parse(await runtimeJson('/v1/model/aliases/edit', input)),
   );
   server.handle(sessionList, async (input, { paseo }) => listSessions(input, paseo));
   server.handle(evalsDiagnostics, async (input) => {
