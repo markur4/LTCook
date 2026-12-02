@@ -29,6 +29,7 @@ interface SessionRouteBody {
   planId?: unknown;
   passId?: unknown;
   document?: unknown;
+  tasksScopeId?: unknown;
 }
 
 interface SessionRouteServices {
@@ -250,14 +251,18 @@ const sessionRoutes = {
       response.writeHead(403).end('{"error":"Workflow documents require an authenticated user"}');
       return;
     }
-    const { sessionId, planId, passId, document, leaderAgentId } = input;
+    const { sessionId, planId, passId, document, leaderAgentId, tasksScopeId } = input;
     if (
       typeof sessionId !== 'string' ||
       !sessionId ||
       typeof planId !== 'string' ||
       !planId ||
       (passId !== undefined && (typeof passId !== 'string' || !passId)) ||
-      (document !== 'design' && document !== 'plan' && document !== 'tasks')
+      (document !== 'design' && document !== 'plan' && document !== 'tasks') ||
+      (tasksScopeId !== undefined &&
+        (document !== 'tasks' ||
+          typeof tasksScopeId !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(tasksScopeId)))
     )
       throw new Error('A Session and a valid workflow document selection are required');
     const snapshot = authenticatedSnapshot(sessionId, input, services);
@@ -268,7 +273,12 @@ const sessionRoutes = {
       if (leader?.binding?.state !== 'bound' || leader.binding.nativeAgentId !== leaderAgentId)
         throw new Error('Session identity does not match its native Leader');
     }
-    const result = services.runtime.workflowDocument(sessionId, { planId, passId, document });
+    const result = services.runtime.workflowDocument(sessionId, {
+      planId,
+      passId,
+      document,
+      tasksScopeId,
+    });
     response.writeHead(200).end(JSON.stringify(result));
   },
   async '/v1/command'(input, response, actor, { runtime, activation }) {

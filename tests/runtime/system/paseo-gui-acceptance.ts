@@ -2450,6 +2450,7 @@ try {
   const publishedDesign = `${pullRequest}#issuecomment-43`;
   const fixturePlan = 'fixture-workflow-plan';
   const secondPass = 'fixture-workflow-second';
+  const secondCheckout = 'f'.repeat(64);
   const localDocument = { kind: 'local' } as const;
   const unavailableDocument = { kind: 'unavailable' } as const;
   let workflow: WorkflowSnapshot = {
@@ -2471,6 +2472,10 @@ try {
     if (id !== mobileSession.id) return readBeforeWorkflow(id, selection);
     assert.equal(selection.planId, fixturePlan);
     assert.equal(selection.passId, workflow.pass?.id);
+    assert.equal(
+      selection.tasksScopeId,
+      selection.document === 'tasks' ? secondCheckout : undefined,
+    );
     const document = workflow.documents[selection.document];
     if (document.kind !== 'local') return document;
     const markdown = {
@@ -2524,6 +2529,7 @@ try {
       phase: 'verification',
       approvalPending: false,
       pass: { id: secondPass, title: 'Second workflow Pass', index: 2, total: 2 },
+      tasksScopeId: secondCheckout,
       progress: { completed: 3, total: 5 },
       blockers: ['The verification prerequisite is blocked.'],
       documents: {

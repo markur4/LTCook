@@ -69,6 +69,7 @@ export function WorkflowStatus({
           planId: workflow.planId,
           passId: pass?.id,
           document,
+          tasksScopeId: document === 'tasks' ? workflow.tasksScopeId : undefined,
         });
       } catch {
         setFailedTarget(title);

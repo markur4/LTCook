@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -22,7 +23,7 @@ type WorkflowSource = Pick<
 >;
 type WorkflowReadPorts = {
   checkouts: PassWorktreeRecord[];
-  leaderAgentId?: string;
+  leaderAgentIds?: readonly string[];
   leaderWorkspace?: string;
   preparationId(planId: string): string;
   presented(planId: string): PlanPresentation | undefined;
@@ -139,6 +140,23 @@ function planPassIds(plan: PlanningRecord) {
   return plan.passIds ?? (plan.passId ? [plan.passId] : []);
 }
 
+export function workflowAnchorCheckout(
+  plan: PlanningRecord,
+  checkouts: PassWorktreeRecord[],
+  preparationId: string,
+): PassWorktreeRecord | undefined {
+  const firstPass = planPassIds(plan)[0];
+  const firstRepository = plan.passSpecs?.[0]?.repositories[0]?.root;
+  const firstPassScopes = firstPass
+    ? checkouts.filter((checkout) => checkout.passId === firstPass)
+    : [];
+  return (
+    firstPassScopes.find((checkout) => checkout.deliveryScopeId === preparationId) ??
+    checkouts.find(({ id }) => id === preparationId) ??
+    firstPassScopes.find((checkout) => checkout.repositoryRoot === firstRepository)
+  );
+}
+
 export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts) {
   const isFinished = (plan: PlanningRecord) => {
     if (plan.stage === 'abandoned') return true;
@@ -172,12 +190,18 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
     source.assignments
       .filter(
         ({ nativeAgentId, status }) =>
-          nativeAgentId === ports.leaderAgentId && status !== 'reported',
+          ports.leaderAgentIds?.includes(nativeAgentId) && status !== 'reported',
       )
       .map(({ taskId }) => taskId),
   );
   const assignedScopes = new Set(
-    tasks.filter((task) => activeLeaderTasks.has(task.id)).map((task) => task.repositoryRoot),
+    tasks.flatMap((task) =>
+      task.repositoryRoot &&
+      activeLeaderTasks.has(task.id) &&
+      !['completed', 'cancelled', 'failed'].includes(task.status)
+        ? [task.repositoryRoot]
+        : [],
+    ),
   );
   const leaderCheckout = ports.leaderWorkspace
     ? scopes.find((checkout) => checkout.intent.path === ports.leaderWorkspace)
@@ -185,22 +209,14 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
   const passCheckout =
     scopes.length === 1 && (repositories?.length ?? 0) <= 1
       ? scopes[0]
-      : (leaderCheckout ??
-        (assignedScopes.size === 1
-          ? scopes.find(
-              (checkout) => checkout.repositoryRoot && assignedScopes.has(checkout.repositoryRoot),
-            )
-          : undefined));
+      : assignedScopes.size === 1
+        ? scopes.find(
+            (checkout) => checkout.repositoryRoot && assignedScopes.has(checkout.repositoryRoot),
+          )
+        : leaderCheckout;
   const preparationId = ports.preparationId(plan.id);
   const prepCheckout = ports.checkouts.find(({ id }) => id === preparationId);
-  const firstRepository = plan.passSpecs?.[0]?.repositories[0]?.root;
-  const anchor =
-    ports.checkouts.find(
-      (checkout) =>
-        passIds[0] &&
-        checkout.passId === passIds[0] &&
-        (checkout.deliveryScopeId === preparationId || checkout.repositoryRoot === firstRepository),
-    ) ?? prepCheckout;
+  const anchor = workflowAnchorCheckout(plan, ports.checkouts, preparationId);
   const anchorRemote = publishedRecords(anchor, ports);
   const passRemote = publishedRecords(pass ? passCheckout : prepCheckout, ports);
 
@@ -298,6 +314,12 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
       plan: documentLink(documents.plan),
       tasks: documentLink(documents.tasks),
     },
+    ...(passCheckout &&
+      documents.tasks.kind !== 'unavailable' && {
+        tasksScopeId: createHash('sha256')
+          .update(JSON.stringify([passCheckout.id, passCheckout.incarnation]))
+          .digest('hex'),
+      }),
     pullRequest: passRemote.pullRequest(),
   };
   return { snapshot, documents };

@@ -222,6 +222,7 @@ export interface WorkflowDocumentSelection {
   planId: string;
   passId?: string;
   document: WorkflowDocumentKind;
+  tasksScopeId?: string;
 }
 type PublishedWorkflowDocument = { kind: 'published'; url: string };
 type UnavailableWorkflowDocument = { kind: 'unavailable' };
@@ -249,6 +250,7 @@ export interface NativeWorkflowSnapshot {
     WorkflowDocumentKind,
     { kind: 'local' } | PublishedWorkflowDocument | UnavailableWorkflowDocument
   >;
+  tasksScopeId?: string;
   pullRequest?: string;
 }
 export interface SessionSnapshot {

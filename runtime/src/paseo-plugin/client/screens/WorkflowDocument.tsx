@@ -54,11 +54,11 @@ function WorkflowMarkdown({ selection, theme }: { selection: Selection; theme: T
   const read = useRpc(workflowDocumentRpc);
   const [result, setResult] = useState<DocumentResult>();
   const [linkFailed, setLinkFailed] = useState(false);
-  const { sessionId, leaderAgentId, planId, passId, document } = selection;
+  const { sessionId, leaderAgentId, planId, passId, document, tasksScopeId } = selection;
 
   useEffect(() => {
     let active = true;
-    void read({ sessionId, leaderAgentId, planId, passId, document }).then(
+    void read({ sessionId, leaderAgentId, planId, passId, document, tasksScopeId }).then(
       (value) => {
         if (active) setResult(value);
       },
@@ -69,7 +69,7 @@ function WorkflowMarkdown({ selection, theme }: { selection: Selection; theme: T
     return () => {
       active = false;
     };
-  }, [read, sessionId, leaderAgentId, planId, passId, document]);
+  }, [read, sessionId, leaderAgentId, planId, passId, document, tasksScopeId]);
 
   if (result?.kind === 'local') return <Markdown>{result.markdown}</Markdown>;
   if (result?.kind === 'published') {

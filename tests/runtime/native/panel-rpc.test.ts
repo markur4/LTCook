@@ -53,11 +53,12 @@ describe('Paseo Team RPC', () => {
       leaderAgentId: 'leader',
       planId: 'plan',
       passId: 'pass',
-      document: 'design',
+      document: 'tasks',
+      tasksScopeId: 'f'.repeat(64),
     };
     const url = 'https://github.com/owner/repo/pull/42#issuecomment-99';
     const { handlers, dispose } = await registerHandlers();
-    let response: unknown = { kind: 'local', markdown: '# Selected Design' };
+    let response: unknown = { kind: 'local', markdown: '# Selected Tasks' };
     globalThis.fetch = (async (input, init) => {
       expect(String(input)).toBe('http://runtime.invalid/v1/session/workflow-document');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer private-runtime-token');

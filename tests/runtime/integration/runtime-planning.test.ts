@@ -12,6 +12,7 @@ import {
   readWorkflowDocument,
   resolveWorkflow,
 } from '../../../runtime/src/core/workflow-documents.js';
+import { worktreeIncarnation } from '../../../runtime/src/integrations/pass-worktree-preparation.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
 import team from '@ltcook/team-default-minimal';
 import {
@@ -196,6 +197,65 @@ describe('authoritative planning workflow', () => {
         },
       );
   }
+  test('publishes the full Plan only to its adopted preparation scope', async () => {
+    const f = await fixture(team, false, false, true, true);
+    const id = f.snapshot.session.id;
+    const leaderId = f.snapshot.members[0]!.binding!.nativeAgentId!;
+    const siblingRoot = join(f.directory, 'sibling-repository');
+    mkdirSync(siblingRoot);
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: siblingRoot, encoding: 'utf8' }).trim();
+    git('clone', '--quiet', f.original, '.');
+    const checkout = f.plan.preparationCheckout!;
+    const sibling = {
+      ...checkout,
+      path: join(f.directory, 'sibling-pass'),
+      branch: 'sibling-pass',
+      startRevision: git('rev-parse', 'HEAD'),
+    };
+    const user = { kind: 'user' as const };
+    try {
+      const plan = (await f.runtime.execute(id, user, {
+        type: 'planning.continue',
+        planId: f.plan.id,
+      })) as typeof f.plan;
+      await finishStages({ ...f, plan }, 'Resolved', {
+        passSpecs: [
+          {
+            key: 'first',
+            title: 'First',
+            repositories: [
+              { root: siblingRoot, checkout: sibling },
+              { root: f.original, checkout },
+            ],
+          },
+        ],
+      });
+      await answerMandatory(f);
+      const preparing = f.runtime.deliverBinding(id, leaderId, 'status');
+      const approved = (await f.runtime.execute(id, user, approval(f))) as typeof f.plan;
+      const passId = approved.passIds![0]!;
+      await f.runtime.prepareDeliverCheckout({ ...preparing, passId });
+      const bindings = f.runtime
+        .deliveryScopes(id, leaderId)
+        .map(({ deliveryScopeId }) =>
+          f.runtime.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
+        );
+      const anchor = bindings.find(({ repositoryRoot }) => repositoryRoot === f.original);
+      const secondary = bindings.find(({ repositoryRoot }) => repositoryRoot === siblingRoot);
+      if (!anchor || !secondary) throw new Error('Expected both authorized delivery bindings');
+      const readPlan = { action: 'publish-document', document: 'plan' } as const;
+      const signal = AbortSignal.timeout(1000);
+      expect(f.runtime.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
+        markdown: '# Plan\n',
+        revision: approved.revision,
+      });
+      expect(f.runtime.deliverPublicationDocument(secondary, readPlan, signal)).toBeUndefined();
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
   test('adopts scoped preparation and advances from verified cleanup under one approval', async () => {
     const f = await fixture(team, false, false, true, true);
     const id = f.snapshot.session.id;
@@ -294,6 +354,19 @@ describe('authoritative planning workflow', () => {
         f.runtime.workflowDocument(id, { planId: f.plan.id, passId: first, document: 'plan' }),
       ).toEqual({ kind: 'local', markdown: '# Plan\n' });
       writeFileSync(approved.plan.path, '# Plan\n');
+      writeFileSync(join(checkout.path, 'agents/draft-pr/TODO.md'), '# Selected Tasks\n');
+      const tasksScopeId = f.runtime.snapshot(id).workflow?.tasksScopeId;
+      expect(tasksScopeId).toMatch(/^[a-f0-9]{64}$/);
+      const selection = { planId: f.plan.id, passId: first, document: 'tasks' } as const;
+      expect(f.runtime.workflowDocument(id, { ...selection, tasksScopeId })).toEqual({
+        kind: 'local',
+        markdown: '# Selected Tasks\n',
+      });
+      expect(
+        f.runtime.workflowDocument(id, { ...selection, tasksScopeId: '0'.repeat(64) }),
+      ).toEqual({
+        kind: 'unavailable',
+      });
       await expect(
         f.runtime.execute(id, user, { type: 'pass.update', passId: next!, status: 'running' }),
       ).rejects.toThrow('Plan approval');
@@ -381,10 +454,38 @@ describe('authoritative planning workflow', () => {
       const pullRequest = 'https://github.com/owner/fixture/pull/42';
       const publishedPlan = `${pullRequest}#issuecomment-99`;
       const scopeId = `preparation:${approved.id}`;
-      const retired = resolveWorkflow(f.runtime.snapshot(id), {
+      const retained = f.runtime.snapshot(id);
+      const [firstSpec, ...laterSpecs] = approved.passSpecs!;
+      const siblingRoot = join(f.directory, 'sibling-repository');
+      const siblingIntent = { ...checkout, path: join(f.directory, 'sibling-checkout') };
+      retained.planning = [
+        {
+          ...approved,
+          passSpecs: [
+            {
+              ...firstSpec!,
+              repositories: [
+                { root: siblingRoot, checkout: siblingIntent },
+                ...firstSpec!.repositories,
+              ],
+            },
+            ...laterSpecs,
+          ],
+        },
+      ];
+      const retired = resolveWorkflow(retained, {
         preparationId: () => scopeId,
         presented: () => approved.presented,
         checkouts: [
+          {
+            id: 'sibling-checkout',
+            passId: first,
+            repositoryRoot: siblingRoot,
+            repository: 'sibling-repository',
+            remoteRepository: 'owner/sibling',
+            intent: siblingIntent,
+            state: 'released',
+          },
           {
             id: first!,
             passId: first,
@@ -433,6 +534,42 @@ describe('authoritative planning workflow', () => {
       expect(readWorkflowDocument(retired!.documents.plan)).toEqual({
         kind: 'published',
         url: publishedPlan,
+      });
+      const retainedSpecs = retained.planning[0]!.passSpecs!;
+      const nextScope = retainedSpecs[1]!;
+      retainedSpecs[1] = {
+        ...nextScope,
+        repositories: [...nextScope.repositories, { root: siblingRoot, checkout: siblingIntent }],
+      };
+      const task = retained.tasks.find(({ passId }) => passId === next)!;
+      const leaderAssignment = retained.assignments.find(({ taskId }) => taskId === task.id)!;
+      const scopedLeader = 'checkout-bound-leader';
+      leaderAssignment.nativeAgentId = scopedLeader;
+      task.repositoryRoot = siblingRoot;
+      task.status = 'running';
+      mkdirSync(join(siblingIntent.path, 'agents/draft-pr'), { recursive: true });
+      writeFileSync(join(siblingIntent.path, 'agents/draft-pr/TODO.md'), '# Sibling Tasks\n');
+      const combined = resolveWorkflow(retained, {
+        leaderAgentIds: [leaderId, scopedLeader],
+        leaderWorkspace: f.original,
+        preparationId: () => scopeId,
+        presented: () => approved.presented,
+        checkouts: [
+          {
+            id: 'sibling-checkout-active',
+            passId: next,
+            repositoryRoot: siblingRoot,
+            repository: 'sibling-repository',
+            intent: siblingIntent,
+            state: 'ready',
+            incarnation: worktreeIncarnation(siblingIntent.path),
+          },
+        ],
+        journal: () => [],
+      });
+      expect(readWorkflowDocument(combined!.documents.tasks)).toEqual({
+        kind: 'local',
+        markdown: '# Sibling Tasks\n',
       });
     } finally {
       await f.runtime.close();
