@@ -1027,12 +1027,14 @@ inspect `questions` and answer explicitly through the authenticated CLI:
 
 ```shell
 ltcook planning answer --session SESSION --plan PLAN_ID --decision DECISION_ID --answer 'Use clean breaking changes'
-ltcook planning approve --session SESSION --plan PLAN_ID
+ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256
 ltcook planning reject --session SESSION --plan PLAN_ID
 ```
 
-`approve` succeeds only after finalization, complete topic coverage, answered
-mandatory categories and no outstanding blocking decisions. Rejection does not
+Copy the presented revision from `show` when approving. Approval requires
+finalization, complete topic coverage, answered mandatory categories and no
+outstanding blocking decisions. The revision covers the Plan text and the
+repository scope of every Pass. Rejection does not
 permit execution. Missing responses, defaults and cancellation remain pending.
 Session and Plan context are always explicit; these commands do not create a
 Session or infer one from the current directory.
@@ -1043,14 +1045,15 @@ allowing different members to work concurrently and one active assignment per
 member. A blocking decision pauses new dispatch. A failed prerequisite keeps
 its dependents blocked: Leader registers a linked correction, waits for it to
 finish, then explicitly retries the original Task. Its dependents unlock only
-when that original Task succeeds. The full Team receives one independent
-Pass-wide review; the minimal Team may register optional self-inspection before
-the final execution Task finishes.
+when that original Task succeeds. The full Team requires final independent
+review of the current candidate before integration and may review earlier
+batches. The minimal Team can use self-inspection under its review policy.
+After integration and cleanup finish, Core starts the next eligible Pass under
+the same approval.
 
-The Team appends detailed implementation reporting to the Plan, including
-`Implementation Report`, `Emerging Issues` and `User decisions post approval`.
-Lasting design decisions also belong in the Design. Appending reports does not
-reset approval; a material scope change requires an explicit new user decision.
+The Tasks checklist and Pass report record progress, evidence, and emerging
+issues. Lasting design decisions also belong in the Design. A material change
+to the Design, scope or authorization requires a new user decision.
 
 ## Configure guidance
 

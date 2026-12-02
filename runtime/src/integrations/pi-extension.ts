@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { PlanningRecord } from '../workflow-api/index.js';
 import { AgentRuntimeCommandInputSchema } from '../workflow-api/commands.js';
 import { riedToolDefinition } from '../tools/ried.js';
 import { RiedService } from '../repository/discovery.js';
@@ -35,7 +36,7 @@ import { isWebTool, webDefinitions } from '../tools/web.js';
 import { loadTeam } from './team-loader.js';
 import { nativeToolAllowed } from './native-policy.js';
 import { paseoEvaluationEnvironment } from './native-guidance.js';
-import { decisionTitle, readPlanForApproval } from './planning-dialogs.js';
+import { decisionTitle, formatPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
 import { EVAL_MODEL, EVALUATION_EXECUTION_CONTEXT } from '../evals/setup.js';
 import { ollamaCoordinationPayload } from '../evals/ollama-schema.js';
@@ -445,9 +446,20 @@ export default async function activate(
     // > Repository and web tools use their existing invocation-time authorization.
     if (isWebTool(event.toolName) || isRepositoryTool(event.toolName)) return;
     try {
+      const mutatesPath = event.toolName === 'write' || event.toolName === 'edit';
+      if (mutatesPath && 'path' in event.input && typeof event.input.path === 'string') {
+        const file = event.input.path;
+        // > Pi rewrites these aliases after the policy hook. Authorize a literal path.
+        if (
+          /^(@|~(?:\/|\\|$)|file:\/\/)/.test(file) ||
+          /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(file) ||
+          (process.platform === 'win32' && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(file))
+        )
+          return { block: true, reason: 'Use a literal path for a managed file edit.' };
+      }
       // > Native new/resume may change cwd; authorize exactly the path the tool will use.
       const input =
-        (['write', 'edit'].includes(event.toolName) || (bugScan && event.toolName === 'read')) &&
+        (mutatesPath || (bugScan && event.toolName === 'read')) &&
         'path' in event.input &&
         typeof event.input.path === 'string' &&
         !(bugScan && /^[@~]/.test(event.input.path)) &&
@@ -538,7 +550,12 @@ export default async function activate(
       const result: unknown = await response.json();
       const value = (
         result as {
-          value?: { id?: string; stage?: string; answer?: string; plan?: { path?: string } };
+          value?: {
+            id?: string;
+            stage?: string;
+            answer?: string;
+            presented?: PlanningRecord['presented'];
+          };
         }
       ).value;
       if (command.type === 'decision.create' && value?.id && value.answer === undefined) {
@@ -549,21 +566,20 @@ export default async function activate(
           ),
         );
       } else if (command.type === 'planning.submit' && value?.stage === 'awaiting-approval') {
-        if (!value.plan?.path)
-          throw new Error('Registered Plan path is unavailable; approval remains pending.');
+        if (!value.presented)
+          throw new Error('Registered Plan revision is unavailable; approval remains pending.');
         await ctx.ui.confirm(
           decisionTitle(
-            { sessionId, planId: command.planId, decisionId: '', kind: 'approval' },
+            {
+              sessionId,
+              planId: command.planId,
+              decisionId: '',
+              kind: 'approval',
+              revision: value.presented.revision,
+            },
             `Approve Plan ${command.planId}?`,
           ),
-          [
-            readPlanForApproval(value.plan.path),
-            command.checkout
-              ? `Pass checkout: ${command.checkout.kind} ${command.checkout.path} on ${command.checkout.branch} from ${command.checkout.startRevision}, target ${command.checkout.targetBranch}.`
-              : '',
-          ]
-            .filter(Boolean)
-            .join('\n\n'),
+          formatPlanForApproval(value.presented),
         );
       }
       const serialized = JSON.stringify(result);

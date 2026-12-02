@@ -517,6 +517,13 @@ try {
         evidence: plan.plan.path,
         ...(stage
           ? {
+              checkout: {
+                kind: 'create',
+                path: passCheckout,
+                branch: 'clockwork/verified',
+                startRevision,
+                targetBranch: 'main',
+              },
               coverage: (
                 ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'] as const
               ).map((topic) => ({
@@ -546,13 +553,7 @@ try {
     {
       type: 'planning.approve',
       planId: plan.id,
-      checkout: {
-        kind: 'create',
-        path: passCheckout,
-        branch: 'clockwork/verified',
-        startRevision,
-        targetBranch: 'main',
-      },
+      revision: runtime.snapshot(sessionId).planning.find(({ id }) => id === plan.id)!.revision!,
     },
   );
   await waitFor('failed prerequisite', () =>

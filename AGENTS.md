@@ -4,15 +4,15 @@ Before making changes, read [Contributing](CONTRIBUTING.md) and follow its share
 conventions. Consult the relevant [Development](docs/Development.md) guides.
 
 Repository work records have distinct roles. GitHub Issues retain durable work
-and its details, `BACKLOG.md` orders planned Passes, and `TODO.md` beside
-`PLAN.md` holds the active Pass checklist. `CHANGELOG.md` records notable
+and its details, `BACKLOG.md` orders planned Passes, and
+`agents/draft-pr/TODO.md` holds the active execution checklist. `CHANGELOG.md` records notable
 delivered changes. `CONTRIBUTING.md` owns the shared rules for maintaining these
 records.
 
 ## Agent workflow
 
 - Use the fixed [Pass and Task definitions](docs/Explanations.md#domain-terminology) in all LTCook instructions, skills, plans, and reports. Keep acceptance and requirements for reporting Done in the workflow.
-- Use one branch, worktree, and draft PR per Pass in this repository. Every Task, including review, shares that checkout. If integration is blocked, keep the same Pass and checkout, and leave integration and its dependent Tasks pending.
+- Follow the shared agent-workflow skill. Use one branch, worktree, and draft PR from Pass-Preparation through integration. Checkout-bound Tasks share that checkout. Keep blocked work available and perform eligible cleanup from a stable location outside the checkout.
 - Develop and test instructions and skills in Codex, with Codex in Paseo as the integration target. Settle the policy in guidance first. Defer new Pi runtime enforcement until the guidance is settled and the behavior still needs enforcement. See [prototype workflow](docs/Development.md#prototype-workflow).
 
 ## Release policy

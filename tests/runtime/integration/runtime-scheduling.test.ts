@@ -653,6 +653,55 @@ describe('approved Pass scheduling', () => {
     }
   });
 
+  test('an intermediate review accepts its batch while unrelated work continues', async () => {
+    const f = await fixture();
+    try {
+      const first = await f.create('first-batch', { assigneeKey: 'junior' });
+      const independent = await f.create('independent-work', { assigneeKey: 'senior' });
+      const intermediate = await f.create('review-first-batch', {
+        phase: 'review',
+        reviewBatch: 'intermediate',
+        dependencyIds: [first.id],
+      });
+      await f.release();
+      expect(
+        f.runtime.snapshot(f.id).assignments.some(({ taskId }) => taskId === intermediate.id),
+      ).toBe(false);
+      await f.report(first.id);
+      const snapshot = f.runtime.snapshot(f.id);
+      const assignment = snapshot.assignments.find(({ taskId }) => taskId === intermediate.id)!;
+      expect(assignment).toBeDefined();
+      expect(snapshot.tasks.find(({ id }) => id === independent.id)?.status).toBe('running');
+
+      await f.runtime.execute(
+        f.id,
+        { kind: 'agent', nativeAgentId: assignment.nativeAgentId },
+        {
+          type: 'review.create',
+          passId: f.pass.id,
+          assignmentId: assignment.id,
+          revision: snapshot.passes.find(({ id }) => id === f.pass.id)!.revision,
+          outcome: 'accepted',
+          summary: 'First batch accepted',
+        },
+      );
+      const reviewed = f.runtime.snapshot(f.id);
+      expect(reviewed.tasks.find(({ id }) => id === intermediate.id)?.status).toBe('completed');
+      expect(reviewed.passes.find(({ id }) => id === f.pass.id)?.status).toBe('running');
+      expect(reviewed.tasks.some(({ requestId }) => requestId === `${f.pass.id}:review`)).toBe(
+        false,
+      );
+
+      await f.report(independent.id);
+      const ready = f.runtime.snapshot(f.id);
+      const final = ready.tasks.find(({ requestId }) => requestId === `${f.pass.id}:review`)!;
+      expect(ready.assignments.some(({ taskId }) => taskId === final.id)).toBe(true);
+      expect(ready.assignments.filter(({ taskId }) => taskId === intermediate.id)).toHaveLength(1);
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
   test('requested changes retry the same Pass-wide review gate after linked correction', async () => {
     const f = await fixture();
     try {

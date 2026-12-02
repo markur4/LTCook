@@ -295,11 +295,13 @@ Paseo or AppRC; their meanings differ as described [below](#paseo-and-apprc-term
 | Agent Action (AA) | An operation performed by an agent and recorded as an Action by native Pi or Paseo history. |
 | Agent Action Batch (AAB) | Related AAs grouped for deterministic recording. Known Plan, Pass, Task, and Step identifiers apply to the AAB. |
 | Request | The native initiating message for work; a Task may reference its native message identifier. |
-| Plan | A document specifying intended work and integration strategy. LTCook references it rather than storing a second plan history. |
-| Pass | A Pass starts when the user requests implementation, continues while its Tasks are worked on, and ends when the agent or runtime stops because all its Tasks are finished. |
-| Task | A Task is an owned unit of work with an expected result. Tasks can stand alone or belong to a Pass. Review is a Task whenever review is required. |
-| Step | Persisted, ordered progress within a Task. |
-| Action | A tool call, message, or other action recorded by native Pi/Paseo history, not a second LTCook transcript. |
+| Design | What to implement, why, and whether it is feasible. |
+| Plan | How to implement the Design autonomously, including foreseeable prerequisites, dependencies, and Passes. |
+| Pass-Preparation | Design and Planning, including the investigations and validations needed before autonomous implementation. |
+| Pass | A predefined, authorized and autonomous unit of changes, including implementation, verification, review, and integration. |
+| Task | An assigned unit of work with an expected result. |
+| Step | A logical part of a Task. |
+| Action | An individual operation, such as a tool call. |
 | Goal | A completion criterion spanning Passes and potentially multiple Sessions. |
 | Phase | A classification of a Task or commit, not an independent scheduling engine. |
 
@@ -415,12 +417,13 @@ Leader registers execution Tasks; the runtime schedules eligible work after Lead
 completes the post-approval registration handoff. Both bundled Teams preserve their
 existing member models, lifetimes, read-only settings and review policy.
 
-The Team writes Designs and Plans through native file tools in the global runtime
-state directory. Core records document references, stages, topic coverage and
-user decisions. It does not maintain document versions or interpret edits.
-Documents retain their timestamped filenames; implementation reports append to
-the same Plan. Approval attaches to the registered Plan and survives appended
-reports. A declared blocking decision pauses new execution until answered.
+The Team writes initial Designs through native file tools in registered runtime
+storage. Core adopts the Design and Plan into `agents/draft-pr/` when an
+authorized preparation checkout is ready. It preserves the exact presented
+Plan text and structured Pass scope with the approved revision. The execution
+checklist and Pass report record progress separately. One approval covers every
+Pass in that revision, and dependencies govern transitions.
+Material changes to Design, scope or authorization require a user decision.
 
 Approval requires coverage of intent, design, scope, implementation, verification
 and delivery, with no Unresolved topic. The mandatory question categories are
@@ -430,11 +433,13 @@ Only authenticated CLI operations or correlated native user dialog responses can
 answer or approve. Agent reports, recommendations, cancellation and timeouts do
 not count as consent. Interrupted dialogs remain pending for CLI recovery.
 
-In a managed Pi Session, before approval native tools permit read-only investigation
-and writing the Design/Plan files in designated directories. The guard blocks
-project edits, arbitrary shell execution and other mutations. After approval, an
-active Pass permits execution within member restrictions. Unavailable runtime
-authorization fails closed at the native tool and API boundaries.
+Before approval, managed native tools permit read-only investigation and
+writing designated preparation documents. The user can authorize edits to
+specified validation paths in a verified preparation checkout. The runtime
+checks the bound agent, checkout and file path before allowing these edits.
+After approval, an active Pass permits execution within member restrictions.
+The native tool and API boundaries continue to enforce repository and
+platform permissions.
 
 ### Instruction sources in Codex and Pi
 

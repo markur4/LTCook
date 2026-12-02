@@ -17,9 +17,7 @@ guidance_cli = typer.Typer(no_args_is_help=True)
 Session = Annotated[str, typer.Option("--session", help="Explicit runtime Session ID.")]
 Plan = Annotated[
     str,
-    typer.Option(
-        "--plan", help="Registered Plan filename stem, including its timestamp."
-    ),
+    typer.Option("--plan", help="Registered Plan ID."),
 ]
 
 
@@ -44,16 +42,53 @@ def start(
     title: Annotated[
         str, typer.Option("--title", help="Concise title for the new Plan.")
     ],
+    checkout: Annotated[
+        Path | None,
+        typer.Option(
+            "--checkout", help="JSON file describing the preparation checkout."
+        ),
+    ] = None,
+    prepare_only: Annotated[
+        bool,
+        typer.Option(
+            "--prepare-only", help="Register preparation before starting Planning."
+        ),
+    ] = False,
+    validation_paths: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--validation-path",
+            help="Authorize a repository-relative preparation validation path.",
+        ),
+    ] = None,
 ) -> None:
-    """Request Plan prefill and finalization for an explicit Design."""
-    _command(
-        session,
-        {
-            "type": "planning.start",
-            "designPath": str(design.expanduser().resolve()),
-            "title": title,
-        },
-    )
+    """Register preparation or start Planning for an explicit Design."""
+    command: dict[str, object] = {
+        "type": "planning.start",
+        "designPath": str(design.expanduser().resolve()),
+        "title": title,
+    }
+    if checkout is not None:
+        try:
+            intent = json.loads(checkout.expanduser().read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError) as error:
+            raise typer.BadParameter(
+                f"Cannot read the checkout intent: {error}"
+            ) from error
+        if not isinstance(intent, dict):
+            raise typer.BadParameter("The checkout intent must be a JSON object.")
+        command["checkout"] = intent
+    if prepare_only:
+        command["prepareOnly"] = True
+    if validation_paths:
+        command["validationPaths"] = validation_paths
+    _command(session, command)
+
+
+@planning_cli.command("continue")
+def continue_planning(session: Session, plan: Plan) -> None:
+    """Start Planning from registered preparation."""
+    _command(session, {"type": "planning.continue", "planId": plan})
 
 
 @planning_cli.command("show")
@@ -64,24 +99,48 @@ def show(
         bool, typer.Option("--json", help="Emit raw registered workflow state.")
     ] = False,
 ) -> None:
-    """Read the Team's current Plan Markdown and show its workflow state."""
+    """Show the registered Plan state and its exact approval revision."""
     result = _result(session, {"type": "planning.show", "planId": plan})
     if json_output:
         typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
         return
     record = result.get("value") if isinstance(result, dict) else None
-    document = record.get("plan") if isinstance(record, dict) else None
+    if not isinstance(record, dict):
+        raise typer.BadParameter("The runtime returned no registered Plan.")
+    presented = record.get("presented")
+    stage = record.get("stage")
+    if isinstance(presented, dict):
+        revision = presented.get("revision")
+        markdown = presented.get("markdown")
+        scope = presented.get("passSpecs")
+        if (
+            not isinstance(revision, str)
+            or not isinstance(markdown, str)
+            or not isinstance(scope, list)
+        ):
+            raise typer.BadParameter("The runtime returned an invalid Plan revision.")
+        typer.echo(
+            f"{plan} [{stage}]\nPlan revision: {revision}\n\n"
+            f"Pass scope:\n{json.dumps(scope, ensure_ascii=False, indent=2)}\n\n{markdown}"
+        )
+        return
+    if stage in ("awaiting-approval", "approved", "rejected"):
+        raise typer.BadParameter("The registered Plan revision is unavailable.")
+    document = record.get("plan")
     location = document.get("path") if isinstance(document, dict) else None
     if not isinstance(location, str):
         raise typer.BadParameter("The runtime returned no registered Plan path.")
     path = Path(location)
-    if not path.is_absolute() or path.name != f"{plan}.md" or path.is_symlink():
+    if (
+        not path.is_absolute()
+        or path.name not in (f"{plan}.md", "PLAN.md")
+        or path.is_symlink()
+    ):
         raise typer.BadParameter("The runtime returned an unsafe Plan path.")
     try:
         content = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as error:
         raise typer.BadParameter(f"Cannot read the registered Plan: {error}") from error
-    assert isinstance(record, dict)
     typer.echo(f"{plan} [{record['stage']}]\n{path}\n\n{content}")
 
 
@@ -113,15 +172,33 @@ def answer(
 
 
 @planning_cli.command("approve")
-def approve(session: Session, plan: Plan) -> None:
-    """Approve execution of the registered Plan after its gates pass."""
-    _command(session, {"type": "planning.approve", "planId": plan})
+def approve(
+    session: Session,
+    plan: Plan,
+    revision: Annotated[
+        str, typer.Option("--revision", help="Exact revision shown by planning show.")
+    ],
+) -> None:
+    """Approve execution of the displayed Plan revision."""
+    _command(
+        session, {"type": "planning.approve", "planId": plan, "revision": revision}
+    )
 
 
 @planning_cli.command("reject")
-def reject(session: Session, plan: Plan) -> None:
-    """Reject execution of the registered Plan."""
-    _command(session, {"type": "planning.reject", "planId": plan})
+def reject(
+    session: Session,
+    plan: Plan,
+    revision: Annotated[
+        str | None,
+        typer.Option("--revision", help="Exact revision shown by planning show."),
+    ] = None,
+) -> None:
+    """Reject execution of the registered Plan revision."""
+    command: dict[str, object] = {"type": "planning.reject", "planId": plan}
+    if revision is not None:
+        command["revision"] = revision
+    _command(session, command)
 
 
 @guidance_cli.command("inspect")

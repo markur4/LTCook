@@ -160,15 +160,21 @@ rechecks Git inventory while observed. Repository indexing uses verified
 checkout leases. The HTTP listener starts before the native host and Core
 controller are ready.
 
-For a managed Git Pass, the finalized Plan proposes a checkout with its
-`kind` (`create` or `adopt`), canonical `path`, `branch`, full
-`startRevision`, and `targetBranch`. The trusted approval confirms those
-inputs. To resume an approved Pass that predates checkout tracking, record the
-exact checkout through the trusted `planning.approve` command for that Plan.
-Commit the reviewed result before recording Pass completion. Core uses that
-checkout revision to verify target integration and removal before releasing
-the association. The trusted `pass.worktree.release` command can record the
-integrated revision explicitly.
+For a managed Git Pass, the finalized Plan specifies each affected repository's
+canonical root and checkout. Each checkout identifies its `kind` (`create` or
+`adopt`), canonical `path`, `branch`, full `startRevision`, and
+`targetBranch`. A later Pass can base a checkout on the verified integration
+revision of an earlier Pass in that repository. Approval binds the Plan text
+and ordered repository scope to a SHA-256 revision.
+
+An explicitly authorized preparation checkout can be created or adopted
+through Planning before approving execution. Core registers the working
+documents in that checkout and transfers the association to the Pass. The
+Leader assigns cleanup as a Task with its repository's integration Task as a
+dependency. The approved Leader can acknowledge verified worktree removal with
+`pass.worktree.release` during that Task. Core records the confirmed
+integration revision, waits for cleanup to finish, and schedules any eligible
+Passes.
 
 The Activity HTTP routes live in `runtime/src/integrations/runtime-activity.ts`.
 The native tool routes, including the dedicated Session RIED operation, live in

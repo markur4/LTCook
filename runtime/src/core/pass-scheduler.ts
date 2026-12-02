@@ -45,8 +45,15 @@ type SchedulerDependencies = {
   ): Promise<NativeBinding | undefined>;
   reviewEvidence?(session: Session, pass: Pass): string | undefined;
   completesAfterReview?(session: Session, pass: Pass): boolean;
-  reviewBeforeIntegration?(session: Session): boolean;
+  reviewBeforeIntegration?(session: Session, pass: Pass): boolean;
+  reviewRepositories?(session: Session, pass: Pass): string[];
+  reviewedCheckoutCurrent?(session: Session, task: Task): Promise<boolean | undefined>;
+  onPassCompleted?(session: Session, pass: Pass): void;
 };
+
+function isFinalReview(task: Task): boolean {
+  return task.phase === 'review' && task.reviewBatch !== 'intermediate';
+}
 
 export class PassScheduler {
   private readonly pendingBySession = new Map<string, Promise<void>>();
@@ -91,117 +98,154 @@ export class PassScheduler {
       const tasks = this.store.listTasks(session.id).filter((task) => task.passId === pass.id);
       const barrier = tasks.find((task) => task.requestId?.endsWith(':execution-handoff'));
       if (!barrier || barrier.status !== 'completed') continue;
-      const postReview = this.dependencies.reviewBeforeIntegration?.(session) === true;
-      const isPreReview = (task: Task) =>
-        task.phase !== 'review' && (!postReview || task.phase !== 'integration');
+      const postReview = this.dependencies.reviewBeforeIntegration?.(session, pass) === true;
+      const isDelivery = (task: Task) =>
+        task.phase === 'cleanup' || (postReview && task.phase === 'integration');
+      const isPreReview = (task: Task) => !isFinalReview(task) && !isDelivery(task);
       await this.advanceWork(session, tasks.filter(isPreReview));
       if (!this.isActiveExecutionPass(session.id, pass.id)) continue;
       const current = this.store.listTasks(session.id).filter((task) => task.passId === pass.id);
-      const work = current.filter(isPreReview);
-      if (
-        !current.some((task) => task.scheduled) ||
-        !work.every(
-          (task) =>
-            task.status === 'completed' &&
-            taskGateBlockers(this.store, session.id, task).length === 0,
-        )
-      )
-        continue;
-      let gate = current.find((task) => task.scheduled && task.phase === 'review');
-      const policy = this.dependencies.teamFor(session).definition.reviewPolicy;
-      if (!gate && policy.required) {
-        const evidence = this.dependencies.reviewEvidence?.(session, pass);
+      if (!current.some((task) => task.scheduled)) continue;
+      const repositories = this.dependencies.reviewRepositories?.(session, pass) ?? [];
+      const scopes = repositories.length > 1 ? repositories : [undefined];
+      let reviewComplete = true;
+      for (const repositoryRoot of scopes) {
+        const inScope = (task: Task) =>
+          repositoryRoot === undefined || task.repositoryRoot === repositoryRoot;
+        let gate = current.find((task) => inScope(task) && task.scheduled && isFinalReview(task));
         if (
-          evidence === undefined &&
-          this.dependencies.completesAfterReview?.(session, pass) === false
-        )
-          continue;
-        gate = this.store.createTask(session.id, {
-          passId: pass.id,
-          workType: 'task.execute',
-          phase: 'review',
-          requestId: `${pass.id}:review`,
-          title: `Review Pass: ${pass.title}`,
-          description:
-            evidence === undefined
-              ? 'Review the complete Pass. Fix in-scope findings before acceptance, or request changes. Record review.create with this assignmentId and the current Pass revision.'
-              : 'Review the complete verified tree. Use read-only source inspection. Request changes if a correction is required. Record review.create with this assignmentId and the current Pass revision.',
-          acceptance: 'Current-revision Pass-wide acceptance by the declared reviewer',
-          ...(postReview && { verificationRequirements: ['deliver.reviewed-head'] }),
-        });
-      }
-      if (gate) {
-        if (taskGateBlockers(this.store, session.id, gate).length) continue;
-        if (
-          postReview &&
-          gate.status === 'completed' &&
-          !this.currentReviewAccepted(session, pass.id)
+          gate?.reviewBatch !== 'final' &&
+          !this.tasksCompleted(
+            session,
+            current.filter((task) => inScope(task) && isPreReview(task)),
+          )
         ) {
-          gate = this.store.reopenStaleReview(session.id, gate.id);
+          reviewComplete = false;
+          continue;
         }
+        const policy = this.dependencies.teamFor(session).definition.reviewPolicy;
+        if (!gate && policy.required) {
+          const evidence = this.dependencies.reviewEvidence?.(session, pass);
+          if (
+            evidence === undefined &&
+            this.dependencies.completesAfterReview?.(session, pass) === false
+          ) {
+            reviewComplete = false;
+            continue;
+          }
+          gate = this.store.createTask(session.id, {
+            passId: pass.id,
+            workType: 'task.execute',
+            phase: 'review',
+            ...(repositoryRoot && { repositoryRoot, reviewBatch: 'final' }),
+            requestId: repositoryRoot ? `${pass.id}:review:${repositoryRoot}` : `${pass.id}:review`,
+            title: `Review Pass: ${pass.title}`,
+            description:
+              evidence === undefined
+                ? 'Review the complete Pass. Fix in-scope findings before acceptance, or request changes. Record review.create with this assignmentId and the current Pass revision.'
+                : 'Review the complete verified tree. Use read-only source inspection. Request changes if a correction is required. Record review.create with this assignmentId and the current Pass revision.',
+            acceptance: 'Current-revision Pass-wide acceptance by the declared reviewer',
+            ...(postReview &&
+              repositories.length === 0 && {
+                verificationRequirements: ['deliver.reviewed-head'],
+              }),
+          });
+        }
+        if (!gate) continue;
+        if (taskGateBlockers(this.store, session.id, gate).length) {
+          reviewComplete = false;
+          continue;
+        }
+        const accepted =
+          gate.status === 'completed' && (await this.currentReviewAccepted(session, gate));
+        if (postReview && gate.status === 'completed' && accepted === false)
+          gate = this.store.reopenStaleReview(
+            session.id,
+            gate.id,
+            repositories.length > 0 && this.dependencies.reviewedCheckoutCurrent !== undefined,
+          );
         if (gate.status !== 'completed') {
           if (gate.status !== 'failed') await this.dispatchScheduled(session, gate);
-          continue;
+          reviewComplete = false;
+        } else if (!accepted) {
+          reviewComplete = false;
         }
-        if (!this.currentReviewAccepted(session, pass.id)) continue;
       }
-      if (postReview) {
-        const integration = current.filter((task) => task.phase === 'integration');
-        await this.advanceWork(session, integration);
-        if (!this.isActiveExecutionPass(session.id, pass.id)) continue;
-        const latest = this.store.listTasks(session.id).filter((task) => task.passId === pass.id);
-        if (
-          (gate && !this.currentReviewAccepted(session, pass.id)) ||
-          !latest
-            .filter((task) => task.phase !== 'review')
-            .every(
-              (task) =>
-                task.status === 'completed' &&
-                !taskGateBlockers(this.store, session.id, task).length,
-            )
-        )
-          continue;
-      }
-      if (this.dependencies.completesAfterReview?.(session, pass) !== false)
-        this.store.updatePass(session.id, { passId: pass.id, status: 'completed' });
+      await this.advanceWork(session, current.filter(isDelivery));
+      if (!this.isActiveExecutionPass(session.id, pass.id)) continue;
+      const latest = this.store.listTasks(session.id).filter((task) => task.passId === pass.id);
+      if (
+        !reviewComplete ||
+        !this.tasksCompleted(session, latest) ||
+        this.dependencies.completesAfterReview?.(session, pass) === false
+      )
+        continue;
+      const completed = this.store.updatePass(session.id, { passId: pass.id, status: 'completed' });
+      this.dependencies.onPassCompleted?.(session, completed);
     }
   }
 
-  private currentReviewAccepted(session: Session, passId: string): boolean {
-    const latest = this.store
-      .listReviews(session.id)
-      .filter((review) => review.passId === passId)
-      .at(-1);
-    return (
-      latest?.outcome === 'accepted' &&
-      latest.revision === this.store.getPass(session.id, passId).revision
+  private tasksCompleted(session: Session, tasks: Task[]): boolean {
+    return tasks.every(
+      (task) =>
+        task.status === 'completed' && taskGateBlockers(this.store, session.id, task).length === 0,
     );
   }
 
-  private integrationReviewReady(session: Session, task: Task): boolean {
-    if (
-      task.phase !== 'integration' ||
-      this.dependencies.reviewBeforeIntegration?.(session) !== true
-    )
-      return true;
+  private async currentReviewAccepted(session: Session, task: Task): Promise<boolean | undefined> {
     if (!task.passId) return false;
-    const tasks = this.store.listTasks(session.id).filter((item) => item.passId === task.passId);
-    if (
-      tasks.some(
-        (item) =>
-          item.phase !== 'integration' &&
-          item.phase !== 'review' &&
-          (item.status !== 'completed' ||
-            taskGateBlockers(this.store, session.id, item).length > 0),
-      )
-    )
-      return false;
-    const gate = tasks.find((item) => item.scheduled && item.phase === 'review');
+    const assignments = new Set(
+      this.store
+        .listAssignments(session.id)
+        .filter((item) => item.taskId === task.id && (item.attempt ?? 1) === (task.attempt ?? 1))
+        .map((item) => item.id),
+    );
+    const latest = this.store
+      .listReviews(session.id)
+      .findLast(
+        (review) =>
+          review.passId === task.passId &&
+          review.assignmentId !== undefined &&
+          assignments.has(review.assignmentId),
+      );
+    if (latest?.outcome !== 'accepted') return false;
+    const pass = this.store.getPass(session.id, task.passId);
+    const repositories = this.dependencies.reviewRepositories?.(session, pass) ?? [];
+    if (repositories.length <= 1 && latest.revision !== pass.revision) return false;
+    if (repositories.length > 0 && this.dependencies.reviewedCheckoutCurrent)
+      return this.dependencies.reviewedCheckoutCurrent(session, task);
+    return true;
+  }
+
+  private async integrationReviewReady(session: Session, task: Task): Promise<boolean> {
+    if (task.phase !== 'integration' || !task.passId) return true;
+    const pass = this.store.getPass(session.id, task.passId);
+    if (this.dependencies.reviewBeforeIntegration?.(session, pass) !== true) return true;
+    const tasks = this.store.listTasks(session.id).filter((item) => item.passId === pass.id);
+    const multiple = (this.dependencies.reviewRepositories?.(session, pass).length ?? 0) > 1;
+    const gate = tasks.find(
+      (item) =>
+        item.scheduled &&
+        isFinalReview(item) &&
+        (!multiple || item.repositoryRoot === task.repositoryRoot),
+    );
     if (!gate) return !this.dependencies.teamFor(session).definition.reviewPolicy.required;
     return (
       gate.status === 'completed' &&
-      this.currentReviewAccepted(session, task.passId) &&
+      (await this.currentReviewAccepted(session, gate)) === true &&
       taskGateBlockers(this.store, session.id, gate).length === 0
+    );
+  }
+
+  private preservesPassRevision(session: Session, task: Task): boolean {
+    return (
+      task.phase === 'cleanup' ||
+      (task.phase === 'integration' &&
+        task.passId !== undefined &&
+        this.dependencies.reviewBeforeIntegration?.(
+          session,
+          this.store.getPass(session.id, task.passId),
+        ) === true)
     );
   }
 
@@ -215,9 +259,7 @@ export class PassScheduler {
       session.id,
       { taskId: task.id, status, ...(blocker !== undefined && { blocker }) },
       {
-        preservePassRevision:
-          task.phase === 'integration' &&
-          this.dependencies.reviewBeforeIntegration?.(session) === true,
+        preservePassRevision: this.preservesPassRevision(session, task),
       },
     );
   }
@@ -269,7 +311,7 @@ export class PassScheduler {
     if (
       !task.passId ||
       !this.isActiveExecutionPass(session.id, task.passId) ||
-      !this.integrationReviewReady(session, task) ||
+      !(await this.integrationReviewReady(session, task)) ||
       this.dependencies.canDispatch?.(session, task) === false ||
       taskGateBlockers(this.store, session.id, task).length
     )
@@ -281,8 +323,7 @@ export class PassScheduler {
     if (previous && previous.status !== 'pending') return;
     const policy = this.dependencies.teamFor(session).definition.reviewPolicy;
     const review = task.phase === 'review';
-    const preservePassRevision =
-      task.phase === 'integration' && this.dependencies.reviewBeforeIntegration?.(session) === true;
+    const preservePassRevision = this.preservesPassRevision(session, task);
     const eligible = this.dependencies.teamFor(session).definition.members.filter((member) => {
       if (!member.workTypes.includes('task.execute')) return false;
       if (!review) return true;
@@ -322,7 +363,7 @@ export class PassScheduler {
     // > A routing hook may yield while a new blocking decision is recorded.
     if (
       !this.isActiveExecutionPass(session.id, task.passId) ||
-      !this.integrationReviewReady(session, task) ||
+      !(await this.integrationReviewReady(session, task)) ||
       taskGateBlockers(this.store, session.id, this.store.getTask(session.id, task.id)).length
     )
       return;
@@ -344,13 +385,16 @@ export class PassScheduler {
     if (this.dependencies.canAssign?.(session, binding, previous) === false) return;
     if (
       !this.isActiveExecutionPass(session.id, task.passId) ||
-      !this.integrationReviewReady(session, task) ||
-      this.dependencies.canDispatch?.(session, task) === false
+      !(await this.integrationReviewReady(session, task)) ||
+      this.dependencies.canDispatch?.(session, task) === false ||
+      taskGateBlockers(this.store, session.id, this.store.getTask(session.id, task.id)).length
     )
       return;
-    const reviewedTree = review
+    const reviewedTree = isFinalReview(task)
       ? this.dependencies.reviewEvidence?.(session, this.store.getPass(session.id, task.passId))
       : undefined;
+    const reviewLabel = isFinalReview(task) ? 'Pass-wide review' : 'Intermediate review';
+    const assignmentLabel = review ? reviewLabel : 'Scheduled Task';
     const reviewedHeadInstruction = task.verificationRequirements?.includes('deliver.reviewed-head')
       ? 'Record deliver.reviewed-head as a passing verification entry with evidence equal to the exact full Git commit viewed.'
       : '';
@@ -362,7 +406,7 @@ export class PassScheduler {
           taskId: task.id,
           memberKey: selected,
           nativeAgentId: binding.nativeAgentId,
-          message: `${review ? 'Pass-wide review' : 'Scheduled Task'} ${task.id} in Pass ${task.passId}. ${task.description} ${reviewedTree ? `${reviewedTree} ` : ''}${reviewedHeadInstruction ? `${reviewedHeadInstruction} ` : ''}Acceptance: ${task.acceptance}. Verification requirements: ${JSON.stringify(task.verificationRequirements)}. ${review ? 'Submit review.create with assignmentId and the current Pass revision.' : 'Submit report.create with outcome success or failure and named verification entries with evidence.'}`,
+          message: `${assignmentLabel} ${task.id} in Pass ${task.passId}. ${task.description} ${reviewedTree ? `${reviewedTree} ` : ''}${reviewedHeadInstruction ? `${reviewedHeadInstruction} ` : ''}Acceptance: ${task.acceptance}. Verification requirements: ${JSON.stringify(task.verificationRequirements)}. ${review ? 'Submit review.create with assignmentId and the current Pass revision.' : 'Submit report.create with outcome success or failure and named verification entries with evidence.'}`,
         },
         { preservePassRevision },
       );

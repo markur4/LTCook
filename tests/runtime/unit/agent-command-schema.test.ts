@@ -166,7 +166,11 @@ test('Ollama coordination schema preserves commands and execution Pass requireme
   for (const command of cases)
     expect(projectedValidator.check({ command })).toBe(originalValidator.check({ command }));
   for (const branch of AgentRuntimeCommandInputSchema.properties.command.anyOf) {
-    const command = Value.Create(branch) as Record<string, unknown>;
+    const command = (
+      branch.properties.type.const === 'pass.worktree.release'
+        ? { type: 'pass.worktree.release', passId: 'pass', integratedRevision: 'a'.repeat(40) }
+        : Value.Create(branch)
+    ) as Record<string, unknown>;
     if (command.type === 'task.create') command.passId = 'pass';
     expect(originalValidator.check({ command })).toBe(true);
     expect(projectedValidator.check({ command })).toBe(true);

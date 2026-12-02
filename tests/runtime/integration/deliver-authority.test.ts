@@ -161,20 +161,12 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     );
     const head = git('rev-parse', 'HEAD');
     await runtime.openSession({ id: sessionId, workspaceRoot: original });
-    const execution = await approveExecutionFixture(runtime, sessionId, false);
-    const plan = runtime
-      .snapshot(sessionId)
-      .planning.find(({ passId }) => passId === execution.id)!;
-    await runtime.execute(sessionId, user, {
-      type: 'planning.approve',
-      planId: plan.id,
-      checkout: {
-        kind: 'create',
-        path: checkout,
-        branch: 'deliver-fixture',
-        startRevision: head,
-        targetBranch: 'main',
-      },
+    const execution = await approveExecutionFixture(runtime, sessionId, false, {
+      kind: 'create',
+      path: checkout,
+      branch: 'deliver-fixture',
+      startRevision: head,
+      targetBranch: 'main',
     });
     const scheduled = runtime.snapshot(sessionId);
     const handoffTask = scheduled.tasks.find(({ requestId }) =>

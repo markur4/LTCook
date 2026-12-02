@@ -486,7 +486,63 @@ def test_planning_answer_uses_authenticated_user_command(monkeypatch):
     ]
 
 
-def test_planning_show_reads_current_team_document_without_versioning(
+def test_planning_shows_and_submits_exact_revision(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    module = importlib.import_module("ltcook.cli.planning")
+    monkeypatch.setattr(rc.cli.CliRuntime, "prepare", _skip_runtime_prepare)
+    monkeypatch.setattr(
+        module, "resolve_launch", lambda _: SimpleNamespace(environment={})
+    )
+    plan = "Plan-2026_11_14-18_00-example"
+    revision = "a" * 64
+    document = tmp_path / "PLAN.md"
+    document.write_text("# Unapproved mutation\n", encoding="utf-8")
+    calls = []
+
+    def send(_environment, _session, command):
+        calls.append(command)
+        return {
+            "value": {
+                "id": plan,
+                "stage": "awaiting-approval",
+                "plan": {"path": str(document)},
+                "presented": {
+                    "revision": revision,
+                    "markdown": "# Proposed Plan\n\nReview this content.\n",
+                    "passSpecs": [
+                        {"key": "first", "title": "First Pass", "repositories": []}
+                    ],
+                },
+            }
+        }
+
+    monkeypatch.setattr(module, "send_runtime_command", send)
+    context = ["--session", "session-one", "--plan", plan]
+    result = RUNNER.invoke(app, ["planning", "show", *context], color=False)
+    assert result.exit_code == 0, result.output
+    assert revision in result.output
+    assert "First Pass" in result.output
+    assert "# Proposed Plan\n\nReview this content." in result.output
+    assert "Unapproved mutation" not in result.output
+
+    missing = RUNNER.invoke(app, ["planning", "approve", *context], color=False)
+    assert missing.exit_code != 0
+    assert "--revision" in missing.output
+    assert len(calls) == 1
+
+    approved = RUNNER.invoke(
+        app, ["planning", "approve", *context, "--revision", revision], color=False
+    )
+    assert approved.exit_code == 0, approved.output
+    assert calls[-1] == {
+        "type": "planning.approve",
+        "planId": plan,
+        "revision": revision,
+    }
+
+
+def test_planning_preparation_uses_authenticated_checkout_and_validation_scope(
     tmp_path, monkeypatch
 ):
     from types import SimpleNamespace
@@ -496,37 +552,64 @@ def test_planning_show_reads_current_team_document_without_versioning(
     monkeypatch.setattr(
         module, "resolve_launch", lambda _: SimpleNamespace(environment={})
     )
-    plan = "Plan-2026_11_14-18_00-example"
-    document = tmp_path / f"{plan}.md"
-    document.write_text("# Proposed Plan\n\nReview this content.\n")
-    monkeypatch.setattr(
-        module,
-        "send_runtime_command",
-        lambda *_: {
-            "value": {
-                "id": plan,
-                "stage": "awaiting-approval",
-                "plan": {"path": str(document)},
-            }
+    intent = {
+        "kind": "create",
+        "path": str(tmp_path / "worktree"),
+        "branch": "prepare-plan",
+        "startRevision": "a" * 40,
+        "targetBranch": "main",
+    }
+    checkout = tmp_path / "checkout.json"
+    checkout.write_text(json.dumps(intent), encoding="utf-8")
+    design = tmp_path / "DESIGN.md"
+    calls = []
+
+    def send(_environment, session, command):
+        calls.append((session, command))
+        return {"value": {"id": "prepared-plan"}}
+
+    monkeypatch.setattr(module, "send_runtime_command", send)
+    started = RUNNER.invoke(
+        app,
+        [
+            "planning",
+            "start",
+            "--session",
+            "session-one",
+            "--title",
+            "Example",
+            "--design",
+            str(design),
+            "--checkout",
+            str(checkout),
+            "--prepare-only",
+            "--validation-path",
+            "example.ts",
+        ],
+        color=False,
+    )
+    assert started.exit_code == 0, started.output
+    assert calls[-1] == (
+        "session-one",
+        {
+            "type": "planning.start",
+            "title": "Example",
+            "designPath": str(design.resolve()),
+            "checkout": intent,
+            "prepareOnly": True,
+            "validationPaths": ["example.ts"],
         },
     )
-    arguments = ["planning", "show", "--session", "session-one", "--plan", plan]
-    result = RUNNER.invoke(app, arguments, color=False)
-    assert result.exit_code == 0, result.output
-    assert "# Proposed Plan\n\nReview this content." in result.output
-    document.write_text(
-        "# Proposed Plan\n\n# Implementation Report\nProgress appended.\n"
+    continued = RUNNER.invoke(
+        app,
+        ["planning", "continue", "--session", "session-one", "--plan", "prepared-plan"],
+        color=False,
     )
-    appended = RUNNER.invoke(app, arguments, color=False)
-    assert appended.exit_code == 0, appended.output
-    assert "Progress appended." in appended.output
-    document.unlink()
-    metadata = RUNNER.invoke(app, [*arguments, "--json"], color=False)
-    assert metadata.exit_code == 0, metadata.output
-    assert '"stage": "awaiting-approval"' in metadata.output
-    unreadable = RUNNER.invoke(app, arguments, color=False)
-    assert unreadable.exit_code != 0
-    assert "Cannot read the registered Plan" in unreadable.output
+    assert continued.exit_code == 0, continued.output
+    assert calls[-1] == (
+        "session-one",
+        {"type": "planning.continue", "planId": "prepared-plan"},
+    )
 
 
 def test_fresh_process_help_and_shared_doctor_surface() -> None:
