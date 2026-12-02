@@ -1,8 +1,14 @@
+import type { z } from 'zod';
 import { useState } from 'react';
 import { Switch, Text, View } from 'react-native';
 import { useRpc } from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
-import { activityToggleRpc, bugScanRunRpc, type ActivitySnapshot } from '../../shared/activity';
+import {
+  activityToggleRpc,
+  bugScanRunRpc,
+  bugScanActivity,
+  type ActivitySnapshot,
+} from '../../shared/activity';
 import {
   ActivityButton,
   ActivityCard,
@@ -133,7 +139,7 @@ function ActivityTimestamp({
   );
 }
 
-type Scan = NonNullable<ActivitySnapshot['bugScan']>;
+type Scan = z.infer<typeof bugScanActivity>;
 type ScanDiagnostics = NonNullable<Scan['diagnostics']>;
 
 export function BugScanDiagnosticFindings({
@@ -171,22 +177,12 @@ export function BugScanDiagnosticFindings({
   ));
 }
 
-export function BugScanControls({
-  theme,
-  scan,
-  agentId,
-  installation,
-}: {
-  theme: Theme;
-  scan: Scan;
-  agentId?: string;
-  installation?: boolean;
-}) {
+export function BugScanControls({ theme, scan }: { theme: Theme; scan: Scan }) {
   const run = useRpc(bugScanRunRpc);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canControl = Boolean((installation || agentId) && scan.enabled && !pending);
-  const fix = installation ? undefined : scan.fix;
+  const canControl = scan.enabled && !pending;
+  const fix = scan.fix;
   const fixRunning = fix?.status === 'queued' || fix?.status === 'running';
 
   async function trigger(
@@ -196,12 +192,7 @@ export function BugScanControls({
     setPending(true);
     setError(null);
     try {
-      if (installation) {
-        if (action === 'pause-fix' || action === 'resume-fix') return;
-        await run({ scope: 'installation', action, id });
-      } else if (agentId) {
-        await run({ agentId, action, id });
-      }
+      await run({ action, id });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not update BugScan.');
     } finally {
@@ -276,132 +267,6 @@ export function BugScanControls({
         <ActivityText theme={theme} tone="warning">
           {error || scan.failure}
         </ActivityText>
-      )}
-    </View>
-  );
-}
-
-export function BugHunterActivity({
-  theme,
-  agentId,
-  scan,
-  onOpen,
-  installation,
-  diagnostics = scan?.diagnostics,
-}: {
-  theme: Theme;
-  agentId?: string;
-  scan?: Scan;
-  onOpen?: () => void;
-  installation?: boolean;
-  diagnostics?: ScanDiagnostics;
-}) {
-  const [open, setOpen] = useState(false);
-  const blocker = diagnostics?.blocker;
-  const findings = diagnostics?.findings ?? [];
-  const openCount = findings.filter(({ status }) => status === 'open').length;
-  const findingSummary = openCount === 1 ? '1 open finding' : `${openCount} open findings`;
-  const summary =
-    [
-      openCount > 0 ? findingSummary : undefined,
-      blocker,
-      diagnostics?.repairBlocker,
-      diagnostics?.intake === 'waiting' || diagnostics?.intake === 'error'
-        ? 'Diagnostic evidence unavailable'
-        : undefined,
-    ]
-      .filter(Boolean)
-      .join(' · ') ||
-    (scan?.findings.length ? `${scan.findings.length} investigation findings` : 'No open findings');
-  const status =
-    scan?.enabled === false
-      ? 'Disabled'
-      : scan && (scan.status === 'running' || scan.status === 'queued')
-        ? statusLabel(scan.status)
-        : openCount > 0
-          ? 'Finding open'
-          : scan && statusLabel(scan.status.replaceAll('-', ' '));
-  const label = installation
-    ? scan
-      ? 'Installation BugHunter controls'
-      : 'Installation BugHunter findings'
-    : onOpen
-      ? 'Open BugHunter'
-      : 'BugHunter controls';
-  function toggle() {
-    setOpen((value) => !value);
-  }
-  return (
-    <View
-      style={{
-        backgroundColor: theme.colors.surface1,
-        borderColor: theme.colors.border,
-        borderWidth: 1,
-        borderRadius: 6,
-      }}
-    >
-      <View
-        style={{ flexDirection: 'row', alignItems: 'center', paddingRight: scan && onOpen ? 5 : 0 }}
-      >
-        <ActivityButton
-          theme={theme}
-          label={label}
-          onPress={onOpen ?? toggle}
-          expanded={onOpen ? undefined : open}
-          header
-        >
-          <Icon name="Bug" size={15} color={theme.colors.accent} />
-          <View style={{ flex: 1, gap: 3 }}>
-            <ActivityText theme={theme} strong size={12}>
-              BugHunter
-            </ActivityText>
-            {(scan || findings.length > 0) && (
-              <ActivityText theme={theme} tone="muted">
-                {summary}
-              </ActivityText>
-            )}
-          </View>
-          {status && (
-            <ActivityStatus
-              theme={theme}
-              label={status}
-              tone={
-                scan?.status === 'running'
-                  ? 'running'
-                  : openCount > 0 || scan?.failure
-                    ? 'warning'
-                    : 'muted'
-              }
-            />
-          )}
-          <Icon
-            name={onOpen ? 'ArrowUpRight' : open ? 'ChevronDown' : 'ChevronRight'}
-            size={13}
-            color={theme.colors.foregroundMuted}
-          />
-        </ActivityButton>
-        {scan && onOpen && (
-          <ActivityButton theme={theme} label="BugHunter controls" expanded={open} onPress={toggle}>
-            <Icon
-              name={open ? 'ChevronDown' : 'ChevronRight'}
-              size={13}
-              color={theme.colors.foregroundMuted}
-            />
-          </ActivityButton>
-        )}
-      </View>
-      {open && (scan || findings.length > 0) && (
-        <View style={{ paddingHorizontal: 10, paddingBottom: 10, gap: 8 }}>
-          {scan && (
-            <BugScanControls
-              theme={theme}
-              scan={scan}
-              agentId={agentId}
-              installation={installation}
-            />
-          )}
-          <BugScanDiagnosticFindings theme={theme} findings={findings} />
-        </View>
       )}
     </View>
   );

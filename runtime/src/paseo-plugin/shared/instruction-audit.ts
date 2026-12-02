@@ -68,6 +68,16 @@ const auditCoverageSchema = z.object({
   status: z.enum(['assessed', 'partial', 'not-assessed']),
   detail: z.string(),
 });
+const globalInstructionAuditResultSchema = z.strictObject({
+  status: z.enum(['complete', 'incomplete']),
+  coverage: z.array(auditCoverageSchema),
+  findings: z.array(
+    auditFindingSchema
+      .pick({ id: true, category: true, explanation: true, confidence: true })
+      .extend({ sources: z.array(auditEvidenceSchema.pick({ id: true, label: true })) }),
+  ),
+});
+export type GlobalInstructionAuditResult = z.infer<typeof globalInstructionAuditResultSchema>;
 export const auditReportSchema = z.object({
   id: z.string(),
   mode: auditModeSchema,
@@ -145,10 +155,10 @@ export const instructionAuditSubscription = defineSubscription({
   input: auditScopeSchema,
   event: auditStatusSchema,
 });
-export const auditWorkspacesRpc = defineRpc({
-  name: 'ltcook.instruction-audit.workspaces',
+export const globalInstructionAuditRpc = defineRpc({
+  name: 'ltcook.instruction-audit.global',
   input: z.strictObject({}),
-  output: z.array(z.object({ id: workspaceId, label: z.string(), directory: z.string() })),
+  output: globalInstructionAuditResultSchema,
 });
 export const auditSourceRpc = defineRpc({
   name: 'ltcook.instruction-audit.source',

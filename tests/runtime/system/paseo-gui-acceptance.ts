@@ -321,6 +321,7 @@ async function waitForCallInChat(turnId: string, callId: string): Promise<void> 
   );
 }
 const explorer = '[data-testid="workspace-explorer-sidebar"]';
+const servicesGroup = '[data-testid="ltcook-sidebar-workspace-services"]';
 async function selectNewTabItem(addTab: string, name: string): Promise<void> {
   const target = `new-tab-${randomUUID()}`;
   await browser(
@@ -622,7 +623,6 @@ try {
   });
 
   assert(host.workspaceNaming, 'The staged daemon exposes first-prompt naming');
-  const catalogWorkspace = await host.api.workspaces.open(workerWorkspace);
   services = new PaseoWorkspaceServices({
     api: host.api,
     mutations: host.workspaceMutations,
@@ -718,45 +718,6 @@ try {
     return snapshot;
   };
   api.setCatalog(catalog, acceptObservation);
-  const agentsBeforeCatalog = await host.api.agents.list();
-  assert.equal(
-    agentsBeforeCatalog.entries.length,
-    0,
-    'Global Catalog starts with zero agent sessions',
-  );
-  const modelCallsBeforeCatalog = modelCalls;
-  const globalCatalog = await catalog.snapshot({ kind: 'global' });
-  const globalWorktreeScope = globalCatalog.scopeOptions?.find(
-    ({ scope }) => scope.kind === 'workspace' && scope.workspaceId === catalogWorkspace.id,
-  );
-  assert(
-    globalWorktreeScope,
-    'Global Catalog lists the registered worktree as an independent scope',
-  );
-  const globalSkill = globalCatalog.entries.find(
-    (entry) => entry.category === 'skills' && entry.name === 'activity-fixture',
-  );
-  assert(globalSkill, 'Catalog discovers the registered skill document');
-  const skillDetail = await catalog.detail(globalCatalog.id, globalSkill.id);
-  assert(skillDetail?.entry.supportingFiles?.includes(catalogSkillSupport));
-  const globalCatalogEntry = globalCatalog.entries.find(
-    (entry) =>
-      entry.name === 'AGENTS.md' &&
-      entry.category === 'instructions' &&
-      entry.source === 'repository' &&
-      entry.provenance.some(({ path: sourcePath }) => sourcePath === 'AGENTS.md') &&
-      entry.scopes.some(
-        (scope) => scope.kind === 'workspace' && scope.workspaceId === catalogWorkspace.id,
-      ),
-  );
-  assert(globalCatalogEntry, 'Global Catalog discovers this workspace’s repository instruction');
-  const globalCatalogDetail = await catalog.detail(globalCatalog.id, globalCatalogEntry.id);
-  const globalSourceTarget = globalCatalogDetail?.sourceTarget;
-  assert(globalSourceTarget, 'Catalog detail verifies an authorized source range');
-  assert.equal(globalSourceTarget.workspaceId, catalogWorkspace.id);
-  assert.equal(globalSourceTarget.path, path.join(workerWorkspace, 'AGENTS.md'));
-  assert.equal(globalSourceTarget.lineStart, 1);
-  assert.equal(globalSourceTarget.lineEnd, 1);
   activation.setWorkspaceActivator(async (request) =>
     runtime!.openSession({
       id: request.sessionId,
@@ -783,11 +744,21 @@ try {
       ...(prepared.mcpServers ? { mcpServers: prepared.mcpServers } : {}),
     };
   });
-  const audited = await host.api.workspaces.open(workspace);
   const checkout = await openRepositoryWorkspace(workspace);
+  const globalGuidance = path.join(directory, 'global-audit-guidance');
+  await mkdir(globalGuidance);
+  await writeFile(
+    path.join(globalGuidance, 'AGENTS.md'),
+    'Always run the global check.\nNever run the global check.\n',
+  );
+  const globalCheckout = await openRepositoryWorkspace(globalGuidance);
   instructionAudit = new InstructionAuditService({
     // > The browser exercises audit controls. Filesystem monitoring has its own integration coverage.
     observeFiles: false,
+    globalSources: async () => ({
+      roots: [{ id: 'global-guidance', kind: 'global', workspace: globalCheckout }],
+      seeds: [{ rootId: 'global-guidance', path: 'AGENTS.md', applicability: 'applies' }],
+    }),
     session: resolveAuditSession,
     captureCatalog: (scope, source) => catalog.auditCapture(scope, source),
     state: new InstructionAuditState(path.join(directory, 'instruction-audit.json')),
@@ -799,7 +770,7 @@ try {
       const selected = await host?.api.workspaces.ref(id).refresh();
       const selectedDirectory = selected?.workspaceDirectory ?? selected?.projectRootPath;
       const authorized =
-        id === audited.id || selectedDirectory === workspace
+        selectedDirectory === workspace
           ? checkout
           : selectedDirectory === workerWorkspace
             ? await openRepositoryWorkspace(workerWorkspace)
@@ -890,6 +861,64 @@ try {
   await browser('--init-script', catalogRaceObserver, 'open', `http://${host.listen}`);
   await browser('wait', '--text', 'New workspace');
   await inspectStage('native-desktop-entry');
+  stage = 'global-instruction-audit-without-workspaces';
+  assert.equal((await host.api.workspaces.list()).entries.length, 0);
+  await clickButton('Services');
+  await clickButton('Check global');
+  await browser('wait', '--text', 'Global check complete');
+  await clickButton('Findings, 1 finding');
+  await browser('wait', '--text', 'Contradiction · confirmed');
+  await clickButton('Coverage, Coverage · Local static checks');
+  await browser('wait', '--text', 'not assessed');
+  assert.equal(
+    (await browser('get', 'count', `${servicesGroup} [aria-label^="Audit workspace:"]`)).trim(),
+    '0',
+  );
+  assert.deepEqual(auditRequests, [], 'Check global does not dispatch hosted inference');
+  assert.equal((await host.api.workspaces.list()).entries.length, 0);
+  await clickButton('Services');
+
+  const catalogWorkspace = await host.api.workspaces.open(workerWorkspace);
+  const agentsBeforeCatalog = await host.api.agents.list();
+  assert.equal(
+    agentsBeforeCatalog.entries.length,
+    0,
+    'Global Catalog starts with zero agent sessions',
+  );
+  const modelCallsBeforeCatalog = modelCalls;
+  const globalCatalog = await catalog.snapshot({ kind: 'global' });
+  const globalWorktreeScope = globalCatalog.scopeOptions?.find(
+    ({ scope }) => scope.kind === 'workspace' && scope.workspaceId === catalogWorkspace.id,
+  );
+  assert(
+    globalWorktreeScope,
+    'Global Catalog lists the registered worktree as an independent scope',
+  );
+  const globalSkill = globalCatalog.entries.find(
+    (entry) => entry.category === 'skills' && entry.name === 'activity-fixture',
+  );
+  assert(globalSkill, 'Catalog discovers the registered skill document');
+  const skillDetail = await catalog.detail(globalCatalog.id, globalSkill.id);
+  assert(skillDetail?.entry.supportingFiles?.includes(catalogSkillSupport));
+  const globalCatalogEntry = globalCatalog.entries.find(
+    (entry) =>
+      entry.name === 'AGENTS.md' &&
+      entry.category === 'instructions' &&
+      entry.source === 'repository' &&
+      entry.provenance.some(({ path: sourcePath }) => sourcePath === 'AGENTS.md') &&
+      entry.scopes.some(
+        (scope) => scope.kind === 'workspace' && scope.workspaceId === catalogWorkspace.id,
+      ),
+  );
+  assert(globalCatalogEntry, 'Global Catalog discovers this workspace’s repository instruction');
+  const globalCatalogDetail = await catalog.detail(globalCatalog.id, globalCatalogEntry.id);
+  const globalSourceTarget = globalCatalogDetail?.sourceTarget;
+  assert(globalSourceTarget, 'Catalog detail verifies an authorized source range');
+  assert.equal(globalSourceTarget.workspaceId, catalogWorkspace.id);
+  assert.equal(globalSourceTarget.path, path.join(workerWorkspace, 'AGENTS.md'));
+  assert.equal(globalSourceTarget.lineStart, 1);
+  assert.equal(globalSourceTarget.lineEnd, 1);
+  await host.api.workspaces.open(workspace);
   await browser('wait', '[aria-label="Catalog"]');
   await clickButton('Catalog');
   await browser('wait', '--text', 'Global');
@@ -1119,14 +1148,13 @@ try {
   await expectSwitch(false);
   await browser('press', 'Escape');
   await clickButton('Services');
-  const group = '[data-testid="ltcook-sidebar-workspace-services"]';
-  await browser('click', `${group} [aria-label^="Workspace Organizer,"]`);
-  await browser('click', `${group} [aria-label^="Renamer,"]`);
+  await browser('click', `${servicesGroup} [aria-label^="Workspace Organizer,"]`);
+  await browser('click', `${servicesGroup} [aria-label^="Renamer,"]`);
   await browser('wait', '--text', 'On the first prompt');
   await browser('wait', '--text', 'On · maximum 25 characters');
   await browser('wait', '--text', 'On · maximum 20 characters');
-  const archiveDaysInput = `${group} [aria-label="Days of inactivity before archiving"]`;
-  await browser('click', `${group} [aria-label^="Auto-archive,"]`);
+  const archiveDaysInput = `${servicesGroup} [aria-label="Days of inactivity before archiving"]`;
+  await browser('click', `${servicesGroup} [aria-label^="Auto-archive,"]`);
   await browser('wait', archiveDaysInput);
   assert.equal((await browser('get', 'value', archiveDaysInput)).trim(), '7');
   await browser('fill', archiveDaysInput, '12');
@@ -1135,21 +1163,23 @@ try {
     'wait',
     '--fn',
     `(() => {
-      const button = document.querySelector('${group} [aria-label="Save inactivity period"]');
+      const button = document.querySelector('${servicesGroup} [aria-label="Save inactivity period"]');
       return button?.getAttribute('aria-disabled') === 'true' && button.textContent === 'Save';
     })()`,
   );
   stage = 'instruction-audit-sidebar';
   await writeFile(path.join(workspace, 'AGENTS.md'), auditRequirements.join('\n'));
-  await clickButton('Audit workspace: Select workspace');
-  await browser('find', 'text', `Manual fixture name · ${workspace}`, 'click', '--exact');
-  const manualSettings = `${group} [aria-label="Manual model settings, @mid · high"]`;
-  const continuousSettings = `${group} [aria-label="Continuous model settings, @smol · high"]`;
-  const conflicts = `${group} [aria-label^="Instruction conflicts,"]`;
-  const manualModel = `${group} [aria-label^="Manual model:"]`;
-  const automaticModel = `${group} [aria-label^="Continuous model:"]`;
-  const staticControl = `${group} [aria-label="Run local static checks"]`;
-  const continuousSwitch = `${group} [role="switch"][aria-label="Continuous Audit"]`;
+  await clickButton('Services');
+  await openActivityPanel();
+  const activityAuditCard = `${explorer} [aria-label^="Instruction Audit, Workspace instruction conflicts,"]`;
+  await clickActivity(activityAuditCard);
+  const manualSettings = `${explorer} [aria-label="Manual model settings, @mid · high"]`;
+  const continuousSettings = `${explorer} [aria-label="Continuous model settings, @smol · high"]`;
+  const conflicts = `${explorer} [aria-label^="Instruction conflicts,"]`;
+  const manualModel = `${explorer} [aria-label^="Manual model:"]`;
+  const automaticModel = `${explorer} [aria-label^="Continuous model:"]`;
+  const staticControl = `${explorer} [aria-label="Run local static checks"]`;
+  const continuousSwitch = `${explorer} [role="switch"][aria-label="Continuous Audit"]`;
   const waitForContinuous = (enabled: boolean) =>
     browser(
       'wait',
@@ -1166,7 +1196,7 @@ try {
   await browser('wait', manualModel);
   assert.equal((await browser('get', 'count', automaticModel)).trim(), '0');
   await browser('click', manualSettings);
-  await browser('click', `${group} [aria-label="Run Manual Audit"]`);
+  await browser('click', `${explorer} [aria-label="Run Manual Audit"]`);
   await browser('wait', '--text', 'Allow hosted Manual Audit?');
   assert.equal(
     (await browser('get', 'count', '[aria-label="Allow this audit only"]')).trim(),
@@ -1178,10 +1208,10 @@ try {
   assert.deepEqual(auditRequests, [], 'Static checks do not dispatch hosted inference');
   assert(!(await browser('snapshot')).includes('No complete conflict baseline yet.'));
 
-  await browser('click', `${group} [aria-label="Run Manual Audit"]`);
+  await browser('click', `${explorer} [aria-label="Run Manual Audit"]`);
   await browser('wait', '--text', 'Allow hosted Manual Audit?');
   await clickButton('Remember for this workspace and source scope');
-  await browser('wait', `${group} [aria-label="Open last full audit"]`);
+  await browser('wait', `${explorer} [aria-label="Open last full audit"]`);
   assert(auditRequests.includes('mid'), 'Manual Audit dispatches its default model');
   assert(!auditRequests.includes('smol'), 'Manual consent leaves Continuous Audit off');
 
@@ -1199,12 +1229,15 @@ try {
   await browser('wait', '--text', 'Allow recurring hosted Continuous Audit?');
   await clickButton('Allow recurring hosted audits');
   await waitForContinuous(true);
-  await browser('wait', `${group} [aria-label="Instruction conflicts, Instruction conflicts · 1"]`);
+  await browser(
+    'wait',
+    `${explorer} [aria-label="Instruction conflicts, Instruction conflicts · 1"]`,
+  );
   assert(auditRequests.includes('smol'), 'The authorized baseline dispatches the automatic model');
   assert(!(await browser('snapshot')).includes(baselineExplanation), 'Findings stay collapsed');
   await browser('click', conflicts);
   await browser('wait', '--text', baselineExplanation);
-  await browser('wait', `${group} [aria-label="Open source AGENTS.md:1–1"]`);
+  await browser('wait', `${explorer} [aria-label="Open source AGENTS.md:1–1"]`);
   await browser('click', continuousSwitch);
   await waitForContinuous(false);
   await browser('wait', '--text', baselineExplanation);
@@ -1213,18 +1246,18 @@ try {
   await browser('click', continuousSettings);
   const automaticRequests = auditRequests.filter((model) => model === 'smol').length;
   assert.equal(
-    (await browser('get', 'count', `${group} [aria-label="Open latest audit report"]`)).trim(),
+    (await browser('get', 'count', `${explorer} [aria-label="Open latest audit report"]`)).trim(),
     '0',
   );
   await browser('click', manualSettings);
   await clickButton('Run local static checks');
-  await browser('wait', `${group} [aria-label="Open latest audit report"]`);
+  await browser('wait', `${explorer} [aria-label="Open latest audit report"]`);
   assert.equal(
     auditRequests.filter((model) => model === 'smol').length,
     automaticRequests,
     'Disabling Continuous Audit preserves Manual Audit and stops automatic inference',
   );
-  await clickButton('Services');
+  await clickActivity(activityAuditCard);
 
   stage = 'native-turn-speed-breakdown';
   await browser('find', 'role', 'button', 'click', '--name', 'Turn speed');
@@ -1272,9 +1305,20 @@ try {
   await openExplorerPanel('Activity');
   await browser('wait', '--text', 'Recent conversation activity');
   stage = 'instruction-audit-in-activity';
-  const activityAuditCard = `${explorer} [aria-label^="Instruction Audit, Workspace instruction conflicts,"]`;
   const activityAuditRun = `${explorer} [aria-label="Run Manual Audit"]`;
   const activityContinuous = `${explorer} [aria-label="Continuous Audit"]`;
+  await browser(
+    'wait',
+    '--fn',
+    `[...document.querySelectorAll('${explorer} [role="heading"]')].some(
+      node => node.textContent === 'Workspace Services'
+    )`,
+  );
+  assert.equal(
+    (await browser('get', 'count', `${explorer} [aria-label^="Workspace Organizer,"]`)).trim(),
+    '0',
+    'Activity omits the host-wide Workspace Organizer',
+  );
   await browser('wait', activityAuditCard);
   assert.equal((await browser('get', 'count', activityAuditRun)).trim(), '0');
   assert.equal((await browser('get', 'count', activityContinuous)).trim(), '0');
@@ -1447,17 +1491,19 @@ try {
     await browser('click', selector);
   };
   await clickDrawerControl(mobileServices);
-  await clickDrawerControl(`${group} [aria-label^="Workspace Organizer,"]`);
-  const tagger = `${group} [aria-label^="Tagger,"]`;
+  await clickDrawerControl(`${servicesGroup} [aria-label^="Workspace Organizer,"]`);
+  const tagger = `${servicesGroup} [aria-label^="Tagger,"]`;
   await clickDrawerControl(tagger);
   await browser('wait', '--text', 'Feature, Bugfix, CSC, Research');
   await clickDrawerControl(tagger);
-  const archive = `${group} [aria-label^="Auto-archive,"]`;
+  const archive = `${servicesGroup} [aria-label^="Auto-archive,"]`;
   await clickDrawerControl(archive);
   await browser('wait', '--text', 'Unarchive or Restore');
   await browser('wait', archiveDaysInput);
   assert.equal((await browser('get', 'value', archiveDaysInput)).trim(), '12');
   await clickDrawerControl(archive);
+  await clickDrawerControl(`${servicesGroup} [aria-label="Check global"]`);
+  await browser('wait', '--text', 'Global check complete');
   await clickDrawerControl(mobileServices);
   await clickButton('Close sidebar');
   await browser(
@@ -2294,7 +2340,7 @@ try {
   });
   const stopInvestigation = new AbortController();
   environment.LTCOOK_MODEL_MEDIUM = 'fixture/bughunter';
-  api.setBugScan(scan, workspace, false, (scope, hunts) =>
+  api.setBugScan(scan, workspace, true, (scope, hunts) =>
     runtime!.bugHunterConversations(scope, hunts),
   );
   api.setBugHunterModelGate(
@@ -2321,25 +2367,15 @@ try {
       if (!current.includes('button "Services"')) await clickButton('Open menu');
       await clickButton('Services');
     };
-    await openServices();
-    const installationBugHunter = '[aria-label="Installation BugHunter controls"]';
-    await browser('wait', `${group} ${installationBugHunter}`);
-    await openServices();
     await openActivityPanel();
-    const workspaceBugHunter = '[aria-label="Open BugHunter"]';
-    await browser('wait', `${explorer} ${workspaceBugHunter}`);
     assert.equal(
-      (
-        await browser(
-          'get',
-          'count',
-          `${explorer} :is(${workspaceBugHunter}, ${installationBugHunter})`,
-        )
-      ).trim(),
-      '1',
-      'Activity displays only one BugHunter row',
+      (await browser('get', 'count', `${explorer} [aria-label="Open BugHunter"]`)).trim(),
+      '0',
+      'Activity omits the installation-wide BugHunter entry',
     );
-    await clickActivity('[aria-label="Open BugHunter"]');
+    await openServices();
+    await browser('click', `${servicesGroup} [aria-label="Open BugHunter"]`);
+    await browser('wait', '[aria-label="Run BugScan"]');
     await browser('wait', '--text', 'Fixture lease remains held after a refresh error.');
     assert((await browser('snapshot')).includes('repository-index'));
     await browser('wait', '--text', bugHunterPrompt);

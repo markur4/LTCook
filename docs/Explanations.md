@@ -694,7 +694,7 @@ for restoring a conversation and changing the service settings.
 Open **Services → Workspace Organizer** in the sidebar for recent checks and
 diagnostics, including reasons workspaces are protected from archival. Change
 the inactivity period under **Auto-archive**. The same controls appear in
-**Activity → Services** and **Workspace Services** in the Explorer. The private
+**Workspace Services** in the Explorer. The private
 `workspace-organizer.json` under `LTCOOK_RUNTIME_STATE_DIR` holds the inactivity
 setting and the activity records used to apply it. Paseo holds first-prompt
 naming state with its workspace and agent records.

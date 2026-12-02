@@ -15,6 +15,7 @@ import {
   type AuditScope,
   type AuditSessionIdentity,
   type AuditStatus,
+  type GlobalInstructionAuditResult,
 } from '../../paseo-plugin/shared/instruction-audit.js';
 import type { AuditCatalogCapture } from '../catalog/service.js';
 import {
@@ -97,6 +98,7 @@ type ResolvedAuditWorkspace = AuditWorkspace &
 interface AuditOptions {
   state: InstructionAuditState;
   workspace(id: string): Promise<AuditWorkspace | undefined>;
+  globalSources?(): Promise<Pick<AuditWorkspace, 'roots' | 'seeds' | 'unavailable'>>;
   session?(workspaceId: string, agentId: string): Promise<AuditSessionWorkspace | undefined>;
   captureCatalog?(
     scope: CatalogScope,
@@ -150,6 +152,7 @@ interface ActiveAudit {
 const manualLimits: AuditInferenceLimits = { inputTokens: 16_384, outputTokens: 4_096 };
 const manualMaxRequests = 32;
 const reportLimit = 20;
+const globalResultLimit = 100;
 const approvalLifetimeMs = 10 * 60_000;
 
 function errorDetail(error: unknown): string {
@@ -193,6 +196,16 @@ function auditCatalogReference(capture: AuditCatalogCapture | undefined): AuditF
   return { id, capturedAt, scope, session };
 }
 
+function findingConfidence(finding: InstructionFinding): AuditFinding['confidence'] {
+  const confirmedCategory =
+    finding.category === 'contradiction' ||
+    finding.category === 'outdated-guidance' ||
+    finding.category === 'unavailable-tools' ||
+    finding.category === 'unavailable-skills' ||
+    finding.category === 'applicability-conflict';
+  return confirmedCategory ? (finding.confirmed ? 'confirmed' : 'potential') : 'advisory';
+}
+
 function storedFinding(
   finding: InstructionFinding,
   inventory: InstructionInventory,
@@ -210,16 +223,10 @@ function storedFinding(
     if (!source || !root) return;
     evidence.push(findingEvidence(source, anchor, root.workspace.cacheIdentity));
   }
-  const confirmedCategory =
-    finding.category === 'contradiction' ||
-    finding.category === 'outdated-guidance' ||
-    finding.category === 'unavailable-tools' ||
-    finding.category === 'unavailable-skills' ||
-    finding.category === 'applicability-conflict';
   return {
     id: finding.id,
     category: finding.category,
-    confidence: confirmedCategory ? (finding.confirmed ? 'confirmed' : 'potential') : 'advisory',
+    confidence: findingConfidence(finding),
     explanation: sanitizeEvaluationText(finding.explanation),
     status: 'active',
     evidence,
@@ -308,6 +315,8 @@ class AutomaticAuditDeferred extends InstructionAnalysisDeferred {
 /** Owns audit admission, immutable snapshots and verified findings for this LTCook runtime. */
 export class InstructionAuditService {
   private readonly active = new Map<string, ActiveAudit>();
+  private readonly globalAbort = new AbortController();
+  private globalCheck?: Promise<GlobalInstructionAuditResult>;
   private pendingManual?: string;
   private readonly limits: ContinuousAuditLimits;
   private readonly monitor: InstructionAuditMonitor;
@@ -362,6 +371,81 @@ export class InstructionAuditService {
         return [];
       }
     });
+  }
+
+  async checkGlobal(): Promise<GlobalInstructionAuditResult> {
+    if (this.closed) throw new Error('Instruction Audit is stopping.');
+    this.globalCheck ??= this.runGlobal().finally(() => {
+      this.globalCheck = undefined;
+    });
+    return this.globalCheck;
+  }
+
+  private async runGlobal(): Promise<GlobalInstructionAuditResult> {
+    const sources = await this.options.globalSources?.();
+    if (!sources) throw new Error('Global Instruction Audit is unavailable.');
+    const signal = this.globalAbort.signal;
+    signal.throwIfAborted();
+    const roots = sources.roots.filter(
+      ({ kind }) => kind === 'global' || kind === 'core' || kind === 'harness',
+    );
+    const allowed = new Set(roots.map(({ id }) => id));
+    const excluded = new Set(
+      sources.roots.filter(({ id }) => !allowed.has(id)).map(({ id }) => id),
+    );
+    const inventory = await this.load({
+      roots,
+      seeds: sources.seeds?.filter(({ rootId }) => allowed.has(rootId)),
+      unavailable: sources.unavailable?.filter(({ rootId }) => !excluded.has(rootId)),
+      signal,
+    });
+    const facts = await verifyInstructionFacts(inventory, roots, this.options.tools, signal);
+    const analysis = await this.analyze({ inventory, facts, signal });
+    signal.throwIfAborted();
+    const byId = new Map(inventory.sources.map((source) => [source.id, source]));
+    const gaps = inventory.coverage.filter(({ state }) => state !== 'discovered');
+    const truncated =
+      analysis.findings.length > globalResultLimit || gaps.length > globalResultLimit;
+    const complete = inventory.complete && !truncated;
+    return {
+      status: complete ? 'complete' : 'incomplete',
+      findings: analysis.findings.slice(0, globalResultLimit).map((finding) => ({
+        id: finding.id,
+        category: finding.category,
+        explanation: sanitizeEvaluationText(finding.explanation),
+        confidence: findingConfidence(finding),
+        sources: finding.evidence.flatMap(({ sourceId, anchor }) => {
+          const source = byId.get(sourceId);
+          if (!source) return [];
+          const { startLine, endLine } = anchor;
+          return [
+            {
+              id: `${sourceId}:${startLine}:${endLine}`,
+              label: sanitizeEvaluationText(
+                `${source.rootId}/${source.path}:${startLine}–${endLine}`,
+              ),
+            },
+          ];
+        }),
+      })),
+      coverage: [
+        {
+          category: 'Sources',
+          status: complete ? 'assessed' : 'partial',
+          detail: `Scanned ${inventory.sources.length} authorized files.${truncated ? ' Some findings or coverage details were omitted.' : ''}`,
+        },
+        ...analysis.coverage.map(({ category, state, reason }) => ({
+          category,
+          status: state,
+          detail: reason ?? 'Verified within the declared audit scope.',
+        })),
+        ...gaps.slice(0, globalResultLimit).map(({ rootId, path, reason }) => ({
+          category: sanitizeEvaluationText(`${rootId}/${path}`),
+          status: 'not-assessed' as const,
+          detail: reason ?? 'This source was unavailable for static analysis.',
+        })),
+      ],
+    };
   }
 
   async command(command: AuditCommand): Promise<AuditStatus> {
@@ -464,10 +548,12 @@ export class InstructionAuditService {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.globalAbort.abort();
     this.monitor.close();
     clearTimeout(this.timer);
     for (const run of this.active.values()) run.controller.abort();
     await Promise.all([...this.active.values()].map(({ done }) => done));
+    await this.globalCheck?.catch(() => undefined);
     await this.admission;
     await Promise.all(this.observations.values());
     for (const listener of this.listeners) listener();

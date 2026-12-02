@@ -301,6 +301,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- Open BugHunter from the left Services sidebar. Activity’s **Workspace Services**
+  section tracks the active workspace, and **Check global** runs a model-free
+  Instruction Audit of shared instructions from the left sidebar.
+
 - **Breaking:** 💥 Call `ltcook_conversation_history` to search authorized
   conversation history and reopen original messages. The previous tool name
   was `session-memory`.

@@ -1,7 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { z } from 'zod';
-import { activityToggleRpc } from '../paseo-plugin/shared/activity.js';
+import { activityToggleRpc, bugScanRunRpc } from '../paseo-plugin/shared/activity.js';
 import { ReviewWorktreeSchema } from '../paseo-plugin/shared/session-worktrees.js';
 import {
   repositoryAgentQueryInput,
@@ -9,10 +9,9 @@ import {
   repositoryWorkspaceQueryInput,
 } from '../paseo-plugin/shared/repository-query.js';
 import type { createColgrepProvider } from '../repository/providers/colgrep.js';
-import type { BugScanService } from '../services/bugscan.js';
+import type { BugScanFinding, BugScanHunt, BugScanService } from '../services/bugscan.js';
 import type { BugFixBatch, BugFixService } from '../services/bugfix.js';
 import type { BugHunterConversation } from '../paseo-plugin/shared/bughunter.js';
-import type { BugScanFinding } from '../services/bugscan.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
 import type { ConversationRecords } from '../session-memory/conversation.js';
 import type { ToolCatalog } from '../tools/catalog.js';
@@ -46,7 +45,7 @@ export interface ActivityServices {
 export interface BugScanActivity {
   service: BugScanService;
   scope: string;
-  requireWorkspace: boolean;
+  hasEditableCheckout: boolean;
   mode?: 'user' | 'dev';
   conversations?(
     scope: string,
@@ -145,7 +144,7 @@ async function activityRepositoryScope(
     else if (dependencies.registeredWorkspace(session.session.id) === original && original)
       workspace = await openPaseoRepositoryWorkspace(original);
   }
-  return { session: session || undefined, workspace, original };
+  return { session: session || undefined, workspace };
 }
 
 function describeFinding({ confidence, cause, remedy, technicalDebt }: BugScanFinding) {
@@ -170,8 +169,7 @@ function describeBugFix(fix?: BugFixBatch) {
   };
 }
 
-function scanSummary(scan: BugScanActivity, enabled: boolean) {
-  const hunts = scan.service.list().filter(({ scope }) => scope === scan.scope);
+function scanSummary(hunts: readonly BugScanHunt[], enabled: boolean) {
   const hunt =
     hunts.findLast(({ status }) => status === 'running') ??
     hunts.find(({ status }) => status === 'queued') ??
@@ -190,7 +188,7 @@ function scanDiagnostics(scan: BugScanActivity, dependencies: ActivityDependenci
   const repairBlocker =
     scan.mode === 'user'
       ? 'Source repair is disabled in User mode.'
-      : !scan.requireWorkspace
+      : !scan.hasEditableCheckout
         ? 'Source repair requires a registered editable LTCook checkout.'
         : !dependencies.bugFix
           ? 'BugFix setup is unavailable.'
@@ -202,49 +200,30 @@ function scanDiagnostics(scan: BugScanActivity, dependencies: ActivityDependenci
 
 const activityRoutes = {
   async '/v1/activity/bugscan'(parsed, response, dependencies) {
-    const input = z
-      .union([
-        z.strictObject({
-          nativeAgentId: z.string().min(1),
-          sessionId: z.string().optional(),
-          action: z.enum(['run', 'pause', 'resume', 'pause-fix', 'resume-fix']).default('run'),
-          id: z.string().min(1).optional(),
-        }),
-        z.strictObject({
-          scope: z.literal('installation'),
-          action: z.enum(['run', 'pause', 'resume']),
-          id: z.string().min(1).optional(),
-        }),
-      ])
-      .parse(parsed);
-    const bugScan = dependencies.bugScan;
-    const installation = 'scope' in input;
-    const scope = installation
-      ? undefined
-      : await activityRepositoryScope(input.nativeAgentId, input.sessionId, dependencies);
-    const inScope =
-      bugScan &&
-      (installation
-        ? !bugScan.requireWorkspace
-        : scope && (!bugScan.requireWorkspace || scope.original === bugScan.scope));
-    if (!bugScan || !inScope || dependencies.activity?.preferences.enabled('bughunter') === false) {
+    const input = bugScanRunRpc.input.parse(parsed);
+    const scan = dependencies.bugScan;
+    if (
+      !scan ||
+      dependencies.activity?.preferences.enabled('bughunter') === false ||
+      (scan.hasEditableCheckout && !(await openPaseoRepositoryWorkspace(scan.scope)))
+    ) {
       response.writeHead(403).end('{"error":"BugScan is unavailable for this scope"}');
       return;
     }
-    const fixes = bugScan.requireWorkspace ? dependencies.bugFix : undefined;
+    const fixes = scan.hasEditableCheckout ? dependencies.bugFix : undefined;
     switch (input.action) {
       case 'run':
-        await bugScan.service.trigger(bugScan.scope);
+        await scan.service.trigger(scan.scope);
         break;
       case 'pause':
-        bugScan.service.pause(bugScan.scope);
+        scan.service.pause(scan.scope);
         break;
       case 'resume':
         if (
           input.id &&
-          bugScan.service.list().some(({ id, scope }) => id === input.id && scope === bugScan.scope)
+          scan.service.list().some(({ id, scope }) => id === input.id && scope === scan.scope)
         )
-          bugScan.service.resume(input.id);
+          scan.service.resume(input.id);
         break;
       case 'pause-fix':
       case 'resume-fix':
@@ -254,7 +233,7 @@ const activityRoutes = {
         }
         if (
           input.id &&
-          fixes.list().some(({ id, scope }) => id === input.id && scope === bugScan.scope)
+          fixes.list().some(({ id, scope }) => id === input.id && scope === scan.scope)
         ) {
           if (input.action === 'pause-fix') fixes.pause(input.id);
           else fixes.resume(input.id);
@@ -423,12 +402,14 @@ const activityRoutes = {
     }
   },
   async '/v1/activity/bughunter'(parsed, response, dependencies) {
-    const { workspaceRoot } = z
-      .strictObject({ workspaceRoot: paseoWorkspaceRoot.optional() })
-      .parse(parsed);
+    z.strictObject({}).parse(parsed);
     const scan = dependencies.bugScan;
     const enabled = dependencies.activity?.preferences.enabled('bughunter') ?? true;
-    if (scan?.requireWorkspace && workspaceRoot === undefined) {
+    if (!scan) {
+      response.writeHead(200).end(JSON.stringify({ available: false, hunts: [] }));
+      return;
+    }
+    if (scan.hasEditableCheckout && !(await openPaseoRepositoryWorkspace(scan.scope))) {
       const diagnostics = scan.service.diagnostics(scan.scope, { hostOnly: true });
       if (!diagnostics.findings.length) {
         response.writeHead(200).end(JSON.stringify({ available: false, hunts: [] }));
@@ -439,38 +420,27 @@ const activityRoutes = {
         .end(JSON.stringify({ available: true, enabled, diagnostics, hunts: [] }));
       return;
     }
-    if (
-      !scan ||
-      (scan.requireWorkspace &&
-        (!workspaceRoot ||
-          (await openPaseoRepositoryWorkspace(workspaceRoot))?.root !== scan.scope))
-    ) {
-      response.writeHead(200).end(JSON.stringify({ available: false, hunts: [] }));
-      return;
-    }
-    const hunts = scan.service
-      .list()
-      .filter(({ scope }) => scope === scan.scope)
-      .slice(-30)
-      .reverse();
-    const fixes = scan.requireWorkspace ? dependencies.bugFix : undefined;
-    const repairs = new Map(
-      fixes
-        ?.list()
-        .filter(({ scope }) => scope === scan.scope)
-        .map((fix) => [fix.huntId, fix]),
-    );
+    const hunts = scan.service.list().filter(({ scope }) => scope === scan.scope);
+    const recentHunts = hunts.slice(-30).reverse();
+    const fixes = scan.hasEditableCheckout
+      ? dependencies.bugFix?.list().filter(({ scope }) => scope === scan.scope)
+      : undefined;
+    const repairs = new Map(fixes?.map((fix) => [fix.huntId, fix]));
+    const activeFix =
+      fixes?.findLast(({ status }) => status === 'queued' || status === 'running') ??
+      fixes?.findLast(({ status }) => status === 'paused' || status === 'blocked') ??
+      fixes?.at(-1);
     const conversations = scan.conversations?.(
       scan.scope,
-      hunts.map(({ id }) => ({ id, fixId: repairs.get(id)?.id })),
+      recentHunts.map(({ id }) => ({ id, fixId: repairs.get(id)?.id })),
     );
     response.writeHead(200).end(
       JSON.stringify({
         available: true,
         enabled,
-        installationScan: scan.requireWorkspace ? undefined : scanSummary(scan, enabled),
+        installationScan: { ...scanSummary(hunts, enabled), fix: describeBugFix(activeFix) },
         diagnostics: scanDiagnostics(scan, dependencies),
-        hunts: hunts.map((hunt) => ({
+        hunts: recentHunts.map((hunt) => ({
           id: hunt.id,
           createdAt: hunt.createdAt,
           automatic: hunt.automatic,
@@ -530,16 +500,6 @@ const activityRoutes = {
         value.nativeAgentId === agentId && (value.status === 'sending' || value.status === 'sent'),
     );
     const task = session?.tasks.find((value) => value.id === assignment?.taskId);
-    const bugScan = dependencies.bugScan;
-    const showBugScan = bugScan && (!bugScan.requireWorkspace || scope.original === bugScan.scope);
-    const fixes =
-      showBugScan && bugScan.requireWorkspace
-        ? dependencies.bugFix?.list().filter(({ scope }) => scope === bugScan.scope)
-        : undefined;
-    const fix =
-      fixes?.findLast(({ status }) => status === 'queued' || status === 'running') ??
-      fixes?.findLast(({ status }) => status === 'paused' || status === 'blocked') ??
-      fixes?.at(-1);
     response.writeHead(200).end(
       JSON.stringify({
         rag: {
@@ -553,18 +513,6 @@ const activityRoutes = {
           identity: reviewWorktreeIdentity(workspace),
         },
         lastDelivered: session && dependencies.lastDelivered(session.session.id, agentId),
-        ...(showBugScan
-          ? {
-              bugScan: {
-                ...scanSummary(
-                  bugScan,
-                  dependencies.activity?.preferences.enabled('bughunter') ?? true,
-                ),
-                fix: describeBugFix(fix),
-                diagnostics: scanDiagnostics(bugScan, dependencies),
-              },
-            }
-          : {}),
       }),
     );
   },

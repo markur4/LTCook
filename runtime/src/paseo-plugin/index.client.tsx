@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useWindowDimensions } from 'react-native';
-import { ScrollView, SidebarRow } from '@getpaseo/plugin/client/ui';
+import { Icon, ScrollView, SidebarRow } from '@getpaseo/plugin/client/ui';
 import { type PluginClientContext, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { TeamsBrowser } from './client/screens/TeamsBrowser';
 import { Catalog, CATALOG_SCREEN } from './client/screens/Catalog';
@@ -13,7 +13,7 @@ import {
   TOOL_CALL_PANEL_ID,
   ToolCallDetails,
 } from './client/screens/ToolCallDetails';
-import { BUG_HUNTER_PANEL_ID, BugHunter } from './client/screens/BugHunter';
+import { BUG_HUNTER_SCREEN, BugHunter } from './client/screens/BugHunter';
 import {
   clearPendingRepositoryQueries,
   REPOSITORY_QUERY_PANEL_ID,
@@ -21,11 +21,11 @@ import {
   RepositoryQuery,
   WorkspaceRepositoryQuery,
 } from './client/screens/RepositoryQuery';
-import { InstallationBugHunter, WorkspaceServices } from './client/components/WorkspaceServices';
-import { ActivityText } from './client/components/ActivityCard';
+import { WorkspaceServices } from './client/components/WorkspaceServices';
+import { ActivityButton, ActivityText } from './client/components/ActivityCard';
 import {
   INSTRUCTION_AUDIT_REPORT_SCREEN,
-  InstructionAudit,
+  GlobalInstructionAudit,
 } from './client/components/InstructionAudit';
 import { InstructionAuditReportScreen } from './client/screens/Diagnostics';
 import {
@@ -70,9 +70,19 @@ function ServicesSidebar(props: PluginSidebarItemProps) {
           style={layout.compact ? { maxHeight: Math.floor(height * 0.4) } : undefined}
           nestedScrollEnabled
         >
-          <InstallationBugHunter theme={theme} />
+          <ActivityButton
+            theme={theme}
+            label="Open BugHunter"
+            onPress={() => props.openScreen({ screenId: BUG_HUNTER_SCREEN })}
+            header
+          >
+            <Icon name="Bug" size={15} color={theme.colors.accent} />
+            <ActivityText theme={theme} strong>
+              BugHunter
+            </ActivityText>
+          </ActivityButton>
           <WorkspaceServices theme={theme} />
-          <InstructionAudit key={props.host.id} {...props} />
+          <GlobalInstructionAudit key={props.host.id} theme={theme} />
         </ScrollView>
       )}
     </>
@@ -162,11 +172,9 @@ export default function contribute(client: PluginClientContext) {
       locations: ['explorer'],
       Component: createActivityPanel(client),
     }),
-    client.addWorkspacePanel({
-      id: BUG_HUNTER_PANEL_ID,
+    client.addScreen({
+      id: BUG_HUNTER_SCREEN,
       title: 'BugHunter',
-      icon: 'Bug',
-      locations: ['workspace'],
       Component: BugHunter,
     }),
     client.addWorkspacePanel({

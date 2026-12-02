@@ -12,6 +12,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Prototype workflow](#prototype-workflow)
   - [Maintainer environment](#maintainer-environment)
   - [Repository routing](#repository-routing)
+    - [Paseo service navigation](#paseo-service-navigation)
   - [Workspace tool guidance](#workspace-tool-guidance)
   - [Shared personal skill discovery](#shared-personal-skill-discovery)
 - [Document the project](#document-the-project)
@@ -209,6 +210,19 @@ with coordination metadata and user decisions in SQLite.
 The `src/ltcook_distr/bundle` destination is generated production input for the
 wheel and installer, not general build debris. See
 [asset packaging](#asset-packaging).
+
+### Paseo service navigation
+
+Put installation-wide controls in the left **Services** sidebar. BugHunter
+uses the current LTCook installation, including its registered editable
+checkout when present. Workspace Organizer uses the connected Paseo host.
+**Instruction Audit → Check global** runs a local static check of authorized
+installation-wide instruction sources.
+
+Put workspace-specific trackers under **Activity → Workspace Services**.
+They inherit the active Paseo workspace and its authorized context. Service
+panels must not add workspace selectors. The Instruction Audit tracker uses
+this workspace context for its reports, controls, and source navigation.
 
 ## Workspace tool guidance
 
@@ -432,8 +446,8 @@ is at least 20 eligible requests per five-minute window, with at least 20%
 over two seconds in two consecutive windows. This trial surfaces a finding
 and needs representative measurements before it can admit a hunt.
 
-In Activity and the BugHunter tab, inspect the finding, its evidence coverage,
-and the separate investigation and repair blockers. Finding evaluation
+Open **Services → BugHunter** in the left sidebar to inspect findings, evidence
+coverage, and the separate investigation and repair blockers. Finding evaluation
 continues during foreground work. Model dispatch requires current eligibility
 and the existing budgets. A failed hunt leaves its finding and subsequent
 observations available. Recovery requires fresh evidence for the affected
@@ -479,8 +493,9 @@ for the acceptance cases and fixtures.
 Run the packaged Linux Paseo source navigation acceptance before merging
 Instruction Audit changes. It checks workspace and worktree routing, authorized
 global sources, moved evidence and unavailable sources in Chromium. The GUI
-acceptance also exercises the sidebar, separate recurring authorization,
-automatic baseline, disabling and local static audit through the runtime.
+acceptance also exercises **Check global** without a workspace and verifies
+the workspace tracker’s separate recurring authorization, automatic baseline,
+disabling, and local static audit through the runtime.
 
 The model-backed qualification uses synthetic instructions and the shared
 analyzer. Run `bun evals/instruction-audit-live.ts mid` and then
