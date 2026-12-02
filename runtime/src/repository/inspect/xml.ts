@@ -1,6 +1,7 @@
 import { SaxesParser } from 'saxes';
 import { InspectParseError, type InspectSpan } from './adapters.js';
 import { InspectQueryError, type InspectOptions, type InspectResult } from './engine.js';
+import { inspectResponseBudget } from './response-budget.js';
 import { MAX_INSPECT_SELECTOR_LENGTH, MAX_INSPECT_SELECTORS } from './selectors.js';
 
 type Scalar = { kind: 'attribute' | 'text'; name: string; path: string; value: string };
@@ -283,7 +284,6 @@ class ValueBudget {
   }
 }
 const EXACT_LIMIT = Symbol('xml-value-limit');
-const byteSize = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 function xmlValue(node: XmlNode, budget: ValueBudget): unknown {
   if (node.kind !== 'element') {
@@ -431,8 +431,9 @@ export function inspectXml(text: string, options: InspectOptions): InspectResult
   const diagnostics: NonNullable<InspectResult['diagnostics']> = [];
   const summary = { nodes: MAX_SUMMARY_NODES, omitted: false, sampled: false };
   let consumed = 0;
-  const budget = Math.max(0, options.budgetBytes - 160);
-  const emptyBytes = byteSize(result);
+  const responseBudget = inspectResponseBudget(options);
+  const budget = inspectResponseBudget(options, 160);
+  const emptySize = budget.measure(result);
   const diagnostic = (code: string, message: string, path?: string) =>
     diagnostics.push({ code, message, ...(path ? { path } : {}) });
   for (const node of matches.slice(offset, offset + limit)) {
@@ -446,11 +447,11 @@ export function inspectXml(text: string, options: InspectOptions): InspectResult
     let entrySummary = { ...summary };
     let entry: Entry;
     try {
-      const valueBudget = new ValueBudget(budget);
+      const valueBudget = new ValueBudget(budget.bytes);
       if (mode === 'structure' || mode === 'profile' || mode === 'auto') {
         let level = depth;
         entry = { ...evidence, structure: outline(node, level, work, entrySummary) };
-        while (level > 0 && emptyBytes + byteSize(entry) > budget) {
+        while (level > 0 && !budget.accepts(entry, emptySize)) {
           level--;
           entrySummary = { ...summary, omitted: true };
           entry = { ...evidence, structure: outline(node, level, work, entrySummary) };
@@ -474,9 +475,9 @@ export function inspectXml(text: string, options: InspectOptions): InspectResult
       } else if (mode === 'find' && node.kind === 'element') {
         entry = { ...evidence, structure: outline(node, 0, work, entrySummary) };
       } else entry = { ...evidence, value: xmlValue(node, valueBudget) };
-      if (emptyBytes + byteSize(entry) > budget) throw EXACT_LIMIT;
+      if (!budget.accepts(entry, emptySize)) throw EXACT_LIMIT;
       result.entries.push(entry);
-      if (byteSize(result) > budget) {
+      if (!budget.accepts(result)) {
         result.entries.pop();
         break;
       }
@@ -501,12 +502,12 @@ export function inspectXml(text: string, options: InspectOptions): InspectResult
     result.diagnostics = [];
     for (const item of diagnostics) {
       result.diagnostics.push(item);
-      if (byteSize(result) <= options.budgetBytes) continue;
+      if (responseBudget.accepts(result)) continue;
       result.diagnostics.pop();
       result.outputOmitted = true;
       const { code, message } = item;
       result.diagnostics.push({ code, message });
-      if (byteSize(result) > options.budgetBytes) result.diagnostics.pop();
+      if (!responseBudget.accepts(result)) result.diagnostics.pop();
       break;
     }
   }

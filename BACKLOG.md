@@ -86,7 +86,7 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 - **Observed while:** Comparing routine, verbose, and recovery verification workflows.
 - **Why not fixed now:** Discovery, workflow reuse, and output interception have separate acceptance criteria.
 - **Evidence:** Compact verbose output saved model tokens in a pilot. The Run tool received no execution calls.
-- **Suggested next step:** Follow the [Goal plan](docs/dev-workflows/Goal-Plan.md) through RIED discovery, the skill, and the independent interception investigation. Decide on Output Compression after the investigation.
+- **Suggested next step:** Follow the [Goal plan](docs/plans/dev-workflows/Goal-Plan.md) through the central policies, agent-owned workflows, Buildben scaffold, and hosted Output Compression investigation.
 
 <br>
 

@@ -68,7 +68,6 @@ function Row({ styles, label, value }: { styles: Styles; label: string; value: s
 export function makeSpeedDetails(
   store: AgentSpeedStore,
   getPrefs: () => Preferences,
-  charsPerToken: () => number,
   onPrefsSaved: () => void,
   getTeamView: () => TeamView | null = () => null,
 ): ComponentType<PluginButtonContentProps> {
@@ -90,7 +89,6 @@ export function makeSpeedDetails(
       const timer = setInterval(() => tick(), 500);
       return () => clearInterval(timer);
     }, [teamActive]);
-    const cpt = charsPerToken();
     const running = state.phase === 'running';
     const live = running
       ? store.liveTokPerSec(prefs.liveWindowSec, prefs.maxPlausibleTokPerSec)
@@ -182,13 +180,6 @@ export function makeSpeedDetails(
             summary.approx,
           )}`}
         />
-        {summary.thinkingTokens >= 10 ? (
-          <Row
-            styles={styles}
-            label={'thinking \u2248'}
-            value={`${approx(fmtTokens(summary.thinkingTokens, prefs.tokenFormat), true)} tok (not in reported out)`}
-          />
-        ) : null}
         {summary.cacheHitRate !== null ? (
           <Row
             styles={styles}
@@ -260,7 +251,9 @@ export function makeSpeedDetails(
         {summary.totalMs !== null ? (
           <Row styles={styles} label="turn time" value={fmtDuration(summary.totalMs)} />
         ) : null}
-        <Row styles={styles} label="calibration" value={`${cpt.toFixed(1)} chars/tok`} />
+        {summary.outTokens !== null ? (
+          <Text style={styles.hint}>Reported output may exclude separate reasoning usage.</Text>
+        ) : null}
         {noUsage ? (
           <Text style={styles.hint}>
             {store.everSawUsage

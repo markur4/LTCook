@@ -1,11 +1,8 @@
 import {
   cacheStats,
-  calibrate,
   initialMeterState,
   reduceMeter,
   summarizeTurn,
-  DEFAULT_CHARS_PER_TOKEN,
-  REASONING_CHARS_PER_TOKEN,
   type CacheCountingMode,
   type MeterAction,
   type MeterState,
@@ -22,20 +19,13 @@ const MAX_SAMPLES_MS = 12_000;
 
 export interface AgentSpeedStoreDeps {
   agentId: string;
-  /** Effective chars/token for the agent's model (manual or calibrated). */
-  charsPerToken(model: string | null): number;
-  /** Learned chars/token for a model, ignoring any manual override. */
-  learnedCharsPerToken(model: string): number | undefined;
-  /** Called when a step produced a new chars/token measurement to persist. */
-  onCalibration(model: string, charsPerToken: number): void;
   /** How the provider reports prompt cache reads (see `cacheStats`). */
   cacheCounting(): CacheCountingMode;
   now(): number;
 }
 
 /**
- * Per-agent holder of `MeterState`. Owns live-rate samples and folds usage
- * steps into the chars/token calibration; the reducer itself stays pure.
+ * Per-agent holder of `MeterState` and live-rate samples.
  *
  * Deliberately a closure factory, not a class: the Paseo client compiler
  * bundles classes as anonymous `class {` expressions, which Hermes (the
@@ -79,7 +69,7 @@ export function createAgentSpeedStore(deps: AgentSpeedStoreDeps): AgentSpeedStor
   };
 
   const summary = (at?: number): TurnSummary =>
-    summarizeTurn(state, deps.charsPerToken(model), at ?? now(), deps.cacheCounting());
+    summarizeTurn(state, at ?? now(), deps.cacheCounting());
 
   const pushSample = () => {
     if (state.phase !== 'running') {
@@ -129,48 +119,28 @@ export function createAgentSpeedStore(deps: AgentSpeedStoreDeps): AgentSpeedStor
       const resolvedProvider = nextProvider ?? provider;
       const resolvedModel = nextModel ?? model;
       if (resolvedProvider === provider && resolvedModel === model) return;
-      const modelChanged = resolvedModel !== null && resolvedModel !== model;
       provider = resolvedProvider;
       model = resolvedModel;
-      // The exclusion verdict is a property of the model behind the agent:
-      // switching models clears it in the reducer. A not-yet-known identity
-      // dispatches nothing, so the first `setIdentity(…, null)` cannot undo
-      // a verdict learned earlier.
-      if (modelChanged) store.dispatch({ t: 'model_changed', model: resolvedModel });
       emit();
     },
     dispatch(action) {
       const prev = state;
       const next = reduceMeter(state, action);
-      if (action.t === 'usage' && action.usage.output != null) everSawUsage = true;
+      if (next.sawUsage || (action.t === 'usage' && action.usage.output != null)) {
+        everSawUsage = true;
+      }
       if (next === state) return;
       state = next;
-      if (action.t === 'model_changed') {
-        console.log(
-          `turn-speed: model [${deps.agentId.slice(0, 8)}] now=${action.model ?? '?'}` +
-            ` thinking-verdict=${next.thinkingExcluded ? 'excluded' : 'unknown'}` +
-            `${next.thinkingExcludedModel ? ` (learned on ${next.thinkingExcludedModel})` : ''}`,
-        );
-      }
       if (next.steps.length > prev.steps.length) {
         const step = next.steps[next.steps.length - 1];
-        const thinking = next.thinkingExcluded
-          ? (step.thinkingChars - step.thinkingLateChars) / REASONING_CHARS_PER_TOKEN
-          : 0;
         const rate =
-          step.decodeMs > 0
-            ? ((step.outTokens + thinking) / (step.decodeMs / 1000)).toFixed(1)
-            : 'inf';
-        const thinkPart =
-          step.thinkingChars > 0
-            ? ` thinkChars=${step.thinkingChars} think~${Math.round(thinking)}`
-            : '';
+          step.decodeMs > 0 ? (step.outTokens / (step.decodeMs / 1000)).toFixed(1) : 'inf';
         const stepCache = cacheStats(step.inputTokens, step.cachedTokens, deps.cacheCounting());
         const hit = stepCache.hitRate === null ? 'n/a' : `${Math.round(stepCache.hitRate * 100)}%`;
         console.log(
-          `turn-speed: step ok [${deps.agentId.slice(0, 8)}] out=${step.outTokens}${thinkPart} in=${step.inputTokens}` +
+          `turn-speed: step ok [${deps.agentId.slice(0, 8)}] out=${step.outTokens} in=${step.inputTokens}` +
             ` cached=${step.cachedTokens} (${hit}) decodeMs=${Math.round(step.decodeMs)} waitMs=${Math.round(step.waitMs)}` +
-            ` rate=${rate} verdict=${next.thinkingExcluded ? 'excluded' : 'off'}`,
+            ` rate=${rate}`,
         );
       }
       if (next.stepRejected) {
@@ -183,15 +153,6 @@ export function createAgentSpeedStore(deps: AgentSpeedStoreDeps): AgentSpeedStor
               ' (implied rate above the plausibility cap, or too short to measure;' +
               ' kept in the turn totals as unattributed tokens)',
           );
-        }
-      }
-      if (next.calibInput) {
-        const { chars, tokens } = next.calibInput;
-        // Calibration learning keeps running on real data even while a manual
-        // override hides it from the estimate.
-        if (model) {
-          const measured = calibrate(deps.learnedCharsPerToken(model), chars, tokens);
-          if (measured !== null) deps.onCalibration(model, measured);
         }
       }
       pushSample();
@@ -231,5 +192,3 @@ export function createAgentSpeedStore(deps: AgentSpeedStoreDeps): AgentSpeedStor
   };
   return store;
 }
-
-export const DEFAULT_CPT = DEFAULT_CHARS_PER_TOKEN;

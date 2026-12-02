@@ -11,16 +11,13 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from '@getpaseo/plugin/client/ui';
-import { preferences, meterState, type Preferences } from '../shared/preferences';
+import { preferences, type Preferences } from '../shared/preferences';
 
 export function makeSettingsScreen(onSaved: () => void): ComponentType<PluginSurfaceProps> {
   return function SpeedSettings({ theme, layout }: PluginSurfaceProps) {
     const settings = useSettings(preferences);
-    const stateDoc = useSettings(meterState);
-    const [manualDraft, setManualDraft] = useState('');
     const [rateDraft, setRateDraft] = useState('');
 
-    const label = { color: theme.colors.foreground };
     const muted = { color: theme.colors.foregroundMuted, fontSize: 12 };
     const error = { color: theme.colors.statusDanger, fontSize: 12 };
 
@@ -46,10 +43,6 @@ export function makeSettingsScreen(onSaved: () => void): ComponentType<PluginSur
         if (ok) onSaved();
       });
     };
-
-    const calibration =
-      stateDoc.status === 'ready' ? Object.entries(stateDoc.values.calibration) : [];
-    const manualOn = values.manualCharsPerToken !== null;
 
     return (
       <View style={{ gap: layout.compact ? 16 : 24 }}>
@@ -102,35 +95,6 @@ export function makeSettingsScreen(onSaved: () => void): ComponentType<PluginSur
               ]}
               onValueChange={(v) => save({ liveWindowSec: Number(v) as 1 | 2 | 5 })}
             />
-            <SettingsSwitch
-              label="Manual chars per token"
-              hint="Overrides auto-calibration for the live token estimate. Calibration keeps learning in the background."
-              value={manualOn}
-              onValueChange={(v) =>
-                save({ manualCharsPerToken: v ? (values.manualCharsPerToken ?? 3.6) : null })
-              }
-            />
-            {manualOn ? (
-              <SettingsInput
-                label="Chars per token"
-                hint="Typical values: 3–4 for English, 5–6 for Cyrillic text."
-                initialValue={String(values.manualCharsPerToken ?? 3.6)}
-                placeholder="3.6"
-                onChangeText={setManualDraft}
-              />
-            ) : null}
-            {manualOn ? (
-              <SettingsAction
-                label="Apply"
-                actionLabel="Apply value"
-                onPress={() => {
-                  const parsed = Number.parseFloat(manualDraft.replace(',', '.'));
-                  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 12) {
-                    save({ manualCharsPerToken: parsed });
-                  }
-                }}
-              />
-            ) : null}
             {settings.saveError ? <Text style={error}>{settings.saveError}</Text> : null}
           </SettingsCard>
         </SettingsSection>
@@ -172,28 +136,6 @@ export function makeSettingsScreen(onSaved: () => void): ComponentType<PluginSur
               ]}
               onValueChange={(v) => save({ cacheCounting: v })}
             />
-          </SettingsCard>
-        </SettingsSection>
-        <SettingsSection
-          title="Calibration"
-          info="Learned per model from real usage: chars per output token, blended 0.7/0.3 and clamped to 2..8."
-        >
-          <SettingsCard>
-            {calibration.length === 0 ? (
-              <Text style={muted}>No measurements yet. Finish a turn with usage enabled.</Text>
-            ) : (
-              calibration.map(([model, cpt]) => (
-                <View
-                  key={model}
-                  style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}
-                >
-                  <Text style={muted} numberOfLines={1}>
-                    {model}
-                  </Text>
-                  <Text style={label}>{cpt.toFixed(2)} chars/tok</Text>
-                </View>
-              ))
-            )}
           </SettingsCard>
         </SettingsSection>
       </View>

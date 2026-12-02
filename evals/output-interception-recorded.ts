@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { z } from 'zod';
+import {
+  CHARS_PER_TOKEN,
+  countCharacters,
+  estimateTokens,
+} from '../runtime/src/paseo-plugin/shared/token-estimation.js';
 
 // Synthetic recorded output comparison. No repository files, secrets, or hosted endpoint are used.
 const budget = { lines: 16, bytes: 1800 };
@@ -144,7 +149,7 @@ function measured(fixture: Fixture, selected: number[], text: string, elapsedMs:
   const missed = fixture.critical.filter((line) => !selected.includes(line));
   return {
     bytes: Buffer.byteLength(text),
-    approximateMainTokens: Math.ceil(text.length / 4),
+    approximateMainTokens: estimateTokens(countCharacters(text)),
     selectedLines: selected.length,
     criticalKept: fixture.critical.length - missed.length,
     criticalTotal: fixture.critical.length,
@@ -351,7 +356,19 @@ try {
   assert.equal(fallback.bytes, deterministic.bytes);
   assert.equal(fallback.criticalKept, deterministic.criticalKept);
   process.stdout.write(
-    `${JSON.stringify({ model, syntheticRecordedOutputs: true, budget, extractTimeoutMs, unavailableExtractor: fallback, results }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        model,
+        syntheticRecordedOutputs: true,
+        mainTokenEstimation: { unit: 'unicode-code-point', charsPerToken: CHARS_PER_TOKEN },
+        budget,
+        extractTimeoutMs,
+        unavailableExtractor: fallback,
+        results,
+      },
+      null,
+      2,
+    )}\n`,
   );
 } finally {
   unavailable.stop(true);

@@ -1,7 +1,9 @@
+import { countCharacters, estimateCharacters, estimateTokens } from '../shared/token-estimation.js';
+
 export type { MemoryMessage } from './memory-source.js';
 
 export function estimateMemoryTokens(text: string): number {
-  return Math.ceil(Buffer.byteLength(text) / 4);
+  return estimateTokens(countCharacters(text));
 }
 
 const commonQueryWords = new Set([
@@ -62,6 +64,7 @@ export function memoryPreview(
   if (estimateMemoryTokens(text) <= budget) return text;
   if (budget < 1) return '';
   let start: number;
+  let lookBehind: number;
   let exact: { term: string; index: number } | undefined;
   if (identifiers.length) {
     for (const token of memoryIdentifierTokens(text)) {
@@ -73,23 +76,26 @@ export function memoryPreview(
     }
   }
   if (exact) {
-    const lookBehind = Math.max(0, budget - estimateMemoryTokens(exact.term));
-    start = Math.max(0, exact.index - lookBehind);
+    lookBehind = Math.max(0, budget - estimateMemoryTokens(exact.term));
+    start = exact.index;
   } else {
     const content = text.toLowerCase();
     const match = queryTerms(query)
       .sort((a, b) => b.length - a.length)
       .map((term) => content.indexOf(term))
       .find((offset) => offset >= 0);
-    start = Math.max(0, (match ?? 0) - budget);
+    lookBehind = budget;
+    start = match ?? 0;
   }
-  if (/[\uDC00-\uDFFF]/u.test(text.charAt(start))) start--;
-  let end = Math.min(text.length, start + budget * 4);
-  while (estimateMemoryTokens(text.slice(start, end)) > budget) {
-    const excessBytes = Buffer.byteLength(text.slice(start, end)) - budget * 4;
-    end -= Math.ceil(excessBytes / 4);
+  if (start > 0 && text.codePointAt(start - 1)! > 0xffff) start--;
+  for (let count = 0; count < lookBehind && start > 0; count++) {
+    start -= start > 1 && text.codePointAt(start - 2)! > 0xffff ? 2 : 1;
   }
-  if (/[\uD800-\uDBFF]/u.test(text.charAt(end - 1))) end--;
+  let end = start;
+  const limit = estimateCharacters(budget);
+  for (let count = 0; count < limit && end < text.length; count++) {
+    end += text.codePointAt(end)! > 0xffff ? 2 : 1;
+  }
   return text.slice(start, end);
 }
 

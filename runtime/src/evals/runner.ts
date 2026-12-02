@@ -12,7 +12,11 @@ import type {
   PaseoComparisonCapture,
   PaseoComparisonManifest,
 } from './contracts.js';
-import type { PaseoHostedModel, PreparedPaseoHostedModel } from './paseo-hosted.js';
+import type {
+  PaseoHostedModel,
+  PreparedPaseoHostedModel,
+  StartHostedEvaluationRelay,
+} from './paseo-hosted.js';
 
 export { preparePaseoHostedModel } from './paseo-hosted.js';
 
@@ -178,6 +182,29 @@ export async function runTask(
       { ...job, endpoint: relay.model.endpoint, hostedModel: relay.model },
       signal,
     );
+  } finally {
+    await relay.close();
+  }
+}
+
+/** A routine Synthetic Setup attempt uses the same relay without the comparison arm matrix. */
+export async function runHostedEvaluationTask(
+  job: EvaluationJob,
+  signal: AbortSignal,
+  start: StartHostedEvaluationRelay,
+) {
+  if (job.comparison || job.hostedModel)
+    throw new Error(
+      'Routine hosted evaluation requires a runner-owned relay and no comparison arm.',
+    );
+  const relay = await start(signal, job.timeoutMs);
+  try {
+    const result = await runSandboxedTask(
+      { ...job, endpoint: relay.model.endpoint, hostedModel: relay.model },
+      signal,
+    );
+    const failure = result.failureCategory === 'inference' ? relay.failure?.() : undefined;
+    return failure ? { ...result, failure } : result;
   } finally {
     await relay.close();
   }

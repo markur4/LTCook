@@ -7,9 +7,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EvalRunService } from '../../../runtime/src/evals/service.js';
 import { createEvalEngine } from '../../../runtime/src/evals/engine.js';
-import { EVAL_MODEL } from '../../../runtime/src/evals/setup.js';
+import { residentGpuModel } from '../../../runtime/src/evals/gpu-admission.js';
+import { EVAL_CONTEXT_WINDOW, EVAL_MODEL } from '../../../runtime/src/evals/setup.js';
 import {
   EvalStartRequestSchema,
+  evaluationCaseCount,
   paseoComparisonArms,
   type PaseoComparisonArm,
   type PaseoComparisonCapture,
@@ -307,48 +309,48 @@ describe('Agent Evals run service', () => {
   });
 });
 
-test('missing Bonsai is a hard failure and never invokes another provider', async () => {
+test('Synthetic Setup attempts authorized hosted preparation when local GPU inference is unusable', async () => {
   const root = await stateRoot();
+  const hosted: AbortSignal[] = [];
   const engine = createEvalEngine({
     resources: root,
-    context: {
-      teamSelection: 'default-minimal',
-      guidanceDirectory: '',
-      sharedSkillsDirectory: '',
-      webConfiguration: {},
-      limitations: [],
+    gpuModel: async () => undefined,
+    async prepareHostedRelay(signal) {
+      hosted.push(signal);
+      throw new Error('No authorized hosted sign-in is available.');
     },
   });
-  const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-    new Response(JSON.stringify({ models: [] }), { status: 200 }),
-  );
-  try {
-    await expect(
-      engine({
-        preset: 'behavior',
-        setup: 'synthetic',
-        staticOnly: false,
-        runDirectory: root,
-        signal: new AbortController().signal,
-        progress: () => {},
-      }),
-    ).rejects.toThrow('no fallback');
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy.mock.calls[0]?.[0]).toBe('http://127.0.0.1:11434/api/tags');
-    await expect(
-      (await import('node:fs/promises'))
-        .readdir(root)
-        .then((entries) => entries.filter((entry) => entry.startsWith('.execution-'))),
-    ).resolves.toEqual([]);
-  } finally {
-    fetchSpy.mockRestore();
-  }
+  const signal = new AbortController().signal;
+  const counts: number[] = [];
+  const output = await engine({
+    preset: 'behavior',
+    setup: 'synthetic',
+    staticOnly: false,
+    runDirectory: root,
+    signal,
+    progress: ({ total }) => {
+      if (total !== undefined) counts.push(total);
+    },
+  });
+  expect(hosted).toEqual([signal]);
+  expect(output.pending).toBe(true);
+  expect(output.result).toMatchObject({
+    results: {
+      summarization: { deferred: true },
+      behavior: { pending: true, reason: 'No authorized hosted sign-in is available.' },
+    },
+  });
+  expect(counts.at(-1)).toBe(evaluationCaseCount({ preset: 'behavior', setup: 'synthetic' }) - 1);
 });
 
-test('an incorrectly configured Bonsai context fails before inference', async () => {
+test('Current Setup leaves unavailable workspace inference pending without opening the hosted route', async () => {
   const root = await stateRoot();
   const engine = createEvalEngine({
     resources: root,
+    gpuModel: async () => undefined,
+    async prepareHostedRelay() {
+      throw new Error('Current workspace data must not start this hosted route');
+    },
     context: {
       teamSelection: 'default-minimal',
       guidanceDirectory: '',
@@ -357,21 +359,59 @@ test('an incorrectly configured Bonsai context fails before inference', async ()
       limitations: [],
     },
   });
+  const output = await engine({
+    preset: 'behavior',
+    scenario: 'read-only',
+    setup: 'current',
+    staticOnly: false,
+    runDirectory: root,
+    signal: new AbortController().signal,
+    progress: () => {},
+  });
+  expect(output.pending).toBe(true);
+  expect(output.result).toMatchObject({
+    results: { behavior: { pending: true, reason: expect.stringContaining('workspace') } },
+  });
+  expect(JSON.stringify(output.result)).not.toContain('Current workspace data must not start');
+});
+
+test('GPU readiness requires the selected model at the requested context with actual VRAM', async () => {
+  const gpuModel = {
+    name: EVAL_MODEL,
+    digest: 'target-digest',
+    size_vram: 100,
+    context_length: EVAL_CONTEXT_WINDOW,
+  };
   const fetchSpy = spyOn(globalThis, 'fetch')
-    .mockResolvedValueOnce(new Response(JSON.stringify({ models: [{ name: EVAL_MODEL }] })))
-    .mockResolvedValueOnce(new Response(JSON.stringify({ modelfile: 'PARAMETER num_ctx 8192' })));
-  try {
-    await expect(
-      engine({
-        preset: 'behavior',
-        setup: 'synthetic',
-        staticOnly: false,
-        runDirectory: root,
-        signal: new AbortController().signal,
-        progress: () => {},
+    .mockResolvedValueOnce(Response.json({ models: [gpuModel] }))
+    .mockResolvedValueOnce(Response.json({ modelfile: `PARAMETER num_ctx ${EVAL_CONTEXT_WINDOW}` }))
+    .mockResolvedValueOnce(
+      Response.json({
+        models: [
+          { ...gpuModel, size_vram: 0 },
+          { ...gpuModel, name: 'other-model' },
+        ],
       }),
-    ).rejects.toThrow('65536 context tokens');
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    )
+    .mockResolvedValueOnce(Response.json({ models: [{ ...gpuModel, context_length: 8192 }] }));
+  try {
+    const ready = () =>
+      residentGpuModel(
+        'http://127.0.0.1:11434',
+        EVAL_MODEL,
+        new AbortController().signal,
+        EVAL_CONTEXT_WINDOW,
+        async () => ({ devices: [] }),
+      );
+    await expect(ready()).resolves.toBe(gpuModel.digest);
+    await expect(ready()).resolves.toBeUndefined();
+    await expect(ready()).resolves.toBeUndefined();
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([
+      'http://127.0.0.1:11434/api/ps',
+      'http://127.0.0.1:11434/api/show',
+      'http://127.0.0.1:11434/api/ps',
+      'http://127.0.0.1:11434/api/ps',
+    ]);
   } finally {
     fetchSpy.mockRestore();
   }

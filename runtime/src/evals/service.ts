@@ -55,6 +55,7 @@ export type EvalOutput = {
   result: unknown;
   trace: unknown;
   metadata?: EvalMetadata;
+  pending?: boolean;
 };
 export type EvalTimingIdentity = {
   scenario: string;
@@ -367,7 +368,7 @@ export class EvalRunService {
       const terminal: EvalSummary = {
         ...summary,
         status: controller.signal.aborted ? 'cancelled' : 'completed',
-        completed: paseoComparison ? summary.completed : summary.total,
+        completed: paseoComparison || output.pending ? summary.completed : summary.total,
         updatedAt: new Date().toISOString(),
       };
       await this.saveSummary(terminal);

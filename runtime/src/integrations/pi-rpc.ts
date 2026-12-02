@@ -302,8 +302,9 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       modelsPath: path.join(agentDir, 'models.json'),
     });
     const hostedEvaluation = readPaseoHostedModel(process.env.LTCOOK_EVAL_HOSTED);
+    const routineHosted = !evaluation && process.env.LTCOOK_EVAL_ROUTINE_HOSTED === '1';
     if (hostedEvaluation) {
-      if (!process.env.LTCOOK_EVAL_ARM || !evaluation?.referencePath)
+      if (!process.env.LTCOOK_EVAL_ARM || (!evaluation?.referencePath && !routineHosted))
         throw new Error('Hosted execution requires a qualified Paseo evaluation catalog.');
       configurePaseoHostedPiRuntime(modelRuntime, hostedEvaluation);
     } else if (process.env.LTCOOK_EVAL_ARM)
@@ -550,7 +551,10 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         cwd,
         projectTrusted,
       });
-    } else if (hostedEvaluation) {
+    } else if (
+      hostedEvaluation &&
+      !(routineHosted && managed && (parsed.model || parsed.session || parsed.sessionId))
+    ) {
       // > Paseo starts a temporary Pi process to probe MCP and model capabilities.
       // > It can initialize its catalog without opening a model connection.
       const blocked = () => {

@@ -188,7 +188,41 @@ export function configurePaseoHostedPiRuntime(runtime: ModelRuntime, model: Pase
   };
 }
 
-type Relay = { model: PaseoHostedModel; close(): Promise<void> };
+type Relay = { model: PaseoHostedModel; failure?(): string | undefined; close(): Promise<void> };
+export type StartHostedEvaluationRelay = (signal: AbortSignal, timeoutMs: number) => Promise<Relay>;
+
+/** Use the pinned routine transport for a single packaged Synthetic Setup audit request. */
+export async function completeHostedInstructionAudit(
+  start: StartHostedEvaluationRelay,
+  prompt: { systemPrompt: string; userPrompt: string },
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<string> {
+  const relay = await start(signal, timeoutMs);
+  try {
+    const runtime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
+    configurePaseoHostedPiRuntime(runtime, relay.model);
+    const model = runtime.getModel(relay.model.provider, relay.model.model);
+    if (!model) throw new Error('Hosted Instruction Audit model is unavailable.');
+    const answer = await runtime
+      .streamSimple(
+        model,
+        {
+          systemPrompt: prompt.systemPrompt,
+          messages: [{ role: 'user', content: prompt.userPrompt, timestamp: Date.now() }],
+        },
+        { signal },
+      )
+      .result();
+    if (answer.stopReason !== 'stop')
+      throw new Error(
+        relay.failure?.() ?? 'Hosted Instruction Audit did not return a complete answer.',
+      );
+    return answer.content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('');
+  } finally {
+    await relay.close();
+  }
+}
 type LiveArm = Exclude<PaseoComparisonArm, 'D'>;
 export type PreparedPaseoHostedModel = z.infer<typeof selectionSchema> & {
   start(arm: LiveArm, signal: AbortSignal, timeoutMs: number): Promise<Relay>;
@@ -211,7 +245,26 @@ export async function preparePaseoHostedModel(
     throw new Error(
       'Hosted comparison requires @smol configured as openai-codex/gpt-6-luna at high reasoning.',
     );
-  const selected = parsed.data;
+  const startRelay = await prepareRoutineHostedRelay(signal, dependencies);
+  const started = new Set<LiveArm>();
+  return {
+    ...parsed.data,
+    async start(arm, armSignal, timeoutMs) {
+      if (!(['A', 'B', 'C'] as const).includes(arm) || started.has(arm))
+        throw new Error('This hosted comparison arm is unavailable or already attempted.');
+      AbortSignal.any([signal, armSignal]).throwIfAborted();
+      started.add(arm);
+      return startRelay(armSignal, timeoutMs);
+    },
+  };
+}
+
+/** Prepare the shared credential-isolated transport for the default hosted Agent Evals. */
+export async function prepareRoutineHostedRelay(
+  signal: AbortSignal,
+  dependencies: HostedDependencies = {},
+): Promise<StartHostedEvaluationRelay> {
+  const selected = { provider, ...LUNA_EVALUATION } as const;
   signal.throwIfAborted();
   const runtime = await (dependencies.createRuntime ?? ModelRuntime.create)({
     modelsPath: null,
@@ -247,20 +300,17 @@ export async function preparePaseoHostedModel(
     });
   } catch {
     signal.throwIfAborted();
-    throw new Error('Hosted comparison requires a valid Codex ChatGPT subscription sign-in.');
+    throw new Error('Hosted evaluation requires a valid Codex ChatGPT subscription sign-in.');
   }
 
-  const started = new Set<LiveArm>();
-  return {
-    ...selected,
-    async start(arm, armSignal, timeoutMs) {
-      if (!(['A', 'B', 'C'] as const).includes(arm) || started.has(arm))
-        throw new Error('This hosted comparison arm is unavailable or already attempted.');
-      const deadline = AbortSignal.any([signal, armSignal, AbortSignal.timeout(timeoutMs)]);
-      deadline.throwIfAborted();
-      started.add(arm);
-      return startRelay(selected, headers, deadline, dependencies.request ?? fetch);
-    },
+  return (attemptSignal, timeoutMs) => {
+    const deadline = AbortSignal.any([
+      signal,
+      attemptSignal,
+      AbortSignal.timeout(Math.ceil(timeoutMs)),
+    ]);
+    deadline.throwIfAborted();
+    return startRelay(selected, headers, deadline, dependencies.request ?? fetch);
   };
 }
 
@@ -288,6 +338,7 @@ async function startRelay(
   const lifetime = AbortSignal.any([deadline, closing.signal]);
   let requests = 0;
   let active = 0;
+  let failure: string | undefined;
   const server = createServer(async (request, response) => {
     if (
       request.method !== 'POST' ||
@@ -304,13 +355,16 @@ async function startRelay(
     requests++;
     active++;
     const disconnected = new AbortController();
-    response.once('close', () => disconnected.abort());
+    response.once('close', () => {
+      if (!response.writableFinished) disconnected.abort();
+    });
     const signal = AbortSignal.any([lifetime, disconnected.signal]);
     try {
       let body: Awaited<ReturnType<typeof readPayload>>;
       try {
         body = await readPayload(request);
       } catch {
+        failure = 'Hosted evaluation relay rejected the request format.';
         response.writeHead(400).end('Hosted evaluation payload rejected.');
         return;
       }
@@ -322,11 +376,10 @@ async function startRelay(
         signal: signal as NonNullable<Parameters<typeof fetch>[1]>['signal'],
         redirect: 'error',
       });
-      if (
-        !provider.ok ||
-        !provider.body ||
-        !provider.headers.get('content-type')?.includes('text/event-stream')
-      ) {
+      // > The pinned native Pi adapter validates the Responses event stream even
+      // > when the successful provider response omits the standard SSE media type.
+      if (!provider.ok || !provider.body) {
+        failure = `Hosted provider did not return an evaluation stream (HTTP ${provider.status}).`;
         await provider.body?.cancel();
         response
           .writeHead(502)
@@ -345,6 +398,8 @@ async function startRelay(
       });
       await pipeline(Readable.fromWeb(provider.body), limit, response, { signal });
     } catch {
+      if (!signal.aborted)
+        failure = 'Hosted evaluation relay could not complete its provider request.';
       if (response.headersSent) response.destroy();
       else response.writeHead(502).end('Hosted evaluation stream failed.');
     } finally {
@@ -371,6 +426,8 @@ async function startRelay(
     if (!address || typeof address === 'string') throw new Error('Missing evaluation listener.');
     return {
       model: { ...selected, endpoint: `http://127.0.0.1:${address.port}`, capability },
+      failure: () =>
+        failure ?? (requests === 0 ? 'No model request entered the hosted relay.' : undefined),
       close,
     };
   } catch {

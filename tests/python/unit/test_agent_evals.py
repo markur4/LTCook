@@ -1,6 +1,16 @@
 import pytest
 
 
+def test_cli_marks_an_unavailable_hosted_fallback_pending():
+    from ltcook.cli.eval import _run_verdict
+
+    report = {
+        "summary": {"status": "completed"},
+        "result": {"results": {"behavior": {"pending": True}}},
+    }
+    assert _run_verdict(report) == "blocked"
+
+
 def test_cli_report_summarizes_behavioral_evals(monkeypatch):
     from io import StringIO
 

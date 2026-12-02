@@ -1,5 +1,6 @@
 import { parser } from '@lezer/markdown';
 import { InspectQueryError, type InspectOptions, type InspectResult } from './engine.js';
+import { inspectResponseBudget } from './response-budget.js';
 
 type Line = { start: number; end: number };
 type Heading = { heading: string; level: number; startLine: number; endLine: number };
@@ -68,10 +69,6 @@ function headingsOf(source: string, lines: Line[]): Heading[] {
   return result;
 }
 
-function byteSize(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value));
-}
-
 function createResult(options: InspectOptions, totalMatches: number): InspectResult {
   return {
     file: options.file,
@@ -110,7 +107,7 @@ function inspectHeadings(headings: Heading[], options: InspectOptions): InspectR
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 20;
   const result = createResult(options, headings.length);
-  const budget = Math.max(0, options.budgetBytes - 160);
+  const budget = inspectResponseBudget(options, 160);
   let consumed = 0;
 
   for (const heading of headings.slice(offset, offset + limit)) {
@@ -120,7 +117,7 @@ function inspectHeadings(headings: Heading[], options: InspectOptions): InspectR
       span: { startLine: heading.startLine, endLine: heading.endLine },
     };
     result.entries.push(entry);
-    if (byteSize(result) <= budget) {
+    if (budget.accepts(result)) {
       consumed++;
       continue;
     }
@@ -168,7 +165,7 @@ function inspectLines(text: string, lines: Line[], options: InspectOptions): Ins
   const count = selection.end - selection.start + 1;
   const offset = options.offset ?? 0;
   const result = createResult(options, count);
-  const budget = Math.max(0, options.budgetBytes - 160);
+  const budget = inspectResponseBudget(options, 160);
   let consumed = 0;
   let lastLine = selection.start - 1;
 
@@ -183,7 +180,7 @@ function inspectLines(text: string, lines: Line[], options: InspectOptions): Ins
       value,
     };
     result.entries = [entry];
-    if (byteSize(result) <= budget) {
+    if (budget.accepts(result)) {
       consumed++;
       lastLine = index + 1;
       continue;
