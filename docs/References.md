@@ -82,7 +82,8 @@ commands provide launch operations and diagnostics:
 | `ltcook planning show --session SESSION --plan PLAN_ID [--json]` | Read current Plan Markdown and workflow state, or raw state with `--json`. |
 | `ltcook planning questions --session SESSION --plan PLAN_ID` | Inspect registered user decisions. |
 | `ltcook planning answer --session SESSION --plan PLAN_ID --decision ID --answer TEXT` | Persist an explicit authenticated user answer. |
-| `ltcook planning approve --session SESSION --plan PLAN_ID` | Approve after coverage and decision gates pass. |
+| `ltcook planning continue --session SESSION --plan PLAN_ID` | Continue authorized preparation or revise a presented Plan. |
+| `ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256` | Approve the exact presented Plan after coverage and decision gates pass. |
 | `ltcook planning reject --session SESSION --plan PLAN_ID` | Reject execution. |
 | `ltcook guidance inspect --session SESSION [--agent ID]` | Inspect actual native loading and guidance diagnostics. |
 | `ltcook services start [--workspace ROOT]` | Start the LTCook Compose project in local mode. |
@@ -856,10 +857,10 @@ and returns `{"value":...}`. Planning CLI operations use the user bearer; native
 agents receive only their bound Session/agent credential. Agent-reported answers
 cannot authorize execution.
 
-Planning operations are `planning.start`, `planning.show`, `planning.questions`,
-`planning.submit`, `decision.create`, `decision.answer`, `planning.approve` and
-`planning.reject`. Answers and approvals require explicit Session and Plan
-identity. Native user dialogs are correlated through the trusted host bridge;
+Planning operations are `planning.start`, `planning.continue`, `planning.show`,
+`planning.questions`, `planning.submit`, `decision.create`, `decision.answer`,
+`planning.approve` and `planning.reject`. Answers and approvals require explicit
+Session and Plan identity. Approval also requires the exact presented revision. Native user dialogs are correlated through the trusted host bridge;
 cancellation, missing events and timeouts remain pending. Duplicate matching
 responses are idempotent. The CLI provides recovery after interrupted delivery.
 
@@ -867,14 +868,14 @@ Plans register six coverage topics: intent, design, scope, implementation,
 verification and delivery. Dispositions are `Resolved`, `Defaulted`, `Unresolved`
 and `Not applicable`. Unresolved coverage, unanswered mandatory question categories
 or outstanding blocking decisions prevent approval. Approval permits the Plan's
-Pass to execute. Core does not interpret Markdown to infer material changes;
-Teams register new blocking decisions when scope changes. Appended reports do
-not reset approval.
+Passes to execute in dependency order. Teams seek renewed approval for material
+changes to the Design, scope or authorization. Record execution progress in the
+Tasks and Pass report.
 
-Document names use local timestamps and concise titles, without random suffixes.
-Timezone is retained in metadata; collisions fail. Core supplies directories and
-records references. Native file tools write the documents; there are no content
-update, revision or snapshot endpoints. See
+Initial document names use local timestamps and concise titles. Core retains
+timezone metadata and rejects collisions. A verified preparation checkout uses
+the registered `agents/draft-pr/` paths. Native file tools write the documents.
+`planning.show` exposes the exact presented revision, Markdown and Pass scope. See
 [planning and guidance](Explanations.md#guidance-and-planning) and the
 [CLI guide](How-To-User-Guides.md#plan-work-and-answer-decisions).
 

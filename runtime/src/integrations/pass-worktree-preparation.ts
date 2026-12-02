@@ -14,11 +14,14 @@ import type { PassCheckoutIntent } from '../workflow-api/index.js';
 
 export type PassWorktreeRecord = {
   id: string;
+  passId?: string;
+  repositoryRoot?: string;
   intent: PassCheckoutIntent;
   repository: string;
   identity?: string;
   incarnation?: string;
   reviewedHead?: string;
+  integratedRevision?: string;
   state: 'preparing' | 'ready' | 'released';
 };
 
@@ -137,17 +140,57 @@ export async function beginPassWorktree(
     if ((await git(source, ['check-ref-format', `refs/heads/${name}`])).code)
       throw new Error('The approved checkout contains an invalid branch name');
   }
-  return { id, intent, repository: await repositoryIdentity(source), state: 'preparing' };
+  if (intent.kind === 'create') {
+    try {
+      lstatSync(intent.path);
+      throw new Error('The approved creation path already exists; explicitly adopt a checkout');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const branch = await git(source, [
+      'show-ref',
+      '--verify',
+      '--quiet',
+      `refs/heads/${intent.branch}`,
+    ]);
+    if (branch.code !== 1) throw new Error('The approved creation branch is not confirmed absent');
+  }
+  return {
+    id,
+    intent,
+    repository: await repositoryIdentity(source),
+    repositoryRoot: source.root,
+    state: 'preparing',
+  };
 }
 
 export async function preparePassWorktree(workspaceRoot: string, record: PassWorktreeRecord) {
   const { intent } = record;
   let observed = await inspectPassWorktree(workspaceRoot, record);
-  if (intent.kind === 'create') {
-    if (observed.entry)
-      throw new Error(
-        'Git registered a checkout without confirmed preparation. Inspect it, then safely remove it and its branch before retrying the approved creation',
-      );
+  // The checkpoint is written only after confirming that both the path and branch are absent.
+  // An exact registered checkout can therefore reconcile a completed-but-unrecorded creation.
+  if (intent.kind === 'create' && observed.entry) {
+    if (record.repositoryRoot !== observed.source.root)
+      throw new Error('The checkout creation has no confirmed absence checkpoint');
+    // Git can register a worktree before its post-checkout hook fails.
+    const hook = await git(
+      observed.source,
+      ['rev-parse', '--path-format=absolute', '--git-path', 'hooks/post-checkout'],
+      undefined,
+      true,
+    );
+    const hookPath = hook.stdout.trimEnd();
+    const unconfirmed =
+      'The checkout exists without confirmed preparation; inspect the Git hook and worktree before retrying';
+    if (hook.code || !path.isAbsolute(hookPath)) throw new Error(unconfirmed);
+    try {
+      lstatSync(hookPath);
+      throw new Error(unconfirmed);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  if (intent.kind === 'create' && !observed.entry) {
     if (observed.entries.some(({ path: root }) => isWithin(root, intent.path, true)))
       throw new Error('The approved checkout cannot be inside another Git worktree');
     const revision = await git(observed.source, [
@@ -173,6 +216,8 @@ export async function preparePassWorktree(workspaceRoot: string, record: PassWor
   }
   if (!observed.identity || !observed.incarnation || !observed.entry?.head)
     throw new Error('The approved worktree is absent or has a different identity or branch');
+  if (record.incarnation && record.incarnation !== observed.incarnation)
+    throw new Error('The approved worktree changed identity');
   const base = await git(observed.source, [
     'merge-base',
     '--is-ancestor',
@@ -206,7 +251,15 @@ export async function confirmPassWorktreeReleased(
   if (!record.reviewedHead)
     throw new Error('No verified completed-Pass revision is available for release');
   const target = `refs/heads/${record.intent.targetBranch}`;
-  const verified = integratedRevision ?? target;
+  const resolved = await git(
+    source,
+    ['rev-parse', '--verify', '--end-of-options', `${integratedRevision ?? target}^{commit}`],
+    signal,
+  );
+  if (resolved.code) throw new Error('The approved target integration revision is unavailable');
+  const verified = resolved.stdout.trimEnd();
+  if (integratedRevision !== undefined && integratedRevision !== verified)
+    throw new Error('The integration revision must be the full verified commit ID');
   const committed = await git(source, ['merge-base', '--is-ancestor', verified, target], signal);
   const reviewed = await git(
     source,
@@ -215,5 +268,5 @@ export async function confirmPassWorktreeReleased(
   );
   if (committed.code || reviewed.code || record.reviewedHead === record.intent.startRevision)
     throw new Error('The verified Pass revision has not been integrated into the approved target');
-  return entries;
+  return { entries, integratedRevision: verified };
 }

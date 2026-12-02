@@ -47,6 +47,46 @@ describe('CoordinationStore', () => {
     reopened.close();
   });
 
+  test('registers several Passes under one exact revision with idempotent approval', () => {
+    const path = databasePath();
+    const store = new CoordinationStore(path);
+    const session = store.createSession({ teamId: 'test-team', workspaceRoot: '/workspace' });
+    const revision = 'a'.repeat(64);
+    const reference = { id: 'doc', path: '/workspace/doc', createdAt: '', timezone: 'UTC' };
+    const plan = store.putRecord(session.id, 'planning', {
+      id: 'plan',
+      sessionId: session.id,
+      title: 'Workflow',
+      stage: 'awaiting-approval' as const,
+      design: { ...reference, kind: 'design' as const },
+      plan: { ...reference, kind: 'plan' as const },
+      coverage: [],
+      revision,
+      passSpecs: [
+        { key: 'first', title: 'First', repositories: [] },
+        { key: 'second', title: 'Second', repositories: [], dependsOn: ['first'] },
+      ],
+    });
+    expect(() => store.approvePlan({ ...plan, revision: 'b'.repeat(64) })).toThrow(
+      'Only the current registered Plan revision can be approved',
+    );
+    expect(store.listPasses(session.id)).toHaveLength(0);
+    const approved = store.approvePlan(plan);
+    expect(approved.passIds).toHaveLength(2);
+    expect(store.getPass(session.id, approved.passIds![0]!).status).toBe('running');
+    expect(store.getPass(session.id, approved.passIds![1]!).status).toBe('pending');
+    expect(store.listApprovals(session.id).map(({ scope }) => scope)).toEqual([
+      { action: 'plan.execute', resourceId: plan.id, revision },
+    ]);
+    store.close();
+
+    const reopened = new CoordinationStore(path);
+    expect(reopened.approvePlan(plan)).toEqual(approved);
+    expect(reopened.listPasses(session.id)).toHaveLength(2);
+    expect(reopened.listApprovals(session.id)).toHaveLength(1);
+    reopened.close();
+  });
+
   test('refuses a second owner while the current process holds the database', () => {
     const path = databasePath();
     const first = new CoordinationStore(path);

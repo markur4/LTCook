@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- A managed Plan can authorize multiple Passes on its exact presented revision.
+  Core can adopt a preparation checkout, schedule intermediate review, and
+  finish cleanup before advancing to the next eligible Pass.
+
 - Model aliases in Paseo shows shared model mappings and their reasoning
   presets, and lets you edit or reset LTCook user defaults.
 

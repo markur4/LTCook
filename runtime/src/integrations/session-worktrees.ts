@@ -113,11 +113,13 @@ export class SessionWorktrees {
     if (request.sessionId && request.sessionId !== managedId)
       return unresolved('The managed agent binding is unavailable.');
     try {
-      const source = await openRepositoryWorkspace(original);
       const resolution =
         managedId && runtime
           ? await runtime.resolvePassWorktree(managedId, request.agentId, signal)
           : undefined;
+      const repositoryRoot =
+        resolution?.kind === 'assigned' ? (resolution.repositoryRoot ?? original) : original;
+      const source = await openRepositoryWorkspace(repositoryRoot);
       const available = await this.inventory(source, signal);
       let target: ReviewResolution;
       if (resolution?.kind === 'assigned' || resolution?.kind === 'original') {

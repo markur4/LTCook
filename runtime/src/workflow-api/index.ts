@@ -10,6 +10,7 @@ export type { TeamDefinition, TeamMember, TeamPackage, ModelAlias } from '../tea
 /** Public, versioned contract shared by native hosts and interchangeable teams. */
 export type {
   PassCheckoutIntent,
+  PlanPassSpec,
   WorkStatus,
   TaskPhase,
   RuntimeCommand,
@@ -27,6 +28,7 @@ export type {
 } from './commands.js';
 import type {
   PassCheckoutIntent,
+  PlanPassSpec,
   WorkStatus,
   TaskPhase,
   RuntimeCommand,
@@ -85,6 +87,8 @@ export interface Task {
   verificationRequirements?: string[];
   approvalScopes?: ApprovalScope[];
   correctionOfTaskId?: string;
+  repositoryRoot?: string;
+  reviewBatch?: 'intermediate' | 'final';
 }
 export interface Step {
   id: string;
@@ -240,7 +244,14 @@ export interface RuntimeEvent {
 }
 export type PassWorktreeResolution =
   | { kind: 'original'; path: string }
-  | { kind: 'assigned'; path: string; identity: string; passId: string; branch: string }
+  | {
+      kind: 'assigned';
+      path: string;
+      identity: string;
+      passId: string;
+      branch: string;
+      repositoryRoot?: string;
+    }
   | { kind: 'pending' | 'invalid' | 'ambiguous' | 'unavailable'; reason: string; passId?: string };
 
 export interface RuntimeController {
@@ -352,12 +363,27 @@ export interface PlanningRecord {
   design: DocumentReference;
   plan: DocumentReference;
   title: string;
-  stage: 'prefill' | 'finalize' | 'awaiting-approval' | 'approved' | 'rejected';
+  stage: 'preparing' | 'prefill' | 'finalize' | 'awaiting-approval' | 'approved' | 'rejected';
   taskId?: string;
   assignmentId?: string;
   passId?: string;
   coverage: PlanCoverage[];
   checkout?: PassCheckoutIntent;
+  preparationCheckout?: PassCheckoutIntent;
+  preparationOnly?: boolean;
+  preparationBlocker?: string;
+  planningAttempt?: number;
+  validationPaths?: string[];
+  documentCheckout?: string;
+  revision?: string;
+  passSpecs?: PlanPassSpec[];
+  passIds?: string[];
+  presented?: PlanPresentation;
+}
+export interface PlanPresentation {
+  revision: string;
+  markdown: string;
+  passSpecs: PlanPassSpec[];
 }
 export interface Decision {
   id: string;
@@ -376,6 +402,7 @@ export interface DecisionPresentation {
   nativeAgentId: string;
   requestId: string;
   kind?: 'question' | 'approval';
+  revision?: string;
 }
 export interface ToolAuthorization {
   allowed: boolean;

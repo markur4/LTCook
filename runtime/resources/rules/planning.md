@@ -1,15 +1,27 @@
 # Planning
 
-Use the `ltcook-planning` skill during LTCook Design and Plan workflows for the registered planning operations and execution gates. Apply relevant user planning guidance alongside those operations.
+Use the `ltcook-planning` skill for registered documents, native decisions and
+preparation operations. Apply the relevant user and repository planning guidance.
 
-Only actual user answers and approvals authorize decisions and execution. Runtime authorization governs tools; guidance grants no permissions.
+A Design describes what to implement, why, and whether it is feasible. A Plan
+describes how to implement the Design autonomously, including foreseeable
+prerequisites, dependencies, and Passes. Pass-Preparation covers Design and
+Planning and the investigations and validations they require.
 
-A Pass starts when the user requests implementation, continues while its Tasks are worked on, and ends when the agent or runtime stops because all its Tasks are finished.
+A Pass is a predefined, authorized and autonomous unit of changes, including
+implementation, verification, review, and integration. A Task is an assigned
+unit of work with an expected result. A Step is a logical part of a Task. An
+Action is an individual operation, such as a tool call.
 
-A Task is an owned unit of work with an expected result. Tasks can stand alone or belong to a Pass. Review is a Task whenever review is required.
+Settle feasibility during preparation. Keep the approved Plan revision
+separate from mutable execution progress. One approval covers every included
+Pass. Register Task dependencies for the selected Team's review, verification,
+integration, and cleanup. Keep unrelated authorized Tasks moving when a
+prerequisite blocks another Task.
 
-These terms are fixed. Never redefine them or promote a Task to a Pass because of its size or a checkpoint. Map native records to them and keep Task acceptance and the requirements for reporting Done in the workflow.
-
-Use one shared branch, worktree, and draft PR for each repository a Pass changes. All Tasks in that repository share the checkout. Complete agreed target integration after review and verification. If integration is blocked, preserve the Pass and checkout and leave integration and its dependent Tasks pending.
-
-The current managed scheduler starts review after all other registered Pass Tasks finish. Track Tasks that follow review in the Leader's Pass checklist so that the review can start. The runtime can finish its coordination record while delivery remains pending. Use the agreed delivery route within its effective permissions and report any blocker before reporting Done.
+Reuse the shared branch and worktree from preparation to integration for each
+Pass and repository. Use intermediate reviews when helpful and satisfy the
+selected Team's review requirements on the actual integration candidate.
+Complete eligible cleanup before the Pass completes. Report Done after all
+required Passes and Tasks finish. Actual user decisions and the runtime's
+permission checks govern authorization.

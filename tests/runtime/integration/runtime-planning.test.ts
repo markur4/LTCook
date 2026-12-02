@@ -2,7 +2,7 @@ import { createServer } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
@@ -29,6 +29,7 @@ describe('authoritative planning workflow', () => {
     failSends = false,
     verifyArchive = false,
     gitBacked = false,
+    prepareOnly = false,
   ) {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
     temporaryDirectories.push(directory);
@@ -86,7 +87,25 @@ describe('authoritative planning workflow', () => {
     const plan = (await runtime.execute(
       snapshot.session.id,
       { kind: 'user' },
-      { type: 'planning.start', designPath, title: 'Framework' },
+      {
+        type: 'planning.start',
+        designPath,
+        title: 'Framework',
+        ...(prepareOnly && {
+          prepareOnly: true,
+          validationPaths: ['validation.txt'],
+          checkout: {
+            kind: 'create',
+            path: join(directory, 'first-pass'),
+            branch: 'first-pass',
+            startRevision: execFileSync('git', ['rev-parse', 'HEAD'], {
+              cwd: original,
+              encoding: 'utf8',
+            }).trim(),
+            targetBranch: 'main',
+          },
+        }),
+      },
     )) as import('../../../runtime/src/workflow-api/index.js').PlanningRecord;
     return {
       directory,
@@ -104,6 +123,13 @@ describe('authoritative planning workflow', () => {
   async function finishStages(
     f: Awaited<ReturnType<typeof fixture>>,
     coverageDisposition: 'Resolved' | 'Unresolved' = 'Resolved',
+    scope: Pick<
+      Extract<
+        import('../../../runtime/src/workflow-api/index.js').RuntimeCommand,
+        { type: 'planning.submit' }
+      >,
+      'checkout' | 'passSpecs'
+    > = {},
   ) {
     writeFileSync(f.plan.plan.path, '# Plan\n');
     const first = f.runtime
@@ -132,6 +158,7 @@ describe('authoritative planning workflow', () => {
         planId: record.id,
         assignmentId: final.id,
         summary: 'Finalized',
+        ...scope,
         evidence: record.plan.path,
         coverage: ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'].map(
           (topic) => ({
@@ -142,6 +169,15 @@ describe('authoritative planning workflow', () => {
         ),
       },
     );
+  }
+  function approval(f: Awaited<ReturnType<typeof fixture>>) {
+    return {
+      type: 'planning.approve' as const,
+      planId: f.plan.id,
+      revision:
+        f.runtime.snapshot(f.snapshot.session.id).planning.find(({ id }) => id === f.plan.id)
+          ?.revision ?? '0'.repeat(64),
+    };
   }
   async function answerMandatory(f: Awaited<ReturnType<typeof fixture>>) {
     for (const decision of f.runtime.snapshot(f.snapshot.session.id).decisions)
@@ -156,6 +192,154 @@ describe('authoritative planning workflow', () => {
         },
       );
   }
+  test('adopts scoped preparation and advances from verified cleanup under one approval', async () => {
+    const f = await fixture(team, false, false, true, true);
+    const id = f.snapshot.session.id;
+    const leaderId = f.snapshot.members[0]!.binding!.nativeAgentId!;
+    const leader = { kind: 'agent' as const, nativeAgentId: leaderId };
+    const user = { kind: 'user' as const };
+    const checkout = f.plan.preparationCheckout!;
+    const nextPath = join(f.directory, 'next-pass');
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: f.original, encoding: 'utf8' });
+    const fixtureIdentity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test'];
+    const currentTask = (taskId: string) =>
+      f.runtime.snapshot(id).tasks.find((task) => task.id === taskId)!;
+    const report = async (taskId: string) => {
+      const assignment = f.runtime
+        .snapshot(id)
+        .assignments.find((entry) => entry.taskId === taskId)!;
+      await f.runtime.execute(
+        id,
+        { kind: 'agent', nativeAgentId: assignment.nativeAgentId },
+        {
+          type: 'report.create',
+          assignmentId: assignment.id,
+          outcome: 'success',
+          summary: 'Completed',
+          evidence: 'Fixture evidence',
+        },
+      );
+    };
+    try {
+      expect(f.plan.stage).toBe('preparing');
+      expect(f.plan.design.path).toBe(join(checkout.path, 'agents/draft-pr/DESIGN.md'));
+      expect(readFileSync(f.plan.design.path, 'utf8')).toBe('# Design\n');
+      expect(
+        f.runtime.authorizeWorkspaceTool(id, leaderId, 'edit', { path: 'validation.txt' }),
+      ).toMatchObject({ allowed: true, workspaceRoot: checkout.path });
+      expect(
+        f.runtime.authorizeTool(id, leaderId, 'write', { path: 'unapproved.txt' }).allowed,
+      ).toBe(false);
+      expect(f.runtime.authorizeTool(id, leaderId, 'bash', { command: 'git add .' }).allowed).toBe(
+        false,
+      );
+      const planning = (await f.runtime.execute(id, user, {
+        type: 'planning.continue',
+        planId: f.plan.id,
+      })) as typeof f.plan;
+      const prepared = git('worktree', 'list', '--porcelain');
+      await finishStages({ ...f, plan: planning }, 'Resolved', {
+        passSpecs: [
+          { key: 'first', title: 'First', repositories: [{ root: f.original, checkout }] },
+          {
+            key: 'next',
+            title: 'Next',
+            dependsOn: ['first'],
+            repositories: [
+              {
+                root: f.original,
+                baseFromPass: 'first',
+                checkout: { ...checkout, path: nextPath, branch: 'next-pass' },
+              },
+            ],
+          },
+        ],
+      });
+      await answerMandatory(f);
+      const approved = (await f.runtime.execute(id, user, approval(f))) as typeof f.plan;
+      const [first, next] = approved.passIds!;
+      expect(git('worktree', 'list', '--porcelain')).toBe(prepared);
+      expect(existsSync(nextPath)).toBe(false);
+      const handoff = f.runtime.snapshot(id).tasks.find((item) => item.passId === first)!;
+      const register = (
+        title: string,
+        attrs: Partial<
+          Extract<
+            import('../../../runtime/src/workflow-api/index.js').RuntimeCommand,
+            { type: 'task.create' }
+          >
+        >,
+      ) =>
+        f.runtime.execute(id, leader, {
+          type: 'task.create',
+          passId: first,
+          title,
+          description: title,
+          acceptance: title,
+          ...attrs,
+        }) as Promise<{ id: string }>;
+      const implementation = await register('Commit', { phase: 'implementation' });
+      const integration = await register('Integrate', {
+        phase: 'integration',
+        dependencyIds: [implementation.id],
+      });
+      const cleanup = await register('Release worktree', {
+        phase: 'cleanup',
+        dependencyIds: [integration.id],
+      });
+      await report(handoff.id);
+      await f.runtime.execute(id, leader, {
+        type: 'task.update',
+        taskId: handoff.id,
+        status: 'completed',
+      });
+      git(
+        '-C',
+        checkout.path,
+        ...fixtureIdentity,
+        'commit',
+        '--allow-empty',
+        '--no-gpg-sign',
+        '-m',
+        'First Pass',
+      );
+      await report(implementation.id);
+      expect(currentTask(cleanup.id).status).toBe('pending');
+      git(...fixtureIdentity, 'merge', '--no-gpg-sign', '--no-ff', '--no-edit', checkout.branch);
+      const integrated = git('rev-parse', 'main').trim();
+      await report(integration.id);
+      expect(currentTask(cleanup.id).status).toBe('running');
+      expect(f.runtime.snapshot(id).passes.find(({ id }) => id === first)?.status).toBe('running');
+      expect(existsSync(nextPath)).toBe(false);
+      await expect(report(cleanup.id)).rejects.toThrow('Confirm the checkout release');
+      rmSync(join(checkout.path, 'agents'), { recursive: true });
+      git('worktree', 'remove', checkout.path);
+      await f.runtime.execute(id, leader, {
+        type: 'pass.worktree.release',
+        passId: first!,
+        integratedRevision: integrated,
+      });
+      await report(cleanup.id);
+      for (
+        let attempt = 0;
+        attempt < 100 &&
+        !f.runtime
+          .snapshot(id)
+          .assignments.some(({ taskId }) => currentTask(taskId).passId === next);
+        attempt++
+      )
+        await Bun.sleep(20);
+      expect(f.runtime.snapshot(id).passes.find(({ id }) => id === first)?.status).toBe(
+        'completed',
+      );
+      expect(f.runtime.snapshot(id).passes.find(({ id }) => id === next)?.status).toBe('running');
+      expect(git('-C', nextPath, 'rev-parse', 'HEAD').trim()).toBe(integrated);
+      expect(f.runtime.snapshot(id).planning[0]!.revision).toBe(approved.revision);
+    } finally {
+      await f.runtime.close();
+    }
+  }, 15_000);
   test.skipIf(process.platform === 'win32')(
     'keeps a checkout with rejected Git preparation blocked through a restart',
     async () => {
@@ -173,11 +357,7 @@ describe('authoritative planning workflow', () => {
       git('config', 'core.hooksPath', hooks);
       let runtime = f.runtime;
       try {
-        await finishStages(f);
-        await answerMandatory(f);
-        await runtime.execute(id, user, {
-          type: 'planning.approve',
-          planId: f.plan.id,
+        await finishStages(f, 'Resolved', {
           checkout: {
             kind: 'create',
             path: checkout,
@@ -186,6 +366,8 @@ describe('authoritative planning workflow', () => {
             targetBranch: 'main',
           },
         });
+        await answerMandatory(f);
+        await runtime.execute(id, user, approval(f));
         expect(git('worktree', 'list', '--porcelain')).toContain(`worktree ${checkout}`);
         expect(await runtime.resolvePassWorktree(id, leader)).toMatchObject({
           kind: 'pending',
@@ -223,20 +405,7 @@ describe('authoritative planning workflow', () => {
       const checkout = join(f.directory, 'pass-worktree');
       const startRevision = git('rev-parse', 'HEAD').trim();
       try {
-        await finishStages(f);
-        await answerMandatory(f);
-        const approved = (await f.runtime.execute(id, user, {
-          type: 'planning.approve',
-          planId: f.plan.id,
-        })) as { passId: string };
-        expect(await f.runtime.resolvePassWorktree(id, main)).toMatchObject({
-          kind: 'pending',
-          passId: approved.passId,
-        });
-        expect(f.runtime.authorizeTool(id, main, 'bash', {}).allowed).toBe(false);
-        await f.runtime.execute(id, user, {
-          type: 'planning.approve',
-          planId: f.plan.id,
+        await finishStages(f, 'Resolved', {
           checkout: {
             kind: 'create',
             path: checkout,
@@ -245,6 +414,9 @@ describe('authoritative planning workflow', () => {
             targetBranch: 'main',
           },
         });
+        await answerMandatory(f);
+        expect(f.runtime.authorizeTool(id, main, 'bash', {}).allowed).toBe(false);
+        const approved = (await f.runtime.execute(id, user, approval(f))) as { passId: string };
         const scheduled = f.runtime.snapshot(id);
         const handoff = scheduled.tasks.find((task) =>
           task.requestId?.endsWith(':execution-handoff'),
@@ -313,10 +485,8 @@ describe('authoritative planning workflow', () => {
               designPath: f.plan.design.path,
               title: 'Concurrent framework',
             })) as typeof f.plan;
-            await finishStages({ ...f, runtime: reopened, plan: next });
-            await reopened.execute(id, user, {
-              type: 'planning.approve',
-              planId: next.id,
+            const nextFixture = { ...f, runtime: reopened, plan: next };
+            await finishStages(nextFixture, 'Resolved', {
               checkout: {
                 kind: 'create',
                 path: join(f.directory, 'other-pass'),
@@ -325,6 +495,7 @@ describe('authoritative planning workflow', () => {
                 targetBranch: 'main',
               },
             });
+            await reopened.execute(id, user, approval(nextFixture));
             expect(await reopened.resolvePassWorktree(id, main)).toMatchObject({
               kind: 'ambiguous',
             });
@@ -541,9 +712,9 @@ describe('authoritative planning workflow', () => {
       expect(f.runtime.authorizeTool(id, main, 'read', { path: 'package.json' }).allowed).toBe(
         true,
       );
-      expect(f.runtime.authorizeTool(id, main, 'write', { path: f.plan.plan.path }).allowed).toBe(
-        true,
-      );
+      expect(
+        f.runtime.authorizeTool(id, adjutant, 'write', { path: f.plan.plan.path }).allowed,
+      ).toBe(true);
       expect(
         f.runtime.authorizeTool(id, main, 'write', { path: join(f.directory, 'project.ts') })
           .allowed,
@@ -561,33 +732,20 @@ describe('authoritative planning workflow', () => {
           },
         ),
       ).rejects.toThrow(/authenticated user/);
-      await expect(
-        f.runtime.execute(id, { kind: 'user' }, { type: 'planning.approve', planId: f.plan.id }),
-      ).rejects.toThrow(/finalization/);
+      await expect(f.runtime.execute(id, { kind: 'user' }, approval(f))).rejects.toThrow(
+        /finalization/,
+      );
       await finishStages(f);
       expect(f.runtime.snapshot(id).assignments[1]!.nativeAgentId).toBe(main);
-      await expect(
-        f.runtime.execute(id, { kind: 'user' }, { type: 'planning.approve', planId: f.plan.id }),
-      ).rejects.toThrow(/mandatory/);
+      await expect(f.runtime.execute(id, { kind: 'user' }, approval(f))).rejects.toThrow(
+        /mandatory/,
+      );
       await answerMandatory(f);
       await expect(
-        f.runtime.execute(
-          id,
-          { kind: 'agent', nativeAgentId: main },
-          { type: 'planning.approve', planId: f.plan.id },
-        ),
+        f.runtime.execute(id, { kind: 'agent', nativeAgentId: main }, approval(f)),
       ).rejects.toThrow(/authenticated user/);
-      await f.runtime.execute(
-        id,
-        { kind: 'user' },
-        { type: 'planning.approve', planId: f.plan.id },
-      );
+      await f.runtime.execute(id, { kind: 'user' }, approval(f));
       expect(f.runtime.authorizeTool(id, main, 'bash', { command: 'build' }).allowed).toBe(true);
-      const { appendFileSync } = await import('node:fs');
-      appendFileSync(
-        f.plan.plan.path,
-        '\n# Implementation Report\n\n## Emerging Issues\n\n## User decisions post approval\n',
-      );
       expect(f.runtime.authorizeTool(id, main, 'edit', { path: 'project.ts' }).allowed).toBe(true);
       const decision = (await f.runtime.execute(
         id,
@@ -704,11 +862,7 @@ describe('authoritative planning workflow', () => {
       await finishStages(f, 'Unresolved');
       await answerMandatory(f);
       await expect(
-        f.runtime.execute(
-          f.snapshot.session.id,
-          { kind: 'user' },
-          { type: 'planning.approve', planId: f.plan.id },
-        ),
+        f.runtime.execute(f.snapshot.session.id, { kind: 'user' }, approval(f)),
       ).rejects.toThrow(/coverage/);
       await f.runtime.execute(
         f.snapshot.session.id,
@@ -748,7 +902,7 @@ describe('authoritative planning workflow', () => {
           },
           body: JSON.stringify({
             sessionId: f.snapshot.session.id,
-            command: { type: 'planning.approve', planId: f.plan.id },
+            command: approval(f),
           }),
         });
       try {
@@ -774,7 +928,7 @@ describe('authoritative planning workflow', () => {
         expect(f.agents.sends).toHaveLength(before + 1);
         expect(f.agents.sends.at(-1)!.message).toContain(record.plan.path);
         expect(f.agents.sends.at(-1)!.message).toContain(record.passId!);
-        expect(f.agents.sends.at(-1)!.message).toContain('schedules execution Tasks');
+        expect(f.agents.sends.at(-1)!.message).toContain('Register execution Tasks');
         if (uncertain)
           expect(
             snapshot.blockers.some(
@@ -811,7 +965,7 @@ describe('authoritative planning workflow', () => {
         await reopened.execute(
           f.snapshot.session.id,
           { kind: 'user' },
-          { type: 'planning.approve', planId: f.plan.id },
+          approval({ ...f, runtime: reopened }),
         );
         expect(f.agents.sends).toHaveLength(before + 1);
       } finally {
@@ -863,9 +1017,9 @@ describe('authoritative planning workflow', () => {
         },
       )) as import('../../../runtime/src/workflow-api/index.js').Decision;
       expect(f.runtime.snapshot(id).decisions).toHaveLength(4);
-      await expect(
-        f.runtime.execute(id, { kind: 'user' }, { type: 'planning.approve', planId: f.plan.id }),
-      ).rejects.toThrow(/Blocking decisions/);
+      await expect(f.runtime.execute(id, { kind: 'user' }, approval(f))).rejects.toThrow(
+        /Blocking decisions/,
+      );
       await f.runtime.execute(
         id,
         { kind: 'user' },
@@ -877,13 +1031,7 @@ describe('authoritative planning workflow', () => {
         },
       );
       expect(
-        (
-          (await f.runtime.execute(
-            id,
-            { kind: 'user' },
-            { type: 'planning.approve', planId: f.plan.id },
-          )) as { stage: string }
-        ).stage,
+        ((await f.runtime.execute(id, { kind: 'user' }, approval(f))) as { stage: string }).stage,
       ).toBe('approved');
     } finally {
       await f.runtime.close();
@@ -894,11 +1042,7 @@ describe('authoritative planning workflow', () => {
     try {
       await finishStages(f);
       await answerMandatory(f);
-      await f.runtime.execute(
-        f.snapshot.session.id,
-        { kind: 'user' },
-        { type: 'planning.approve', planId: f.plan.id },
-      );
+      await f.runtime.execute(f.snapshot.session.id, { kind: 'user' }, approval(f));
       await f.runtime.execute(
         f.snapshot.session.id,
         { kind: 'user' },
@@ -981,7 +1125,7 @@ describe('authoritative planning workflow', () => {
       expect(reopened.snapshot(f.snapshot.session.id).decisions[0]!.answer).toBe(
         'Recovered explicit user answer',
       );
-      const approve = await post({ type: 'planning.approve', planId: f.plan.id });
+      const approve = await post(approval({ ...f, runtime: reopened }));
       expect(approve.status).toBe(400);
       expect(await approve.text()).toContain('reconciled');
       const native = f.snapshot.members[0]!.binding!.nativeAgentId!;

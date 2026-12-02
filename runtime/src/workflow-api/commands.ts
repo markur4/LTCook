@@ -14,6 +14,7 @@ export const TaskPhaseSchema = Type.Union([
   Type.Literal('review'),
   Type.Literal('verification'),
   Type.Literal('integration'),
+  Type.Literal('cleanup'),
   Type.Literal('integration-fix'),
   Type.Literal('system-fix'),
   Type.Literal('verification-fix'),
@@ -68,6 +69,27 @@ const PassCheckoutIntentSchema = Type.Object(
   { additionalProperties: false },
 );
 export type PassCheckoutIntent = Static<typeof PassCheckoutIntentSchema>;
+const MinimumString = Type.String({ minLength: 1 });
+const PlanRevisionSchema = Type.String({ pattern: '^[a-f0-9]{64}$' });
+const PlanPassSpecSchema = Type.Object(
+  {
+    key: MinimumString,
+    title: MinimumString,
+    dependsOn: Type.Optional(Type.Array(MinimumString)),
+    repositories: Type.Array(
+      Type.Object(
+        {
+          root: MinimumString,
+          checkout: PassCheckoutIntentSchema,
+          baseFromPass: Type.Optional(MinimumString),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type PlanPassSpec = Static<typeof PlanPassSpecSchema>;
 /** The single command definition used by HTTP, native tools, and public types. */
 export const RuntimeCommandSchema = Type.Union([
   Type.Object(
@@ -75,7 +97,14 @@ export const RuntimeCommandSchema = Type.Union([
       type: Type.Literal('planning.start'),
       designPath: Type.String({ minLength: 1 }),
       title: Type.String({ minLength: 1 }),
+      checkout: Type.Optional(PassCheckoutIntentSchema),
+      validationPaths: Type.Optional(Type.Array(MinimumString, { maxItems: 100 })),
+      prepareOnly: Type.Optional(Type.Boolean()),
     },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal('planning.continue'), ...planContext },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -90,7 +119,7 @@ export const RuntimeCommandSchema = Type.Union([
     {
       type: Type.Literal('planning.approve'),
       ...planContext,
-      checkout: Type.Optional(PassCheckoutIntentSchema),
+      revision: PlanRevisionSchema,
     },
     { additionalProperties: false },
   ),
@@ -98,12 +127,17 @@ export const RuntimeCommandSchema = Type.Union([
     {
       type: Type.Literal('pass.worktree.release'),
       passId: Type.String({ minLength: 1 }),
+      repositoryRoot: Type.Optional(MinimumString),
       integratedRevision: Type.String({ pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }),
     },
     { additionalProperties: false },
   ),
   Type.Object(
-    { type: Type.Literal('planning.reject'), ...planContext },
+    {
+      type: Type.Literal('planning.reject'),
+      ...planContext,
+      revision: Type.Optional(PlanRevisionSchema),
+    },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -115,6 +149,7 @@ export const RuntimeCommandSchema = Type.Union([
       evidence: Type.String(),
       coverage: Type.Optional(CoverageSchema),
       checkout: Type.Optional(PassCheckoutIntentSchema),
+      passSpecs: Type.Optional(Type.Array(PlanPassSpecSchema, { minItems: 1 })),
     },
     { additionalProperties: false },
   ),
@@ -217,6 +252,8 @@ export const RuntimeCommandSchema = Type.Union([
       verificationRequirements: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
       approvalScopes: Type.Optional(Type.Array(ApprovalScopeSchema)),
       correctionOfTaskId: Type.Optional(Type.String({ minLength: 1 })),
+      repositoryRoot: Type.Optional(MinimumString),
+      reviewBatch: Type.Optional(Type.Union([Type.Literal('intermediate'), Type.Literal('final')])),
     },
     { additionalProperties: false },
   ),
@@ -359,12 +396,12 @@ const AgentNonTaskCommandSchema = Type.Exclude(
   Type.Object({
     type: Type.Union([
       Type.Literal('planning.start'),
+      Type.Literal('planning.continue'),
       Type.Literal('planning.approve'),
       Type.Literal('planning.reject'),
       Type.Literal('decision.answer'),
       Type.Literal('approval.create'),
       Type.Literal('pass.create'),
-      Type.Literal('pass.worktree.release'),
       Type.Literal('task.create'),
     ]),
   }),

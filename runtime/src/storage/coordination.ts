@@ -102,15 +102,29 @@ export class CoordinationStore implements CoordinationApi {
   }
   approvePlan(record: PlanningRecord): PlanningRecord {
     return this.transaction(() => {
-      const pass = this.createPass(record.sessionId, { title: record.title, planRef: record.id });
+      const current = this.record<PlanningRecord>(record.sessionId, 'planning', record.id);
+      if (record.revision && current?.stage === 'approved' && current.revision === record.revision)
+        return current;
+      if (
+        !record.revision ||
+        !current?.passSpecs?.length ||
+        current.stage !== 'awaiting-approval' ||
+        current.revision !== record.revision
+      ) {
+        throw new Error('Only the current registered Plan revision can be approved');
+      }
+      const passIds = current.passSpecs.map(
+        ({ title }) => this.createPass(record.sessionId, { title, planRef: record.id }).id,
+      );
       this.createApproval(record.sessionId, {
-        scope: { action: 'plan.execute', resourceId: record.id, revision: 'registered-plan' },
+        scope: { action: 'plan.execute', resourceId: record.id, revision: record.revision },
         decision: 'approved',
       });
-      this.updatePass(record.sessionId, { passId: pass.id, status: 'running' });
+      this.updatePass(record.sessionId, { passId: passIds[0]!, status: 'running' });
       return this.putRecord(record.sessionId, 'planning', {
-        ...record,
-        passId: pass.id,
+        ...current,
+        passIds,
+        passId: passIds[0],
         stage: 'approved',
       });
     });
@@ -307,18 +321,23 @@ export class CoordinationStore implements CoordinationApi {
     if (!task.passId || this.getPass(sessionId, task.passId).status !== 'running')
       throw new Error('Integration lifecycle changes require a running Pass');
   }
-  reopenStaleReview(sessionId: string, taskId: string): Task {
+  reopenStaleReview(sessionId: string, taskId: string, checkoutChanged = false): Task {
     return this.transaction(() => {
       const task = this.getTask(sessionId, taskId);
       if (task.phase !== 'review' || !task.scheduled || task.status !== 'completed' || !task.passId)
         throw new Error('Only the completed Pass review gate may be reopened');
       const pass = this.getPass(sessionId, task.passId);
       const review = this.listReviews(sessionId)
-        .filter((item) => item.passId === pass.id)
+        .filter(
+          (item) =>
+            item.passId === pass.id &&
+            item.assignmentId &&
+            this.getAssignment(sessionId, item.assignmentId).taskId === task.id,
+        )
         .at(-1);
       if (
         pass.status !== 'running' ||
-        (review?.outcome === 'accepted' && review.revision === pass.revision)
+        (!checkoutChanged && review?.outcome === 'accepted' && review.revision === pass.revision)
       )
         throw new Error('The review is not stale');
       return this.retryTaskInTransaction(
@@ -373,11 +392,15 @@ export class CoordinationStore implements CoordinationApi {
         dependencyIds: input.dependencyIds ?? [],
         verificationRequirements: input.verificationRequirements ?? [],
         approvalScopes: input.approvalScopes ?? [],
+        ...(input.repositoryRoot === undefined ? {} : { repositoryRoot: input.repositoryRoot }),
+        ...(input.reviewBatch === undefined ? {} : { reviewBatch: input.reviewBatch }),
         ...(input.correctionOfTaskId === undefined
           ? {}
           : { correctionOfTaskId: input.correctionOfTaskId }),
       };
       this.validateDependencies(sessionId, task, task.dependencyIds ?? []);
+      if (task.reviewBatch !== undefined && task.phase !== 'review')
+        throw new Error('Only a review Task can declare a review batch');
       if (task.correctionOfTaskId !== undefined) {
         const originalTask = this.getTask(sessionId, task.correctionOfTaskId);
         if (!task.passId || task.passId !== originalTask.passId)
@@ -407,6 +430,8 @@ export class CoordinationStore implements CoordinationApi {
             dependencyIds: task.dependencyIds,
             verificationRequirements: task.verificationRequirements,
             approvalScopes: task.approvalScopes,
+            repositoryRoot: task.repositoryRoot,
+            reviewBatch: task.reviewBatch,
             correctionOfTaskId: task.correctionOfTaskId,
           }),
         );
@@ -502,7 +527,7 @@ export class CoordinationStore implements CoordinationApi {
       if (correction.correctionOfTaskId !== task.id || correction.status !== 'completed')
         throw new Error('Retry correction must be linked and completed');
     }
-    this.bumpPassForTask(sessionId, task.passId);
+    this.recordTaskRevision(sessionId, task, task.phase === 'cleanup');
     this.updateTaskMetadata(sessionId, task.id, { attempt: (task.attempt ?? 1) + 1 });
     this.database
       .prepare(
@@ -541,12 +566,13 @@ export class CoordinationStore implements CoordinationApi {
         return;
       if (
         options?.preservePassRevision &&
-        (task.phase !== 'integration' ||
-          input.dependencyIds !== undefined ||
-          !['pending', 'running', 'blocked', 'completed'].includes(status))
+        (input.dependencyIds !== undefined ||
+          (task.phase !== 'cleanup' &&
+            (task.phase !== 'integration' ||
+              !['pending', 'running', 'blocked', 'completed'].includes(status))))
       )
         throw new Error(
-          'Only status-only integration lifecycle transitions can preserve Pass revision',
+          'Only status-only delivery lifecycle transitions can preserve Pass revision',
         );
       this.recordTaskRevision(sessionId, task, options?.preservePassRevision === true);
       this.database
@@ -623,8 +649,11 @@ export class CoordinationStore implements CoordinationApi {
           return previous;
         }
       }
-      if (options?.preservePassRevision && (task.phase !== 'integration' || !task.scheduled))
-        throw new Error('Only a scheduled integration assignment can preserve Pass revision');
+      if (
+        options?.preservePassRevision &&
+        ((task.phase !== 'integration' && task.phase !== 'cleanup') || !task.scheduled)
+      )
+        throw new Error('Only a scheduled delivery assignment can preserve Pass revision');
       this.recordTaskRevision(sessionId, task, options?.preservePassRevision === true);
       const assignment: Assignment = {
         id: randomUUID(),
@@ -738,9 +767,10 @@ export class CoordinationStore implements CoordinationApi {
         sessionId,
         task,
         options?.preservePassRevision === true &&
-          task.phase === 'integration' &&
-          input.outcome === 'success' &&
-          verification.every((entry) => entry.result === 'passed'),
+          (task.phase === 'cleanup' ||
+            (task.phase === 'integration' &&
+              input.outcome === 'success' &&
+              verification.every((entry) => entry.result === 'passed'))),
       );
       this.database
         .prepare('UPDATE tasks SET report = ?, revision = ? WHERE id = ?')

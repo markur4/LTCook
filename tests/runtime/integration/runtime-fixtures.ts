@@ -122,10 +122,25 @@ export function lifecycleMemory() {
   });
 }
 
+export function planApproval(
+  runtime: ReturnType<typeof createRuntime>,
+  sessionId: string,
+  planId: string,
+) {
+  return {
+    type: 'planning.approve' as const,
+    planId,
+    revision:
+      runtime.snapshot(sessionId).planning.find(({ id }) => id === planId)?.revision ??
+      '0'.repeat(64),
+  };
+}
+
 export async function approveExecutionFixture(
   runtime: ReturnType<typeof createRuntime>,
   sessionId: string,
   release = true,
+  checkout?: import('../../../runtime/src/workflow-api/index.js').PassCheckoutIntent,
 ) {
   const { writeFileSync } = await import('node:fs');
   const snapshot = runtime.snapshot(sessionId);
@@ -153,6 +168,7 @@ export async function approveExecutionFixture(
         evidence: plan.plan.path,
         ...(stage === 1
           ? {
+              ...(checkout && { checkout }),
               coverage: (
                 ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'] as const
               ).map((topic) => ({
@@ -179,7 +195,7 @@ export async function approveExecutionFixture(
   const approved = (await runtime.execute(
     sessionId,
     { kind: 'user' },
-    { type: 'planning.approve', planId: plan.id },
+    planApproval(runtime, sessionId, plan.id),
   )) as import('../../../runtime/src/workflow-api/index.js').PlanningRecord;
   const scheduling = runtime
     .snapshot(sessionId)

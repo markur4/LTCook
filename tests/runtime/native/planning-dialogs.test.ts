@@ -3,12 +3,12 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
-import type { AgentBackend } from '../../../runtime/src/workflow-api/index.js';
+import type { AgentBackend, PlanningRecord } from '../../../runtime/src/workflow-api/index.js';
 import team from '../../../teams/default-minimal/src/index.js';
 import {
   connectPlanningDialogs,
   decisionTitle,
-  readPlanForApproval,
+  formatPlanForApproval,
   type PlanningDialogEvent,
 } from '../../../runtime/src/integrations/planning-dialogs.js';
 const roots: string[] = [];
@@ -181,29 +181,45 @@ test('authenticated host correlates exact question and identity; cancellation an
           answer: 'Explicit fixture answer',
         },
       );
-    const approvalTitle =
+    const display = (await runtime.execute(
+      snapshot.session.id,
+      { kind: 'user' },
+      { type: 'planning.show', planId: plan.id },
+    )) as PlanningRecord;
+    const presented = display.presented!;
+    const makeTitle = (revision: string) =>
       decisionTitle(
-        { sessionId: snapshot.session.id, planId: plan.id, decisionId: '', kind: 'approval' },
+        {
+          sessionId: snapshot.session.id,
+          planId: plan.id,
+          decisionId: '',
+          kind: 'approval',
+          revision,
+        },
         `Approve Plan ${plan.id}?`,
       ) +
       '\n\n' +
-      readPlanForApproval(registered.plan.path);
-    expect(approvalTitle).toContain(registered.plan.path);
+      formatPlanForApproval(presented);
+    const approvalTitle = makeTitle(presented.revision);
+    expect(approvalTitle).toContain(presented.revision);
     expect(approvalTitle).toContain('Implement the framework.');
-    await receive({
-      type: 'agent_permission_request',
+    const approvalRequest = (
+      id: string,
+      title: string,
+    ): Extract<PlanningDialogEvent, { type: 'agent_permission_request' }> => ({
+      type: 'agent_permission_request' as const,
       agentId,
       request: {
-        id: 'approval',
-        provider: 'pi',
+        id,
+        provider: 'pi' as const,
         name: 'Pi confirm',
-        kind: 'question',
-        title: approvalTitle,
+        kind: 'question' as const,
+        title,
         metadata: { extensionUiMethod: 'confirm' },
         input: {
           questions: [
             {
-              question: approvalTitle,
+              question: title,
               header: 'Response',
               options: [{ label: 'Yes' }, { label: 'No' }],
               multiSelect: false,
@@ -212,28 +228,43 @@ test('authenticated host correlates exact question and identity; cancellation an
         },
       },
     });
-    writeFileSync(
-      registered.plan.path,
-      '# Proposed Plan\nImplement the framework.\n\n# Implementation Report\nProgress.',
-    );
+    const staleRevision = '0'.repeat(64);
+    await receive(approvalRequest('stale-approval', makeTitle(staleRevision)));
     await receive({
       type: 'agent_permission_resolved',
       agentId,
-      requestId: 'approval',
+      requestId: 'stale-approval',
+      resolution: { behavior: 'allow', updatedInput: { answers: { Response: 'Yes' } } },
+    });
+    expect(runtime.snapshot(snapshot.session.id).planning[0]!.stage).toBe('awaiting-approval');
+    await receive(approvalRequest('approval', approvalTitle));
+    writeFileSync(registered.plan.path, '# Different working Plan');
+    await expect(
+      receive({
+        type: 'agent_permission_resolved',
+        agentId,
+        requestId: 'approval',
+        resolution: { behavior: 'allow', updatedInput: { answers: { Response: 'Yes' } } },
+      }),
+    ).rejects.toThrow('working Plan changed');
+    expect(runtime.snapshot(snapshot.session.id).planning[0]!.stage).toBe('awaiting-approval');
+    writeFileSync(registered.plan.path, presented.markdown);
+    await receive(approvalRequest('confirmed-approval', approvalTitle));
+    await receive({
+      type: 'agent_permission_resolved',
+      agentId,
+      requestId: 'confirmed-approval',
       resolution: { behavior: 'allow', updatedInput: { answers: { Response: 'Yes' } } },
     });
     expect(runtime.snapshot(snapshot.session.id).planning[0]!.stage).toBe('approved');
+    const approved = (await runtime.execute(
+      snapshot.session.id,
+      { kind: 'user' },
+      { type: 'planning.show', planId: plan.id },
+    )) as PlanningRecord;
+    expect(approved.presented).toEqual(presented);
     stop();
   } finally {
     await runtime.close();
   }
-});
-
-test('Plan presentation refuses missing and oversized documents', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'ltcook-plan-display-'));
-  roots.push(root);
-  const file = path.join(root, 'Plan.md');
-  expect(() => readPlanForApproval(file)).toThrow();
-  writeFileSync(file, Buffer.alloc(256 * 1024 + 1));
-  expect(() => readPlanForApproval(file)).toThrow('at most 256 KiB');
 });

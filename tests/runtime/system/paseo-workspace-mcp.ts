@@ -730,19 +730,12 @@ async function exerciseManagedDeliver(
     const checkout = path.join(fixture, `${provider}-delivery`);
     const branch = `deliver-${provider}`;
     const snapshot = await runtime.openSession({ id: sessionId, workspaceRoot: repository });
-    const execution = await approveExecutionFixture(runtime, sessionId, false);
-    const plan = runtime.snapshot(sessionId).planning.find(({ passId }) => passId === execution.id);
-    assert(plan);
-    await runtime.execute(sessionId, user, {
-      type: 'planning.approve',
-      planId: plan.id,
-      checkout: {
-        kind: 'create',
-        path: checkout,
-        branch,
-        startRevision: head,
-        targetBranch: 'main',
-      },
+    const execution = await approveExecutionFixture(runtime, sessionId, false, {
+      kind: 'create',
+      path: checkout,
+      branch,
+      startRevision: head,
+      targetBranch: 'main',
     });
     const scheduled = runtime.snapshot(sessionId);
     const handoffTask = scheduled.tasks.find(({ requestId }) =>

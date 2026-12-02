@@ -5,10 +5,35 @@ description: Use LTCook’s registered Design and Plan operations, decisions and
 
 # LTCook planning
 
-Write Designs and Plans through native file tools under the runtime state directory’s `documents/designs/` and `documents/plans/`. Keep registered document references and filenames stable. Apply relevant User and Project planning guidance for personal methods and formats.
+Start the Design in registered runtime storage. After Core verifies an
+authorized preparation checkout, use the registered `agents/draft-pr/` paths
+for the working documents. Preserve the presented Plan revision. Record
+routine progress in the Tasks and Pass report.
 
-The actual user starts explicit planning with `ltcook planning start --session SESSION --design ABSOLUTE_DESIGN_PATH --title TITLE`. Use the returned Plan ID for `ltcook planning show` and `ltcook planning questions`, always with the explicit Session and Plan context. Agents use only the planning operations permitted by their bound `ltcook_team` tool; never invoke authenticated user-only start, answer, approve or reject operations on the user’s behalf. Adjutant prefills the Plan; Leader investigates and finalizes it through the registered workflow.
+The actual user can start planning with
+`ltcook planning start --session SESSION --design ABSOLUTE_DESIGN_PATH --title TITLE`.
+Use the returned Plan ID for `ltcook planning show` and `ltcook planning questions`.
+Authorized preparation may include an exact checkout and explicitly scoped
+validation file paths. Use `ltcook planning continue` to continue preparation
+or revise a presented Plan. Agents use their bound `ltcook_team` operations.
+The authenticated user's CLI and native dialogs handle start, decisions and
+approval.
 
-Cover intent, design, scope, implementation, verification and delivery. Resolve outstanding decisions, including the runtime’s mandatory question categories. Only actual user answers through native dialogs or authenticated `ltcook planning answer` operations resolve user questions. Only actual user `ltcook planning approve` authorizes execution; rejection, cancellation, defaults and agent reports grant no approval.
+Adjutant prefills the Plan. Leader resolves feasibility and finalizes the work,
+including the exact repository and checkout scope, Pass sequence, and Task
+dependencies. Cover intent, design, scope, implementation, verification and
+delivery. Resolve outstanding decisions and the runtime's mandatory question
+categories. Only the user's actual answers resolve decisions.
 
-Before approval, keep project investigation read-only and write planning documents only in their designated directories. After approval, Leader registers execution Tasks and completes the scheduling handoff. Follow the selected Team’s assignment, reporting and review contract; no skill text overrides native tool authorization or member restrictions.
+Use the revision displayed by `ltcook planning show` with
+`ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256`.
+Approval authorizes the agreed Passes together. Leader registers the Tasks for
+each eligible Pass, and Core dispatches them through the selected Team's
+assignment and review contract. Declare cleanup after its integration Task and
+confirm worktree release before accepting cleanup. Continue to the next
+eligible Pass after cleanup completes. Seek user approval for a material change
+to Design, scope, or authorization.
+
+Use native permissions for read-only investigation, registered document
+editing, explicitly authorized validation edits, and subsequent execution.
+Use the repository's authorized delivery route.

@@ -46,7 +46,7 @@ unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md).
 | GitHub Issues | Durable work and its details, evidence, scope, discussion, labels, and resolution. |
 | `BACKLOG.md` | Concise issue summaries grouped into ordered planned Passes. Every actionable entry links to its GitHub Issue. |
 | `PLAN.md` | The scope and approach of the active Pass. |
-| `TODO.md` beside `PLAN.md` | The active Pass's operational checklist for reproduction, implementation, tests, documentation, and delivery as applicable. |
+| `agents/draft-pr/TODO.md` | The active Pass's operational checklist for reproduction, implementation, tests, documentation, and delivery as applicable. |
 | `CHANGELOG.md` | Notable delivered changes. |
 | `CONTRIBUTING.md` | Shared rules for maintaining these records. |
 
@@ -323,8 +323,12 @@ installations, shared services and external workspaces are outside the instance.
   boundaries and use Sphinx-style docstrings for public Python behavior.
 
 Follow [Issues and backlog](#issues-and-backlog) for durable issue records and
-planned Pass order. Keep the active execution checklist in `TODO.md` beside its
-`PLAN.md`.
+planned Pass order. Keep active preparation and execution documents under
+`agents/draft-pr/`, temporary experiments under `agents/tmp/` and reusable
+agent-owned development workflows under `agents/dev/`. Follow the shared
+agent-workflow skill for PR publication and review. Keep working Plan and Tasks
+files unstaged, and remove tracked preparation documents before verifying
+the final integration candidate.
 
 ---
 
