@@ -11,7 +11,11 @@ import {
 import type { createColgrepProvider } from '../repository/providers/colgrep.js';
 import type { BugScanFinding, BugScanHunt, BugScanService } from '../services/bugscan.js';
 import type { BugFixBatch, BugFixService } from '../services/bugfix.js';
-import type { BugHunterConversation } from '../paseo-plugin/shared/bughunter.js';
+import {
+  githubIssueUrlSchema,
+  type BugHunterConversation,
+} from '../paseo-plugin/shared/bughunter.js';
+import type { BugHunterIssueEntry } from '../services/bughunter-issues.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
 import type { ConversationRecords } from '../session-memory/conversation.js';
 import type { ToolCatalog } from '../tools/catalog.js';
@@ -47,6 +51,8 @@ export interface BugScanActivity {
   scope: string;
   hasEditableCheckout: boolean;
   mode?: 'user' | 'dev';
+  fixSetupBlocker?: string;
+  readIssuePublications?(): readonly BugHunterIssueEntry[] | undefined;
   conversations?(
     scope: string,
     hunts: readonly { id: string; fixId?: string }[],
@@ -191,7 +197,7 @@ function scanDiagnostics(scan: BugScanActivity, dependencies: ActivityDependenci
       : !scan.hasEditableCheckout
         ? 'Source repair requires a registered editable LTCook checkout.'
         : !dependencies.bugFix
-          ? 'BugFix setup is unavailable.'
+          ? (scan.fixSetupBlocker ?? 'BugFix setup is unavailable.')
           : dependencies.hasBugFixGrant?.() === false
             ? 'A standing BugFix grant is required.'
             : undefined;
@@ -422,6 +428,14 @@ const activityRoutes = {
     }
     const hunts = scan.service.list().filter(({ scope }) => scope === scan.scope);
     const recentHunts = hunts.slice(-30).reverse();
+    const issueLinks = new Map<string, string>();
+    if (scan.hasEditableCheckout) {
+      for (const publication of scan.readIssuePublications?.() ?? []) {
+        if (publication.status !== 'published') continue;
+        const url = githubIssueUrlSchema.safeParse(publication.url);
+        if (url.success) issueLinks.set(publication.draft.id, new URL(url.data).href);
+      }
+    }
     const fixes = scan.hasEditableCheckout
       ? dependencies.bugFix?.list().filter(({ scope }) => scope === scan.scope)
       : undefined;
@@ -447,8 +461,9 @@ const activityRoutes = {
           status: hunt.status,
           components: [...new Set(hunt.groups.map(({ component }) => component))],
           failure: hunt.failure,
-          findings: hunt.findings.map((finding) => ({
+          findings: hunt.findings.map((finding, index) => ({
             ...describeFinding(finding),
+            issueUrl: issueLinks.get(`${hunt.id}:${index + 1}`),
             expectedBehavior: finding.violatedExpectation,
             mechanism: finding.mechanism,
             acceptanceCriteria: finding.remedy?.acceptanceCriteria ?? [],

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { githubIssueUrlSchema } from '../paseo-plugin/shared/bughunter.js';
 import { redactDiagnosticText } from '../diagnostics/telemetry.js';
 
 export interface BugHunterIssueDraft {
@@ -85,16 +86,11 @@ export function createBugHunterIssueReporter(options: IssueReporterOptions) {
   }
 
   function issueUrl(value: string) {
-    const url = new URL(value.trim());
-    if (
-      url.origin !== 'https://github.com' ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      !url.pathname.toLowerCase().startsWith(`/${slug}/issues/`) ||
-      !/^[1-9]\d*$/.test(url.pathname.slice(slug.length + '/issues/'.length + 1))
-    )
+    const validated = githubIssueUrlSchema.safeParse(value.trim());
+    if (!validated.success)
+      throw new Error('GitHub did not return an issue in the approved repository.');
+    const url = new URL(validated.data);
+    if (!url.pathname.toLowerCase().startsWith(`/${slug}/issues/`))
       throw new Error('GitHub did not return an issue in the approved repository.');
     return url.href;
   }

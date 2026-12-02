@@ -180,6 +180,18 @@ describe('native runtime boundary', () => {
       `127.0.0.1:${await freePort()}`,
       new SessionActivation(),
     );
+    const blocker = 'An external Git filter applies to the checkout.';
+    const issueUrl = 'https://github.com/owner/project/issues/42';
+    const finding = {
+      groupIds: ['g'],
+      confidence: 'demonstrated' as const,
+      violatedExpectation: 'Indexing completes.',
+      mechanism: 'A stale fixture lease.',
+      cause: 'Index refresh fails.',
+      contributingConditions: [],
+      evidence: ['Reproduced in a fixture checkout.'],
+      technicalDebt: [],
+    };
     const scan = new BugScanService({
       logPath: join(root, 'diagnostics'),
       load: (): BugScanState => ({
@@ -193,7 +205,7 @@ describe('native runtime boundary', () => {
             automatic: true,
             status: 'completed',
             groups: [{ id: 'g', component: 'repository-index', evidence: [] }],
-            findings: [],
+            findings: [finding, finding, finding],
             checkpoints: {},
             elapsedMs: 15,
           },
@@ -204,7 +216,7 @@ describe('native runtime boundary', () => {
             automatic: false,
             status: 'paused',
             groups: [],
-            findings: [],
+            findings: [finding],
             checkpoints: {},
             elapsedMs: 0,
           },
@@ -224,7 +236,20 @@ describe('native runtime boundary', () => {
         new Map(
           hunts.map(({ id }) => [id, [{ id: 'scan-agent', role: 'investigator', stage: 'scan' }]]),
         ),
+      'dev',
+      () =>
+        [
+          { id: 'hunt:1', status: 'published' as const, url: issueUrl },
+          { id: 'hunt:2', status: 'pending' as const, url: issueUrl },
+          { id: 'hunt:3', status: 'published' as const, url: 'https://other.invalid/issues/42' },
+          { id: 'unrelated-hunt:1', status: 'published' as const, url: issueUrl },
+        ].map(({ id, status, url }) => ({
+          draft: { id, title: 'Private fixture title', body: 'Private fixture body' },
+          status,
+          url,
+        })),
     );
+    api.setBugFixSetupBlocker(blocker);
     const endpoint = await api.listen();
     const post = (route: string, body: object) =>
       fetch(`${endpoint}/v1/activity/${route}`, {
@@ -242,11 +267,12 @@ describe('native runtime boundary', () => {
       expect((await post('bugscan', { action: 'run', nativeAgentId: 'other-agent' })).status).toBe(
         400,
       );
-      expect(await history()).toMatchObject({
+      const snapshot = await history();
+      expect(snapshot).toMatchObject({
         available: true,
         enabled: true,
         installationScan: { id: 'hunt', status: 'completed', enabled: true },
-        diagnostics: { intake: 'waiting', aggregates: [] },
+        diagnostics: { intake: 'waiting', aggregates: [], repairBlocker: blocker },
         hunts: [
           {
             id: 'hunt',
@@ -254,11 +280,19 @@ describe('native runtime boundary', () => {
             automatic: true,
             status: 'completed',
             components: ['repository-index'],
-            findings: [],
+            findings: [{ issueUrl }, { cause: finding.cause }, { cause: finding.cause }],
             conversations: [{ id: 'scan-agent', role: 'investigator', stage: 'scan' }],
           },
         ],
       });
+      expect(snapshot.hunts[0]?.findings.map(({ issueUrl }) => issueUrl)).toEqual([
+        issueUrl,
+        undefined,
+        undefined,
+      ]);
+      expect(JSON.stringify(await (await post('bughunter', {})).json())).not.toContain(
+        'Private fixture',
+      );
       expect((await post('bugscan', { action: 'resume', id: 'unrelated-hunt' })).status).toBe(200);
       expect(scan.list().find(({ id }) => id === 'unrelated-hunt')?.status).toBe('paused');
       expect((await post('bugscan', { action: 'run' })).status).toBe(200);

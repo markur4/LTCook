@@ -475,6 +475,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- BugFix accepts unused Git filters, including global Git LFS settings, and
+  shows the specific setup blocker when it cannot bind the repair checkout.
+- BugHunter findings open their saved GitHub issues even when repair is blocked.
+
 - BugHunter surfaces ColGREP setup failures and Codex instruction-budget
   warnings as durable findings, including during foreground work. Activity
   shows the evidence and separate investigation and repair blockers.

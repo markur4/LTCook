@@ -1,6 +1,7 @@
 import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { ActiveGitProcessFilter, checkGitProcessFilters } from '../operations/deliver-git.js';
 import {
   runOperationalCommand,
   type OperationalCommandInput,
@@ -25,6 +26,22 @@ type CommandResult = OperationalCommandResult;
 type CommandRunner = (input: CommandInput) => Promise<CommandResult>;
 
 class DeliveryBlocked extends Error {}
+
+const gitSafetyReasons = {
+  filter: 'An external Git filter applies to a file BugFix would touch.',
+  monitor: 'An external Git filesystem monitor is configured for this checkout.',
+  configuration: 'BugFix could not verify the effective Git filter or monitor settings.',
+  attributes: 'BugFix could not verify which Git filters apply to this checkout.',
+  worktree: 'Branch- or worktree-specific Git configuration prevents safe checkout preparation.',
+  submodules: 'BugFix cannot verify Git filters and monitors for a checkout with submodules.',
+};
+
+export class BugFixGitSafetyError extends DeliveryBlocked {
+  constructor(reason: keyof typeof gitSafetyReasons) {
+    super(gitSafetyReasons[reason]);
+    this.name = 'BugFixGitSafetyError';
+  }
+}
 
 interface DeliveryOptions {
   worktreeDirectory: string;
@@ -368,25 +385,66 @@ export function createBugFixDelivery(options: DeliveryOptions) {
     await noInterruptedHistory(batch.scope, signal);
   }
 
-  async function requireNoGitProcessFilters(directory: string, signal: AbortSignal) {
+  async function requireNoGitProcessFilters(
+    directory: string,
+    signal: AbortSignal,
+    revision?: string,
+  ) {
     const config = await invoke(
       'git',
-      ['config', '--get-regexp', '^(filter\\..*\\.(clean|smudge|process)|core\\.fsmonitor)$'],
+      ['config', '--null', '--get-all', 'core.fsmonitor'],
       directory,
       signal,
-    );
-    if (
-      config.code === 1 ||
-      (config.code === 0 &&
-        config.stdout
-          .trim()
-          .split('\n')
-          .every((line) => /^core\.fsmonitor (true|false)$/i.test(line)))
-    )
-      return;
-    throw new DeliveryBlocked(
-      'BugFix cannot safely invoke configured external Git filters or monitors.',
-    );
+    ).catch(() => undefined);
+    signal.throwIfAborted();
+    if (config?.code === 0 && config.stdout.endsWith('\0')) {
+      if (
+        !config.stdout
+          .slice(0, -1)
+          .split('\0')
+          .every((value) => /^(?:true|false)$/i.test(value))
+      )
+        throw new BugFixGitSafetyError('monitor');
+    } else if (config?.code !== 1 || config.stdout) {
+      throw new BugFixGitSafetyError('configuration');
+    }
+
+    try {
+      // > Git status can inspect submodules in a separate configuration context.
+      const entries = await read(
+        'git',
+        revision ? ['ls-tree', '-r', '-z', revision] : ['ls-files', '--stage', '-z'],
+        directory,
+        signal,
+      );
+      if (entries && !entries.endsWith('\0')) throw new BugFixGitSafetyError('attributes');
+      if (entries.split('\0').some((entry) => entry.startsWith('160000 ')))
+        throw new BugFixGitSafetyError('submodules');
+      await checkGitProcessFilters((args) => invoke('git', args, directory, signal), {
+        target: revision,
+        includeUntracked: true,
+        includeSmudge: true,
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof BugFixGitSafetyError) throw error;
+      throw new BugFixGitSafetyError(
+        error instanceof ActiveGitProcessFilter ? 'filter' : 'attributes',
+      );
+    }
+  }
+
+  async function requireStableWorktreeConfig(directory: string, signal: AbortSignal) {
+    // > Git evaluates these includes again in the new checkout and branch.
+    const result = await invoke(
+      'git',
+      ['config', '--name-only', '--get-regexp', '^includeif\\.(gitdir(/i)?:|onbranch:)'],
+      directory,
+      signal,
+    ).catch(() => undefined);
+    signal.throwIfAborted();
+    if (result?.code === 0) throw new BugFixGitSafetyError('worktree');
+    if (result?.code !== 1) throw new BugFixGitSafetyError('configuration');
   }
 
   async function requireNoGitHooks(directory: string, names: string[], signal: AbortSignal) {
@@ -489,6 +547,8 @@ export function createBugFixDelivery(options: DeliveryOptions) {
     switch (action.kind) {
       case 'prepare': {
         const base = await expectedTarget(batch, signal);
+        await requireStableWorktreeConfig(batch.scope, signal);
+        await requireNoGitProcessFilters(batch.scope, signal, base);
         await requireNoGitHooks(
           batch.scope,
           ['post-checkout', 'post-index-change', 'reference-transaction'],
@@ -712,6 +772,7 @@ export function createBugFixDelivery(options: DeliveryOptions) {
         await requireNoGitHooks(batch.scope, ['post-index-change'], signal);
         await requireCleanTarget(batch, base, signal);
         if (!origin) {
+          await requireNoGitProcessFilters(batch.scope, signal, hash(batch.commitRevision ?? ''));
           await requireNoGitHooks(
             batch.scope,
             [

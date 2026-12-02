@@ -285,8 +285,20 @@ export class RuntimeApi {
     hasEditableCheckout: boolean,
     conversations?: BugScanActivity['conversations'],
     mode?: BugScanActivity['mode'],
+    readIssuePublications?: BugScanActivity['readIssuePublications'],
   ): void {
-    this.bugScan = { service, scope, hasEditableCheckout, conversations, mode };
+    this.bugScan = {
+      service,
+      scope,
+      hasEditableCheckout,
+      conversations,
+      mode,
+      readIssuePublications,
+    };
+  }
+
+  setBugFixSetupBlocker(reason: string): void {
+    if (this.bugScan) this.bugScan.fixSetupBlocker = reason;
   }
 
   setBugHunterModelGate(gate: (sessionId: string, nativeAgentId: string) => boolean): void {

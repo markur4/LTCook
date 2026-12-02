@@ -2318,6 +2318,7 @@ try {
   }
 
   stage = 'native-bughunter-tab';
+  const fixtureIssueUrl = 'https://github.com/example/ltcook-fixture/issues/42';
   const scan = new BugScanService({
     logPath: path.join(directory, 'bughunter.events.jsonl'),
     scopeFor: () => workspace,
@@ -2355,9 +2356,21 @@ try {
   });
   const stopInvestigation = new AbortController();
   environment.LTCOOK_MODEL_MEDIUM = 'fixture/bughunter';
-  api.setBugScan(scan, workspace, true, (scope, hunts) =>
-    runtime!.bugHunterConversations(scope, hunts),
+  api.setBugScan(
+    scan,
+    workspace,
+    true,
+    (scope, hunts) => runtime!.bugHunterConversations(scope, hunts),
+    'dev',
+    () => [
+      {
+        draft: { id: 'browser-fixture-hunt:1', title: 'Fixture issue', body: 'Fixture body' },
+        status: 'published',
+        url: fixtureIssueUrl,
+      },
+    ],
   );
+  api.setBugFixSetupBlocker('A Git filter blocks fixture setup.');
   api.setBugHunterModelGate(
     (sessionId, agentId) =>
       runtime?.bugHunterModelScope(sessionId, agentId)?.huntId === 'browser-fixture-hunt',
@@ -2392,6 +2405,26 @@ try {
     await browser('click', `${servicesGroup} [aria-label="Open BugHunter"]`);
     await browser('wait', '[aria-label="Run BugScan"]');
     await browser('wait', '--text', 'Fixture lease remains held after a refresh error.');
+    await browser('wait', '--text', 'A Git filter blocks fixture setup.');
+    const issueButton = '[aria-label="Open GitHub issue"]';
+    await browser('wait', issueButton);
+    await browser(
+      'eval',
+      `(() => {
+        const originalOpen = window.open;
+        window.open = (url) => {
+          window.open = originalOpen;
+          window.__ltcookOpenedIssue = String(url);
+          return null;
+        };
+      })()`,
+    );
+    await browser('click', issueButton);
+    await browser(
+      'wait',
+      '--fn',
+      `window.__ltcookOpenedIssue === ${JSON.stringify(fixtureIssueUrl)}`,
+    );
     assert((await browser('snapshot')).includes('repository-index'));
     await browser('wait', '--text', bugHunterPrompt);
     bugHunterReply.resolve();
