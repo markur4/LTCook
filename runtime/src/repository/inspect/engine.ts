@@ -6,6 +6,7 @@ import {
   resolveInspectField,
   type InspectProfile,
 } from './advanced.js';
+import { inspectResponseBudget } from './response-budget.js';
 import {
   inspectIndexPath,
   inspectMemberPath,
@@ -64,6 +65,7 @@ export interface InspectOptions {
   depth?: number;
   limit?: number;
   budgetBytes: number;
+  budgetCharacters?: number;
   offset?: number;
 }
 
@@ -751,8 +753,9 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
     ...(options.format === 'yaml' ? { documentCount: documents.length } : {}),
   };
   // > Reserve room for a compact diagnostic and page position.
-  const entryBudget = Math.max(0, options.budgetBytes - 160);
-  const emptySize = byteSize(result);
+  const responseBudget = inspectResponseBudget(options);
+  const entryBudget = inspectResponseBudget(options, 160);
+  const emptySize = entryBudget.measure(result);
   const documentOverview =
     options.format === 'yaml' && options.document === undefined && documents.length > 1;
   const depth = options.depth ?? 3;
@@ -762,7 +765,7 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
   const profileWork = { remaining: MAX_QUERY_OPERATIONS, complete: true };
   const add = (entry: Entry) => {
     entries.push(entry);
-    if (byteSize(result) <= entryBudget) return true;
+    if (entryBudget.accepts(result)) return true;
     entries.pop();
     return false;
   };
@@ -803,15 +806,15 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
           result.outputOmitted ||= size < profile.fields.length || candidates.length > MAX_FIELDS;
           break;
         }
-        fitsEmptyPage ||= emptySize + byteSize(entry) <= entryBudget;
+        fitsEmptyPage ||= entryBudget.accepts(entry, emptySize);
       }
     } else if (pathFits && mode === 'select' && fields.length) {
-      const entry = projectedEntry(match, fields, entryBudget, projectionWork);
+      const entry = projectedEntry(match, fields, entryBudget.bytes, projectionWork);
       if (!projectionWork.complete) {
         if (consumed === 0) consumed++;
         break;
       }
-      if (entry && !add(entry)) fitsEmptyPage = emptySize + byteSize(entry) <= entryBudget;
+      if (entry && !add(entry)) fitsEmptyPage = entryBudget.accepts(entry, emptySize);
     } else if (
       pathFits &&
       mode !== 'structure' &&
@@ -823,7 +826,7 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
     ) {
       const entry = exactEntry(
         match,
-        mode === 'get' || mode === 'select' ? entryBudget : AUTO_VALUE_BYTES,
+        mode === 'get' || mode === 'select' ? entryBudget.bytes : AUTO_VALUE_BYTES,
       );
       if (entry) {
         const bytes = byteSize(entry);
@@ -835,7 +838,7 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
             consumed++;
             continue;
           }
-          fitsEmptyPage = emptySize + bytes <= entryBudget;
+          fitsEmptyPage = entryBudget.accepts(entry, emptySize);
         }
       }
     }
@@ -854,7 +857,7 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
         const structure = navigation ? { ...shapeResult, ...navigation } : shapeResult;
         const entry = { ...location, structure };
         if (!add(entry)) {
-          fitsEmptyPage ||= emptySize + byteSize(entry) <= entryBudget;
+          fitsEmptyPage ||= entryBudget.accepts(entry, emptySize);
           if (level !== 0 || !navigation || !add({ ...location, structure: shapeResult })) continue;
           result.outputOmitted = true;
         }
@@ -896,12 +899,12 @@ export function inspectDocuments(documents: InspectNode[], options: InspectOptio
     result.diagnostics = [];
     for (const diagnostic of [...responseDiagnostics, ...diagnostics]) {
       result.diagnostics.push(diagnostic);
-      if (byteSize(result) <= options.budgetBytes) continue;
+      if (responseBudget.accepts(result)) continue;
       result.diagnostics.pop();
       result.outputOmitted = true;
       if (diagnostic.path || diagnostic.selector) {
         result.diagnostics.push({ code: diagnostic.code, message: diagnostic.message });
-        if (byteSize(result) <= options.budgetBytes) continue;
+        if (responseBudget.accepts(result)) continue;
         result.diagnostics.pop();
       }
       break;

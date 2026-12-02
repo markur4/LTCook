@@ -188,7 +188,7 @@ export function configurePaseoHostedPiRuntime(runtime: ModelRuntime, model: Pase
   };
 }
 
-type Relay = { model: PaseoHostedModel; close(): Promise<void> };
+type Relay = { model: PaseoHostedModel; failure?(): string | undefined; close(): Promise<void> };
 export type StartHostedEvaluationRelay = (signal: AbortSignal, timeoutMs: number) => Promise<Relay>;
 
 /** Use the pinned routine transport for a single packaged Synthetic Setup audit request. */
@@ -215,7 +215,9 @@ export async function completeHostedInstructionAudit(
       )
       .result();
     if (answer.stopReason !== 'stop')
-      throw new Error('Hosted Instruction Audit did not return a complete answer.');
+      throw new Error(
+        relay.failure?.() ?? 'Hosted Instruction Audit did not return a complete answer.',
+      );
     return answer.content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('');
   } finally {
     await relay.close();
@@ -336,6 +338,7 @@ async function startRelay(
   const lifetime = AbortSignal.any([deadline, closing.signal]);
   let requests = 0;
   let active = 0;
+  let failure: string | undefined;
   const server = createServer(async (request, response) => {
     if (
       request.method !== 'POST' ||
@@ -352,13 +355,16 @@ async function startRelay(
     requests++;
     active++;
     const disconnected = new AbortController();
-    response.once('close', () => disconnected.abort());
+    response.once('close', () => {
+      if (!response.writableFinished) disconnected.abort();
+    });
     const signal = AbortSignal.any([lifetime, disconnected.signal]);
     try {
       let body: Awaited<ReturnType<typeof readPayload>>;
       try {
         body = await readPayload(request);
       } catch {
+        failure = 'Hosted evaluation relay rejected the request format.';
         response.writeHead(400).end('Hosted evaluation payload rejected.');
         return;
       }
@@ -370,11 +376,10 @@ async function startRelay(
         signal: signal as NonNullable<Parameters<typeof fetch>[1]>['signal'],
         redirect: 'error',
       });
-      if (
-        !provider.ok ||
-        !provider.body ||
-        !provider.headers.get('content-type')?.includes('text/event-stream')
-      ) {
+      // > The pinned native Pi adapter validates the Responses event stream even
+      // > when the successful provider response omits the standard SSE media type.
+      if (!provider.ok || !provider.body) {
+        failure = `Hosted provider did not return an evaluation stream (HTTP ${provider.status}).`;
         await provider.body?.cancel();
         response
           .writeHead(502)
@@ -393,6 +398,8 @@ async function startRelay(
       });
       await pipeline(Readable.fromWeb(provider.body), limit, response, { signal });
     } catch {
+      if (!signal.aborted)
+        failure = 'Hosted evaluation relay could not complete its provider request.';
       if (response.headersSent) response.destroy();
       else response.writeHead(502).end('Hosted evaluation stream failed.');
     } finally {
@@ -419,6 +426,8 @@ async function startRelay(
     if (!address || typeof address === 'string') throw new Error('Missing evaluation listener.');
     return {
       model: { ...selected, endpoint: `http://127.0.0.1:${address.port}`, capability },
+      failure: () =>
+        failure ?? (requests === 0 ? 'No model request entered the hosted relay.' : undefined),
       close,
     };
   } catch {

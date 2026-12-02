@@ -608,8 +608,10 @@ Reports, progress events and Perfetto traces live in runtime state under
 `evals/runs`, with prompts, transcripts, and credentials excluded. Instruction
 Audit records production loader provenance; semantic findings require review.
 Routine `eval run` performs Behavior Evaluation with full instructions in the
-selected setup. It runs the mandatory core summarization evaluations and the
-read-only, no-op and targeted-fix agent cases once each.
+selected setup. It runs the read-only, no-op and targeted-fix cases once each.
+It also runs core local summarization qualification on an eligible local GPU.
+If that local model is unavailable, the report shows summarization as deferred
+and reports the general qualification separately.
 `--case` selects one case, and `--repetitions N` explicitly repeats the selected
 agent cases. The default is one repetition. `eval run --all` adds Instruction
 Audit and full summarization qualification.

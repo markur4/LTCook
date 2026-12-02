@@ -199,10 +199,12 @@ export async function runHostedEvaluationTask(
     );
   const relay = await start(signal, job.timeoutMs);
   try {
-    return await runSandboxedTask(
+    const result = await runSandboxedTask(
       { ...job, endpoint: relay.model.endpoint, hostedModel: relay.model },
       signal,
     );
+    const failure = result.failureCategory === 'inference' ? relay.failure?.() : undefined;
+    return failure ? { ...result, failure } : result;
   } finally {
     await relay.close();
   }

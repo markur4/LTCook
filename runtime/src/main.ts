@@ -334,6 +334,7 @@ async function run(): Promise<void> {
         nodeExecutable: node,
         python,
         teamSelection,
+        endpoint: summarization.endpoint,
         summarization,
       }),
     );

@@ -8,6 +8,7 @@ import { estimateCharacters } from '../paseo-plugin/shared/token-estimation.js';
 import type { InspectFormat } from '../repository/inspect/adapters.js';
 import type { InspectCsvOptions } from '../repository/inspect/csv.js';
 import type { InspectOptions, InspectResult } from '../repository/inspect/engine.js';
+import { inspectResponseBudget } from '../repository/inspect/response-budget.js';
 import { RepositorySourceReader } from '../repository/evidence.js';
 import { findRepositoryExecutable } from '../repository/process.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
@@ -257,11 +258,10 @@ export function createInspectTool(
         if ((input.mode === 'find') !== (input.match !== undefined))
           throw new Error('Supply a literal match for find.');
         const csv = format === 'csv' ? { delimiter, header } : undefined;
-        // > A byte limit also bounds code points in UTF-8, conservatively for non-ASCII text.
-        const maxBytes = Math.min(
-          MAX_RESPONSE_BYTES,
-          estimateCharacters(input.maxOutputTokens ?? 1000),
-        );
+        const limits = {
+          budgetBytes: MAX_RESPONSE_BYTES,
+          budgetCharacters: estimateCharacters(input.maxOutputTokens ?? 1000),
+        };
         const options: InspectOptions = {
           file: source.path,
           format,
@@ -274,7 +274,8 @@ export function createInspectTool(
           numericColumns,
           depth: input.depth,
           limit: input.limit,
-          budgetBytes: maxBytes - CURSOR_SPACE,
+          budgetBytes: limits.budgetBytes - CURSOR_SPACE,
+          budgetCharacters: limits.budgetCharacters - CURSOR_SPACE,
         };
         const scope = JSON.stringify([
           workspace.root,
@@ -322,7 +323,7 @@ export function createInspectTool(
                 sampled: false,
                 diagnostics: [reply.diagnostic],
               };
-        if (Buffer.byteLength(JSON.stringify(output)) > maxBytes)
+        if (!inspectResponseBudget(limits).accepts(output))
           throw new Error('The file exploration result exceeds the requested budget.');
         return output;
       } finally {

@@ -164,7 +164,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
     } = { limitations: [...limitations], provenance: {} };
     const traceEvents: unknown[] = [];
     let completed = 0;
-    const total = evaluationCaseCount({
+    let total = evaluationCaseCount({
       preset,
       setup,
       staticOnly,
@@ -191,10 +191,11 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             (await gpuModel(summarySettings.endpoint, summarySettings.model, signal)) &&
             (await gpuModel(summarySettings.endpoint, EVAL_MODEL, signal, EVAL_CONTEXT_WINDOW))));
       if (scope && !runSummary) {
-        metadata.limitations.push(
-          'Local summarization qualification was left pending. Run the explicitly local summarization case separately.',
-        );
-        completed++;
+        const reason =
+          'Local summarization qualification requires usable GPU inference in routine runs. Run the explicitly local summarization case separately.';
+        results.summarization = { deferred: true, reason };
+        metadata.limitations.push(reason);
+        total--;
       }
       if (scope && runSummary) {
         progress({ event: 'suite.started', suite, completed, total });
@@ -247,7 +248,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         teamSelection: context.teamSelection,
         fixtureRevision,
         limitations: [
-          ...limitations,
+          ...metadata.limitations,
           ...context.limitations,
           'Interactive Plan approval is outside evaluation coverage.',
           ...(paseoComparison

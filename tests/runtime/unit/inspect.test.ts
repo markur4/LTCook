@@ -133,6 +133,29 @@ test('the packaged parser enforces response budgets and binds cursors to the fil
     });
     expect(Buffer.byteLength(JSON.stringify(small))).toBeLessThanOrEqual(768);
 
+    const unicode = '🧪'.repeat(220);
+    await writeFile(file, JSON.stringify([unicode, 2, 3]));
+    const multibyte = await tool.invoke({ ...query, maxOutputTokens: 256 }, context);
+    expect(multibyte.entries).toMatchObject([{ path: '$[0]', value: unicode }]);
+    expect(Buffer.byteLength(JSON.stringify(multibyte))).toBeGreaterThan(768);
+    expect([...JSON.stringify(multibyte)].length).toBeLessThanOrEqual(768);
+
+    await writeFile(file, JSON.stringify(['🧪'.repeat(5_000), 2, 3]));
+    const byteLimited = await tool.invoke({ ...query, maxOutputTokens: 4_000 }, context);
+    expect(byteLimited).toMatchObject({
+      entries: [],
+      diagnostics: [expect.objectContaining({ code: 'result-budget' })],
+    });
+    expect(Buffer.byteLength(JSON.stringify(byteLimited))).toBeLessThanOrEqual(16_000);
+    expect(typeof byteLimited.cursor).toBe('string');
+    const afterByteLimit = await tool.invoke(
+      { ...query, maxOutputTokens: 4_000, cursor: byteLimited.cursor },
+      context,
+    );
+    expect(afterByteLimit).toMatchObject({
+      entries: [{ path: '$[1]', value: 2 }],
+    });
+
     await writeFile(path.join(workspaceRoot, 'multiple.yaml'), 'name: first\n---\nname: second\n');
     expect(await tool.invoke({ file: 'multiple.yaml' }, context)).toMatchObject({
       documentCount: 2,

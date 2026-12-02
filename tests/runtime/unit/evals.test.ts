@@ -11,6 +11,7 @@ import { residentGpuModel } from '../../../runtime/src/evals/gpu-admission.js';
 import { EVAL_CONTEXT_WINDOW, EVAL_MODEL } from '../../../runtime/src/evals/setup.js';
 import {
   EvalStartRequestSchema,
+  evaluationCaseCount,
   paseoComparisonArms,
   type PaseoComparisonArm,
   type PaseoComparisonCapture,
@@ -320,20 +321,26 @@ test('Synthetic Setup attempts authorized hosted preparation when local GPU infe
     },
   });
   const signal = new AbortController().signal;
+  const counts: number[] = [];
   const output = await engine({
     preset: 'behavior',
-    scenario: 'read-only',
     setup: 'synthetic',
     staticOnly: false,
     runDirectory: root,
     signal,
-    progress: () => {},
+    progress: ({ total }) => {
+      if (total !== undefined) counts.push(total);
+    },
   });
   expect(hosted).toEqual([signal]);
   expect(output.pending).toBe(true);
   expect(output.result).toMatchObject({
-    results: { behavior: { pending: true, reason: 'No authorized hosted sign-in is available.' } },
+    results: {
+      summarization: { deferred: true },
+      behavior: { pending: true, reason: 'No authorized hosted sign-in is available.' },
+    },
   });
+  expect(counts.at(-1)).toBe(evaluationCaseCount({ preset: 'behavior', setup: 'synthetic' }) - 1);
 });
 
 test('Current Setup leaves unavailable workspace inference pending without opening the hosted route', async () => {

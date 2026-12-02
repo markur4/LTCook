@@ -21,9 +21,8 @@ export async function residentGpuModel(
   contextWindow?: number,
   deviceCatalog = createOllamaDeviceCatalog(endpoint),
 ): Promise<string | undefined> {
-  const origin = ollamaEndpoint(endpoint).origin;
   const request = async (route: string, timeout: number, body?: object): Promise<unknown> => {
-    const response = await fetch(`${origin}${route}`, {
+    const response = await fetch(`${ollamaEndpoint(endpoint).origin}${route}`, {
       redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) as NonNullable<
         Parameters<typeof fetch>[1]
