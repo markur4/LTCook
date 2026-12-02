@@ -149,6 +149,10 @@ test('RIED reports literal documented launchers without inferring commands from 
   fixture.write('agents/dev/example.sh', `#!/bin/bash\ntouch "${sentinel}"\n`);
   fixture.write('agents/dev/example.py', 'print("check")\n');
   fixture.write('agents/dev/mixed.sh', 'echo mixed\n');
+  fixture.write('agents/dev/ambiguous.sh', 'echo ambiguous\n');
+  fixture.write('agents/dev/commented.sh', 'echo commented\n');
+  fixture.write('agents/dev/indented.sh', 'echo indented\n');
+  fixture.write('scripts/README.txt', 'Local test procedures.\n');
   fixture.write('agents/dev/justfile', 'check-agent:\n    @true\n');
   fixture.write('scripts/repository.sh', 'echo check\n');
   const outside = join(fixture.home, 'outside');
@@ -159,32 +163,62 @@ test('RIED reports literal documented launchers without inferring commands from 
     'agents/dev/README.md',
     [
       '## Checks',
+      'Run these commands from the repository root:',
+      '',
       '```bash',
       'bash agents/dev/example.sh',
       'uv run --script agents/dev/example.py',
       '```',
+      'Run from the repository root:',
       '```bash',
       'cd scripts',
       'bash agents/dev/mixed.sh',
       '```',
+      'Run from the repository root:',
       '```bash',
       'bash agents/dev/mixed.sh && echo extra',
       '```',
+      'Run from the repository root:',
       '```bash',
       'bash agents/dev/missing.sh',
       'bash agents/dev/linked/outside.sh',
+      '```',
+      'From the samples directory:',
+      '```bash',
+      'bash agents/dev/ambiguous.sh',
+      '```',
+      '<!--',
+      'Run from the repository root:',
+      '```bash',
+      'bash agents/dev/commented.sh',
+      '```',
+      '-->',
+      '    Run from the repository root:',
+      '```bash',
+      'bash agents/dev/indented.sh',
       '```',
     ].join('\n'),
   );
   fixture.write(
     'docs/Development.md',
-    '## Checks\n```sh\nbash scripts/repository.sh\nbash agents/dev/example.sh\n```\n',
+    '## Checks\nRun these commands from the repository root:\n```sh\nbash scripts/repository.sh\nbash agents/dev/example.sh\n```\n',
   );
   const result = await fixture.read();
   expect(result).toMatchObject({
     value: {
       value: {
         items: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'lead',
+            name: 'Checks',
+            source: 'agents/dev/README.md',
+            ownership: 'unclassified',
+          }),
+          expect.objectContaining({
+            kind: 'lead',
+            source: 'scripts/README.txt',
+            ownership: 'unclassified',
+          }),
           expect.objectContaining({
             kind: 'invocation',
             source: 'agents/dev/README.md',
@@ -223,6 +257,9 @@ test('RIED reports literal documented launchers without inferring commands from 
   });
   const serialized = JSON.stringify(result);
   expect(serialized).not.toContain('"workflowSource":"agents/dev/mixed.sh"');
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/ambiguous.sh"');
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/commented.sh"');
+  expect(serialized).not.toContain('"workflowSource":"agents/dev/indented.sh"');
   expect(serialized).not.toContain('"workflowSource":"agents/dev/missing.sh"');
   expect(serialized).not.toContain('"workflowSource":"agents/dev/linked/outside.sh"');
   expect(existsSync(sentinel)).toBe(false);

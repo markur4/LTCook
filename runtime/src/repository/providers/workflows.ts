@@ -461,6 +461,16 @@ function developmentScript(name: string) {
   );
 }
 
+function developmentDocumentLead(scan: WorkflowDiscovery, source: string) {
+  scan.add({
+    kind: 'lead',
+    source,
+    name: path.posix.basename(source),
+    purpose: 'Development documentation. Inspect its procedures.',
+    ownership: 'unclassified',
+  });
+}
+
 async function discoverScriptLocations(scan: WorkflowDiscovery) {
   const directories = ['agents/dev', 'scripts', 'dev', 'tools', 'maintenance'];
   for (const directory of directories) {
@@ -473,6 +483,10 @@ async function discoverScriptLocations(scan: WorkflowDiscovery) {
     );
     for (const { source, kind } of entries) {
       if (kind === 'file') {
+        if (/^README(?:\.[\w]+)?$/i.test(path.posix.basename(source))) {
+          if (!developmentDocuments.includes(source)) developmentDocumentLead(scan, source);
+          continue;
+        }
         scan.lead(
           source,
           path.posix.basename(source),
@@ -533,6 +547,8 @@ const developmentDocuments = [
 ];
 
 const maximumDocumentInvocations = 5;
+const rootCommandIntro =
+  /^ {0,3}Run (?:these commands |this command )?from the repository root:[ \t]*$/i;
 
 function documentedScript(line: string) {
   const command =
@@ -552,9 +568,16 @@ async function discoverDocumentation(scan: WorkflowDiscovery) {
     if (input === undefined) continue;
     let headings = 0;
     let invocations = 0;
+    let comment = false;
+    let rootContext = false;
     let fence: string | undefined;
     let scripts: NonNullable<ReturnType<typeof documentedScript>>[] | undefined;
     for (const line of input.split(/\r?\n/)) {
+      if (!fence && (comment || line.includes('<!--'))) {
+        for (const token of line.matchAll(/<!--|-->/g)) comment = token[0] === '<!--';
+        rootContext = false;
+        continue;
+      }
       const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
       if (fence) {
         const closing = marker?.[1];
@@ -581,20 +604,24 @@ async function discoverDocumentation(scan: WorkflowDiscovery) {
       }
       if (marker?.[1]) {
         fence = marker[1];
-        if (/^(?:bash|sh|shell)$/.test(marker[2]?.trim() ?? '')) scripts = [];
+        if (rootContext && /^(?:bash|sh|shell)$/.test(marker[2]?.trim() ?? '')) scripts = [];
+        rootContext = false;
         continue;
       }
+      if (line.trim()) rootContext = rootCommandIntro.test(line);
       const heading = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1];
       if (headings === 5 || !heading || !developmentPurpose.test(heading)) continue;
-      scan.lead(source, heading, 'Documented procedure. Inspect its invocation and prerequisites.');
+      scan.add({
+        kind: 'lead',
+        source,
+        name: heading,
+        purpose: 'Documented procedure. Inspect its invocation and prerequisites.',
+        ownership: 'unclassified',
+      });
       headings++;
     }
-    if (!headings && !/^readme\./i.test(path.posix.basename(source)))
-      scan.lead(
-        source,
-        path.posix.basename(source),
-        'Development documentation. Inspect its procedures.',
-      );
+    if (!headings && (!/^readme\./i.test(path.posix.basename(source)) || source.includes('/')))
+      developmentDocumentLead(scan, source);
   }
 }
 
