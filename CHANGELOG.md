@@ -71,8 +71,10 @@ All notable changes to `ltcook` will be documented in this file.
   The explorer adds Markdown heading outlines with line ranges and bounded
   section reads. Agents with a workspace file-read grant can also explore
   JSON, TOML, YAML, XML, and CSV. The AppRC opt-out still applies. [#148](https://github.com/markur4/LTCook/issues/148)
-- Opt-in Deliver scopes Git and GitHub operations to an authorized managed
-  Pass and records evidence for reconciliation after interrupted operations.
+- Deliver is available by default in eligible managed Pi and Codex Sessions.
+  It creates draft PRs in authorized preparation, publishes indexed workflow
+  documents and lifecycle labels, and reconciles merges and cleanup under the
+  approved Task graph. [#144](https://github.com/markur4/LTCook/issues/144)
 - RIED's host inventory reports whether `jq` and `yq` are available on the
   session's `PATH`.
 - Agent Evals compares the tools and instructions visible to isolated Paseo

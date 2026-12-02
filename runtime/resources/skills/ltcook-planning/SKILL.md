@@ -36,4 +36,8 @@ to Design, scope, or authorization.
 
 Use native permissions for read-only investigation, registered document
 editing, explicitly authorized validation edits, and subsequent execution.
-Use the repository's authorized delivery route.
+Use Deliver for the draft, managed Design and Plan records, Tasks and Pass
+report, and the repository's approved GitHub integration. Use the existing
+authorized Git commands for ordinary checkout operations. Publish only content
+permitted for the repository's audience and use `recover` for uncertain
+remote writes.

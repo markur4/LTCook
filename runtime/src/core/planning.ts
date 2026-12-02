@@ -130,6 +130,14 @@ export class PlanningWorkflow {
     const presented = this.presented(record.sessionId, record.id);
     return presented ? { ...record, presented } : record;
   }
+  updateDocumentLocation(
+    sessionId: string,
+    planId: string,
+    kind: 'design' | 'plan',
+    reference: DocumentReference,
+  ): void {
+    this.save({ ...this.get(sessionId, planId), [kind]: reference });
+  }
   adoptCheckout(sessionId: string, planId: string, checkoutPath: string): void {
     const record = this.get(sessionId, planId);
     if (record.documentCheckout === checkoutPath) return;
@@ -350,6 +358,8 @@ export class PlanningWorkflow {
         return this.projected(record);
       case 'planning.continue': {
         this.user(actor);
+        if (record.stage !== 'preparing' && (command.checkout || command.validationPaths))
+          throw new Error('Checkout authorization belongs to preparation');
         if (record.stage === 'rejected' || record.stage === 'awaiting-approval') {
           const next = this.save({
             ...record,
@@ -360,10 +370,32 @@ export class PlanningWorkflow {
           return this.get(sessionId, next.id);
         }
         if (record.stage !== 'preparing') throw new Error('Plan is not in preparation');
-        const prepared = await this.prepare(session, record);
+        if (
+          command.checkout &&
+          record.preparationCheckout &&
+          !sameCheckout(command.checkout, record.preparationCheckout)
+        )
+          throw new Error('Continue with the registered preparation checkout');
+        const checkout = record.preparationCheckout ?? command.checkout;
+        const validationPaths = [
+          ...new Set([...(record.validationPaths ?? []), ...(command.validationPaths ?? [])]),
+        ];
+        if (
+          validationPaths.length &&
+          (!checkout || validationPaths.some((file) => !isValidationPath(file)))
+        )
+          throw new Error('Preparation validations require authorized repository-relative files');
+        const authorized = this.save({ ...record, preparationCheckout: checkout, validationPaths });
+        const prepared = await this.prepare(session, authorized);
         const next = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
         await this.advance(session, next);
         return this.get(sessionId, next.id);
+      }
+      case 'planning.abandon': {
+        this.user(actor);
+        if (record.stage === 'approved')
+          throw new Error('Use Pass abandonment for approved implementation');
+        return this.projected(this.save({ ...record, stage: 'abandoned' }));
       }
       case 'planning.questions':
         return this.decisions(sessionId).filter((item) => item.planId === record.id);

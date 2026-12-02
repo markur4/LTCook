@@ -513,7 +513,6 @@ async function start() {
       PI_CODING_AGENT_DIR: pi,
       LTCOOK_RIED_CACHE_DIR: path.join(fixture, 'cache'),
       LTCOOK_BRIEF_EXECUTABLE: path.join(fixture, 'unused-brief'),
-      LTCOOK_DELIVER_ENABLED: 'true',
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
     },
   });
@@ -722,7 +721,6 @@ async function exerciseManagedDeliver(
       stateDirectory: path.join(fixture, `deliver-core-${provider}`),
       agents: new FixtureDeliveryAgents(),
       team,
-      deliverEnabled: true,
     });
     deliveryRuntime = runtime;
     apiOwner.setRuntime(runtime);

@@ -50,6 +50,7 @@ type CommitResult =
       reason: string;
       revision?: string;
       retryable?: true;
+      code?: 'NOTHING_TO_COMMIT';
     };
 
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -357,7 +358,10 @@ export function createDeliverGit(run: OperationalCommandRunner) {
       throw new Error('The checkout advanced after the operation was prepared.');
   }
 
-  async function status(context: DeliverGitContext) {
+  async function status(
+    context: DeliverGitContext,
+    { allowUntrackedPreparationDocuments = false } = {},
+  ) {
     const head = await checkout(context);
     await checkFilters(context);
     const files = await worktreeChanges(context);
@@ -380,10 +384,41 @@ export function createDeliverGit(run: OperationalCommandRunner) {
       head,
       staged: files.filter(({ flags }) => ![' ', '?', '!'].includes(flags[0]!)).length,
       modified: files.filter(({ flags }) => ![' ', '?', '!'].includes(flags[1]!)).length,
-      untracked: files.filter(({ flags }) => flags === '??').length,
+      untracked: files.filter(
+        ({ flags, file }) =>
+          flags === '??' &&
+          (!allowUntrackedPreparationDocuments ||
+            !/^agents\/draft-pr\/(?:DESIGN|PLAN|TODO|REPORT)\.md$/.test(file)),
+      ).length,
       ...(tracking ? { upstream: tracking } : {}),
       ...aheadBehind,
     };
+  }
+
+  async function hasPreparationFiles(context: DeliverGitContext, head: string) {
+    // > Inspect the immutable candidate, including trees removed from the working directory.
+    return Boolean(
+      await read(context, ['ls-tree', '-z', exactRevision(head), '--', 'agents/draft-pr']),
+    );
+  }
+
+  async function preparationHistoryPaths(context: DeliverGitContext, head: string) {
+    const revision = exactRevision(head);
+    const base = exactRevision(context.baseRevision);
+    if ((await checkout(context)) !== revision || !(await ancestor(context, base, revision)))
+      throw new Error('Preparation history must extend the verified starting revision.');
+    const files = await read(context, [
+      'log',
+      '--format=',
+      '--name-only',
+      '-z',
+      '--diff-merges=separate',
+      '--no-renames',
+      '--no-ext-diff',
+      `${base}..${revision}`,
+      '--',
+    ]);
+    return [...new Set(parsablePaths(files).filter(Boolean))].sort();
   }
 
   async function diff(context: DeliverGitContext, input: DeliverGitDiff) {
@@ -704,6 +739,17 @@ export function createDeliverGit(run: OperationalCommandRunner) {
     relativePaths(paths, true);
     if (!paths.length) return { status: 'blocked', reason: 'No requested changes are available.' };
     const selected = paths.map((file) => files.find((item) => item.file === file));
+    if (selected.every((entry) => !entry)) {
+      const tracked = parsablePaths(
+        await read(context, ['ls-tree', '--name-only', '-z', head, '--', ...paths]),
+      );
+      if (paths.every((file) => tracked.includes(file)))
+        return {
+          status: 'blocked',
+          code: 'NOTHING_TO_COMMIT',
+          reason: 'The selected files already match the checked-out revision.',
+        };
+    }
     if (selected.some((entry) => !entry))
       return {
         status: 'blocked',
@@ -790,5 +836,14 @@ export function createDeliverGit(run: OperationalCommandRunner) {
     return { status: 'completed' as const, revision: verified };
   }
 
-  return { status, diff, history, commit, fastForward, reconcileCommit };
+  return {
+    status,
+    diff,
+    history,
+    commit,
+    fastForward,
+    reconcileCommit,
+    hasPreparationFiles,
+    preparationHistoryPaths,
+  };
 }

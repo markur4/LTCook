@@ -1019,8 +1019,15 @@ ltcook planning show --session SESSION --plan Plan-2026_11_14-18_05-example
 ltcook planning questions --session SESSION --plan Plan-2026_11_14-18_05-example
 ```
 
-Use the registered Plan ID returned by `start`; example timestamps are illustrative.
-`show` reads its current Markdown and workflow state; add `--json` for raw state.
+Use the registered Plan ID returned by `start`. Add `--prepare-only` to
+register the Design before Planning. When the Design is settled, use
+`ltcook planning continue --session SESSION --plan PLAN_ID --checkout INTENT.json`
+to create or adopt its preparation checkout. Use `--validation-path` for each
+authorized validation file. The same checkout and branch are used for that Pass.
+Deliver can publish the settled Design and Plan on the draft PR.
+
+`show` reads the presented Markdown and workflow state. Add `--json` for
+structured state.
 Adjutant writes the proposed Plan, then Leader investigates and finalizes the same
 file. Pending questions use native Paseo dialogs. If a dialog is interrupted,
 inspect `questions` and answer explicitly through the authenticated CLI:

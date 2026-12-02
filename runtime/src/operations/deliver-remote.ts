@@ -1,10 +1,25 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { z } from 'zod';
+import {
+  reconcileDeliverPublication,
+  type DeliverPublicationRequest,
+  type DeliverPublicationState,
+} from './deliver-publication.js';
 import type {
   OperationalCommandInput,
   OperationalCommandResult,
   OperationalCommandRunner,
 } from './process.js';
+
+export type {
+  DeliverDocument,
+  DeliverLifecycleLabel,
+  DeliverPublicationRequest,
+  DeliverPublicationState,
+} from './deliver-publication.js';
 
 export interface DeliverRemoteScope {
   cwd: string;
@@ -33,7 +48,7 @@ interface PullRequestRequest {
   operationId: string;
 }
 
-export type DeliverRemoteMutation = 'push' | 'pr' | 'fetch' | 'integrate' | 'cleanup';
+export type DeliverRemoteMutation = 'push' | 'pr' | 'fetch' | 'integrate' | 'cleanup' | 'publish';
 export class DeliverTransportBlocked extends Error {
   constructor(
     readonly code:
@@ -49,6 +64,7 @@ type RemoteMutationDetails = {
   remoteHead?: string | null;
   comment?: true;
   titleDigest?: string;
+  publication?: DeliverPublicationState;
 };
 
 export interface DeliverRemoteResult {
@@ -64,6 +80,9 @@ export interface DeliverRemoteResult {
   draft?: boolean;
   next?: 'update-pr-title';
   integration?: { revision: string; head: string; target: string; tree: string };
+  publication?: DeliverPublicationState;
+  observedMerge?: { revision: string; head?: string; target?: string; tree: string };
+  privateRepository?: boolean;
 }
 
 interface RemoteOptions {
@@ -77,7 +96,7 @@ interface RemoteOptions {
     action: DeliverRemoteMutation,
     details?: RemoteMutationDetails,
   ): void | Promise<void>;
-  /** Initiates only on a provider route that atomically guards the reviewed revisions. */
+  /** Optional provider route for explicitly selected ordinary integration behavior. */
   integrate?(
     scope: DeliverRemoteScope,
     intent: DeliverIntegrationIntent,
@@ -173,6 +192,7 @@ export function createDeliverRemote(options: RemoteOptions) {
     command: 'git' | 'gh',
     args: string[],
     env = scope.env,
+    maxOutputBytes = 512 * 1024,
   ) => {
     const input = {
       command,
@@ -181,7 +201,7 @@ export function createDeliverRemote(options: RemoteOptions) {
       signal: scope.signal,
       env,
       timeout: 30_000,
-      maxOutputBytes: 512 * 1024,
+      maxOutputBytes,
     };
     if (
       options.transport &&
@@ -217,7 +237,7 @@ export function createDeliverRemote(options: RemoteOptions) {
     'api',
     '--hostname',
     'github.com',
-    `repos/${repositoryName(scope)}/${endpoint}`,
+    `repos/${repositoryName(scope)}${endpoint ? `/${endpoint}` : ''}`,
   ];
 
   async function remoteRef(scope: DeliverRemoteScope, branch: string) {
@@ -301,15 +321,39 @@ export function createDeliverRemote(options: RemoteOptions) {
         remoteRef(scope, scope.targetBranch),
         readPullRequest(scope),
       ]);
+      const observedMerge = pr?.state === 'MERGED' ? await readMerge(scope, pr) : undefined;
+      const access = pr
+        ? await json(scope, repoApi(scope, ''))
+            .then(
+              (value) => z.object({ private: z.boolean() }).parse(value).private,
+              () => undefined,
+            )
+            .catch(() => undefined)
+        : undefined;
       return {
         status: 'success',
         remoteHead,
         remoteTarget,
         ...(pr && { ...describe(pr), prHead: pr.headRefOid }),
+        ...(observedMerge && { observedMerge }),
+        ...(access !== undefined && { privateRepository: access }),
       };
     } catch {
       return unknown('REMOTE_STATUS_UNAVAILABLE');
     }
+  }
+
+  async function readMerge(scope: DeliverRemoteScope, pr: PullRequest) {
+    const revision = pr.mergeCommit?.oid;
+    if (!revision) return undefined;
+    const merge = commit.parse(await json(scope, repoApi(scope, `commits/${revision}`)));
+    if (merge.sha !== revision) throw new Error('GitHub returned an unrelated merge commit.');
+    return {
+      revision,
+      target: merge.parents[0]?.sha,
+      head: merge.parents[1]?.sha,
+      tree: merge.commit.tree.sha,
+    };
   }
 
   async function verifyHead(scope: DeliverRemoteScope, head: string) {
@@ -534,6 +578,80 @@ export function createDeliverRemote(options: RemoteOptions) {
     return { status: 'success', remoteTarget };
   }
 
+  async function publication(
+    scope: DeliverRemoteScope,
+    request: DeliverPublicationRequest,
+    previous: DeliverPublicationState | undefined,
+    observeOnly: boolean,
+  ): Promise<DeliverRemoteResult> {
+    try {
+      const pr = await readPullRequest(scope);
+      if (!pr) return blocked('REMOTE_PR_NOT_OBSERVED');
+      const result = await reconcileDeliverPublication(
+        pr,
+        request,
+        previous,
+        {
+          read: (endpoint) => json(scope, repoApi(scope, endpoint)),
+          async pages(endpoint, filter) {
+            // > Keep unrelated comments out of the transport output budget.
+            const reply = await invoke(
+              scope,
+              'gh',
+              [
+                ...repoApi(scope, `${endpoint}?per_page=100`),
+                '--paginate',
+                '--jq',
+                `(${filter}) | tojson`,
+              ],
+              scope.env,
+              2 * 1024 * 1024,
+            );
+            if (reply.code !== 0) throw new Error('GitHub pagination failed.');
+            return reply.stdout
+              .trim()
+              .split('\n')
+              .flatMap((page) => {
+                const rows: unknown = JSON.parse(page);
+                if (!Array.isArray(rows)) throw new Error('GitHub returned an incomplete page.');
+                return rows;
+              });
+          },
+          async write(endpoint, method, data, state) {
+            const args = [...repoApi(scope, endpoint), '--method', method];
+            const send = async (input: string[]) => {
+              const reply = await mutate(scope, 'publish', 'gh', input, { publication: state });
+              if (reply?.code === 0 && reply.stdout) return JSON.parse(reply.stdout) as unknown;
+            };
+            if (!data) return send(args);
+            const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-deliver-'));
+            try {
+              const payload = path.join(directory, 'publication.json');
+              await writeFile(payload, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
+              return await send([...args, '--input', payload]);
+            } finally {
+              await rm(directory, { recursive: true, force: true });
+            }
+          },
+          pullRequest: () => readPullRequest(scope),
+        },
+        observeOnly,
+      );
+      return {
+        ...describe(pr),
+        ...result,
+        ...(request.kind === 'abandon' &&
+          result.status === 'success' && { pullRequestState: 'CLOSED' }),
+      };
+    } catch (error) {
+      if (error instanceof DeliverTransportBlocked) throw error;
+      return {
+        ...unknown('REMOTE_PUBLICATION_UNCONFIRMED'),
+        ...(previous && { publication: previous }),
+      };
+    }
+  }
+
   async function integration(
     scope: DeliverRemoteScope,
     intent: DeliverIntegrationIntent,
@@ -552,15 +670,15 @@ export function createDeliverRemote(options: RemoteOptions) {
           : { ...result, ...blocked('REMOTE_INTEGRATION_NOT_MERGED') };
       if (pr.state !== 'MERGED' || !pr.mergeCommit)
         return { ...result, ...blocked('REMOTE_INTEGRATION_PR_CLOSED') };
-      const revision = pr.mergeCommit.oid;
-      const merge = commit.parse(await json(scope, repoApi(scope, `commits/${revision}`)));
+      const observedMerge = await readMerge(scope, pr);
+      if (!observedMerge) return { ...result, ...unknown('REMOTE_INTEGRATION_UNCONFIRMED') };
+      const { revision } = observedMerge;
       if (
-        merge.sha !== revision ||
-        merge.parents[0]?.sha !== intent.target ||
-        merge.parents[1]?.sha !== intent.head ||
-        merge.commit.tree.sha !== intent.tree
+        observedMerge.target !== intent.target ||
+        observedMerge.head !== intent.head ||
+        observedMerge.tree !== intent.tree
       )
-        return { ...result, ...blocked('REMOTE_INTEGRATION_REVISION_MISMATCH') };
+        return { ...result, ...blocked('REMOTE_INTEGRATION_REVISION_MISMATCH'), observedMerge };
       const current = await remoteRef(scope, scope.targetBranch);
       if (!current) return { ...result, ...unknown('REMOTE_INTEGRATION_TARGET_UNAVAILABLE') };
       if (current !== revision) {
@@ -586,21 +704,71 @@ export function createDeliverRemote(options: RemoteOptions) {
   ): Promise<DeliverRemoteResult> {
     const observed = await integration(scope, intent);
     if (observed.code !== 'REMOTE_INTEGRATION_NOT_MERGED') return observed;
-    if (!options.integrate)
-      return { ...observed, ...blocked('REMOTE_EXACT_INTEGRATION_UNAVAILABLE') };
-    if ((await remoteRef(scope, scope.targetBranch).catch(() => undefined)) !== intent.target)
-      return { ...observed, ...blocked('REMOTE_INTEGRATION_TARGET_CHANGED') };
-    scope.signal.throwIfAborted();
-    await options.beforeMutation(scope, 'integrate');
-    scope.signal.throwIfAborted();
-    const submitted = await options.integrate(scope, intent).catch(() => undefined);
+    const targetProblem = async (pullRequest: DeliverRemoteResult) => {
+      const current = await remoteRef(scope, scope.targetBranch).catch(() => undefined);
+      if (current === intent.target) return;
+      return {
+        ...pullRequest,
+        ...(current
+          ? blocked('REMOTE_INTEGRATION_TARGET_CHANGED')
+          : unknown('REMOTE_INTEGRATION_TARGET_UNAVAILABLE')),
+      };
+    };
+    let submitted: 'submitted' | 'queued' | 'rejected' | undefined;
+    if (options.integrate) {
+      const changed = await targetProblem(observed);
+      if (changed) return changed;
+      scope.signal.throwIfAborted();
+      await options.beforeMutation(scope, 'integrate');
+      scope.signal.throwIfAborted();
+      submitted = await options.integrate(scope, intent).catch(() => undefined);
+    } else {
+      let candidate = observed;
+      if (observed.draft) {
+        const changed = await targetProblem(observed);
+        if (changed) return changed;
+        await mutate(scope, 'integrate', 'gh', [
+          'pr',
+          'ready',
+          String(intent.pullRequest),
+          '--repo',
+          `github.com/${repositoryName(scope)}`,
+        ]);
+        const ready = await integration(scope, intent);
+        if (ready.code !== 'REMOTE_INTEGRATION_NOT_MERGED') return ready;
+        if (ready.draft) return { ...ready, ...unknown('REMOTE_PR_READINESS_UNCONFIRMED') };
+        candidate = ready;
+      }
+      scope.signal.throwIfAborted();
+      await options.beforeMutation(scope, 'integrate');
+      const changed = await targetProblem(candidate);
+      if (changed) return changed;
+      scope.signal.throwIfAborted();
+      // > GitHub matches the reviewed head and enforces the repository's merge policy.
+      const reply = await invoke(scope, 'gh', [
+        ...repoApi(scope, `pulls/${intent.pullRequest}/merge`),
+        '--method',
+        'PUT',
+        '-f',
+        `sha=${intent.head}`,
+        '-f',
+        'merge_method=merge',
+      ]).catch((error: unknown) => {
+        if (error instanceof DeliverTransportBlocked) throw error;
+        return undefined;
+      });
+      if (reply) {
+        const rejected = /\bHTTP (?:403|404|405|409|422)\b/.test(reply.stderr);
+        submitted = reply.code === 0 ? 'submitted' : rejected ? 'rejected' : undefined;
+      }
+    }
     const verified = await integration(scope, intent);
     if (verified.code !== 'REMOTE_INTEGRATION_NOT_MERGED') return verified;
     if (submitted === 'queued' && intent.mode === 'queue')
       return { ...verified, status: 'pending', code: 'MERGE_QUEUED' };
+    if (submitted === 'rejected') return { ...verified, ...blocked('REMOTE_INTEGRATION_REJECTED') };
     if (observed.draft === true && verified.draft === false)
       return { ...verified, status: 'partial', code: 'REMOTE_PR_READY_INTEGRATION_UNCONFIRMED' };
-    if (submitted === 'rejected') return { ...verified, ...blocked('REMOTE_INTEGRATION_REJECTED') };
     return { ...verified, ...unknown('REMOTE_INTEGRATION_UNCONFIRMED') };
   }
 
@@ -637,6 +805,16 @@ export function createDeliverRemote(options: RemoteOptions) {
     observePr,
     push,
     pr,
+    publish: (
+      scope: DeliverRemoteScope,
+      request: DeliverPublicationRequest,
+      previous?: DeliverPublicationState,
+    ) => publication(scope, request, previous, false),
+    observePublication: (
+      scope: DeliverRemoteScope,
+      request: DeliverPublicationRequest,
+      previous?: DeliverPublicationState,
+    ) => publication(scope, request, previous, true),
     fetch,
     integration,
     integrate,
