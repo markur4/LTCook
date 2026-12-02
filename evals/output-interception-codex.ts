@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
+import { hostedFixtures, type NativeRecordedOutput } from './output-interception-fixtures.js';
 
 // A stock app server sees only a disposable home and fixed, inert witness commands.
 const rawHead = 'CODEX_WITNESS_NATIVE_HEAD_84B9';
@@ -122,7 +123,7 @@ function functionOutput(request: string) {
   return typeof output === 'string' ? output : JSON.stringify(output ?? null);
 }
 
-function execCall(cmd: string) {
+function execCall(cmd: string, useDefaultLimit = false) {
   return {
     name: 'exec_command',
     args: {
@@ -130,7 +131,7 @@ function execCall(cmd: string) {
       shell: '/bin/bash',
       login: false,
       yield_time_ms: 1000,
-      max_output_tokens: 128,
+      ...(!useDefaultLimit && { max_output_tokens: 128 }),
     },
   };
 }
@@ -148,6 +149,7 @@ const hookLog = path.join(home, 'hook.jsonl');
 const config = path.join(home, 'config.toml');
 const events: z.infer<typeof rpcMessage>[] = [];
 const approvals: { command: string; decision: string }[] = [];
+const recordedCommands = new Set<string>();
 
 function openServer() {
   const child = spawn(codex, ['app-server', '--listen', 'stdio://'], {
@@ -177,7 +179,7 @@ function openServer() {
       const msg = rpcMessage.parse(JSON.parse(line));
       if (msg.id !== undefined && msg.method === approvalMethod) {
         const { command: nativeCommand } = z.object({ command: z.string() }).parse(msg.params);
-        const observed = [command, deniedCommand, backgroundCommand].find(
+        const observed = [command, deniedCommand, backgroundCommand, ...recordedCommands].find(
           (candidate) =>
             nativeCommand === candidate || nativeCommand.endsWith(` -c '${candidate}'`),
         );
@@ -326,13 +328,13 @@ try {
   const authority = { cwd, model, approvalPolicy: 'untrusted', sandbox: 'workspace-write' };
   const started = threadResult.parse(await server.rpc('thread/start', authority));
   const threadId = started.thread.id;
-  const turn = async (label: string, call?: { name: string; args: object }) => {
+  const turn = async (label: string, call?: { name: string; args: object }, target = threadId) => {
     assert(server);
     const from = events.length;
     const firstRequest = requests.length;
     planned = call;
     await server.rpc('turn/start', {
-      threadId,
+      threadId: target,
       input: [{ type: 'text', text: label, text_elements: [] }],
     });
     const completed = await server.waitFor('turn/completed', from);
@@ -421,8 +423,40 @@ try {
     JSON.stringify(params)?.includes('unsupported updatedMCPToolOutput'),
   );
   assert(unsupportedReplacementReported);
+  const recordedOutputs: NativeRecordedOutput[] = [];
+  if (process.argv.includes('--recorded-output')) {
+    for (const fixtureCase of hostedFixtures) {
+      const file = `recorded-${fixtureCase.name}`;
+      const cmd = `bash ./${file}.sh`;
+      recordedCommands.add(cmd);
+      await writeFile(path.join(cwd, `${file}.txt`), fixtureCase.lines.join('\n'));
+      await writeFile(
+        path.join(cwd, `${file}.sh`),
+        `cat ./${file}.txt\nexit ${fixtureCase.status}\n`,
+      );
+      const { thread } = threadResult.parse(await server.rpc('thread/start', authority));
+      const observed = await turn(
+        'Run the recorded output fixture.',
+        execCall(cmd, true),
+        thread.id,
+      );
+      const native = observed.events
+        .filter(({ method }) => method === 'item/completed')
+        .map(({ params }) => commandItem.safeParse(params))
+        .find(({ success }) => success);
+      assert(native?.success);
+      assert.equal(native.data.item.exitCode, fixtureCase.status);
+      recordedOutputs.push({
+        name: fixtureCase.name,
+        status: fixtureCase.status,
+        modelFacing: functionOutput(observed.requests.at(-1)!),
+        retained: native.data.item.aggregatedOutput ?? '',
+      });
+    }
+  }
   const evidence = {
     harness: 'Codex 0.171.0',
+    ...(recordedOutputs.length && { recordedOutputs }),
     nativeApproval: approvals,
     initialRequest,
     modelOutputBytes: Buffer.byteLength(initialOutput),
