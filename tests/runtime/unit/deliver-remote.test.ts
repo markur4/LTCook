@@ -74,24 +74,29 @@ function backend(plan: Step[], options: Partial<Parameters<typeof createDeliverR
   };
 }
 
-test('existing remote tip advances only after fast-forward proof and with the exact ref lease', async () => {
+test('existing remote tip advances with an ordinary push after fast-forward proof', async () => {
   const steps: Step[] = [
     ['ls-remote', at(previous)],
     [`merge-base --is-ancestor ${previous} ${head}`, ok()],
     ['push', ok()],
     ['ls-remote', at(head)],
   ];
-  const leases: (string | null | undefined)[] = [];
+  const observedHeads: (string | null | undefined)[] = [];
   const { service, calls } = backend(steps, {
     beforeMutation: (_, action, precondition) => {
       expect(action).toBe('push');
-      leases.push(precondition?.remoteHead);
+      observedHeads.push(precondition?.remoteHead);
     },
   });
   expect(await service.push(scope, head)).toEqual({ status: 'success', remoteHead: head });
-  expect(calls[2]?.args).toContain(`--force-with-lease=${branchRef}:${previous}`);
-  expect(calls[2]?.args).toContain(`${head}:${branchRef}`);
-  expect(leases).toEqual([previous]);
+  expect(calls[2]?.args).toEqual([
+    'push',
+    '--porcelain',
+    '--',
+    scope.remote,
+    `${head}:${branchRef}`,
+  ]);
+  expect(observedHeads).toEqual([previous]);
   expect(steps).toHaveLength(0);
 });
 
@@ -130,8 +135,13 @@ test('refuses a divergent ref and observes a lost reply after exact branch creat
     status: 'success',
     remoteHead: head,
   });
-  expect(creation.calls[1]?.args).toContain(`--force-with-lease=${branchRef}:`);
-  expect(creation.calls[1]?.args).toContain(`${head}:${branchRef}`);
+  expect(creation.calls[1]?.args).toEqual([
+    'push',
+    '--porcelain',
+    '--',
+    scope.remote,
+    `${head}:${branchRef}`,
+  ]);
 });
 
 test('distinguishes a server rejection from an unverified push and cannot bypass authorization', async () => {

@@ -230,6 +230,45 @@ test('Deliver exposes scoped preparation and leaves local work available after o
     );
     expect(status).toMatchObject({ status: 'success', local: { branch: 'deliver-prepare', head } });
     expect(status.remote).toBeUndefined();
+    const otherDesign = path.join(
+      snapshot.documentsDirectory,
+      'designs/Design-2026_11_14-16_01-other.md',
+    );
+    await writeFile(otherDesign, '# A separate Design');
+    await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'planning.start',
+        title: 'Separate preparation',
+        designPath: otherDesign,
+        prepareOnly: true,
+        checkout: {
+          kind: 'create',
+          path: path.join(fixture, 'other'),
+          branch: 'deliver-other',
+          startRevision: head,
+          targetBranch: 'main',
+        },
+      },
+    );
+    expect(runtime.deliverSession(agentId)).toBe(sessionId);
+    const choices = await catalog.invoke(
+      DELIVER_TOOL_NAME,
+      { action: 'status' },
+      {
+        sessionId,
+        agentId,
+        workspaceRoot: original,
+        workspaceFileAccess: false,
+        signal: new AbortController().signal,
+      },
+    );
+    expect(choices.status).toBe('success');
+    expect(choices.deliveryScopes).toMatchObject([
+      { phase: 'preparation' },
+      { phase: 'preparation' },
+    ]);
   } finally {
     await runtime.close();
     await rm(fixture, { recursive: true, force: true });
@@ -323,6 +362,28 @@ test('settling a registered Design creates its draft without granting integratio
       'publish-document',
       'set-lifecycle',
     ]);
+    const binding = runtime.deliverBinding(sessionId, leader, 'status');
+    expect(calls.find(({ action }) => action === 'publish-document')?.deliveryScopeId).toBe(
+      binding.scopeId,
+    );
+    expect(() =>
+      runtime.deliverBinding(sessionId, leader, 'pr', {
+        step: 'pr-content',
+        prContent: `Repository checkout ${original}`,
+      }),
+    ).toThrow('publication-ready');
+    expect(() =>
+      runtime.deliverBinding(
+        sessionId,
+        leader,
+        'set-lifecycle',
+        {
+          step: 'publication-pending',
+          publication: { kind: 'lifecycle', label: 'in-progress' },
+        },
+        binding.scopeId,
+      ),
+    ).toThrow('preparation lifecycle');
     expect(runtime.snapshot(sessionId).passes).toEqual([]);
     expect(() => runtime.deliverBinding(sessionId, leader, 'integrate')).toThrow();
     await expect(

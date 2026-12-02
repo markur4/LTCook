@@ -263,10 +263,7 @@ export class RuntimeController implements RuntimeControllerContract {
           : undefined,
       completesAfterReview: (session) => session.teamId !== bugHunterTeamId,
       reviewBeforeIntegration: (session, pass) =>
-        session.teamId !== bugHunterTeamId &&
-        (pass && this.passSpec(session.id, pass.id) !== undefined
-          ? this.checkoutRequired(session, pass.id)
-          : this.checkoutRequired(session, pass.id)),
+        session.teamId !== bugHunterTeamId && this.checkoutRequired(session, pass.id),
       reviewRepositories: (session, pass) =>
         this.passSpec(session.id, pass.id)?.repositories.map(({ root }) => root) ?? [],
       reviewedCheckoutCurrent: async (session, task) => {
@@ -404,8 +401,6 @@ export class RuntimeController implements RuntimeControllerContract {
         task.phase === 'cleanup' &&
         (action === 'recover' || mutation?.step === 'resume-local-cleanup') &&
         this.hasDeliverRemovalCheckpoint(sessionId, passId, repositoryRoot);
-      if (mutation?.publication?.kind === 'lifecycle' && mutation.publication.label === 'abandoned')
-        throw new Error('Abandonment requires explicit user authorization.');
       const binding = this.boundDelivery(
         session,
         nativeAgentId,
@@ -417,8 +412,7 @@ export class RuntimeController implements RuntimeControllerContract {
         plan,
         removing,
       );
-      if (mutation?.publication?.kind === 'index')
-        this.assertPublishableMarkdown(binding, mutation.publication.markdown);
+      this.validateDeliveryPublication(binding, mutation);
       return binding;
     }
     if (scoped || !coordinator) throw new Error('Deliver requires an active Task for this member.');
@@ -446,7 +440,7 @@ export class RuntimeController implements RuntimeControllerContract {
         plan.stage === 'abandoned' &&
         (action === 'abandon' || deliverRetiredActions.has(action))
       )
-        return this.boundDelivery(
+        const binding = this.boundDelivery(
           session,
           nativeAgentId,
           checkout,
@@ -456,6 +450,8 @@ export class RuntimeController implements RuntimeControllerContract {
           action,
           plan,
         );
+      this.validateDeliveryPublication(binding, mutation);
+      return binding;
       if (checkout && plan.stage !== 'abandoned' && deliverPreparationActions.has(action)) {
         if (
           plan.preparationOnly &&
@@ -472,11 +468,6 @@ export class RuntimeController implements RuntimeControllerContract {
               'Preparation can commit or push only its authorized Design and validation paths.',
             );
         }
-        if (
-          mutation?.publication?.kind === 'lifecycle' &&
-          !['preparing', 'planned'].includes(mutation.publication.label ?? '')
-        )
-          throw new Error('Preparation can publish only its preparation lifecycle.');
         const binding = this.boundDelivery(
           session,
           nativeAgentId,
@@ -487,14 +478,13 @@ export class RuntimeController implements RuntimeControllerContract {
           action,
           plan,
         );
-        if (mutation?.publication?.kind === 'index')
-          this.assertPublishableMarkdown(binding, mutation.publication.markdown);
+        this.validateDeliveryPublication(binding, mutation);
         return binding;
       }
     }
 
     if (action === 'abandon' || deliverRetiredActions.has(action)) {
-      const retained = this.store
+      const candidates = this.store
         .records<PassWorktreeRecord>(sessionId, passWorktreeRecords)
         .filter(
           (record) =>
@@ -506,8 +496,12 @@ export class RuntimeController implements RuntimeControllerContract {
                 record.state === 'ready' &&
                 this.scheduler.isActiveExecutionPass(sessionId, record.passId))),
         );
-      if (retained.length === 1) {
-        const checkout = retained[0]!;
+      const active = candidates.filter(
+        (record) => record.passId && this.scheduler.isActiveExecutionPass(sessionId, record.passId),
+      );
+      const available = active.length ? active : candidates;
+      if (available.length === 1) {
+        const checkout = available[0]!;
         if (action === 'abandon' && !checkout.abandoned)
           throw new Error('Abandonment requires explicit user authorization.');
         const passId = checkout.passId!;
@@ -518,12 +512,15 @@ export class RuntimeController implements RuntimeControllerContract {
           checkout,
           passId,
           plan.id,
-          checkout.abandoned ? 'abandoned' : 'cleanup',
+          checkout.abandoned
+            ? 'abandoned'
+            : checkout.state === 'released'
+              ? 'cleanup'
+              : 'execution',
           action,
           plan,
         );
-        if (mutation?.publication?.kind === 'index')
-          this.assertPublishableMarkdown(binding, mutation.publication.markdown);
+        this.validateDeliveryPublication(binding, mutation);
         return binding;
       }
     }
@@ -542,6 +539,14 @@ export class RuntimeController implements RuntimeControllerContract {
     removing = false,
   ): DeliverBinding {
     const retired = checkout.state === 'released';
+    const recoveringAbandonment =
+      phase === 'abandoned' &&
+      !existsSync(checkout.intent.path) &&
+      this.deliverJournal({
+        sessionId: session.id,
+        passId,
+        scopeId: checkout.deliveryScopeId ?? checkout.id,
+      }).some(({ action, outcome }) => action === 'abandon' && outcome.status === 'success');
     if (
       retired &&
       !deliverRetiredActions.has(action) &&
@@ -554,6 +559,7 @@ export class RuntimeController implements RuntimeControllerContract {
     if (
       checkout.state === 'ready' &&
       !removing &&
+      !recoveringAbandonment &&
       (!checkout.incarnation || worktreeIncarnation(checkout.intent.path) !== checkout.incarnation)
     )
       throw new Error('The assigned worktree changed identity.');
@@ -567,7 +573,8 @@ export class RuntimeController implements RuntimeControllerContract {
       phase,
       planId: plan?.id,
       remoteRepository: checkout.remoteRepository,
-      worktreeRetired: retired || (removing && !existsSync(checkout.intent.path)),
+      worktreeRetired:
+        retired || recoveringAbandonment || (removing && !existsSync(checkout.intent.path)),
       repositoryRoot,
       repositoryIdentity: checkout.repository,
       gitDirectory: checkout.repository,
@@ -597,8 +604,10 @@ export class RuntimeController implements RuntimeControllerContract {
           .list(session.id)
           .find((record) => this.preparationCheckoutId(record.id) === checkout.id)
       : this.executionPlan(session.id, checkout.passId);
-    if (!plan || plan.preparationOnly) throw new Error('The publication scope is not authorized.');
+    if (!plan) throw new Error('The publication scope is not authorized.');
     const abandoned = Boolean(checkout.abandoned || plan.stage === 'abandoned');
+    if (plan.preparationOnly && !abandoned && action !== 'status')
+      throw new Error('Continue settled Design preparation before PR publication.');
     const preparation = checkout.id.startsWith('preparation:') && plan.stage !== 'approved';
     const delivered = checkout.state === 'released' && checkout.integratedRevision !== undefined;
     if (
@@ -626,15 +635,24 @@ export class RuntimeController implements RuntimeControllerContract {
       action,
       plan,
     );
-    if (mutation?.publication?.kind === 'index')
-      this.assertPublishableMarkdown(binding, mutation.publication.markdown);
-    if (
-      mutation?.publication?.kind === 'lifecycle' &&
-      mutation.publication.label === 'abandoned' &&
-      !abandoned
-    )
-      throw new Error('Abandonment requires explicit user authorization.');
+    this.validateDeliveryPublication(binding, mutation);
     return binding;
+  }
+
+  private validateDeliveryPublication(binding: DeliverBinding, mutation?: DeliverMutation): void {
+    const publication = mutation?.publication;
+    if (publication?.kind === 'index')
+      this.assertPublishableMarkdown(binding, publication.markdown);
+    if (publication?.kind === 'lifecycle') {
+      if (publication.label === 'abandoned' && binding.phase !== 'abandoned')
+        throw new Error('Abandonment requires explicit user authorization.');
+      if (
+        binding.phase === 'preparation' &&
+        !['preparing', 'planned'].includes(publication.label ?? '')
+      )
+        throw new Error('Preparation can publish only its preparation lifecycle.');
+    }
+    if (mutation?.prContent) this.assertPublishableMarkdown(binding, mutation.prContent);
   }
 
   deliverSession(nativeAgentId: string): string | undefined {
@@ -648,9 +666,33 @@ export class RuntimeController implements RuntimeControllerContract {
         this.deliverBinding(sessionId, nativeAgentId, 'recover');
         return sessionId;
       } catch {
-        return undefined;
+        return this.deliveryScopes(sessionId, nativeAgentId).length ? sessionId : undefined;
       }
     }
+  }
+
+  deliveryScopes(sessionId: string, agentId: string) {
+    return this.deliveryScopeIds(sessionId).flatMap((deliveryScopeId) => {
+      try {
+        const binding = this.deliverBinding(
+          sessionId,
+          agentId,
+          'status',
+          undefined,
+          deliveryScopeId,
+        );
+        return [
+          { deliveryScopeId, planId: binding.planId, passId: binding.passId, phase: binding.phase },
+        ];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  private deliveryScopeIds(sessionId: string): string[] {
+    const records = this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords);
+    return [...new Set(records.map((record) => record.deliveryScopeId ?? record.id))];
   }
 
   deliverJournal(
@@ -687,6 +729,7 @@ export class RuntimeController implements RuntimeControllerContract {
     const task = this.store.getTask(binding.sessionId, binding.taskId);
     const incompleteTasks = taskGateBlockers(this.store, binding.sessionId, task).length;
     const team = this.teamFor(binding.sessionId).definition.reviewPolicy;
+    const gate = this.deliveryReviewTask(binding.sessionId, pass.id, binding.repositoryRoot);
     const multiple = (this.passSpec(binding.sessionId, pass.id)?.repositories.length ?? 0) > 1;
     const review = this.store.listReviews(binding.sessionId).findLast((item) => {
       if (
@@ -695,20 +738,13 @@ export class RuntimeController implements RuntimeControllerContract {
         !item.assignmentId
       )
         return false;
-      const reviewed = this.store.getTask(
-        binding.sessionId,
-        this.store.getAssignment(binding.sessionId, item.assignmentId).taskId,
-      );
-      return (
-        reviewed.reviewBatch !== 'intermediate' &&
-        (reviewed.repositoryRoot === undefined ||
-          reviewed.repositoryRoot === binding.repositoryRoot)
-      );
+      return this.store.getAssignment(binding.sessionId, item.assignmentId).taskId === gate?.id;
     });
     const checkout = this.checkoutRecord(binding.sessionId, pass.id, binding.repositoryRoot);
     const candidateMatches = checkout?.reviewedHead === head;
     const reviewAccepted =
-      !team.required || (review?.outcome === 'accepted' && review.kind === team.mode);
+      (!team.required && !gate) ||
+      (gate?.status === 'completed' && review?.outcome === 'accepted' && review.kind === team.mode);
     return {
       passed:
         incompleteTasks === 0 &&
@@ -722,6 +758,23 @@ export class RuntimeController implements RuntimeControllerContract {
         candidate: candidateMatches ? 'passed' : 'pending',
       },
     };
+  }
+
+  private deliveryReviewTask(
+    sessionId: string,
+    passId: string,
+    repositoryRoot?: string,
+  ): Task | undefined {
+    return this.store
+      .listTasks(sessionId)
+      .find(
+        (candidate) =>
+          candidate.passId === passId &&
+          candidate.scheduled &&
+          candidate.phase === 'review' &&
+          candidate.reviewBatch !== 'intermediate' &&
+          (candidate.repositoryRoot ?? repositoryRoot) === repositoryRoot,
+      );
   }
 
   recordDeliverIntegration(binding: DeliverBinding, proof: DeliverIntegrationProof): void {
@@ -817,7 +870,10 @@ export class RuntimeController implements RuntimeControllerContract {
             ? ` · depends on ${task.dependencyIds.join(', ')}`
             : '';
           const reason = task.blocker ? ` · ${label(task.blocker)}` : '';
-          return `- [${task.status === 'completed' ? 'x' : ' '}] ${task.id} · ${label(task.title)} · ${task.status}${owner}${prerequisites}${reason}`;
+          const title = task.requestId?.endsWith(':execution-handoff')
+            ? 'Schedule approved Pass'
+            : label(task.title);
+          return `- [${task.status === 'completed' ? 'x' : ' '}] ${task.id} · ${title} · ${task.status}${owner}${prerequisites}${reason}`;
         })
         .join('\n') || 'No Tasks have been registered.'
     );
@@ -881,16 +937,28 @@ export class RuntimeController implements RuntimeControllerContract {
     const session = this.session(sessionId);
     const agentId = this.leaderBinding(session)?.nativeAgentId;
     if (!agentId || !this.options.invokeDelivery) return;
-    let binding: DeliverBinding;
-    try {
-      binding = this.deliverBinding(sessionId, agentId, 'status');
-    } catch {
-      return;
+    for (const scope of this.deliveryScopeIds(sessionId)) {
+      if (this.closed) return;
+      let binding: DeliverBinding;
+      try {
+        binding = this.deliverBinding(sessionId, agentId, 'status', undefined, scope);
+      } catch {
+        continue;
+      }
+      try {
+        await this.publishWorkflowScope(binding, scope);
+      } catch {
+        this.emit({ type: 'delivery.publication-pending', sessionId });
+      }
     }
+  }
+
+  private async publishWorkflowScope(binding: DeliverBinding, scope: string): Promise<void> {
+    const { sessionId, agentId } = binding;
     this.writeDeliveryTasks(binding);
     if (!binding.remoteRepository || !binding.planId) return;
     const plan = this.planning.get(sessionId, binding.planId);
-    if (plan.preparationOnly) return;
+    if (plan.preparationOnly && binding.phase !== 'abandoned') return;
     const context: ToolContext = {
       sessionId,
       agentId,
@@ -900,18 +968,40 @@ export class RuntimeController implements RuntimeControllerContract {
     };
     const invoke = async (input: DeliverInput) => {
       if (this.closed) return { status: 'blocked' } satisfies DeliverResult;
-      return this.options.invokeDelivery!(input, context);
+      const preparatoryGit = ['commit', 'push', 'pr'].includes(input.action);
+      const selection = preparatoryGit ? undefined : (input.deliveryScopeId ?? scope);
+      const current = this.deliverBinding(sessionId, agentId, input.action, undefined, selection);
+      if (
+        (!selection || selection === scope) &&
+        (current.scopeId !== scope ||
+          current.passId !== binding.passId ||
+          current.phase !== binding.phase ||
+          current.worktreeIncarnation !== binding.worktreeIncarnation ||
+          current.worktreeRetired !== binding.worktreeRetired ||
+          current.remoteRepository !== binding.remoteRepository)
+      )
+        throw new Error('The publication scope changed.');
+      return this.options.invokeDelivery!(
+        selection ? { ...input, deliveryScopeId: selection } : input,
+        context,
+      );
     };
-    if (binding.phase === 'abandoned') {
-      await invoke({ action: 'abandon' });
-      return;
-    }
     let status = await invoke({ action: 'status' });
     if (status.status !== 'success') return;
     const queued = status.recovery as Array<{ id: string; action: DeliverAction }> | undefined;
     for (const operation of queued ?? []) {
-      if (deliverPublicationActions.has(operation.action) || operation.action === 'pr')
+      if (
+        deliverPublicationActions.has(operation.action) ||
+        operation.action === 'pr' ||
+        (binding.phase === 'preparation' &&
+          (operation.action === 'commit' || operation.action === 'push')) ||
+        (binding.phase === 'abandoned' && operation.action === 'abandon')
+      )
         await invoke({ action: 'recover', operationId: operation.id });
+    }
+    if (binding.phase === 'abandoned') {
+      await invoke({ action: 'abandon' });
+      return;
     }
     if (queued?.length) status = await invoke({ action: 'status' });
     let remote = status.remote as DeliverRemoteResult | undefined;
@@ -952,11 +1042,11 @@ export class RuntimeController implements RuntimeControllerContract {
       if (binding.passId === plan.passIds?.[0])
         await invoke({ action: 'publish-document', document: 'plan' });
       await invoke({ action: 'publish-document', document: 'tasks' });
-      await invoke({
-        action: 'set-lifecycle',
-        label:
-          binding.worktreeRetired || remote.pullRequestState === 'MERGED' ? null : 'in-progress',
-      });
+      const currentLabel = (status.publication as DeliverPublicationState | undefined)?.lifecycle;
+      if (binding.worktreeRetired || remote.pullRequestState === 'MERGED')
+        await invoke({ action: 'set-lifecycle', label: null });
+      else if (currentLabel !== 'failed-implementation' && currentLabel !== 'failed-integration')
+        await invoke({ action: 'set-lifecycle', label: 'in-progress' });
     }
     status = await invoke({ action: 'status' });
     const state = status.publication as DeliverPublicationState | undefined;
@@ -982,13 +1072,8 @@ export class RuntimeController implements RuntimeControllerContract {
       sameRepository ||
       published?.privateRepository === true ||
       anchorRemote?.privateRepository === false;
-    const siblings = worktrees.flatMap((record) => {
-      if (
-        !record.passId ||
-        (published?.privateRepository !== true &&
-          record.remoteRepository !== binding.remoteRepository)
-      )
-        return [];
+    const publishedLinks = worktrees.flatMap((record) => {
+      if (!record.passId || !record.remoteRepository) return [];
       const history = this.deliverJournal({
         sessionId,
         passId: record.passId,
@@ -999,11 +1084,25 @@ export class RuntimeController implements RuntimeControllerContract {
           outcome.status === 'success' && Boolean(outcome.url || outcome.publication?.url),
       );
       const url = last?.outcome.publication?.url ?? last?.outcome.url;
-      return url && url !== state.url ? [url] : [];
+      return url ? [{ url, repository: record.remoteRepository }] : [];
     });
+    const siblings = publishedLinks
+      .filter(
+        ({ url, repository }) =>
+          url !== state.url &&
+          (published?.privateRepository === true || repository === binding.remoteRepository),
+      )
+      .map(({ url }) => url);
     if (anchorPublication?.url && anchorVisible && anchorPublication.url !== state.url)
       siblings.push(anchorPublication.url);
-    await invoke({ action: 'publish-index', body: this.workflowIndex(plan, state, siblings) });
+    const title =
+      anchorScope && anchorScope !== scope
+        ? `Pass ${(plan.passIds?.indexOf(binding.passId) ?? -1) + 1} of ${plan.passIds?.length ?? 0}`
+        : plan.title;
+    await invoke({
+      action: 'publish-index',
+      body: this.workflowIndex(plan, title, state, siblings),
+    });
     if (
       anchorScope &&
       anchorPublication &&
@@ -1012,10 +1111,16 @@ export class RuntimeController implements RuntimeControllerContract {
         anchorRemote?.privateRepository === true ||
         published?.privateRepository === false)
     ) {
-      const known = [...siblings.filter((url) => url !== anchorPublication.url), state.url];
+      const known = publishedLinks
+        .filter(
+          ({ url, repository }) =>
+            url !== anchorPublication.url &&
+            (anchorRemote?.privateRepository === true || repository === primary?.remoteRepository),
+        )
+        .map(({ url }) => url);
       await invoke({
         action: 'publish-index',
-        body: this.workflowIndex(plan, anchorPublication, known),
+        body: this.workflowIndex(plan, plan.title, anchorPublication, [...known, state.url]),
         deliveryScopeId: anchorScope,
       });
     }
@@ -1023,6 +1128,7 @@ export class RuntimeController implements RuntimeControllerContract {
 
   private workflowIndex(
     plan: PlanningRecord,
+    title: string,
     state: DeliverPublicationState,
     related: string[],
   ): string {
@@ -1037,7 +1143,7 @@ export class RuntimeController implements RuntimeControllerContract {
       .sort()
       .map((url) => `- [Pass PR](${url})`)
       .join('\n');
-    return [`### ${plan.title}`, `Plan status: ${plan.stage}`, links.join(' · '), pulls]
+    return [`### ${title}`, `Plan status: ${plan.stage}`, links.join(' · '), pulls]
       .filter(Boolean)
       .join('\n\n');
   }
@@ -1067,7 +1173,10 @@ export class RuntimeController implements RuntimeControllerContract {
       throw new Error('Deliver cleanup requires a verified integrated and idle Pass checkout.');
   }
 
-  retireDeliverDocuments(binding: DeliverBinding): void {
+  retireDeliverDocuments(
+    binding: DeliverBinding,
+    trackedDocuments: ReadonlySet<string> = new Set(),
+  ): void {
     const checkout = this.checkoutRecord(binding.sessionId, binding.passId, binding.repositoryRoot);
     if (!checkout || checkout.incarnation !== worktreeIncarnation(binding.worktree))
       throw new Error('The cleanup checkout changed identity');
@@ -1105,7 +1214,7 @@ export class RuntimeController implements RuntimeControllerContract {
       );
       if (reference && plan && registered)
         this.planning.updateDocumentLocation(plan.sessionId, plan.id, kind, retired);
-      unlinkSync(source);
+      if (!trackedDocuments.has(filename)) unlinkSync(source);
     }
   }
 
@@ -1554,17 +1663,23 @@ export class RuntimeController implements RuntimeControllerContract {
     }
     if (task.phase === 'integration' && !this.teamFor(session).definition.reviewPolicy.required) {
       const record = this.checkoutRecord(session.id, task.passId, checkout.repositoryRoot);
-      if (record && !record.reviewedHead) {
+      const declaredReview = this.deliveryReviewTask(
+        session.id,
+        task.passId,
+        checkout.repositoryRoot,
+      );
+      if (record && !declaredReview) {
         const observed = await inspectPassWorktree(
           checkout.repositoryRoot ?? session.workspaceRoot,
           record,
         );
         if (!observed.entry?.head || observed.incarnation !== record.incarnation)
           throw new Error('The integration candidate could not be verified');
-        this.store.putRecord(session.id, passWorktreeRecords, {
-          ...record,
-          reviewedHead: observed.entry.head,
-        });
+        if (observed.entry.head !== record.reviewedHead)
+          this.store.putRecord(session.id, passWorktreeRecords, {
+            ...record,
+            reviewedHead: observed.entry.head,
+          });
       }
     }
     const id = `${this.checkoutId(session.id, checkout.passId, checkout.repositoryRoot)}:${memberKey}`;
@@ -4278,6 +4393,17 @@ Task to register: ${input.description}`,
           workspaceRoot: binding.worktreeRetired ? binding.repositoryRoot : binding.worktree,
         };
       } catch {
+        if (
+          input.action === 'status' &&
+          !input.deliveryScopeId &&
+          this.deliveryScopes(sessionId, nativeAgentId).length
+        ) {
+          return {
+            allowed: true,
+            reason: 'Discover authorized delivery scopes',
+            workspaceRoot: this.session(sessionId).workspaceRoot,
+          };
+        }
         return { allowed: false, reason: 'Deliver requires an authorized managed Pass.' };
       }
     }

@@ -41,6 +41,7 @@ export type DeliverMutation = {
   head?: string;
   paths?: readonly string[];
   publication?: DeliverPublicationRequest;
+  prContent?: string;
 };
 
 export type DeliverIntegrationProof = NonNullable<DeliverRemoteResult['integration']>;
@@ -57,7 +58,7 @@ type Checkpoint = {
   head?: string;
   git?: DeliverGitIntent;
   remote?: Pick<RemoteBinding, 'remote' | 'repository'>;
-  // > null records a checked, absent branch. Omission means there is no recorded lease.
+  // > null records a checked, absent branch. Omission means there is no recorded observation.
   remoteHead?: string | null;
   unsigned?: true;
   integration?: DeliverIntegrationIntent;
@@ -308,6 +309,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
     let active: DeliverRecord | undefined;
     let knownCommit: { revision: string; unsigned?: true } | undefined;
     let remoteCleanupConfirmed = false;
+    let abandoned = action === 'abandon';
     let id: string = randomUUID();
     let remoteScope: DeliverRemoteScope | undefined;
 
@@ -656,6 +658,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
           ? existing.find(({ id }) => id === input.operationId)
           : existing.filter(needsRecovery).at(-1);
         if (!record) return blocked('DELIVERY_OPERATION_NOT_FOUND');
+        abandoned = record.action === 'abandon';
         if (
           record.checkpoint.step === 'publication-pending' &&
           record.checkpoint.publicationRequest &&
@@ -821,6 +824,11 @@ export function createDeliverService(options: DeliverServiceOptions) {
       if (action === 'pr') {
         const body =
           input.bodyFile === undefined ? input.body : await readBody(binding, input.bodyFile);
+        await authorizeMutation(action, {
+          step: 'pr-content',
+          head: current.head,
+          prContent: [input.title, body].filter(Boolean).join('\n'),
+        });
         const result = await remoteClient(action, {
           step: 'pr',
           head: current.head,
@@ -905,12 +913,10 @@ export function createDeliverService(options: DeliverServiceOptions) {
             ? uncertain('DELIVERY_OPERATION_INTERRUPTED')
             : blocked('DELIVERY_UNAVAILABLE');
       }
-      const abandoned =
-        binding.phase === 'abandoned' &&
-        result.status === 'success' &&
-        (action === 'abandon' || active?.checkpoint.publicationRequest?.kind === 'abandon');
+      const retireAbandoned =
+        binding.phase === 'abandoned' && abandoned && result.status === 'success';
       if (!active) {
-        if (abandoned && options.cleanupAbandoned)
+        if (retireAbandoned && options.cleanupAbandoned)
           return {
             ...result,
             worktreeRetired: await options.cleanupAbandoned(binding, signal).catch(() => false),
@@ -921,7 +927,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
         result.recoveryRequired === true ? { ...result, status: 'unknown' } : result,
       );
       options.save(binding, { ...active, outcome: saved });
-      if (abandoned && options.cleanupAbandoned)
+      if (retireAbandoned && options.cleanupAbandoned)
         return {
           ...result,
           operationId: active.id,

@@ -454,19 +454,11 @@ export function createDeliverRemote(options: RemoteOptions) {
       if (ancestry?.code !== 0) return blocked('REMOTE_FAST_FORWARD_UNPROVEN');
     }
     const destination = ref(scope.branch);
-    // > The exact lease is a compare-and-swap. The ancestry check independently rules out rewrites.
     const reply = await mutate(
       scope,
       'push',
       'git',
-      [
-        'push',
-        '--porcelain',
-        `--force-with-lease=${destination}:${observed ?? ''}`,
-        '--',
-        remoteName(scope),
-        `${head}:${destination}`,
-      ],
+      ['push', '--porcelain', '--', remoteName(scope), `${head}:${destination}`],
       { remoteHead: observed ?? null },
     );
     const current = await verifyHead(scope, head).catch(() => null);

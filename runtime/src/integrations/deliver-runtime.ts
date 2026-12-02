@@ -261,111 +261,129 @@ export function managedDeliverTool(
     return { status: 'success', revision: proof.revision };
   }
 
-  return createDeliverTool(
-    createDeliverService({
-      run: runDeliverCommand,
-      transport: (scope, input) =>
-        input.command === 'gh'
-          ? runDeliverCommand(input, protectedRoots(scope.cwd, scope.repositoryRoot))
-          : transport(scope, input),
-      localEnvironment: deliveryEnvironment,
-      async authorize(context, action, _expected, mutation, selection) {
-        if (!context.sessionId) throw new Error('Deliver requires a managed LTCook Session.');
-        const owner = controller();
-        const binding = owner.deliverBinding(
-          context.sessionId,
-          context.agentId,
-          action,
-          mutation,
-          selection,
-        );
-        if (action === 'cleanup' && mutation?.step === 'verify-cleanup') {
-          await owner.requireDeliverCleanup(binding, mutation.head);
-          const proof = owner.deliverIntegration(binding);
-          if (!proof) throw new Error('The verified integration is unavailable.');
-          owner.retireDeliverDocuments(binding);
-          await verifyLocalCleanup(binding, proof, context.signal);
-        }
-        return binding;
-      },
-      records: (binding) => controller().deliverJournal(binding),
-      save: (binding, record) => controller().saveDeliverRecord(binding, record),
-      remote: configuredRemote,
-      async publicationDocument(binding, input, signal) {
-        return controller().deliverPublicationDocument(binding, input, signal);
-      },
-      async prepare(binding) {
-        await controller().prepareDeliverCheckout(binding);
-        return { status: 'success' };
-      },
-      async observePrepare(binding, signal) {
-        return (await controller().observeDeliverCheckout(binding, signal))
-          ? { status: 'success' }
-          : { status: 'unknown', code: 'WORKTREE_PREPARATION_UNCONFIRMED' };
-      },
-      async verify(binding, { head, remote }, signal) {
-        const merged = remote?.pullRequestState === 'MERGED';
-        const observedMerge = merged ? remote.observedMerge : undefined;
-        const target = merged ? observedMerge?.target : remote?.remoteTarget;
-        const remoteHead = merged ? observedMerge?.head : remote?.remoteHead;
-        if (!target || !remote?.pullRequest || remoteHead !== head || remote.prHead !== head)
-          return { result: { status: 'blocked', code: 'UNVERIFIED_REMOTE_HEAD_OR_TARGET' } };
-        const tree = await git(
-          binding.worktree,
-          ['rev-parse', '--verify', `${head}^{tree}`],
-          signal,
-        );
-        const treeId = tree.stdout.trim();
-        if (tree.code !== 0 || !gitOid.test(treeId))
-          return { result: { status: 'unknown', code: 'LOCAL_TREE_UNVERIFIED' } };
-        if (observedMerge && observedMerge.tree !== treeId)
-          return { result: { status: 'blocked', code: 'REMOTE_INTEGRATION_REVISION_MISMATCH' } };
-        const checks = controller().deliverVerification(binding, head);
-        const result = {
-          status: checks.passed ? ('success' as const) : ('pending' as const),
-          head,
-          target,
-          tree: treeId,
-          pullRequest: remote.pullRequest,
-          checks: checks.checks,
-          ...(checks.incompleteTasks && { incompleteTasks: checks.incompleteTasks }),
-        };
-        return {
-          result,
-          ...(checks.passed && {
-            intent: { head, target, tree: treeId, pullRequest: remote.pullRequest, mode: 'direct' },
-          }),
-        };
-      },
-      async recordIntegration(binding, proof) {
-        controller().recordDeliverIntegration(binding, proof);
-      },
-      cleanup: completeLocalCleanup,
-      async cleanupAbandoned(binding, signal) {
-        if (binding.worktreeRetired) return true;
-        const owner = controller();
-        if (!(await owner.requireAbandonedCheckoutIdle(binding))) return false;
-        const branch = await git(binding.worktree, ['symbolic-ref', '--quiet', 'HEAD'], signal);
-        if (branch.code || branch.stdout.trim() !== `refs/heads/${binding.branch}`) return false;
+  const deliver = createDeliverService({
+    run: runDeliverCommand,
+    transport: (scope, input) =>
+      input.command === 'gh'
+        ? runDeliverCommand(input, protectedRoots(scope.cwd, scope.repositoryRoot))
+        : transport(scope, input),
+    localEnvironment: deliveryEnvironment,
+    async authorize(context, action, _expected, mutation, selection) {
+      if (!context.sessionId) throw new Error('Deliver requires a managed LTCook Session.');
+      const owner = controller();
+      const binding = owner.deliverBinding(
+        context.sessionId,
+        context.agentId,
+        action,
+        mutation,
+        selection,
+      );
+      if (action === 'cleanup' && mutation?.step === 'verify-cleanup') {
+        await owner.requireDeliverCleanup(binding, mutation.head);
+        const proof = owner.deliverIntegration(binding);
+        if (!proof) throw new Error('The verified integration is unavailable.');
         owner.retireDeliverDocuments(binding);
-        const clean = await git(
-          binding.worktree,
-          ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'],
-          signal,
-        );
-        if (clean.code || clean.stdout || !(await owner.requireAbandonedCheckoutIdle(binding)))
-          return false;
-        const removed = await git(
-          binding.repositoryRoot,
-          ['worktree', 'remove', '--', binding.worktree],
-          signal,
-        );
-        if (removed.code !== 0) return false;
+        await verifyLocalCleanup(binding, proof, context.signal);
+      }
+      return binding;
+    },
+    records: (binding) => controller().deliverJournal(binding),
+    save: (binding, record) => controller().saveDeliverRecord(binding, record),
+    remote: configuredRemote,
+    async publicationDocument(binding, input, signal) {
+      return controller().deliverPublicationDocument(binding, input, signal);
+    },
+    async prepare(binding) {
+      await controller().prepareDeliverCheckout(binding);
+      return { status: 'success' };
+    },
+    async observePrepare(binding, signal) {
+      return (await controller().observeDeliverCheckout(binding, signal))
+        ? { status: 'success' }
+        : { status: 'unknown', code: 'WORKTREE_PREPARATION_UNCONFIRMED' };
+    },
+    async verify(binding, { head, remote }, signal) {
+      const merged = remote?.pullRequestState === 'MERGED';
+      const observedMerge = merged ? remote.observedMerge : undefined;
+      const target = merged ? observedMerge?.target : remote?.remoteTarget;
+      const remoteHead = merged ? observedMerge?.head : remote?.remoteHead;
+      if (!target || !remote?.pullRequest || remoteHead !== head || remote.prHead !== head)
+        return { result: { status: 'blocked', code: 'UNVERIFIED_REMOTE_HEAD_OR_TARGET' } };
+      const tree = await git(binding.worktree, ['rev-parse', '--verify', `${head}^{tree}`], signal);
+      const treeId = tree.stdout.trim();
+      if (tree.code !== 0 || !gitOid.test(treeId))
+        return { result: { status: 'unknown', code: 'LOCAL_TREE_UNVERIFIED' } };
+      if (observedMerge && observedMerge.tree !== treeId)
+        return { result: { status: 'blocked', code: 'REMOTE_INTEGRATION_REVISION_MISMATCH' } };
+      const checks = controller().deliverVerification(binding, head);
+      const result = {
+        status: checks.passed ? ('success' as const) : ('pending' as const),
+        head,
+        target,
+        tree: treeId,
+        pullRequest: remote.pullRequest,
+        checks: checks.checks,
+        ...(checks.incompleteTasks && { incompleteTasks: checks.incompleteTasks }),
+      };
+      return {
+        result,
+        ...(checks.passed && {
+          intent: { head, target, tree: treeId, pullRequest: remote.pullRequest, mode: 'direct' },
+        }),
+      };
+    },
+    async recordIntegration(binding, proof) {
+      controller().recordDeliverIntegration(binding, proof);
+    },
+    cleanup: completeLocalCleanup,
+    async cleanupAbandoned(binding, signal) {
+      const owner = controller();
+      if (binding.worktreeRetired) {
         await owner.finishAbandonedCheckout(binding);
         return true;
-      },
-      recoverCleanup: (binding, proof, signal) =>
-        completeLocalCleanup(binding, proof, signal, true),
-    }),
-  );
+      }
+      if (!(await owner.requireAbandonedCheckoutIdle(binding))) return false;
+      const branch = await git(binding.worktree, ['symbolic-ref', '--quiet', 'HEAD'], signal);
+      if (branch.code || branch.stdout.trim() !== `refs/heads/${binding.branch}`) return false;
+      const tracked = await git(
+        binding.worktree,
+        ['ls-files', '-z', '--', 'agents/draft-pr/'],
+        signal,
+      );
+      if (tracked.code) return false;
+      owner.retireDeliverDocuments(
+        binding,
+        new Set(tracked.stdout.split('\0').map((file) => file.slice('agents/draft-pr/'.length))),
+      );
+      const clean = await git(
+        binding.worktree,
+        ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'],
+        signal,
+      );
+      if (clean.code || clean.stdout || !(await owner.requireAbandonedCheckoutIdle(binding)))
+        return false;
+      const removed = await git(
+        binding.repositoryRoot,
+        ['worktree', 'remove', '--', binding.worktree],
+        signal,
+      );
+      if (removed.code !== 0) return false;
+      await owner.finishAbandonedCheckout(binding);
+      return true;
+    },
+    recoverCleanup: (binding, proof, signal) => completeLocalCleanup(binding, proof, signal, true),
+  });
+  return createDeliverTool(async (input, context) => {
+    const { sessionId, agentId } = context;
+    if (sessionId && input.action === 'status' && !input.deliveryScopeId) {
+      const owner = controller();
+      try {
+        owner.deliverBinding(sessionId, agentId, 'status');
+      } catch {
+        const deliveryScopes = owner.deliveryScopes(sessionId, agentId);
+        if (deliveryScopes.length) return { status: 'success', deliveryScopes };
+      }
+    }
+    return deliver(input, context);
+  });
 }
