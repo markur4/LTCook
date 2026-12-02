@@ -31,7 +31,7 @@ import {
   createPaseoAgentBackend,
   startPaseoHost,
 } from '../../../runtime/src/integrations/paseo.js';
-import { catalogModelAliases } from '../../../runtime/src/models/aliases.js';
+import { catalogModelAliases, resolveModel } from '../../../runtime/src/models/aliases.js';
 import { createModelAliasSettings } from '../../../runtime/src/integrations/model-alias-settings.js';
 import { RESOLVED_MODEL_METADATA_KEY, ResolvedModelDtoSchema } from '@ltcook/model-contracts';
 import { TeamRegistry } from '../../../runtime/src/integrations/team-loader.js';
@@ -514,6 +514,15 @@ await writeFile(
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           },
           {
+            id: 'upgraded',
+            name: 'Offline model upgrade',
+            contextWindow: 32768,
+            maxTokens: 1024,
+            input: ['text'],
+            reasoning: false,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+          {
             id: 'bughunter',
             name: 'Offline BugHunter fixture',
             contextWindow: 32768,
@@ -794,16 +803,14 @@ try {
   };
   api.setModelSelectionHandlers({
     async catalog({ teamSelection }) {
-      Object.assign(environment, await modelAliasSettings.environment());
-      return catalogModelAliases(leaderFor(teamSelection), environment);
+      return catalogModelAliases(leaderFor(teamSelection), await modelAliasSettings.environment());
     },
     async resolve({ teamSelection, workspaceRoot, alias, reasoning }) {
-      Object.assign(environment, await modelAliasSettings.environment(workspaceRoot));
-      return backend.resolveSelection(
-        workspaceRoot,
-        leaderFor(teamSelection),
-        alias,
-        reasoning ?? 'none',
+      const leader = leaderFor(teamSelection);
+      return resolveModel(
+        alias ?? leader.modelAlias,
+        await modelAliasSettings.environment(workspaceRoot),
+        { teamReasoning: leader.thinking, sessionReasoning: reasoning ?? 'none' },
       );
     },
   });
