@@ -752,9 +752,9 @@ for `@plan`. Select **Save** to write the user default to AppRC. Select
 Select a Paseo workspace to inspect the effective AppRC values for its working
 directory. A workspace setting or shell export can take precedence over a user
 default. The three Ollama mappings use global AppRC settings. The
-`@local-tiny` setting also supplies the model used by `ltcook_summarize`.
-Restart LTCook after changing the `@smol` / `@tiny` mapping if you want
-Workspace Organizer and Renamer to pick up the new model.
+`@local-tiny` setting also supplies the model used by `ltcook_summarize`,
+which picks up the new model when LTCook restarts. Workspace Organizer and
+Renamer pick up changes to the `@smol` / `@tiny` mapping on restart as well.
 
 | Alias | Model | Preset reasoning |
 | --- | --- | --- |

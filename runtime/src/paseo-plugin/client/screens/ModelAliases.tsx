@@ -60,12 +60,10 @@ export function ModelAliases(props: PluginScreenProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState<string>();
   const [editing, setEditing] = useState<string>();
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [draft, setDraft] = useState('');
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const requestRevision = useRef(0);
-  const selectedWorkspaceId = useRef(workspaceId);
-  selectedWorkspaceId.current = workspaceId;
 
   useEffect(() => {
     let active = true;
@@ -93,21 +91,16 @@ export function ModelAliases(props: PluginScreenProps) {
   const refresh = useCallback(async () => {
     const revision = ++requestRevision.current;
     setLoading(true);
+    setData(undefined);
+    setEditing(undefined);
     setError(undefined);
+    setNotice(undefined);
     try {
       const result = ModelAliasSettingsResponseSchema.parse(
         await readSettings({ ...(workspaceId ? { workspaceId } : {}) }),
       );
       if (requestRevision.current !== revision) return;
       setData(result);
-      setDrafts(
-        Object.fromEntries(
-          result.groups.map((group) => [
-            group.setting,
-            group.savedValue ?? group.effectiveValue ?? '',
-          ]),
-        ),
-      );
     } catch (failure) {
       if (requestRevision.current !== revision) return;
       setError(errorMessage(failure));
@@ -123,12 +116,19 @@ export function ModelAliases(props: PluginScreenProps) {
     };
   }, [refresh]);
 
+  const selectWorkspace = (value: string) => {
+    if (saving || value === workspaceId) return;
+    requestRevision.current++;
+    setData(undefined);
+    setLoading(true);
+    setWorkspaceId(value);
+  };
+
   const save = async (
     group: ModelAliasSettingsResponse['groups'][number],
     value: string | null,
   ) => {
-    if (workspaceId || saving) return;
-    const requestedWorkspaceId = workspaceId;
+    if (workspaceId || saving || loading) return;
     const alias = group.aliases[0]?.alias;
     if (!alias) return;
     setSaving(group.setting);
@@ -138,17 +138,11 @@ export function ModelAliases(props: PluginScreenProps) {
       const result = ModelAliasSettingsResponseSchema.parse(
         await editSettings({ alias, value, expectedSavedValue: group.savedValue }),
       );
-      if (selectedWorkspaceId.current !== requestedWorkspaceId) return;
       setData(result);
       setEditing(undefined);
-      setDrafts(
-        Object.fromEntries(
-          result.groups.map((item) => [item.setting, item.savedValue ?? item.effectiveValue ?? '']),
-        ),
-      );
       setNotice(value === null ? 'User override reset.' : 'Model mapping saved for new Sessions.');
     } catch (failure) {
-      if (selectedWorkspaceId.current === requestedWorkspaceId) setError(errorMessage(failure));
+      setError(errorMessage(failure));
     } finally {
       setSaving(undefined);
     }
@@ -175,11 +169,12 @@ export function ModelAliases(props: PluginScreenProps) {
           title="Settings view"
           icon="Settings2"
           value={workspaceId}
+          disabled={Boolean(saving)}
           options={[
             { value: '', label: 'User defaults' },
             ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.label })),
           ]}
-          onValueChange={({ value }) => setWorkspaceId(value)}
+          onValueChange={({ value }) => selectWorkspace(value)}
         />
       </View>
       {loading && <Text style={{ color: mutedColor }}>Loading model aliases…</Text>}
@@ -210,8 +205,8 @@ export function ModelAliases(props: PluginScreenProps) {
               : (group.effectiveValue ?? 'Not configured')}
           </Text>
           <Text style={{ color: mutedColor }}>
-            {group.savedValue !== group.effectiveValue
-              ? `Saved user default: ${group.savedValue ?? 'Built-in default'} · ${sourceLabel(group.source)} is active`
+            {group.savedValue !== null && group.savedValue !== group.effectiveValue
+              ? `Saved user default: ${group.savedValue} · ${sourceLabel(group.source)} is active`
               : sourceLabel(group.source)}
           </Text>
           {group.error && (
@@ -225,10 +220,8 @@ export function ModelAliases(props: PluginScreenProps) {
                 <>
                   <TextInput
                     accessibilityLabel={`Model ID for ${group.aliases.map((item) => `@${item.alias}`).join(' and ')}`}
-                    value={drafts[group.setting] ?? ''}
-                    onChangeText={(value) =>
-                      setDrafts((current) => ({ ...current, [group.setting]: value }))
-                    }
+                    value={draft}
+                    onChangeText={setDraft}
                     placeholder="provider/model or Ollama model ID"
                     placeholderTextColor={mutedColor}
                     autoCapitalize="none"
@@ -248,7 +241,7 @@ export function ModelAliases(props: PluginScreenProps) {
                       theme={theme}
                       title={`Save ${group.aliases.map((item) => `@${item.alias}`).join(' and ')}`}
                       disabled={Boolean(saving) || loading}
-                      onPress={() => void save(group, drafts[group.setting]?.trim() ?? '')}
+                      onPress={() => void save(group, draft.trim())}
                     />
                     <Action
                       theme={theme}
@@ -271,7 +264,10 @@ export function ModelAliases(props: PluginScreenProps) {
                   theme={theme}
                   title={`Edit ${group.aliases.map((item) => `@${item.alias}`).join(' and ')}`}
                   disabled={Boolean(saving) || loading}
-                  onPress={() => setEditing(group.setting)}
+                  onPress={() => {
+                    setDraft(group.savedValue ?? group.effectiveValue ?? '');
+                    setEditing(group.setting);
+                  }}
                 />
               )}
             </>

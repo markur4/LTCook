@@ -624,8 +624,15 @@ const api = new RuntimeApi(undefined, secret, listen, activation, environment, t
   activity: { colgrep, preferences },
   worktrees,
 });
+let failNextWorkspaceAliasRead = false;
 api.setModelAliasSettings({
-  read: modelAliasSettings.read,
+  async read(workspaceRoot) {
+    if (workspaceRoot && failNextWorkspaceAliasRead) {
+      failNextWorkspaceAliasRead = false;
+      throw new Error('Workspace alias settings temporarily unavailable.');
+    }
+    return modelAliasSettings.read(workspaceRoot);
+  },
   edit: modelAliasSettings.edit,
 });
 const evals = new EvalRunService(path.join(directory, 'eval-state'), async (request) => {
@@ -1472,8 +1479,15 @@ try {
   await clickButton('Model aliases');
   await browser('wait', '--text', 'Model aliases');
   await browser('wait', '--text', '@smart · @plan');
+  failNextWorkspaceAliasRead = true;
   await clickButton('Settings view');
   await clickButton(workspace);
+  await browser('wait', '--text', 'Workspace alias settings temporarily unavailable.');
+  assert(
+    !(await browser('snapshot')).includes('@smart · @plan'),
+    'A failed workspace read does not show the previous scope’s mapping',
+  );
+  await clickButton('Refresh');
   await browser('wait', '--text', 'fixture/workspace');
   await browser(
     'wait',
