@@ -1,6 +1,7 @@
 import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { ActiveGitProcessFilter, checkGitProcessFilters } from '../operations/deliver-git.js';
 import {
   runOperationalCommand,
   type OperationalCommandInput,
@@ -32,6 +33,7 @@ const gitSafetyReasons = {
   configuration: 'BugFix could not verify the effective Git filter or monitor settings.',
   attributes: 'BugFix could not verify which Git filters apply to this checkout.',
   worktree: 'Branch- or worktree-specific Git configuration prevents safe checkout preparation.',
+  submodules: 'BugFix cannot verify Git filters and monitors for a checkout with submodules.',
 };
 
 export class BugFixGitSafetyError extends DeliveryBlocked {
@@ -390,77 +392,45 @@ export function createBugFixDelivery(options: DeliveryOptions) {
   ) {
     const config = await invoke(
       'git',
-      [
-        'config',
-        '--null',
-        '--get-regexp',
-        '^(filter\\..*\\.(clean|smudge|process)|core\\.fsmonitor)$',
-      ],
+      ['config', '--null', '--get-all', 'core.fsmonitor'],
       directory,
       signal,
     ).catch(() => undefined);
     signal.throwIfAborted();
-    if (config?.code === 1) return;
-    if (config?.code !== 0 || !config.stdout.endsWith('\0'))
+    if (config?.code === 0 && config.stdout.endsWith('\0')) {
+      if (
+        !config.stdout
+          .slice(0, -1)
+          .split('\0')
+          .every((value) => /^(?:true|false)$/i.test(value))
+      )
+        throw new BugFixGitSafetyError('monitor');
+    } else if (config?.code !== 1 || config.stdout) {
       throw new BugFixGitSafetyError('configuration');
-
-    const filters = new Set<string>();
-    for (const entry of config.stdout.slice(0, -1).split('\0')) {
-      const separator = entry.indexOf('\n');
-      if (separator < 0) throw new BugFixGitSafetyError('configuration');
-      const key = entry.slice(0, separator);
-      const value = entry.slice(separator + 1);
-      if (key === 'core.fsmonitor') {
-        if (!/^(?:true|false)$/i.test(value)) throw new BugFixGitSafetyError('monitor');
-      } else {
-        const name = /^filter\.(.+)\.(?:clean|smudge|process)$/.exec(key)?.[1];
-        if (!name) throw new BugFixGitSafetyError('configuration');
-        filters.add(name);
-      }
     }
-    if (!filters.size) return;
 
     try {
-      const output = await read(
+      // > Git status can inspect submodules in a separate configuration context.
+      const entries = await read(
         'git',
-        revision
-          ? ['ls-tree', '-rz', '--name-only', revision]
-          : ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+        revision ? ['ls-tree', '-r', '-z', revision] : ['ls-files', '--stage', '-z'],
         directory,
         signal,
       );
-      if (!output) return;
-      // > The command runner decodes Git output as UTF-8. Refuse ambiguous path bytes.
-      if (!output.endsWith('\0') || output.includes('\uFFFD'))
-        throw new BugFixGitSafetyError('attributes');
-      const files = [...new Set(output.slice(0, -1).split('\0'))];
-      // > Bound command arguments while preserving exact Git paths and spaces.
-      const attributes = revision ? [['--source', revision]] : [[], ['--cached']];
-      for (const flags of attributes) {
-        for (let offset = 0; offset < files.length; offset += 64) {
-          const paths = files.slice(offset, offset + 64);
-          const result = await read(
-            'git',
-            ['check-attr', '-z', ...flags, 'filter', '--', ...paths],
-            directory,
-            signal,
-          );
-          const fields = result.split('\0');
-          if (fields.pop() !== '' || fields.length !== paths.length * 3)
-            throw new BugFixGitSafetyError('attributes');
-          for (const [index, file] of paths.entries()) {
-            const field = index * 3;
-            if (fields[field] !== file || fields[field + 1] !== 'filter')
-              throw new BugFixGitSafetyError('attributes');
-            const driver = fields[field + 2]!;
-            if (filters.has(driver)) throw new BugFixGitSafetyError('filter');
-          }
-        }
-      }
+      if (entries && !entries.endsWith('\0')) throw new BugFixGitSafetyError('attributes');
+      if (entries.split('\0').some((entry) => entry.startsWith('160000 ')))
+        throw new BugFixGitSafetyError('submodules');
+      await checkGitProcessFilters((args) => invoke('git', args, directory, signal), {
+        target: revision,
+        includeUntracked: true,
+        includeSmudge: true,
+      });
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof BugFixGitSafetyError) throw error;
-      throw new BugFixGitSafetyError('attributes');
+      throw new BugFixGitSafetyError(
+        error instanceof ActiveGitProcessFilter ? 'filter' : 'attributes',
+      );
     }
   }
 

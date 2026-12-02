@@ -115,6 +115,7 @@ async function createFixture(root: string) {
       if (args[0] === 'symbolic-ref')
         return output(cwd === worktree ? `refs/heads/bughunter/${id}\n` : 'refs/heads/main\n');
       if (args[0] === 'status') return output(cwd === worktree ? state.status : state.targetStatus);
+      if (args[0] === 'ls-files' || args[0] === 'ls-tree') return output('');
       if (args[0] === 'read-tree') return output('');
       if (args[0] === 'write-tree') return output(`${tree}\n`);
       if (args[0] === '--literal-pathspecs') {
@@ -280,6 +281,17 @@ test('blocks a branch-specific Git configuration before creating a worktree', as
       evidence: expect.stringContaining('worktree-specific Git configuration'),
     });
     expect(calls.some((call) => call.startsWith('just '))).toBe(false);
+  });
+});
+
+test('blocks a submodule configuration context before reading worktree status', async () => {
+  await withGitFilterRepo(async ({ delivery, root, batch, git, configureFilters, calls }) => {
+    git('update-index', '--add', '--cacheinfo', `160000,${batch.targetRevision},nested`);
+    configureFilters();
+    await expect(delivery.inspectRepository(root, signal)).rejects.toThrow(
+      'BugFix cannot verify Git filters and monitors for a checkout with submodules.',
+    );
+    expect(calls.some((call) => call.startsWith('git status '))).toBe(false);
   });
 });
 

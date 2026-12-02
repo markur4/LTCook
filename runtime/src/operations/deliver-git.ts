@@ -131,6 +131,102 @@ function signerUnavailable(stderr: string) {
   );
 }
 
+type GitProcessFilterScope = {
+  paths?: string[];
+  additionalPaths?: string[];
+  target?: string;
+  includeUntracked?: boolean;
+  includeSmudge?: boolean;
+};
+
+export class ActiveGitProcessFilter extends Error {
+  constructor() {
+    super('Local Git delivery requires selected paths without active Git process filters.');
+  }
+}
+
+/** Check all attribute sources used by an operation before it can invoke a filter. */
+export async function checkGitProcessFilters(
+  git: (args: string[]) => ReturnType<OperationalCommandRunner>,
+  {
+    paths = [],
+    additionalPaths = [],
+    target,
+    includeUntracked = false,
+    includeSmudge = Boolean(target),
+  }: GitProcessFilterScope = {},
+) {
+  async function read(args: string[]) {
+    const result = await git(args);
+    if (result.code !== 0) throw new Error('Git could not establish the requested local state.');
+    return result.stdout;
+  }
+
+  const kinds = includeSmudge ? 'clean|process|smudge' : 'clean|process';
+  const result = await git([
+    'config',
+    '--null',
+    '--name-only',
+    '--get-regexp',
+    `^filter\\..*\\.(${kinds})$`,
+  ]);
+  if (result.code === 1 && !result.stdout) return;
+  if (result.code !== 0) throw new Error('Git could not establish the configured process filters.');
+
+  const configured = new Set(
+    parsablePaths(result.stdout).map((key) => key.slice('filter.'.length, key.lastIndexOf('.'))),
+  );
+  if (!configured.size || configured.has(''))
+    throw new Error('Git returned an invalid process filter configuration.');
+
+  // > Enumerate paths and read attributes without opening file contents through Git filters.
+  const tracked = parsablePaths(
+    await read([
+      'ls-files',
+      '--cached',
+      '-z',
+      ...(includeUntracked ? ['--others', '--exclude-standard'] : []),
+      '--',
+      ...paths,
+    ]),
+  );
+  const incoming = target
+    ? parsablePaths(await read(['ls-tree', '-r', '--name-only', '-z', target, '--']))
+    : [];
+  const candidates = [...new Set([...tracked, ...additionalPaths, ...incoming])];
+  if (candidates.length > 8192)
+    throw new Error('Git process filter inspection exceeded its path limit.');
+
+  const attributeSources = [[], ['--cached'], ...(target ? [['--source', target]] : [])];
+  for (let cursor = 0; cursor < candidates.length;) {
+    const batch = [];
+    let bytes = 0;
+    while (cursor < candidates.length && batch.length < 64) {
+      const file = candidates[cursor]!;
+      const length = Buffer.byteLength(file) + 1;
+      if (!file || length > 12_000)
+        throw new Error('Git process filter inspection encountered an unsupported path.');
+      if (bytes + length > 12_000) break;
+      batch.push(file);
+      bytes += length;
+      cursor++;
+    }
+    for (const source of attributeSources) {
+      const fields = parsablePaths(
+        await read(['check-attr', '-z', ...source, 'filter', '--', ...batch]),
+      );
+      if (fields.length !== batch.length * 3)
+        throw new Error('Git returned an incomplete process filter attribute report.');
+      for (const [index, file] of batch.entries()) {
+        const offset = index * 3;
+        if (fields[offset] !== file || fields[offset + 1] !== 'filter' || !fields[offset + 2])
+          throw new Error('Git returned an invalid process filter attribute report.');
+        if (configured.has(fields[offset + 2]!)) throw new ActiveGitProcessFilter();
+      }
+    }
+  }
+}
+
 export function createDeliverGit(run: OperationalCommandRunner) {
   function git(context: DeliverGitContext, args: string[], mutation = false) {
     return run({
@@ -164,78 +260,8 @@ export function createDeliverGit(run: OperationalCommandRunner) {
     return exactRevision(await read(context, ['rev-parse', '--verify', 'HEAD']));
   }
 
-  async function checkFilters(
-    context: DeliverGitContext,
-    {
-      paths = [],
-      additionalPaths = [],
-      target,
-    }: {
-      paths?: string[];
-      additionalPaths?: string[];
-      target?: string;
-    } = {},
-  ) {
-    const kinds = target ? 'clean|process|smudge' : 'clean|process';
-    const result = await git(context, [
-      'config',
-      '--null',
-      '--name-only',
-      '--get-regexp',
-      `^filter\\..*\\.(${kinds})$`,
-    ]);
-    if (result.code === 1 && !result.stdout) return;
-    if (result.code !== 0)
-      throw new Error('Git could not establish the configured process filters.');
-
-    const configured = new Set(
-      parsablePaths(result.stdout).map((key) => key.slice('filter.'.length, key.lastIndexOf('.'))),
-    );
-    if (!configured.size || configured.has(''))
-      throw new Error('Git returned an invalid process filter configuration.');
-
-    // > Enumerate paths and read attributes without opening file contents through Git filters.
-    const tracked = parsablePaths(
-      await read(context, ['ls-files', '--cached', '-z', '--', ...paths]),
-    );
-    const incoming = target
-      ? parsablePaths(await read(context, ['ls-tree', '-r', '--name-only', '-z', target, '--']))
-      : [];
-    const candidates = [...new Set([...tracked, ...additionalPaths, ...incoming])];
-    if (candidates.length > 8192)
-      throw new Error('Git process filter inspection exceeded its path limit.');
-
-    const attributeSources = [[], ['--cached'], ...(target ? [['--source', target]] : [])];
-    for (let cursor = 0; cursor < candidates.length;) {
-      const batch = [];
-      let bytes = 0;
-      while (cursor < candidates.length && batch.length < 64) {
-        const file = candidates[cursor]!;
-        const length = Buffer.byteLength(file) + 1;
-        if (!file || length > 12_000)
-          throw new Error('Git process filter inspection encountered an unsupported path.');
-        if (bytes + length > 12_000) break;
-        batch.push(file);
-        bytes += length;
-        cursor++;
-      }
-      for (const source of attributeSources) {
-        const fields = parsablePaths(
-          await read(context, ['check-attr', '-z', ...source, 'filter', '--', ...batch]),
-        );
-        if (fields.length !== batch.length * 3)
-          throw new Error('Git returned an incomplete process filter attribute report.');
-        for (const [index, file] of batch.entries()) {
-          const offset = index * 3;
-          if (fields[offset] !== file || fields[offset + 1] !== 'filter' || !fields[offset + 2])
-            throw new Error('Git returned an invalid process filter attribute report.');
-          if (configured.has(fields[offset + 2]!))
-            throw new Error(
-              'Local Git delivery requires selected paths without active Git process filters.',
-            );
-        }
-      }
-    }
+  function checkFilters(context: DeliverGitContext, scope?: GitProcessFilterScope) {
+    return checkGitProcessFilters((args) => git(context, args), scope);
   }
 
   async function ancestor(context: DeliverGitContext, from: string, to: string) {
