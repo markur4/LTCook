@@ -8,6 +8,10 @@ import { join } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import {
+  readWorkflowDocument,
+  resolveWorkflow,
+} from '../../../runtime/src/core/workflow-documents.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
 import team from '@ltcook/team-default-minimal';
 import {
@@ -225,6 +229,16 @@ describe('authoritative planning workflow', () => {
       expect(f.plan.stage).toBe('preparing');
       expect(f.plan.design.path).toBe(join(checkout.path, 'agents/draft-pr/DESIGN.md'));
       expect(readFileSync(f.plan.design.path, 'utf8')).toBe('# Design\n');
+      expect(f.runtime.snapshot(id).workflow).toMatchObject({
+        planId: f.plan.id,
+        mode: 'preparation',
+        phase: 'design',
+        documents: { design: { kind: 'local' }, tasks: { kind: 'unavailable' } },
+      });
+      expect(f.runtime.workflowDocument(id, { planId: f.plan.id, document: 'design' })).toEqual({
+        kind: 'local',
+        markdown: '# Design\n',
+      });
       expect(await f.runtime.resolvePassWorktree(id, leaderId)).toMatchObject({
         kind: 'assigned',
         path: checkout.path,
@@ -261,9 +275,25 @@ describe('authoritative planning workflow', () => {
           },
         ],
       });
+      expect(f.runtime.snapshot(id).workflow).toMatchObject({
+        mode: 'preparation',
+        phase: 'planning',
+        approvalPending: true,
+        documents: { plan: { kind: 'local' } },
+      });
       await answerMandatory(f);
       const approved = (await f.runtime.execute(id, user, approval(f))) as typeof f.plan;
       const [first, next] = approved.passIds!;
+      expect(f.runtime.snapshot(id).workflow).toMatchObject({
+        mode: 'execution',
+        approvalPending: false,
+        pass: { id: first, index: 1, total: 2 },
+      });
+      writeFileSync(approved.plan.path, '# Different working Plan\n');
+      expect(
+        f.runtime.workflowDocument(id, { planId: f.plan.id, passId: first, document: 'plan' }),
+      ).toEqual({ kind: 'local', markdown: '# Plan\n' });
+      writeFileSync(approved.plan.path, '# Plan\n');
       await expect(
         f.runtime.execute(id, user, { type: 'pass.update', passId: next!, status: 'running' }),
       ).rejects.toThrow('Plan approval');
@@ -342,8 +372,68 @@ describe('authoritative planning workflow', () => {
         'completed',
       );
       expect(f.runtime.snapshot(id).passes.find(({ id }) => id === next)?.status).toBe('running');
+      expect(f.runtime.snapshot(id).workflow?.pass).toMatchObject({ id: next, index: 2, total: 2 });
+      expect(
+        f.runtime.workflowDocument(id, { planId: f.plan.id, passId: first, document: 'design' }),
+      ).toEqual({ kind: 'unavailable' });
       expect(git('-C', nextPath, 'rev-parse', 'HEAD').trim()).toBe(integrated);
       expect(f.runtime.snapshot(id).planning[0]!.revision).toBe(approved.revision);
+      const pullRequest = 'https://github.com/owner/fixture/pull/42';
+      const publishedPlan = `${pullRequest}#issuecomment-99`;
+      const scopeId = `preparation:${approved.id}`;
+      const retired = resolveWorkflow(f.runtime.snapshot(id), {
+        preparationId: () => scopeId,
+        presented: () => approved.presented,
+        checkouts: [
+          {
+            id: first!,
+            passId: first,
+            repositoryRoot: f.original,
+            repository: 'repository-identity',
+            remoteRepository: 'owner/fixture',
+            deliveryScopeId: scopeId,
+            intent: checkout,
+            state: 'released',
+          },
+        ],
+        journal: () => [
+          {
+            id: 'published-plan',
+            action: 'publish-document',
+            passId: first!,
+            taskId: integration.id,
+            agentId: leaderId,
+            repositoryIdentity: 'repository-identity',
+            worktree: checkout.path,
+            branch: checkout.branch,
+            baseRevision: checkout.startRevision,
+            targetBranch: checkout.targetBranch,
+            startedAt: '2026-11-14T16:00:00Z',
+            checkpoint: { step: 'published' },
+            outcome: {
+              status: 'success',
+              publication: {
+                pullRequest: 42,
+                url: pullRequest,
+                documents: {
+                  plan: {
+                    revision: approved.revision,
+                    parts: [{ id: 99, url: publishedPlan, digest: 'observed' }],
+                  },
+                },
+              },
+            },
+          },
+        ],
+      });
+      expect(retired?.snapshot).toMatchObject({
+        pass: { id: next },
+        documents: { plan: { kind: 'published', url: publishedPlan } },
+      });
+      expect(readWorkflowDocument(retired!.documents.plan)).toEqual({
+        kind: 'published',
+        url: publishedPlan,
+      });
     } finally {
       await f.runtime.close();
     }
@@ -1109,7 +1199,34 @@ describe('authoritative planning workflow', () => {
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: f.snapshot.session.id, command }),
       });
+    const readDocument = (identity: object = {}, token = 'cli-recovery-secret') =>
+      fetch(`${endpoint}/v1/session/workflow-document`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: f.snapshot.session.id,
+          planId: f.plan.id,
+          document: 'design',
+          ...identity,
+        }),
+      });
     try {
+      expect((await readDocument({}, 'wrong')).status).toBe(401);
+      expect((await readDocument()).status).toBe(400);
+      const savedIdentity = {
+        leaderAgentId: f.snapshot.members.find(({ member }) => member.key === 'leader')!.binding!
+          .nativeAgentId!,
+        workspaceRoot: f.original,
+        teamSelection: f.snapshot.session.teamId,
+      };
+      expect((await readDocument({ ...savedIdentity, leaderAgentId: 'other' })).status).toBe(400);
+      expect(await (await readDocument(savedIdentity)).json()).toEqual({
+        kind: 'local',
+        markdown: '# Design\n',
+      });
+      expect(await (await readDocument({ ...savedIdentity, passId: 'stale' })).json()).toEqual({
+        kind: 'unavailable',
+      });
       expect((await post({ type: 'planning.show', planId: f.plan.id }, 'wrong')).status).toBe(401);
       const show = await post({ type: 'planning.show', planId: f.plan.id });
       expect(show.status).toBe(200);

@@ -1,0 +1,318 @@
+import { lstatSync } from 'node:fs';
+import path from 'node:path';
+import {
+  worktreeIncarnation,
+  type PassWorktreeRecord,
+} from '../integrations/pass-worktree-preparation.js';
+import type { DeliverRecord } from '../operations/deliver-service.js';
+import type {
+  NativeWorkflowSnapshot,
+  PlanningRecord,
+  PlanPresentation,
+  SessionSnapshot,
+  Task,
+  WorkflowDocumentKind,
+  WorkflowDocumentResult,
+} from '../workflow-api/index.js';
+import { readPlanMarkdown, safeDocument } from './planning-documents.js';
+
+type WorkflowSource = Pick<
+  SessionSnapshot,
+  'assignments' | 'documentsDirectory' | 'passes' | 'planning' | 'tasks'
+>;
+type WorkflowReadPorts = {
+  checkouts: PassWorktreeRecord[];
+  leaderAgentId?: string;
+  leaderWorkspace?: string;
+  preparationId(planId: string): string;
+  presented(planId: string): PlanPresentation | undefined;
+  journal(checkout: PassWorktreeRecord): readonly DeliverRecord[];
+};
+type DocumentSource =
+  { kind: 'local'; read(): string } | Exclude<WorkflowDocumentResult, { kind: 'local' }>;
+const unavailable = { kind: 'unavailable' } as const;
+
+function checkoutIsReady(checkout: PassWorktreeRecord | undefined): checkout is PassWorktreeRecord {
+  return (
+    checkout?.state === 'ready' &&
+    Boolean(
+      checkout.incarnation && worktreeIncarnation(checkout.intent.path) === checkout.incarnation,
+    )
+  );
+}
+
+function localDocument(plan: PlanningRecord, file: string): DocumentSource {
+  try {
+    safeDocument(path.dirname(file), file);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.size)
+      return {
+        kind: 'local',
+        read: () => readPlanMarkdown({ ...plan, plan: { ...plan.plan, path: file } }),
+      };
+  } catch {
+    // Missing or replaced documents are unavailable to this Session.
+  }
+  return unavailable;
+}
+
+function repositoryLink(value: string | undefined, repository: string, comment = false) {
+  if (!value) return;
+  try {
+    const url = new URL(value);
+    const segments = url.pathname.split('/').filter(Boolean);
+    const [owner, name, pull, number, ...rest] = segments;
+    if (
+      url.origin === 'https://github.com' &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      [owner, name].join('/').toLowerCase() === repository.toLowerCase() &&
+      pull === 'pull' &&
+      number &&
+      /^[1-9][0-9]*$/.test(number) &&
+      !rest.length &&
+      (comment ? /^#issuecomment-[1-9][0-9]*$/.test(url.hash) : !url.hash)
+    )
+      return `https://github.com/${owner}/${name}/pull/${number}${url.hash}`;
+  } catch {
+    return;
+  }
+}
+
+function publishedRecords(checkout: PassWorktreeRecord | undefined, ports: WorkflowReadPorts) {
+  const repository = checkout?.remoteRepository;
+  const records =
+    checkout && repository
+      ? ports
+          .journal(checkout)
+          .filter(
+            ({ repositoryIdentity, worktree, branch, outcome }) =>
+              repositoryIdentity === checkout.repository &&
+              worktree === checkout.intent.path &&
+              branch === checkout.intent.branch &&
+              outcome.status === 'success',
+          )
+      : [];
+  return {
+    pullRequest() {
+      if (!repository) return;
+      return records
+        .map(({ outcome }) => repositoryLink(outcome.publication?.url ?? outcome.url, repository))
+        .findLast((url) => url !== undefined);
+    },
+    document(kind: WorkflowDocumentKind, revision?: string): DocumentSource {
+      if (!repository) return unavailable;
+      const document = records
+        .map(({ outcome }) => outcome.publication?.documents?.[kind])
+        .findLast((entry) => entry !== undefined);
+      if (!document || (revision && revision !== document.revision)) return unavailable;
+      const url = repositoryLink(document.parts[0]?.url, repository, true);
+      return url ? { kind: 'published', url } : unavailable;
+    },
+  };
+}
+
+function executionPhase(tasks: Task[], blocked: boolean): NativeWorkflowSnapshot['phase'] {
+  const current =
+    tasks.findLast((task) => task.status === 'running') ??
+    tasks.find((task) => task.status === 'pending');
+  if (blocked && !tasks.some((task) => task.status === 'running')) return 'blocked';
+  switch (current?.phase) {
+    case 'review':
+    case 'review-fix':
+      return 'review';
+    case 'verification':
+    case 'verification-fix':
+      return 'verification';
+    case 'integration':
+    case 'integration-fix':
+      return 'integration';
+    case 'cleanup':
+      return 'cleanup';
+    default:
+      return 'implementation';
+  }
+}
+
+function planPassIds(plan: PlanningRecord) {
+  return plan.passIds ?? (plan.passId ? [plan.passId] : []);
+}
+
+export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts) {
+  const isFinished = (plan: PlanningRecord) => {
+    if (plan.stage === 'abandoned') return true;
+    const passIds = planPassIds(plan);
+    return (
+      plan.stage === 'approved' &&
+      passIds.length > 0 &&
+      passIds.every((id) =>
+        source.passes.some(
+          (pass) => pass.id === id && ['completed', 'cancelled'].includes(pass.status),
+        ),
+      )
+    );
+  };
+  const current = source.planning.filter((plan) => !isFinished(plan));
+  // A Session can retain several Plans. An ambiguous active selection cannot authorize a read.
+  if (current.length > 1) return;
+  const plan = current[0] ?? source.planning.at(-1);
+  if (!plan) return;
+
+  const passIds = planPassIds(plan);
+  const passes = passIds.flatMap((id) => source.passes.find((pass) => pass.id === id) ?? []);
+  const pass =
+    passes.find((item) => !['completed', 'cancelled'].includes(item.status)) ?? passes.at(-1);
+  const scopes = pass ? ports.checkouts.filter((checkout) => checkout.passId === pass.id) : [];
+  const repositories = plan.passSpecs?.[pass ? passIds.indexOf(pass.id) : -1]?.repositories;
+  const tasks = source.tasks.filter((task) =>
+    pass ? task.passId === pass.id : task.id === plan.taskId,
+  );
+  const activeLeaderTasks = new Set(
+    source.assignments
+      .filter(
+        ({ nativeAgentId, status }) =>
+          nativeAgentId === ports.leaderAgentId && status !== 'reported',
+      )
+      .map(({ taskId }) => taskId),
+  );
+  const assignedScopes = new Set(
+    tasks.filter((task) => activeLeaderTasks.has(task.id)).map((task) => task.repositoryRoot),
+  );
+  const leaderCheckout = ports.leaderWorkspace
+    ? scopes.find((checkout) => checkout.intent.path === ports.leaderWorkspace)
+    : undefined;
+  const passCheckout =
+    scopes.length === 1 && (repositories?.length ?? 0) <= 1
+      ? scopes[0]
+      : (leaderCheckout ??
+        (assignedScopes.size === 1
+          ? scopes.find(
+              (checkout) => checkout.repositoryRoot && assignedScopes.has(checkout.repositoryRoot),
+            )
+          : undefined));
+  const preparationId = ports.preparationId(plan.id);
+  const prepCheckout = ports.checkouts.find(({ id }) => id === preparationId);
+  const firstRepository = plan.passSpecs?.[0]?.repositories[0]?.root;
+  const anchor =
+    ports.checkouts.find(
+      (checkout) =>
+        passIds[0] &&
+        checkout.passId === passIds[0] &&
+        (checkout.deliveryScopeId === preparationId || checkout.repositoryRoot === firstRepository),
+    ) ?? prepCheckout;
+  const anchorRemote = publishedRecords(anchor, ports);
+  const passRemote = publishedRecords(pass ? passCheckout : prepCheckout, ports);
+
+  const registeredFile = (kind: 'design' | 'plan') => {
+    const file = plan[kind].path;
+    const directory = path.dirname(file);
+    if (directory === path.join(source.documentsDirectory, kind === 'design' ? 'designs' : 'plans'))
+      return localDocument(plan, file);
+    if (
+      checkoutIsReady(anchor) &&
+      plan.documentCheckout === anchor.intent.path &&
+      file ===
+        path.join(
+          anchor.intent.path,
+          'agents/draft-pr',
+          kind === 'design' ? 'DESIGN.md' : 'PLAN.md',
+        )
+    )
+      return localDocument(plan, file);
+    return unavailable;
+  };
+
+  const designFile = registeredFile('design');
+  const planFile = registeredFile('plan');
+  const presented = ['awaiting-approval', 'approved'].includes(plan.stage)
+    ? ports.presented(plan.id)
+    : undefined;
+  const publishedPlan = anchorRemote.document('plan', presented?.revision);
+  const tasksFile = checkoutIsReady(passCheckout)
+    ? localDocument(plan, path.join(passCheckout.intent.path, 'agents/draft-pr/TODO.md'))
+    : unavailable;
+  const publishedDesign = anchorRemote.document('design');
+  const retiredDesign =
+    path.dirname(path.dirname(plan.design.path)) ===
+    path.join(source.documentsDirectory, 'retired-passes')
+      ? localDocument(plan, plan.design.path)
+      : unavailable;
+  const documents: Record<WorkflowDocumentKind, DocumentSource> = {
+    design:
+      designFile.kind === 'local'
+        ? designFile
+        : publishedDesign.kind === 'published'
+          ? publishedDesign
+          : retiredDesign,
+    plan: presented
+      ? planFile.kind !== 'local' && publishedPlan.kind === 'published'
+        ? publishedPlan
+        : { kind: 'local', read: () => presented.markdown }
+      : planFile.kind === 'local'
+        ? planFile
+        : publishedPlan,
+    tasks: tasksFile.kind === 'local' ? tasksFile : passRemote.document('tasks'),
+  };
+
+  const blockers = tasks
+    .filter((task) => task.status === 'failed' || (task.status === 'blocked' && task.blocker))
+    .map((task) => task.blocker ?? `Task ${task.id} failed`);
+  if (plan.preparationBlocker) blockers.push(plan.preparationBlocker);
+  if (pass && ['blocked', 'failed'].includes(pass.status) && !blockers.length)
+    blockers.push(`Pass ${pass.title} is ${pass.status}`);
+  const abandoned =
+    plan.stage === 'abandoned' || (pass?.status === 'cancelled' && isFinished(plan));
+  const finished = isFinished(plan);
+  const executing = plan.stage === 'approved';
+  const snapshot: NativeWorkflowSnapshot = {
+    planId: plan.id,
+    mode: abandoned || finished ? 'complete' : executing ? 'execution' : 'preparation',
+    phase: abandoned
+      ? 'abandoned'
+      : finished
+        ? 'complete'
+        : executing
+          ? executionPhase(tasks, blockers.length > 0)
+          : plan.preparationBlocker
+            ? 'blocked'
+            : plan.stage === 'preparing'
+              ? 'design'
+              : 'planning',
+    approvalPending: plan.stage === 'awaiting-approval',
+    ...(pass && {
+      pass: {
+        id: pass.id,
+        title: pass.title,
+        index: passIds.indexOf(pass.id) + 1,
+        total: passIds.length,
+      },
+    }),
+    progress: {
+      completed: tasks.filter((task) => task.status === 'completed').length,
+      total: tasks.length,
+    },
+    blockers,
+    documents: {
+      design: documentLink(documents.design),
+      plan: documentLink(documents.plan),
+      tasks: documentLink(documents.tasks),
+    },
+    pullRequest: passRemote.pullRequest(),
+  };
+  return { snapshot, documents };
+}
+
+function documentLink(
+  source: DocumentSource,
+): NativeWorkflowSnapshot['documents'][WorkflowDocumentKind] {
+  return source.kind === 'local' ? { kind: 'local' } : source;
+}
+
+export function readWorkflowDocument(source: DocumentSource): WorkflowDocumentResult {
+  try {
+    return source.kind === 'local' ? { kind: 'local', markdown: source.read() } : source;
+  } catch {
+    return unavailable;
+  }
+}

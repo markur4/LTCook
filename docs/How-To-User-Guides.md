@@ -254,8 +254,14 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   members, available temporary roles, active Passes, progress, and blockers.
   **Agent Focus** shows role settings, assignments, handoffs, and reports.
   **Open conversation** opens the native chat for a connected member.
-- **Tasks** opens the Task Board for that Session. Select a Task to inspect its
-  description, acceptance criteria, ordered Steps, blocker, and report.
+- **Tasks** opens the Task Board for that Session. An active workflow shows the
+  current preparation or execution activity, pending approval, the Pass's
+  position in the Plan, Task progress, and concrete blockers. Use **Design**,
+  **Plan**, **Tasks**, and **Pull Request** to open the registered documents and
+  PR. A document opens in Paseo while its local copy is available. If Core has
+  retired the copy, the action can open its published record. Select a Task
+  to inspect its description, acceptance criteria, ordered Steps, blocker,
+  and report.
 
 The Command Center also offers **Open Activity panel**, **Open Workspace
 Services**, **Open Team panel**, and **Open Tasks panel**.

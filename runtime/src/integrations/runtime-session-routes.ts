@@ -15,7 +15,7 @@ export type PrepareSession = (
 
 type SessionRuntime = Pick<
   RuntimeController,
-  'snapshot' | 'teamCatalog' | 'listSessions' | 'execute' | 'isAgentBound'
+  'snapshot' | 'workflowDocument' | 'teamCatalog' | 'listSessions' | 'execute' | 'isAgentBound'
 >;
 
 interface SessionRouteBody {
@@ -26,6 +26,9 @@ interface SessionRouteBody {
   shellEnvironment?: unknown;
   savedModel?: unknown;
   command?: unknown;
+  planId?: unknown;
+  passId?: unknown;
+  document?: unknown;
 }
 
 interface SessionRouteServices {
@@ -40,6 +43,53 @@ type SessionHandler = (
   actor: RuntimeActor,
   services: SessionRouteServices,
 ) => void | Promise<void>;
+
+function authenticatedSnapshot(
+  sessionId: string,
+  input: SessionRouteBody,
+  { runtime, activation }: SessionRouteServices,
+) {
+  const requestedWorkspace = input.workspaceRoot
+    ? canonicalWorkspace(input.workspaceRoot)
+    : undefined;
+  const registeredWorkspace = activation.registeredWorkspace(sessionId);
+  if (!registeredWorkspace) {
+    if (
+      !requestedWorkspace ||
+      typeof input.teamSelection !== 'string' ||
+      !input.teamSelection ||
+      typeof input.leaderAgentId !== 'string' ||
+      !input.leaderAgentId
+    )
+      throw new Error('Session is not active in this runtime');
+    const snapshot = runtime.snapshot(sessionId);
+    const selected = runtime
+      .teamCatalog()
+      .find(
+        (team) =>
+          team.status === 'installed' &&
+          (team.selection === input.teamSelection || team.teamId === input.teamSelection),
+      );
+    const leader = snapshot.members.find(
+      (member) => member.member.key === snapshot.definition.leaderKey,
+    );
+    if (
+      selected?.teamId !== snapshot.session.teamId ||
+      requestedWorkspace !== canonicalWorkspace(snapshot.session.workspaceRoot) ||
+      leader?.binding?.state !== 'bound' ||
+      leader.binding.nativeAgentId !== input.leaderAgentId
+    )
+      throw new Error('Saved Session identity does not match its native Leader');
+    // > History reads retain metadata without activating or reconciling native agents.
+    return snapshot;
+  }
+  if (requestedWorkspace && registeredWorkspace !== requestedWorkspace)
+    throw new Error('Session does not belong to the requested workspace');
+  const snapshot = runtime.snapshot(sessionId);
+  if (canonicalWorkspace(snapshot.session.workspaceRoot) !== registeredWorkspace)
+    throw new Error('Session does not belong to its registered workspace');
+  return snapshot;
+}
 
 const sessionRoutes = {
   async [SESSION_OPEN_PATH](input, response, _actor, { runtime, activation }) {
@@ -176,63 +226,50 @@ const sessionRoutes = {
       });
     response.writeHead(200).end(JSON.stringify({ sessions }));
   },
-  '/v1/snapshot'(input, response, actor, { runtime, activation }) {
+  '/v1/snapshot'(input, response, actor, services) {
+    const { sessionId } = input;
     if (actor.kind === 'user') {
-      const requestedWorkspace = input.workspaceRoot
-        ? canonicalWorkspace(input.workspaceRoot)
-        : undefined;
-      const sessionId = input.sessionId;
       if (!sessionId) {
         response
           .writeHead(404)
           .end('{"error":"No session found for workspace","code":"SESSION_NOT_FOUND"}');
         return;
       }
-      const registeredWorkspace = activation.registeredWorkspace(sessionId);
-      if (!registeredWorkspace) {
-        if (
-          !requestedWorkspace ||
-          typeof input.teamSelection !== 'string' ||
-          !input.teamSelection ||
-          typeof input.leaderAgentId !== 'string' ||
-          !input.leaderAgentId
-        )
-          throw new Error('Session is not active in this runtime');
-        const snapshot = runtime.snapshot(sessionId);
-        const selected = runtime
-          .teamCatalog()
-          .find(
-            (team) =>
-              team.status === 'installed' &&
-              (team.selection === input.teamSelection || team.teamId === input.teamSelection),
-          );
-        const leader = snapshot.members.find(
-          (member) => member.member.key === snapshot.definition.leaderKey,
-        );
-        if (
-          selected?.teamId !== snapshot.session.teamId ||
-          requestedWorkspace !== canonicalWorkspace(snapshot.session.workspaceRoot) ||
-          leader?.binding?.state !== 'bound' ||
-          leader.binding.nativeAgentId !== input.leaderAgentId
-        )
-          throw new Error('Saved Session identity does not match its native Leader');
-        // > History reads retain metadata without activating or reconciling native agents.
-        response.writeHead(200).end(JSON.stringify(snapshot));
-        return;
-      }
-      if (requestedWorkspace && registeredWorkspace !== requestedWorkspace)
-        throw new Error('Session does not belong to the requested workspace');
-      const snapshot = runtime.snapshot(sessionId);
-      if (canonicalWorkspace(snapshot.session.workspaceRoot) !== registeredWorkspace)
-        throw new Error('Session does not belong to its registered workspace');
+      const snapshot = authenticatedSnapshot(sessionId, input, services);
       response.writeHead(200).end(JSON.stringify(snapshot));
       return;
     }
-    if (!input.sessionId) throw new Error('Agent snapshot requires a bound session');
-    const snapshot = runtime.snapshot(input.sessionId);
-    if (!runtime.isAgentBound(input.sessionId, actor.nativeAgentId))
+    if (!sessionId) throw new Error('Agent snapshot requires a bound session');
+    const snapshot = services.runtime.snapshot(sessionId);
+    if (!services.runtime.isAgentBound(sessionId, actor.nativeAgentId))
       throw new Error('Native agent is not bound to this session');
     response.writeHead(200).end(JSON.stringify(snapshot));
+  },
+  '/v1/session/workflow-document'(input, response, actor, services) {
+    if (actor.kind !== 'user') {
+      response.writeHead(403).end('{"error":"Workflow documents require an authenticated user"}');
+      return;
+    }
+    const { sessionId, planId, passId, document, leaderAgentId } = input;
+    if (
+      typeof sessionId !== 'string' ||
+      !sessionId ||
+      typeof planId !== 'string' ||
+      !planId ||
+      (passId !== undefined && (typeof passId !== 'string' || !passId)) ||
+      (document !== 'design' && document !== 'plan' && document !== 'tasks')
+    )
+      throw new Error('A Session and a valid workflow document selection are required');
+    const snapshot = authenticatedSnapshot(sessionId, input, services);
+    if (leaderAgentId !== undefined) {
+      const leader = snapshot.members.find(
+        (member) => member.member.key === snapshot.definition.leaderKey,
+      );
+      if (leader?.binding?.state !== 'bound' || leader.binding.nativeAgentId !== leaderAgentId)
+        throw new Error('Session identity does not match its native Leader');
+    }
+    const result = services.runtime.workflowDocument(sessionId, { planId, passId, document });
+    response.writeHead(200).end(JSON.stringify(result));
   },
   async '/v1/command'(input, response, actor, { runtime, activation }) {
     if (!input.sessionId || !isRuntimeCommand(input.command))

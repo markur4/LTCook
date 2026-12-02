@@ -217,6 +217,40 @@ export interface MemberSnapshot {
   binding: NativeBinding | null;
   nativeStatus: string | null;
 }
+export type WorkflowDocumentKind = 'design' | 'plan' | 'tasks';
+export interface WorkflowDocumentSelection {
+  planId: string;
+  passId?: string;
+  document: WorkflowDocumentKind;
+}
+type PublishedWorkflowDocument = { kind: 'published'; url: string };
+type UnavailableWorkflowDocument = { kind: 'unavailable' };
+export type WorkflowDocumentResult =
+  { kind: 'local'; markdown: string } | PublishedWorkflowDocument | UnavailableWorkflowDocument;
+export interface NativeWorkflowSnapshot {
+  planId: string;
+  mode: 'preparation' | 'execution' | 'complete';
+  phase:
+    | 'design'
+    | 'planning'
+    | 'implementation'
+    | 'verification'
+    | 'review'
+    | 'integration'
+    | 'cleanup'
+    | 'complete'
+    | 'blocked'
+    | 'abandoned';
+  approvalPending: boolean;
+  pass?: { id: string; title: string; index: number; total: number };
+  progress: { completed: number; total: number };
+  blockers: string[];
+  documents: Record<
+    WorkflowDocumentKind,
+    { kind: 'local' } | PublishedWorkflowDocument | UnavailableWorkflowDocument
+  >;
+  pullRequest?: string;
+}
 export interface SessionSnapshot {
   documentsDirectory: string;
   session: Session;
@@ -232,6 +266,7 @@ export interface SessionSnapshot {
   blockers: string[];
   planning: PlanningRecord[];
   decisions: Decision[];
+  workflow?: NativeWorkflowSnapshot;
   subagentHandoffs?: SubagentHandoff[];
 }
 export type RuntimeActor = { kind: 'user' } | { kind: 'agent'; nativeAgentId: string };
@@ -271,6 +306,7 @@ export interface RuntimeController {
   teamCatalog(): import('../integrations/team-loader.js').TeamCatalogEntry[];
   listSessions(workspaceRoot: string, teamSelection?: string): Session[];
   snapshot(sessionId: string): SessionSnapshot;
+  workflowDocument(sessionId: string, selection: WorkflowDocumentSelection): WorkflowDocumentResult;
   ried(
     sessionId: string,
     request: import('../repository/requests.js').RiedRequest,

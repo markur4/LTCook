@@ -33,6 +33,7 @@ import {
 import { PassScheduler } from './pass-scheduler.js';
 import { SubagentLifecycle } from './subagent-lifecycle.js';
 import { projectSessionSnapshot } from './session-snapshot.js';
+import { readWorkflowDocument, resolveWorkflow } from './workflow-documents.js';
 import { taskGateBlockers } from './task-gates.js';
 import {
   BugFixAuthorization,
@@ -52,6 +53,8 @@ import type {
   RuntimeEvent,
   Session,
   SessionSnapshot,
+  WorkflowDocumentResult,
+  WorkflowDocumentSelection,
   SubagentLifecycleStatus,
   Task,
   TeamPackage,
@@ -2746,6 +2749,44 @@ Task to register: ${input.description}`,
   }
 
   snapshot(sessionId: string): SessionSnapshot {
+    const snapshot = this.sessionSnapshot(sessionId);
+    const workflow = this.resolveSessionWorkflow(snapshot)?.snapshot;
+    return workflow ? { ...snapshot, workflow } : snapshot;
+  }
+
+  workflowDocument(
+    sessionId: string,
+    selection: WorkflowDocumentSelection,
+  ): WorkflowDocumentResult {
+    const workflow = this.resolveSessionWorkflow(this.sessionSnapshot(sessionId));
+    if (
+      !workflow ||
+      selection.planId !== workflow.snapshot.planId ||
+      selection.passId !== workflow.snapshot.pass?.id
+    )
+      return { kind: 'unavailable' };
+    return readWorkflowDocument(workflow.documents[selection.document]);
+  }
+
+  private resolveSessionWorkflow(snapshot: SessionSnapshot) {
+    const sessionId = snapshot.session.id;
+    const leader = this.leaderBinding(snapshot.session)?.nativeAgentId ?? undefined;
+    return resolveWorkflow(snapshot, {
+      checkouts: this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords),
+      leaderAgentId: leader,
+      leaderWorkspace: leader ? this.nativeById.get(leader)?.workspaceRoot : undefined,
+      preparationId: (planId) => this.preparationCheckoutId(planId),
+      presented: (planId) => this.planning.presented(sessionId, planId),
+      journal: (checkout) =>
+        this.deliverJournal({
+          sessionId,
+          passId: checkout.passId ?? checkout.id,
+          scopeId: checkout.deliveryScopeId ?? checkout.id,
+        }),
+    });
+  }
+
+  private sessionSnapshot(sessionId: string): SessionSnapshot {
     this.assertOpen();
     const session = this.session(sessionId);
     return {

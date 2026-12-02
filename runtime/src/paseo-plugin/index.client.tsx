@@ -35,6 +35,11 @@ import {
   SkillDocument,
 } from './client/screens/SkillDocument';
 import {
+  clearPendingWorkflowDocuments,
+  WORKFLOW_DOCUMENT_PANEL_ID,
+  WorkflowDocument,
+} from './client/screens/WorkflowDocument';
+import {
   ACTIVITY_PANEL_ID,
   TASKS_PANEL_ID,
   TEAM_PANEL_ID,
@@ -238,6 +243,13 @@ export default function contribute(client: PluginClientContext) {
       locations: ['workspace'],
       Component: SkillDocument,
     }),
+    client.addAgentPanel({
+      id: WORKFLOW_DOCUMENT_PANEL_ID,
+      title: 'Workflow Document',
+      icon: 'BookOpen',
+      locations: ['workspace'],
+      Component: WorkflowDocument,
+    }),
     client.addTimelineRenderer({
       kind: TURN_SKILLS_TIMELINE_KIND,
       version: 1,
@@ -299,6 +311,7 @@ export default function contribute(client: PluginClientContext) {
   ];
   return () => {
     clearPendingSkillDocuments();
+    clearPendingWorkflowDocuments();
     clearPendingToolCalls();
     clearPendingRepositoryQueries();
     cleanup.forEach((dispose) => dispose());

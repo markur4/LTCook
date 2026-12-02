@@ -42,6 +42,7 @@ import { readTurnSkills, type RegisteredSkill } from './server/activity-uses';
 import { observeBugHunter } from './server/bughunter';
 import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/paseo-diagnostics';
 import { readSkillDocument } from './server/skill-documents';
+import { workflowDocumentRpc, WorkflowDocumentResultSchema } from './shared/workflow';
 import { WORKSPACE_MCP_SERVER } from './shared/workspace-tools';
 import { SessionWorktreesSchema, sessionWorktreesSubscription } from './shared/session-worktrees';
 import { catalogDetailRpc, catalogSnapshotRpc } from './shared/catalog';
@@ -246,9 +247,15 @@ async function runtimeJson(path: string, body: unknown, signal?: AbortSignal, ti
   return response.json();
 }
 
-async function runtimeSnapshot(sessionId: string, paseo: PaseoApi, leaderAgentId = sessionId) {
+async function runtimeSessionRead(
+  route: '/v1/snapshot' | '/v1/session/workflow-document',
+  body: { sessionId: string; leaderAgentId?: string },
+  paseo: PaseoApi,
+  leaderAgentId = body.leaderAgentId ?? body.sessionId,
+) {
+  const { sessionId } = body;
   const { endpoint, headers } = runtimeConfig();
-  const result = await runtimeRequest(endpoint, headers, '/v1/snapshot', { sessionId });
+  const result = await runtimeRequest(endpoint, headers, route, body);
   if (
     result.response.status !== 400 ||
     !result.payload ||
@@ -278,12 +285,16 @@ async function runtimeSnapshot(sessionId: string, paseo: PaseoApi, leaderAgentId
     throw new Error(
       'Saved LTCook Leader identity is unavailable. Open a supported Leader conversation.',
     );
-  return runtimeRequest(endpoint, headers, '/v1/snapshot', {
-    sessionId,
+  return runtimeRequest(endpoint, headers, route, {
+    ...body,
     leaderAgentId: native.agent.id,
     workspaceRoot: native.agent.cwd,
     teamSelection,
   });
+}
+
+function runtimeSnapshot(sessionId: string, paseo: PaseoApi, leaderAgentId?: string) {
+  return runtimeSessionRead('/v1/snapshot', { sessionId }, paseo, leaderAgentId);
 }
 
 async function listSessions(input: z.infer<typeof SessionListRequestSchema>, paseo: PaseoApi) {
@@ -1000,6 +1011,16 @@ export default function contribute(server: PluginServerContext) {
       throw new Error(`LTCook team snapshot unavailable (${response.status})${detail}`);
     const snapshot = PanelSnapshotSourceSchema.parse(await response.json());
     return panelSnapshot(snapshot);
+  });
+  server.handle(workflowDocumentRpc, async (input, { paseo }) => {
+    const { response, detail } = await runtimeSessionRead(
+      '/v1/session/workflow-document',
+      input,
+      paseo,
+    );
+    if (!response.ok)
+      throw new Error(`LTCook workflow document unavailable (${response.status})${detail}`);
+    return WorkflowDocumentResultSchema.parse(await response.json());
   });
   server.handle(openSession, async (input, { paseo }) => {
     if (!input.newSession) {

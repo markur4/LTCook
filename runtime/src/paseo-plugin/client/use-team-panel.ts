@@ -56,7 +56,11 @@ export function useTeamPanel(
   const refresh = useCallback(async () => {
     if (!sessionId || !mounted.current || !isAppVisible()) return;
     const version = ++snapshotVersion.current;
-    setState({ sessionId, status: 'loading' });
+    setState((previous) =>
+      previous?.sessionId === sessionId && previous.status === 'ready'
+        ? previous
+        : { sessionId, status: 'loading' },
+    );
     try {
       const value = await callSnapshot({ sessionId, leaderAgentId });
       if (

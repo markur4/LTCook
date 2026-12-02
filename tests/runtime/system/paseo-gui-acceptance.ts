@@ -35,6 +35,7 @@ import { catalogModelAliases, resolveModel } from '../../../runtime/src/models/a
 import { createModelAliasSettings } from '../../../runtime/src/integrations/model-alias-settings.js';
 import { RESOLVED_MODEL_METADATA_KEY, ResolvedModelDtoSchema } from '@ltcook/model-contracts';
 import { TeamRegistry } from '../../../runtime/src/integrations/team-loader.js';
+import type { WorkflowSnapshot } from '../../../runtime/src/paseo-plugin/shared/workflow.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const directory = process.argv[2];
@@ -2442,6 +2443,122 @@ try {
   await browser('wait', '--text', 'Task Board');
   await inspectStage('contextual-task-board');
 
+  stage = 'native-workflow-documents';
+  const workflowCard = '[data-testid="ltcook-workflow"]';
+  const workflowViewer = '[data-testid="ltcook-workflow-document"]';
+  const pullRequest = 'https://github.com/fixture/workflow/pull/42';
+  const publishedDesign = `${pullRequest}#issuecomment-43`;
+  const fixturePlan = 'fixture-workflow-plan';
+  const secondPass = 'fixture-workflow-second';
+  const localDocument = { kind: 'local' } as const;
+  const unavailableDocument = { kind: 'unavailable' } as const;
+  let workflow: WorkflowSnapshot = {
+    planId: fixturePlan,
+    mode: 'preparation',
+    phase: 'design',
+    approvalPending: false,
+    progress: { completed: 0, total: 0 },
+    blockers: [],
+    documents: { design: localDocument, plan: unavailableDocument, tasks: unavailableDocument },
+  };
+  const snapshotBeforeWorkflow = runtime.snapshot.bind(runtime);
+  const readBeforeWorkflow = runtime.workflowDocument.bind(runtime);
+  runtime.snapshot = (id) => {
+    const snapshot = snapshotBeforeWorkflow(id);
+    return id === mobileSession.id ? { ...snapshot, workflow } : snapshot;
+  };
+  runtime.workflowDocument = (id, selection) => {
+    if (id !== mobileSession.id) return readBeforeWorkflow(id, selection);
+    assert.equal(selection.planId, fixturePlan);
+    assert.equal(selection.passId, workflow.pass?.id);
+    const document = workflow.documents[selection.document];
+    if (document.kind !== 'local') return document;
+    const markdown = {
+      design: '# Design before checkout',
+      plan: '# Published Plan revision for approval',
+      tasks: '# Tasks from the second checkout',
+    }[selection.document];
+    return { kind: 'local', markdown };
+  };
+  const beforeWorkflowCalls = modelCalls;
+  const showWorkflowTasks = async () => {
+    const snapshot = await browser('snapshot');
+    if (snapshot.includes('Task Board')) {
+      await browser('wait', workflowCard);
+      return;
+    }
+    await clickButton(mobileLeader.agent.title);
+    await waitForComposer(mobileLeader.agent.title);
+    const leaderSnapshot = await browser('snapshot');
+    if (!leaderSnapshot.includes('Task Board')) {
+      if (leaderSnapshot.includes('button "Tasks"')) await clickButton('Tasks');
+      else await openExplorerPanel('Tasks');
+    }
+    await browser('wait', workflowCard);
+  };
+  const viewWorkflowDocument = async (label: string, marker: string) => {
+    await browser('click', `${workflowCard} [aria-label="${label}"]`);
+    await browser('wait', workflowViewer);
+    await browser('wait', '--text', marker);
+  };
+  try {
+    await showWorkflowTasks();
+    await browser('wait', '--text', 'Pass-Preparation');
+    await browser('wait', `${workflowCard} [aria-label="Plan"][aria-disabled="true"]`);
+    await viewWorkflowDocument('Design', 'Design before checkout');
+
+    workflow = {
+      ...workflow,
+      phase: 'planning',
+      approvalPending: true,
+      documents: { ...workflow.documents, plan: localDocument },
+      pullRequest,
+    };
+    await showWorkflowTasks();
+    await browser('wait', '--text', 'Plan approval pending');
+    await viewWorkflowDocument('Plan', 'Published Plan revision for approval');
+
+    workflow = {
+      ...workflow,
+      mode: 'execution',
+      phase: 'verification',
+      approvalPending: false,
+      pass: { id: secondPass, title: 'Second workflow Pass', index: 2, total: 2 },
+      progress: { completed: 3, total: 5 },
+      blockers: ['The verification prerequisite is blocked.'],
+      documents: {
+        ...workflow.documents,
+        design: { kind: 'published', url: publishedDesign },
+        tasks: localDocument,
+      },
+    };
+    await showWorkflowTasks();
+    await browser('wait', '--text', 'Pass 2 of 2');
+    await browser('wait', '--text', '3 of 5 Tasks completed');
+    await browser('wait', '--text', 'The verification prerequisite is blocked.');
+    await viewWorkflowDocument('Tasks', 'Tasks from the second checkout');
+
+    await showWorkflowTasks();
+    await browser(
+      'eval',
+      `window.workflowOpenedUrls = []; window.originalWorkflowOpen = window.open; window.open = (url) => { window.workflowOpenedUrls.push(String(url)); return null; };`,
+    );
+    await browser('click', `${workflowCard} [aria-label="Design"]`);
+    await browser('click', `${workflowCard} [aria-label="Pull Request"]`);
+    assert.deepEqual(JSON.parse(await browser('eval', 'window.workflowOpenedUrls')), [
+      publishedDesign,
+      pullRequest,
+    ]);
+    assert.equal(modelCalls, beforeWorkflowCalls);
+  } finally {
+    await browser(
+      'eval',
+      'if (window.originalWorkflowOpen) window.open = window.originalWorkflowOpen',
+    ).catch(() => undefined);
+    runtime.snapshot = snapshotBeforeWorkflow;
+    runtime.workflowDocument = readBeforeWorkflow;
+  }
+
   await telemetry.exportTrace();
   const trace = JSON.parse(await readFile(tracePath, 'utf8')) as {
     traceEvents: Array<{ name: string; ph: string; dur?: number; ts: number }>;
@@ -2784,6 +2901,7 @@ try {
       teamsBrowser: 'reuse and New Session',
       childNavigation: 'native subagent track and contextual panel',
       panels: 'Activity Explorer, Team hierarchy, Task Board, Diagnostics',
+      workflow: 'native phase and Pass status, local documents, and durable PR fallback',
       temporaryArchive: 'Activity archive action on an owned packaged Team member',
       bugHunter: 'Activity entry, confirmed finding, and live native reply',
       conversationRecords: 'recorded conversation actions and measured handoff',
