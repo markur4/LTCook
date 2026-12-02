@@ -13,7 +13,6 @@ import {
   ActivityButton,
   ActivityCard,
   ActivityField,
-  ActivityStatus,
   ActivityText,
   activityColor,
   statusLabel,

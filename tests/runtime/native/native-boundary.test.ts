@@ -332,7 +332,10 @@ describe('native runtime boundary', () => {
       });
       const action = { action: 'run' };
       const agentId = 'installation-agent';
-      expect((await post('bugscan', action, agentBearer(secret, agentId))).status).toBe(403);
+      expect(
+        (await post('bugscan', { ...action, nativeAgentId: agentId }, agentBearer(secret, agentId)))
+          .status,
+      ).toBe(403);
       expect((await post('bugscan', { action: 'pause-fix', id: 'repair' })).status).toBe(403);
       expect((await post('bugscan', { action: 'resume-fix', id: 'repair' })).status).toBe(403);
       expect((await post('bugfix-authorization', { operation: 'status' })).status).toBe(403);
