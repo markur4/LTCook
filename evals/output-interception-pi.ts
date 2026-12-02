@@ -13,6 +13,8 @@ import {
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { z } from 'zod';
+import { hostedFixtures, type NativeRecordedOutput } from './output-interception-fixtures.js';
 
 // Offline evidence fixture. The provider plays fixed tool calls and records the actual HTTP body.
 const rawHead = 'PI_WITNESS_NATIVE_HEAD_2A7C';
@@ -70,6 +72,7 @@ function markers(text: string) {
 }
 
 const tempPaths = new Set<string>();
+const recordedOutputs: NativeRecordedOutput[] = [];
 async function probe(parent: string, mode: Mode) {
   const root = path.join(parent, mode);
   await mkdir(root, { mode: 0o700 });
@@ -107,6 +110,7 @@ async function probe(parent: string, mode: Mode) {
   const selected = modelRuntime.getModel('witness', model);
   assert(selected);
   const approvals: string[] = [];
+  const recordedCommands = new Set<string>();
   const originals: { structured: unknown; content: string; isError: boolean; path?: string }[] = [];
   const endResults: { structured: unknown; content: string; isError: boolean }[] = [];
   let nestedStructured: unknown;
@@ -120,7 +124,8 @@ async function probe(parent: string, mode: Mode) {
       if (
         args.command !== command &&
         args.command !== failedCommand &&
-        args.command !== timeoutCommand
+        args.command !== timeoutCommand &&
+        !recordedCommands.has(args.command ?? '')
       ) {
         approvals.push(`deny:${args.command}`);
         return { block: true, reason: 'Fixture command denied by the native tool gate.' };
@@ -366,6 +371,38 @@ async function probe(parent: string, mode: Mode) {
       assert.equal(canceled.structured, undefined);
       cancellationPassThrough = true;
     }
+    if (mode === 'native' && process.argv.includes('--recorded-output')) {
+      for (const fixture of hostedFixtures) {
+        const file = `recorded-${fixture.name}`;
+        const cmd = `bash ./${file}.sh`;
+        recordedCommands.add(cmd);
+        await writeFile(path.join(root, `${file}.txt`), fixture.lines.join('\n'));
+        await writeFile(
+          path.join(root, `${file}.sh`),
+          `cat ./${file}.txt\nexit ${fixture.status}\n`,
+        );
+        await act('Run the recorded output fixture.', { name: 'bash', args: { command: cmd } });
+        const request = z
+          .object({
+            messages: z.array(z.object({ role: z.string(), content: z.unknown().optional() })),
+          })
+          .parse(JSON.parse(requests.at(-1)!));
+        const content = request.messages.findLast((message) => message.role === 'tool')?.content;
+        const modelFacing = z.string().parse(content);
+        const original = originals.at(-1);
+        const structured = z
+          .object({ output: z.string(), exit_code: z.number() })
+          .parse(original?.structured);
+        assert.equal(structured.exit_code, fixture.status);
+        const retained = original?.path ? await readFile(original.path, 'utf8') : structured.output;
+        recordedOutputs.push({
+          name: fixture.name,
+          status: structured.exit_code,
+          modelFacing,
+          retained,
+        });
+      }
+    }
     return {
       mode,
       first,
@@ -398,7 +435,17 @@ const root = await mkdtemp(path.join(tmpdir(), 'ltcook-pi-output-'));
 try {
   const results = [];
   for (const mode of modeList) results.push(await probe(root, mode));
-  process.stdout.write(`${JSON.stringify({ harness: 'Pi 1.5.2', results }, null, 2)}\n`);
+  process.stdout.write(
+    `${JSON.stringify(
+      {
+        harness: 'Pi 1.5.2',
+        results,
+        ...(recordedOutputs.length && { recordedOutputs }),
+      },
+      null,
+      2,
+    )}\n`,
+  );
 } finally {
   server.stop(true);
   await Promise.all([...tempPaths].map((file) => rm(file, { force: true })));

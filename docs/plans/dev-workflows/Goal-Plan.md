@@ -1,6 +1,6 @@
 # Goal Plan — Agent-owned development workflows and Output Compression
 
-- **Status** — Passes 1 and 2 are integrated. Pass 3 is active.
+- **Status** — Passes 1–3 are integrated. Hosted Output Compression investigation is active.
 - **Goal** — Reduce tokens, tool calls, repeated operational reasoning, and recovery effort while preserving native execution authority.
 - **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168).
 - **Prior investigation** — [Native interception findings](output-interception/Findings.md) and [historical checklist](output-interception/TODO.md).
@@ -379,7 +379,10 @@ Output Compression changes are outside this Plan.
 - Pass 3 follows the [Buildben scaffold plan](buildben-scaffold/PLAN.md).
   [Buildben #13](https://github.com/HisQu/buildben/pull/13) passed the final
   local suite. Both wheel-generated variants ran their documented examples
-  and exposed them through RIED. Review and integration remain pending.
+  and exposed them through RIED. Both reviewed PRs merged. See the
+  [completed checklist](buildben-scaffold/TODO.md).
+- The [hosted investigation plan](hosted-output-compression/PLAN.md) records
+  the prespecified comparison budget and evaluation criteria.
 - Pass 1 started from LTCook `main` at
   `796061a08aa5e38206a9d1ca65244e1c362e0c2c`. Its branch is
   `codex/dev-workflow-discovery`.
