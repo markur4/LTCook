@@ -747,9 +747,9 @@ try {
   });
   const checkout = await openRepositoryWorkspace(workspace);
   const globalGuidance = path.join(directory, 'global-audit-guidance');
-  await mkdir(globalGuidance);
+  await mkdir(path.join(globalGuidance, 'rules'), { recursive: true });
   await writeFile(
-    path.join(globalGuidance, 'AGENTS.md'),
+    path.join(globalGuidance, 'rules', 'standing.md'),
     'Always run the global check.\nNever run the global check.\n',
   );
   const globalCheckout = await openRepositoryWorkspace(globalGuidance);
@@ -758,7 +758,6 @@ try {
     observeFiles: false,
     globalSources: async () => ({
       roots: [{ id: 'global-guidance', kind: 'global', workspace: globalCheckout }],
-      seeds: [{ rootId: 'global-guidance', path: 'AGENTS.md', applicability: 'applies' }],
     }),
     session: resolveAuditSession,
     captureCatalog: (scope, source) => catalog.auditCapture(scope, source),

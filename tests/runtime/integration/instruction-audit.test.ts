@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { PreparedAuditModel } from '../../../runtime/src/services/instruction-audit/authorization.js';
 import type { InstructionApplicability } from '../../../runtime/src/services/instruction-audit/inventory.js';
 import { InstructionAuditService } from '../../../runtime/src/services/instruction-audit/service.js';
+import { resolveInstructionSources } from '../../../runtime/src/services/instruction-audit/sources.js';
 import { InstructionAuditState } from '../../../runtime/src/services/instruction-audit/state.js';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 
@@ -106,10 +107,25 @@ test('global static audit reports installation findings without consulting works
   const guidance = path.join(root, 'guidance');
   const checkout = path.join(root, 'checkout');
   const stateFile = path.join(root, 'state.json');
-  const globalInstruction = path.join(guidance, 'AGENTS.md');
-  await Promise.all([mkdir(guidance), mkdir(checkout)]);
+  const core = path.join(root, 'runtime', 'resources');
+  const globalInstruction = path.join(guidance, 'rules', 'standing.md');
   await Promise.all([
+    mkdir(core, { recursive: true }),
+    mkdir(path.dirname(globalInstruction), { recursive: true }),
+    mkdir(path.join(guidance, 'skills', 'example'), { recursive: true }),
+    mkdir(checkout),
+  ]);
+  await Promise.all([
+    writeFile(path.join(core, 'catalog.json'), '[]'),
     writeFile(globalInstruction, 'Always run the global check.\nNever run the global check.\n'),
+    writeFile(
+      path.join(guidance, 'rules', 'uppercase.MD'),
+      'Always run the uppercase check.\nNever run the uppercase check.\n',
+    ),
+    writeFile(
+      path.join(guidance, 'skills', 'example', 'SKILL.md'),
+      'Always run the skill check.\nNever run the skill check.\n',
+    ),
     writeFile(
       path.join(checkout, 'AGENTS.md'),
       'Always run the workspace check.\nNever run the workspace check.\n',
@@ -125,21 +141,28 @@ test('global static audit reports installation findings without consulting works
       throw new Error('Global Instruction Audit prepared a model.');
     },
     async globalSources() {
-      return {
-        roots: [
-          {
-            id: 'global-guidance',
-            kind: 'global',
-            workspace: await openRepositoryWorkspace(guidance),
+      const sources = await resolveInstructionSources({
+        appRoot: root,
+        environment: { LTCOOK_GUIDANCE_DIR: guidance },
+        teams: {
+          catalog: () => [],
+          resolve() {
+            throw new Error('Global Instruction Audit resolved a Team.');
           },
+        },
+        selectTeam: () => false,
+        roots: [
           {
             id: 'workspace',
             kind: 'workspace',
             workspace: await openRepositoryWorkspace(checkout),
           },
         ],
+      });
+      return {
+        ...sources,
         seeds: [
-          { rootId: 'global-guidance', path: 'AGENTS.md', applicability: 'applies' },
+          ...sources.seeds,
           { rootId: 'workspace', path: 'AGENTS.md', applicability: 'applies' },
         ],
       };
@@ -153,8 +176,8 @@ test('global static audit reports installation findings without consulting works
         category: 'contradiction',
         confidence: 'confirmed',
         sources: expect.arrayContaining([
-          expect.objectContaining({ label: 'global-guidance/AGENTS.md:1–1' }),
-          expect.objectContaining({ label: 'global-guidance/AGENTS.md:2–2' }),
+          expect.objectContaining({ label: 'global-guidance/rules/standing.md:1–1' }),
+          expect.objectContaining({ label: 'global-guidance/rules/standing.md:2–2' }),
         ]),
       }),
     ]);

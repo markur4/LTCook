@@ -397,6 +397,7 @@ export class InstructionAuditService {
       roots,
       seeds: sources.seeds?.filter(({ rootId }) => allowed.has(rootId)),
       unavailable: sources.unavailable?.filter(({ rootId }) => !excluded.has(rootId)),
+      managedGlobalRules: true,
       signal,
     });
     const facts = await verifyInstructionFacts(inventory, roots, this.options.tools, signal);
