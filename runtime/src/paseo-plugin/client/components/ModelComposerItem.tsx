@@ -69,7 +69,12 @@ function ModelBadge({
   );
 }
 
-export function ModelComposerItem({ theme }: PluginComposerItemProps) {
+export function ModelComposerItem({
+  theme,
+  onManageAliases,
+}: PluginComposerItemProps & {
+  onManageAliases(): void;
+}) {
   const composer = useComposer();
   const isLtcook = composer.agent.provider === 'ltcook';
   const canChooseModel = isLtcook && composer.context !== 'agent';
@@ -190,6 +195,9 @@ export function ModelComposerItem({ theme }: PluginComposerItemProps) {
           onValueChange={({ value }) => chooseReasoning(value)}
         />
       )}
+      <Text style={{ color: theme.colors.foregroundMuted }}>User defaults preview</Text>
+      <Action icon="RefreshCw" title="Refresh models" onPress={catalog.refresh} />
+      <Action icon="Settings2" title="Manage aliases" onPress={onManageAliases} />
       {preview && !configurationError && !overrideError && (
         <Text style={{ color: theme.colors.foregroundMuted }}>
           @{preview.alias} · {preview.provider}/{preview.model} · {resolutionLabel(preview)}

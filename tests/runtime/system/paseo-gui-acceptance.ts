@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { readDaemonInstance } from '@getpaseo/server/daemon-control';
 import { Telemetry } from '../../../runtime/src/diagnostics/telemetry.js';
 import { InstructionAuditService } from '../../../runtime/src/services/instruction-audit/service.js';
@@ -32,6 +32,8 @@ import {
   startPaseoHost,
 } from '../../../runtime/src/integrations/paseo.js';
 import { catalogModelAliases } from '../../../runtime/src/models/aliases.js';
+import { createModelAliasSettings } from '../../../runtime/src/integrations/model-alias-settings.js';
+import { RESOLVED_MODEL_METADATA_KEY, ResolvedModelDtoSchema } from '@ltcook/model-contracts';
 import { TeamRegistry } from '../../../runtime/src/integrations/team-loader.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
@@ -549,6 +551,59 @@ const environment = {
   LTCOOK_CODESEARCH_ENABLED: 'false',
   LTCOOK_CONTEXT7_ENABLED: 'false',
 };
+const modelSettingsHome = path.join(directory, 'model-settings');
+const modelSettingsEnvironment: NodeJS.ProcessEnv = {
+  ...environment,
+  HOME: modelSettingsHome,
+  USERPROFILE: modelSettingsHome,
+  APPDATA: path.join(modelSettingsHome, 'AppData', 'Roaming'),
+  LOCALAPPDATA: path.join(modelSettingsHome, 'AppData', 'Local'),
+  XDG_CONFIG_HOME: path.join(modelSettingsHome, '.config'),
+  XDG_DATA_HOME: path.join(modelSettingsHome, '.local', 'share'),
+  XDG_CACHE_HOME: path.join(modelSettingsHome, '.cache'),
+  XDG_STATE_HOME: path.join(modelSettingsHome, '.local', 'state'),
+};
+for (const key of [
+  'LTCOOK_MODEL_SMOL',
+  'LTCOOK_MODEL_MEDIUM',
+  'LTCOOK_MODEL_SMART',
+  'LTCOOK_MODEL_EXPENSIVE',
+  'LTCOOK_MODEL_TINY_LOCAL',
+  'LTCOOK_MODEL_LOCAL_CPU',
+  'LTCOOK_MODEL_LOCAL_EVALS',
+])
+  delete modelSettingsEnvironment[key];
+delete modelSettingsEnvironment.LTCOOK_SHELL_PROVENANCE;
+await mkdir(modelSettingsHome, { recursive: true });
+const settingsPython = process.env.VIRTUAL_ENV
+  ? path.join(process.env.VIRTUAL_ENV, 'bin', 'python')
+  : 'python';
+await run(settingsPython, ['-m', 'ltcook.cli.app', 'config', 'setup', '--yes'], {
+  cwd: root,
+  env: modelSettingsEnvironment,
+  timeout: 30_000,
+});
+const modelAliasSettings = createModelAliasSettings({
+  python: settingsPython,
+  environment: modelSettingsEnvironment,
+});
+const initialModelSettings = await modelAliasSettings.read();
+for (const [alias, value] of [
+  ['smol', 'fixture/test'],
+  ['mid', 'fixture/test'],
+  ['smart', 'fixture/test'],
+  ['expensive', 'fixture/test'],
+  ['local-CPU', 'fixture-cpu'],
+  ['local-tiny', 'fixture-model'],
+  ['local-evals', 'fixture-evals'],
+] as const) {
+  const setting = initialModelSettings.groups.find((group) =>
+    group.aliases.some((item) => item.alias === alias),
+  );
+  assert(setting, `AppRC reports the @${alias} model setting`);
+  await modelAliasSettings.edit({ alias, value, expectedSavedValue: setting.savedValue });
+}
+Object.assign(environment, await modelAliasSettings.environment());
 const tracePath = path.join(directory, 'gui.perfetto.json');
 const telemetry = new Telemetry(path.join(directory, 'gui.events.jsonl'), tracePath);
 let runtime: ReturnType<typeof createRuntime> | undefined;
@@ -559,6 +614,10 @@ const activation = new SessionActivation(environment);
 const api = new RuntimeApi(undefined, secret, listen, activation, environment, telemetry, {
   activity: { colgrep, preferences },
   worktrees,
+});
+api.setModelAliasSettings({
+  read: modelAliasSettings.read,
+  edit: modelAliasSettings.edit,
 });
 const evals = new EvalRunService(path.join(directory, 'eval-state'), async (request) => {
   if (request.preset === 'paseo-comparison') {
@@ -734,9 +793,19 @@ try {
     return leader;
   };
   api.setModelSelectionHandlers({
-    catalog: ({ teamSelection }) => catalogModelAliases(leaderFor(teamSelection), environment),
-    resolve: ({ teamSelection, workspaceRoot, alias, reasoning }) =>
-      backend.resolveSelection(workspaceRoot, leaderFor(teamSelection), alias, reasoning ?? 'none'),
+    async catalog({ teamSelection }) {
+      Object.assign(environment, await modelAliasSettings.environment());
+      return catalogModelAliases(leaderFor(teamSelection), environment);
+    },
+    async resolve({ teamSelection, workspaceRoot, alias, reasoning }) {
+      Object.assign(environment, await modelAliasSettings.environment(workspaceRoot));
+      return backend.resolveSelection(
+        workspaceRoot,
+        leaderFor(teamSelection),
+        alias,
+        reasoning ?? 'none',
+      );
+    },
   });
   api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel) => {
     const prepared = await backend.prepare(options, leaderAgentId, savedModel);
@@ -1105,6 +1174,11 @@ try {
     leaderId,
   );
   const leader = await host.api.agents.ref(leaderId).refresh();
+  const savedLeaderModel = ResolvedModelDtoSchema.parse(
+    leader?.agent.metadata[RESOLVED_MODEL_METADATA_KEY],
+  );
+  assert.equal(savedLeaderModel.alias, 'smart');
+  assert.equal(savedLeaderModel.model, 'test');
   assert(
     leader && !['Main', 'Leader'].includes(leader.agent.title ?? ''),
     'Session title describes work or context',
@@ -1372,6 +1446,51 @@ try {
     'Open Leader reuses the existing Session',
   );
   await openTeamsForFixtureWorkspace();
+  await clickTeamAction('Default Minimal', 'Open Leader chat');
+  await waitForComposer(leader.agent.title ?? undefined);
+  const workspaceDotenvFilename = (
+    await run(
+      settingsPython,
+      [
+        '-c',
+        'from ltcook.config.app import APP_RC; print(APP_RC.schema.workspace_dotenv_filename)',
+      ],
+      { cwd: root, env: modelSettingsEnvironment },
+    )
+  ).stdout.trim();
+  assert(workspaceDotenvFilename, 'AppRC declares the workspace dotenv marker');
+  const workspaceDotenv = path.join(workspace, workspaceDotenvFilename);
+  await writeFile(workspaceDotenv, 'LTCOOK_MODEL_SMART=fixture/workspace\n');
+  await clickButton('Model aliases');
+  await browser('wait', '--text', 'Model aliases');
+  await browser('wait', '--text', '@smart · @plan');
+  await clickButton('Settings view');
+  await browser('find', 'text', workspace, 'click', '--exact');
+  await browser('wait', '--text', 'fixture/workspace');
+  await browser(
+    'wait',
+    '--text',
+    'Saved user default: fixture/test · AppRC workspace override is active',
+  );
+  assert(
+    !(await browser('snapshot')).includes('Edit @smart and @plan'),
+    'Workspace overrides remain read-only in the model alias screen',
+  );
+  await clickButton('Settings view');
+  await browser('find', 'text', 'User defaults', 'click', '--exact');
+  await browser('wait', '--text', 'fixture/test');
+  await rm(workspaceDotenv);
+  await clickButton('Edit @smart and @plan');
+  await browser('fill', '[aria-label="Model ID for @smart and @plan"]', 'fixture/upgraded');
+  await clickButton('Save @smart and @plan');
+  await browser('wait', '--text', 'fixture/upgraded');
+  const unchangedLeader = await host.api.agents.ref(leaderId).refresh();
+  assert.deepEqual(
+    ResolvedModelDtoSchema.parse(unchangedLeader?.agent.metadata[RESOLVED_MODEL_METADATA_KEY]),
+    savedLeaderModel,
+    'Updating an alias preserves the model saved with an existing Session',
+  );
+  await openTeamsForFixtureWorkspace();
   await clickTeamAction('Default Minimal', 'New Session');
   const newSessionDeadline = Date.now() + 30_000;
   while (runtime.listSessions(workspace, 'default-minimal').length !== 2) {
@@ -1396,6 +1515,11 @@ try {
     separateLeader = await host.api.agents.ref(separate.id).refresh();
   }
   assert.equal(separateLeader.agent.status, 'idle', 'New Leader reached native readiness');
+  const newLeaderModel = ResolvedModelDtoSchema.parse(
+    separateLeader.agent.metadata[RESOLVED_MODEL_METADATA_KEY],
+  );
+  assert.equal(newLeaderModel.alias, 'smart');
+  assert.equal(newLeaderModel.model, 'upgraded', 'New Session resolves the saved AppRC model ID');
   await waitForComposer(separateLeader.agent.title);
   const separateChat = await browser('snapshot');
   assert(
@@ -2570,6 +2694,18 @@ try {
   await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
   await browser('wait', '--text', 'The current source differs from the captured document.');
   await writeFile(sessionAuditSource, catalogSourceText);
+
+  await clickButton('Model aliases');
+  await browser('wait', '--text', '@smart · @plan');
+  await clickButton('Edit @smart and @plan');
+  await clickButton('Reset to inherited value');
+  await browser('wait', '--text', 'User override reset.');
+  const resetModelSettings = await modelAliasSettings.read();
+  assert.equal(
+    resetModelSettings.groups.find((group) => group.setting === 'LTCOOK_MODEL_SMART')?.savedValue,
+    null,
+    'Reset removes the user model default after the fresh Session check',
+  );
 
   stage = 'native-idle-restart';
   const rejected = await fetch(`http://${host.listen}/api/ltcook/idle-restart`, {

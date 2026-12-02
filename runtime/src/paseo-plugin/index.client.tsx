@@ -3,6 +3,7 @@ import { useWindowDimensions } from 'react-native';
 import { Icon, ScrollView, SidebarRow } from '@getpaseo/plugin/client/ui';
 import { type PluginClientContext, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { TeamsBrowser } from './client/screens/TeamsBrowser';
+import { ModelAliases } from './client/screens/ModelAliases';
 import { Catalog, CATALOG_SCREEN } from './client/screens/Catalog';
 import { TeamStatus } from './client/screens/TeamStatus';
 import { TurnSkills } from './client/components/TurnSkills';
@@ -45,6 +46,7 @@ import { PastedTextComposerItem } from './client/components/PastedTextComposerIt
 import { pastedTextSource } from './shared/pasted-text';
 
 const workspaceServicesPanelId = 'workspace-services';
+const MODEL_ALIASES_SCREEN = 'model-aliases';
 
 function loadedWebBuild(): string | undefined {
   const { document } = globalThis as {
@@ -116,6 +118,18 @@ export default function contribute(client: PluginClientContext) {
       ),
     }),
     client.addScreen({ id: 'teams-browser', title: 'Teams', Component: TeamsBrowser }),
+    client.addScreen({ id: MODEL_ALIASES_SCREEN, title: 'Model aliases', Component: ModelAliases }),
+    client.addSidebarHeaderItem({
+      id: MODEL_ALIASES_SCREEN,
+      title: 'Model aliases',
+      Component: ({ currentScreen, openScreen }) => (
+        <SidebarRow
+          icon="Cpu"
+          active={currentScreen?.screenId === MODEL_ALIASES_SCREEN}
+          onPress={() => openScreen({ screenId: MODEL_ALIASES_SCREEN })}
+        />
+      ),
+    }),
     client.addSidebarHeaderItem({
       id: 'teams-browser',
       title: 'Teams',
@@ -253,7 +267,15 @@ export default function contribute(client: PluginClientContext) {
       Component: ({ host, layout }) => (layout.compact ? null : <ActivityDefault host={host} />),
     }),
     client.addComposerItem({ id: 'team-selector', Component: TeamComposerItem }),
-    client.addComposerItem({ id: 'model-selector', Component: ModelComposerItem }),
+    client.addComposerItem({
+      id: 'model-selector',
+      Component: (props) => (
+        <ModelComposerItem
+          {...props}
+          onManageAliases={() => client.openScreen({ screenId: MODEL_ALIASES_SCREEN })}
+        />
+      ),
+    }),
     client.addAttachmentSource(pastedTextSource),
     client.addComposerItem({ id: 'paste-text', Component: PastedTextComposerItem }),
     client.addCommandCenterItem({
