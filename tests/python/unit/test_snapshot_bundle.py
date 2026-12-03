@@ -48,7 +48,7 @@ def _committed_project(root: Path) -> str:
         "package-lock.json": '{"name":"snapshot-fixture","lockfileVersion":3}',
         ".node-version": "26.13.1\n",
         "runtime/package.json": '{"name":"runtime-fixture"}',
-        "services/compose.yaml": "services: {}\n",
+        "containers/compose.yaml": "services: {}\n",
         "paseo-patches/build-check.js": "// snapshot update notice\n",
     }
     for team in ("default", "default-minimal"):
@@ -194,7 +194,7 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
         "teams/default-minimal/dist/index.js": "export const team = 'default-minimal';\n",
         "teams/default/resources/rules.md": "default rules\n",
         "teams/default-minimal/resources/rules.md": "default-minimal rules\n",
-        "services/compose.yaml": "services: {}\n",
+        "containers/compose.yaml": "services: {}\n",
     }
 
     def prepare(exported: Path) -> None:

@@ -51,9 +51,9 @@ async function directoryIdentity(directory: string) {
   };
 }
 
-/** Open a root supplied by an already authenticated workspace/session binding. */
 export class RepositoryTargetError extends Error {}
 
+/** Open a root supplied by an already authenticated workspace/session binding. */
 export async function openRepositoryWorkspace(root: string): Promise<RepositoryWorkspace> {
   const canonical = await realpath(root);
   const identity = await directoryIdentity(canonical);

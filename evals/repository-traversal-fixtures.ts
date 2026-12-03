@@ -162,7 +162,7 @@ export async function repositoryTraversalSnapshot(checkout: string) {
     'runtime',
     'src',
     'teams',
-    'services',
+    'containers',
     'tests',
     'justfile',
     'package.json',

@@ -1,0 +1,371 @@
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { buildAgentDeepLinkRoute } from '@getpaseo/protocol/agent-deep-link';
+import { agentBearer } from '../../../runtime/src/integrations/runtime-api.js';
+import type { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
+import type {
+  AgentBackend,
+  PlanningRecord,
+  RuntimeController,
+} from '../../../runtime/src/workflow-api/index.js';
+
+type PaseoHost = Awaited<ReturnType<typeof startPaseoHost>>;
+
+interface WorkflowControlsFixture {
+  directory: string;
+  workspace: string;
+  deployment: string;
+  endpoint: string;
+  secret: string;
+  leaderId: string;
+  leaderTitle: string;
+  runtime: RuntimeController;
+  backend: Pick<AgentBackend, 'inspectLifecycle'>;
+  host: PaseoHost;
+  nativeHost: PaseoHost;
+  browser(...args: string[]): Promise<string>;
+  clickButton(name: string): Promise<void>;
+  openExplorerPanel(name: string): Promise<void>;
+  waitForComposer(title?: string): Promise<void>;
+  tapNativeChoice(name: string): Promise<void>;
+  setStage(name: string): void;
+  releaseHandoff(): void;
+  releaseVerification(): void;
+  restartRuntime(): Promise<RuntimeController>;
+  codex: { prompt: string; reply: string; calls(): number; error(): unknown };
+}
+
+/** Exercise packaged workflow controls across provider, restart, and viewport changes. */
+export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture): Promise<void> {
+  const {
+    directory,
+    workspace,
+    deployment,
+    endpoint,
+    secret,
+    leaderId,
+    leaderTitle,
+    backend,
+    host,
+    nativeHost,
+    browser,
+    clickButton,
+    openExplorerPanel,
+    waitForComposer,
+    tapNativeChoice,
+    setStage,
+    releaseHandoff,
+    releaseVerification,
+    restartRuntime,
+    codex,
+  } = fixture;
+  let runtime = fixture.runtime;
+  setStage('native-workflow-controls');
+  const user = { kind: 'user' } as const;
+  const owner = { kind: 'agent', nativeAgentId: leaderId } as const;
+  const card = '[data-testid="ltcook-workflow"]';
+  const indicator = '[data-testid="ltcook-workflow-goal-indicator"]';
+  const readState = (token: string, workspaceRoot = workspace) =>
+    fetch(`${endpoint}/v1/session/workflow-state`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ nativeAgentId: leaderId, sessionId: leaderId, workspaceRoot }),
+    });
+  assert.equal((await readState(agentBearer(secret, leaderId))).status, 403);
+  assert.equal((await readState(secret, deployment)).status, 404);
+  assert.equal((await (await readState(secret)).json()).sessionMode?.mode, 'chat');
+  const waitForState = async (label: string, predicate: () => boolean) => {
+    const deadline = Date.now() + 10_000;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error(`LTCook missed confirmed state ${label}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const chooseMode = async (label: string, mode: 'chat' | 'design' | 'plan' | 'goal') => {
+    const selected = runtime.snapshot(leaderId).sessionMode?.mode;
+    assert(selected, 'The fixture has a confirmed Session Mode');
+    const currentLabel = selected.charAt(0).toUpperCase() + selected.slice(1);
+    await clickButton(`LTCook Mode: ${currentLabel}`);
+    await browser('find', 'text', label, 'click', '--exact');
+    await waitForState(label, () => runtime.snapshot(leaderId).sessionMode?.mode === mode);
+  };
+  await chooseMode('Design', 'design');
+  await chooseMode('Plan', 'plan');
+  await chooseMode('Goal', 'goal');
+  await openExplorerPanel('Tasks');
+  await browser('wait', card);
+  await clickButton('New Goal');
+  await browser('find', 'placeholder', 'Goal title', 'fill', 'Verify Native Modes');
+  await clickButton('Register Goal');
+  await waitForState(
+    'registered Goal',
+    () => runtime.snapshot(leaderId).goal?.status === 'preparing',
+  );
+  await browser('wait', indicator);
+  assert.match(await browser('get', 'text', indicator), /Preparing Goal/);
+  await clickButton('Start Plan');
+  await browser('find', 'placeholder', 'Plan title', 'fill', 'Verify the managed workflow');
+  await clickButton('Create Plan');
+  await waitForState('assigned Plan', () => {
+    const plan = runtime.snapshot(leaderId).planning[0];
+    return plan?.stage === 'prefill' && !!plan.assignmentId;
+  });
+  let plan = runtime.snapshot(leaderId).planning[0]!;
+  await writeFile(plan.design.path, '# Verify the Native Modes Design\n');
+  await writeFile(plan.plan.path, '# Verify this exact Native Modes Plan\n');
+  const submit = async (record: PlanningRecord, finalize: boolean) => {
+    const assignment = runtime
+      .snapshot(leaderId)
+      .assignments.find(({ id }) => id === record.assignmentId)!;
+    return runtime.execute(
+      leaderId,
+      { kind: 'agent', nativeAgentId: assignment.nativeAgentId },
+      {
+        type: 'planning.submit',
+        planId: record.id,
+        assignmentId: assignment.id,
+        summary: 'Deterministic preparation fixture',
+        evidence: record.plan.path,
+        ...(finalize && {
+          passSpecs: [
+            { key: 'verification', title: 'Verify the authorized Goal', repositories: [] },
+          ],
+          coverage: (
+            ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'] as const
+          ).map((topic) => ({
+            topic,
+            disposition: 'Resolved' as const,
+            detail: 'Verified in the deterministic fixture',
+          })),
+        }),
+      },
+    ) as Promise<PlanningRecord>;
+  };
+  plan = await submit(plan, false);
+  plan = await submit(plan, true);
+  const review = '[data-testid="ltcook-workflow-review"]';
+  const title = leaderTitle;
+  await clickButton('Review Plan');
+  await browser('wait', review);
+  await browser('wait', '--text', 'Verify this exact Native Modes Plan');
+  assert.match(
+    await browser('get', 'text', review),
+    /Execution scope[\s\S]*Verify the authorized Goal/,
+  );
+  assert.match(
+    await browser('get', 'text', review),
+    /Goal pursuit strategy and required evidence[\s\S]*sequential/,
+  );
+  const labels = {
+    intent: 'Intent',
+    'breaking-changes': 'Breaking changes',
+    verification: 'Verification',
+    other: 'Plan decision',
+  };
+  const pending = runtime
+    .snapshot(leaderId)
+    .decisions.filter(
+      ({ planId, blocking, answer }) => planId === plan.id && blocking && answer === undefined,
+    );
+  assert(pending.length > 0);
+  for (const decision of pending) {
+    const label = labels[decision.category];
+    await browser(
+      'fill',
+      `${review} [aria-label="Answer · ${label}"]`,
+      `Explicit browser answer for ${label}`,
+    );
+    await browser('click', `${review} [aria-label="Submit answer · ${label}"]`);
+    await waitForState(`recorded ${label}`, () =>
+      runtime
+        .snapshot(leaderId)
+        .decisions.some(
+          ({ id, answer }) =>
+            id === decision.id && answer === `Explicit browser answer for ${label}`,
+        ),
+    );
+    await browser('wait', '--text', 'Verify this exact Native Modes Plan');
+  }
+  const previousPresentation = plan.presentationId;
+  await writeFile(plan.plan.path, '# Changed after presentation\n');
+  await browser('click', `${review} [aria-label="Approve & Start Goal"]`);
+  await browser('wait', '--text', 'changed after presentation');
+  assert.equal(runtime.snapshot(leaderId).approvals.length, 0);
+  await browser('click', `${review} [aria-label="Revise Plan"]`);
+  await waitForState('assigned revision', () => {
+    const revised = runtime.snapshot(leaderId).planning[0];
+    return revised?.stage === 'finalize' && !!revised.assignmentId;
+  });
+  const finalizer = runtime
+    .snapshot(leaderId)
+    .assignments.find(({ id }) => id === runtime.snapshot(leaderId).planning[0]?.assignmentId)!;
+  await waitForState('delivered revision assignment', () =>
+    runtime
+      .snapshot(leaderId)
+      .assignments.some(({ id, status }) => id === finalizer.id && status === 'sent'),
+  );
+  plan = await submit(runtime.snapshot(leaderId).planning[0]!, true);
+  assert.notEqual(plan.presentationId, previousPresentation);
+  await browser('click', `${review} [aria-label="Refresh review"]`);
+  await browser('wait', '--text', 'Changed after presentation');
+  const idleDeadline = Date.now() + 10_000;
+  for (;;) {
+    const observation = await backend.inspectLifecycle?.(leaderId);
+    if (observation?.state === 'present' && observation.pendingWork === false) break;
+    assert(Date.now() < idleDeadline, 'The native Leader settles the revised Plan turn');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await browser('click', `${review} [aria-label="Approve & Start Goal"]`);
+  await waitForState('approved Goal', () => runtime.snapshot(leaderId).goal?.status === 'pursuing');
+  await clickButton(title);
+  await waitForComposer(title);
+  await browser('wait', indicator);
+  assert.match(await browser('get', 'text', indicator), /Pursuing Goal/);
+  assert.equal(
+    (await browser('eval', `document.querySelectorAll('${indicator}').length`)).trim(),
+    '1',
+  );
+  const snapshot = runtime.snapshot(leaderId);
+  const passId = snapshot.planning[0]!.passIds![0]!;
+  const handoff = snapshot.tasks.find(({ requestId }) =>
+    requestId?.endsWith(':execution-handoff'),
+  )!;
+  const handoffAssignment = snapshot.assignments.find(({ taskId }) => taskId === handoff.id)!;
+  const verification = (await runtime.execute(leaderId, owner, {
+    type: 'task.create',
+    passId,
+    phase: 'verification',
+    title: 'Verify accepted workflow evidence',
+    description: 'Verify accepted workflow evidence',
+    acceptance: 'Record deterministic evidence',
+  })) as { id: string };
+  await openExplorerPanel('Tasks');
+  await clickButton('Pause Goal');
+  await waitForState('pausing Goal', () => runtime.snapshot(leaderId).goal?.status === 'pausing');
+  await runtime.execute(leaderId, owner, {
+    type: 'report.create',
+    assignmentId: handoffAssignment.id,
+    summary: 'Scheduled verification',
+    evidence: 'The verification Task is registered',
+  });
+  await runtime.execute(leaderId, owner, {
+    type: 'task.update',
+    taskId: handoff.id,
+    status: 'completed',
+  });
+  releaseHandoff();
+  await waitForState('paused Goal', () => runtime.snapshot(leaderId).goal?.status === 'paused');
+  runtime = await restartRuntime();
+  assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
+  await browser('reload');
+  await browser('set', 'viewport', '390', '844');
+  await waitForComposer();
+  await browser('wait', indicator);
+  assert.match(await browser('get', 'text', indicator), /Goal paused/);
+  await browser('click', `${indicator} [aria-label="Goal paused"]`);
+  await tapNativeChoice('Resume Goal');
+  await waitForState('resumed Goal', () => runtime.snapshot(leaderId).goal?.status === 'pursuing');
+  await waitForState('assigned verification', () =>
+    runtime.snapshot(leaderId).assignments.some(({ taskId }) => taskId === verification.id),
+  );
+  const assigned = runtime
+    .snapshot(leaderId)
+    .assignments.find(({ taskId }) => taskId === verification.id)!;
+  await runtime.execute(
+    leaderId,
+    { kind: 'agent', nativeAgentId: assigned.nativeAgentId },
+    {
+      type: 'report.create',
+      assignmentId: assigned.id,
+      outcome: 'success',
+      summary: 'Verified',
+      evidence: 'The packaged controls followed authoritative Goal state',
+    },
+  );
+  releaseVerification();
+  await waitForState(
+    'completed Goal',
+    () => runtime.snapshot(leaderId).goal?.status === 'completed',
+  );
+  assert.equal(
+    runtime.snapshot(leaderId).approvals.filter(({ decision }) => decision === 'approved').length,
+    1,
+  );
+  setStage('native-workflow-codex-controls');
+  const managedWorkspace = path.join(directory, 'managed-codex');
+  const plainWorkspace = path.join(directory, 'plain-codex');
+  await mkdir(managedWorkspace);
+  await mkdir(plainWorkspace);
+  const codexConfig = { model: 'gpt-5.4' };
+  const managed = await runtime.openSession({
+    workspaceRoot: managedWorkspace,
+    teamSelection: 'default-minimal',
+    codex: codexConfig,
+  });
+  const codexId = managed.members.find(({ member }) => member.key === 'leader')?.binding
+    ?.nativeAgentId;
+  assert(
+    codexId,
+    managed.members.find(({ member }) => member.key === 'leader')?.binding?.blocker ??
+      'The fixture launches a real managed Codex Leader',
+  );
+  const plain = await host.api.agents.create({
+    cwd: plainWorkspace,
+    title: 'Unmanaged Codex control fixture',
+    config: { provider: `codex/${codexConfig.model}` },
+  });
+  for (const agent of [plain, host.api.agents.ref(codexId)]) {
+    const turn = await agent.run(codex.prompt, { timeoutMs: 35_000 });
+    const providerError = codex.error();
+    if (providerError) throw providerError;
+    assert.equal(turn.status, 'idle', turn.error ?? 'The offline Codex fixture did not finish.');
+  }
+  assert.equal(codex.calls(), 2);
+  const { serverId } = (await (await fetch(`http://${host.listen}/api/status`)).json()) as {
+    serverId: string;
+  };
+  const openAgent = async (agentId: string) => {
+    await browser(
+      'open',
+      `http://${nativeHost.listen}${buildAgentDeepLinkRoute({ serverId, agentId })}`,
+    );
+    await waitForComposer();
+  };
+  const showNativeFeatures = async () => {
+    if ((await browser('snapshot')).includes('button "Open agent features"'))
+      await clickButton('Open agent features');
+  };
+  await browser('set', 'viewport', '1440', '1000');
+  await openAgent(plain.id);
+  await browser('wait', '--text', codex.reply);
+  await showNativeFeatures();
+  const unmanagedComposer = await browser('snapshot');
+  assert.match(
+    unmanagedComposer,
+    /(?:button|switch) "(?:Plan|Toggle plan mode)"|agent-feature-plan_mode/,
+  );
+  assert.doesNotMatch(unmanagedComposer, /LTCook Mode:/);
+  await openAgent(codexId);
+  await browser('wait', '[aria-label="LTCook Mode: Chat"]');
+  await showNativeFeatures();
+  assert.doesNotMatch(
+    await browser('snapshot'),
+    /(?:button|switch) "(?:Plan|Toggle plan mode)"|agent-feature-plan_mode/,
+  );
+  assert.equal(runtime.snapshot(managed.session.id).sessionMode?.mode, 'chat');
+  await browser('press', 'Escape');
+  await clickButton('LTCook Mode: Chat');
+  await browser('find', 'text', 'Design', 'click', '--exact');
+  await waitForState(
+    'Codex Design Mode',
+    () => runtime.snapshot(managed.session.id).sessionMode?.mode === 'design',
+  );
+  await browser('wait', '[aria-label="LTCook Mode: Design"]');
+  console.log(
+    JSON.stringify({
+      result: 'passed',
+      workflow: 'confirmed Modes, exact Goal review, compact resume, and Codex controls',
+    }),
+  );
+}

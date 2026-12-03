@@ -155,7 +155,7 @@ def prepare_services(
             "compose_provider": provider,
             "connection": connection,
             "compose_project": project_name,
-            "compose_file": str(deployment / "app" / "services" / "compose.yaml"),
+            "compose_file": str(deployment / "app" / "containers" / "compose.yaml"),
             "service_config_dir": str(service_dir),
         },
     )

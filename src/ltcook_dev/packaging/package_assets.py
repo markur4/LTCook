@@ -254,7 +254,7 @@ def stage_assets(root: Path, destination: Path) -> tuple[Path, ...]:
             shutil.copyfile(manifest, target / "package.json")
             _copy_tree(source / "dist", target / "dist", required=True)
             _copy_tree(source / "resources", target / "resources", required=True)
-        _copy_tree(root / "services", staging / "services", required=True)
+        _copy_tree(root / "containers", staging / "containers", required=True)
         (staging / ".ltcook-bundle").write_text("ltcook\n", encoding="utf-8")
         if destination.exists():
             marker = destination / ".ltcook-bundle"
@@ -299,7 +299,7 @@ def validate_bundle(archive: Path) -> tuple[str, ...]:
             f"runtime/dist/paseo-web/{name}"
             for name in (*REQUIRED_PASEO_WEB_ASSETS, *PACKAGED_WEB_BUILD_ASSETS)
         ),
-        "services/compose.yaml",
+        "containers/compose.yaml",
     }
     try:
         with zipfile.ZipFile(archive) as source:
