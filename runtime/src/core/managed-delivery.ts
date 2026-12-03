@@ -620,6 +620,28 @@ export class ManagedDelivery {
     return checkout?.reviewedHead === record?.head ? record : undefined;
   }
 
+  /** Publication on a Plan anchor supplies no Pass integration or cleanup evidence. */
+  passDeliveryAccepted(sessionId: string, passId: string): boolean {
+    const repositories = this.checkouts.passSpec(sessionId, passId)?.repositories;
+    if (!repositories) return false;
+    const tasks = this.store.listTasks(sessionId).filter((task) => task.passId === passId);
+    return repositories.every(({ root }) => {
+      const record = this.checkouts.checkoutRecord(sessionId, passId, root);
+      if (record?.state !== 'released' || !record.integratedRevision) return false;
+      const accepted = tasks.filter(
+        (task) =>
+          task.status === 'completed' && (task.repositoryRoot ?? repositories[0]?.root) === root,
+      );
+      return accepted.some(
+        (task) =>
+          (task.phase === 'integration' || task.phase === 'integration-fix') &&
+          accepted.some(
+            (cleanup) => cleanup.phase === 'cleanup' && cleanup.dependencyIds?.includes(task.id),
+          ),
+      );
+    });
+  }
+
   deliverPublicationDocument(binding: DeliverBinding, input: DeliverInput, signal: AbortSignal) {
     signal.throwIfAborted();
     const plan = binding.planId && this.planning.get(binding.sessionId, binding.planId);

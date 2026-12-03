@@ -587,6 +587,18 @@ approved integration and cleanup. The Pass waits for verified integration and
 checkout release. A delivery blocker keeps the Pass open until resolved. A
 completed record is final.
 
+Deliver owns Pass-specific delivery evidence. A Plan anchor publishes approved
+records and can also deliver the Pass bound to that PR. The publication record
+alone confers no delivery credit. A repository-backed Pass needs verified
+integration and its dependent cleanup in each declared repository.
+
+Core calculates Plan completion over the Pass IDs of the approved Plan. An
+accepted Pass or a skip authorized by the approved Goal strategy satisfies one
+entry. A required cancelled Pass remains outstanding. The native workflow
+view uses the same Plan completion rule as Goal reconciliation. Once the Plan
+is complete, the Goal owner checks its separately approved evidence and
+stopping conditions.
+
 Core keeps one checkout record per repository in a managed Pass. The checkout
 owner validates the recorded worktree and its incarnation. Deliver checks the
 current approval and review before any release, records verified integration

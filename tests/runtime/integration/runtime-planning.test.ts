@@ -977,6 +977,7 @@ describe('authoritative planning workflow', () => {
       const retired = resolveWorkflow(retained, {
         preparationId: () => scopeId,
         presented: () => approved.presented,
+        passAccepted: (passId) => passId === first,
         checkouts: [
           {
             id: 'sibling-checkout',
@@ -1078,6 +1079,7 @@ describe('authoritative planning workflow', () => {
         leaderWorkspace: f.original,
         preparationId: () => scopeId,
         presented: () => approved.presented,
+        passAccepted: (passId) => passId === first,
         checkouts: [
           {
             id: 'sibling-checkout-active',

@@ -137,12 +137,57 @@ describe('Goal pursuit', () => {
           status: 'completed',
           skippedPassIds: [second],
         });
+        expect(f.runtime.snapshot(id).workflow?.phase).toBe('complete');
         expect(f.runtime.snapshot(id).tasks.some(({ passId }) => passId === second)).toBe(false);
       } finally {
         await f.runtime.close();
       }
     },
   );
+
+  test('abandoning a required Pass leaves both its approved Plan and Goal unfinished', async () => {
+    const f = await fixture();
+    const { id } = f.snapshot.session;
+    const user = { kind: 'user' } as const;
+    try {
+      const goal = (await f.runtime.execute(id, user, {
+        type: 'goal.register',
+        title: 'Deliver the required Pass',
+        planId: f.plan.id,
+      })) as GoalRecord;
+      await finishStages(f, 'Resolved', {
+        passSpecs: [{ key: 'required', title: 'Required Pass', repositories: [] }],
+      });
+      await answerMandatory(f);
+      const shown = (await f.runtime.execute(id, user, {
+        type: 'planning.show',
+        planId: f.plan.id,
+      })) as typeof f.plan;
+      const approved = (await f.runtime.execute(id, user, {
+        ...approval(f),
+        goal: {
+          goalId: goal.id,
+          revision: shown.presented!.goal!.revision,
+          expectedVersion: goal.version,
+        },
+      })) as typeof f.plan;
+      const [passId] = approved.passIds!;
+      await f.runtime.execute(id, user, { type: 'pass.abandon', passId: passId! });
+
+      const snapshot = f.runtime.snapshot(id);
+      expect(snapshot.goal).toMatchObject({ status: 'blocked', skippedPassIds: [] });
+      expect(snapshot.workflow).toMatchObject({
+        planId: approved.id,
+        mode: 'execution',
+        phase: 'blocked',
+        pass: { id: passId },
+        blockers: ['Pass Required Pass is cancelled'],
+      });
+      expect(snapshot.approvals).toHaveLength(1);
+    } finally {
+      await f.runtime.close();
+    }
+  });
 
   test('a Goal can start from the exact already approved Plan without authorizing another Pass', async () => {
     const f = await fixture();
