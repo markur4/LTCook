@@ -200,13 +200,24 @@ export function workflowAnchorCheckout(
 }
 
 export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts) {
+  const cancelled = new Set(
+    source.passes.filter((pass) => pass.status === 'cancelled').map(({ id }) => id),
+  );
   const planComplete = (plan: PlanningRecord) => {
     const skipped = ports.goal?.(plan.id)?.skippedPassIds ?? [];
     return approvedPlanComplete(plan, (id) => skipped.includes(id) || ports.passAccepted(id));
   };
-  const current = source.planning.filter(
-    (plan) => plan.stage !== 'abandoned' && !planComplete(plan),
-  );
+  const planAbandoned = (plan: PlanningRecord) => {
+    if (plan.stage === 'abandoned') return true;
+    const goal = ports.goal?.(plan.id);
+    if (plan.stage !== 'approved' || (goal && goal.status !== 'abandoned')) return false;
+    const required = planPassIds(plan).filter((id) => !goal?.skippedPassIds.includes(id));
+    return (
+      required.some((id) => cancelled.has(id)) &&
+      required.every((id) => cancelled.has(id) || ports.passAccepted(id))
+    );
+  };
+  const current = source.planning.filter((plan) => !planAbandoned(plan) && !planComplete(plan));
   // A Session can retain several Plans. An ambiguous active selection cannot authorize a read.
   if (current.length > 1) return;
   const plan = current[0] ?? source.planning.at(-1);
@@ -333,7 +344,7 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
     blockers.push(`Pass ${pass.title} is ${pass.status}`);
   if (pass?.status === 'completed' && !ports.passAccepted(pass.id) && !blockers.length)
     blockers.push(`Pass ${pass.title} is missing accepted delivery or cleanup evidence`);
-  const abandoned = plan.stage === 'abandoned';
+  const abandoned = planAbandoned(plan);
   const finished = planComplete(plan);
   const executing = plan.stage === 'approved';
   const snapshot: NativeWorkflowSnapshot = {

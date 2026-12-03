@@ -591,6 +591,9 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
         outcome: 'success',
       },
     );
+    expect(runtime.snapshot(sessionId).passes.find(({ id }) => id === execution.id)?.status).toBe(
+      'running',
+    );
     expect((await statusCall(agent)).status).toBe(403);
     expect((await bound.listTools()).tools.map(({ name }) => name)).not.toContain(
       DELIVER_TOOL_NAME,

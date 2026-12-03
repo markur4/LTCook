@@ -380,9 +380,7 @@ export class RuntimeController implements RuntimeControllerContract {
           if (plan.stage === 'approved') await this.scheduleExecution(session, plan);
       },
       afterAdvance: (session) => this.reconcileGoal(session),
-      completionEvidence: (session, pass) =>
-        !this.goalForPass(session.id, pass.id) ||
-        this.delivery.passDeliveryAccepted(session.id, pass.id),
+      completionEvidence: (session, pass) => this.passCompletionEvidence(session.id, pass.id),
     });
     this.delivery = new ManagedDelivery(this.store, this.checkouts, this.planning, this.goals, {
       evaluationSessionId: this.evaluationSessionId,
@@ -441,6 +439,7 @@ export class RuntimeController implements RuntimeControllerContract {
             this.checkouts.recordReleased(sessionId, record, revision),
           passCanRelease: (sessionId, passId, path, root) =>
             this.passCanRelease(sessionId, passId, path, root),
+          completionEvidence: (sessionId, passId) => this.passCompletionEvidence(sessionId, passId),
           deliverIntegration: (binding) => this.delivery.deliverIntegration(binding),
         }),
         ...createTaskCommands({

@@ -14,6 +14,7 @@ interface PassCommandsDependencies {
   markCheckoutAbandoned: ManagedCheckout['recordAbandoned'];
   confirmCheckoutRelease: ManagedCheckout['confirmRelease'];
   checkoutRecords: ManagedCheckout['records'];
+  completionEvidence(sessionId: string, passId: string): boolean;
   executionAllowed(sessionId: string, passId: string): boolean;
   executionPlan(sessionId: string, passId: string): PlanningRecord | undefined;
   passSpec(sessionId: string, passId: string): PlanPassSpec | undefined;
@@ -37,6 +38,26 @@ interface PassCommandsDependencies {
 }
 
 export function createPassCommands(deps: PassCommandsDependencies): CommandRoutes<PassCommandKind> {
+  function abandonPass(sessionId: string, passId: string) {
+    const pass = deps.store.getPass(sessionId, passId);
+    if (!deps.executionPlan(sessionId, pass.id) || pass.status === 'completed')
+      throw new Error('Only an unfinished managed Pass may be abandoned');
+    const records = deps
+      .checkoutRecords(sessionId)
+      .filter((record) => record.passId === pass.id && record.state !== 'released');
+    for (const record of records)
+      if (
+        deps.deliverIntegration({
+          sessionId,
+          passId: pass.id,
+          repositoryRoot: record.repositoryRoot,
+        })
+      )
+        throw new Error('Use authorized cleanup for the integrated Pass checkout');
+    for (const record of records) deps.markCheckoutAbandoned(sessionId, record);
+    return deps.store.updatePass(sessionId, { passId: pass.id, status: 'cancelled' });
+  }
+
   return {
     'pass.worktree.release': {
       effects: ['schedule', 'publication'],
@@ -110,26 +131,10 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
         const sessionId = session.id;
         if (actor.kind !== 'user')
           throw new Error('Abandonment requires explicit user authorization');
-        const pass = deps.store.getPass(sessionId, command.passId);
-        if (!deps.executionPlan(sessionId, pass.id) || pass.status === 'completed')
-          throw new Error('Only an unfinished managed Pass may be abandoned');
-        const records = deps
-          .checkoutRecords(sessionId)
-          .filter((record) => record.passId === pass.id && record.state !== 'released');
-        for (const record of records)
-          if (
-            deps.deliverIntegration({
-              sessionId,
-              passId: pass.id,
-              repositoryRoot: record.repositoryRoot,
-            })
-          )
-            throw new Error('Use authorized cleanup for the integrated Pass checkout');
-        for (const record of records) deps.markCheckoutAbandoned(sessionId, record);
         return recordStoredCommand(
           recordCommit,
           command.type,
-          deps.store.updatePass(sessionId, { passId: pass.id, status: 'cancelled' }),
+          abandonPass(sessionId, command.passId),
         );
       },
     },
@@ -145,10 +150,19 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
       },
     },
     'pass.update': {
-      effects: ['schedule', 'checkout-heads', 'worktree'],
+      effects: ['schedule', 'checkout-heads', 'worktree', 'planning', 'publication'],
       run({ session, actor, leader, recordCommit }, command) {
         const sessionId = session.id;
         requireLeader(actor, leader);
+        if (command.status === 'cancelled' && deps.executionPlan(sessionId, command.passId)) {
+          if (actor.kind !== 'user')
+            throw new Error('Abandonment requires explicit user authorization');
+          return recordStoredCommand(
+            recordCommit,
+            command.type,
+            abandonPass(sessionId, command.passId),
+          );
+        }
         if (command.status === 'running' && !deps.executionAllowed(sessionId, command.passId))
           throw new Error('Pass execution requires its registered Plan approval');
         if (
@@ -160,6 +174,12 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
           throw new Error('Scheduled Pass completion is owned by the runtime');
         if (command.status === 'completed') {
           const pass = deps.store.getPass(sessionId, command.passId);
+          if (
+            pass.status !== 'completed' &&
+            deps.executionPlan(sessionId, pass.id) &&
+            (pass.status !== 'running' || !deps.executionAllowed(sessionId, pass.id))
+          )
+            throw new Error('Pass completion requires active approved execution');
           const requirement = pass.reviewRequirement ?? deps.workflowFor(sessionId).reviewPolicy;
           const latest = deps.store
             .listReviews(sessionId)
@@ -173,6 +193,8 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
           ) {
             throw new Error('Pass requires an accepted review of its current revision');
           }
+          if (!deps.completionEvidence(sessionId, pass.id))
+            throw new Error('Pass requires accepted integration and cleanup evidence');
         }
         return recordStoredCommand(
           recordCommit,

@@ -542,8 +542,8 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
-- Managed Plans stay open for cancelled required Passes and for declared
-  repository delivery that lacks accepted integration or cleanup evidence.
+- Managed Plans distinguish abandonment from completion. Required repository
+  delivery needs accepted integration and cleanup evidence.
 
 - Uninstall blocks new runtime starts and waits for the recorded runtime
   process to exit before removing managed data.
