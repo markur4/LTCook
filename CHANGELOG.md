@@ -342,6 +342,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- Managed tools resolve authority from the current native Session or Pass
+  binding. Ambiguous identities do not gain managed execution access.
+
 - Open BugHunter from the left Services sidebar. Activity’s **Workspace Services**
   section tracks the active workspace, and **Check global** runs a model-free
   Instruction Audit of shared instructions from the left sidebar.

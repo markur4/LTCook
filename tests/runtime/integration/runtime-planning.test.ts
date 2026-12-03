@@ -1589,6 +1589,15 @@ describe('authoritative planning workflow', () => {
           path: checkout,
           passId: approved.passId,
         });
+        const policyRequest = {
+          nativeAgentId: dispatched.nativeAgentId,
+          workspaceRoot: checkout,
+          operation: 'turn',
+        } as const;
+        expect(f.runtime.nativeWorkflowPolicy(policyRequest)).toMatchObject({
+          managed: true,
+          execution: true,
+        });
         const worktrees = git('worktree', 'list', '--porcelain');
         await f.runtime.close();
         const reopened = createRuntime({
@@ -1598,7 +1607,15 @@ describe('authoritative planning workflow', () => {
           agents: f.agents,
         });
         try {
+          expect(reopened.nativeWorkflowPolicy(policyRequest)).toMatchObject({
+            managed: true,
+            execution: false,
+          });
           await reopened.openSession({ id, workspaceRoot: f.original });
+          expect(reopened.nativeWorkflowPolicy(policyRequest)).toMatchObject({
+            managed: true,
+            execution: true,
+          });
           expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
             kind: 'assigned',
             path: checkout,

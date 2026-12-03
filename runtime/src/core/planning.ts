@@ -1005,10 +1005,8 @@ export class PlanningWorkflow {
             .map(({ id }) => id),
         );
         const leaderKey = this.store
-          .listBindings(sessionId)
-          .find(
-            (entry) => entry.nativeAgentId === nativeAgentId && entry.state === 'bound',
-          )?.memberKey;
+          .sessionBindingsForAgent(sessionId, nativeAgentId)
+          .find((entry) => entry.state === 'bound')?.memberKey;
         for (const record of this.list(sessionId)) {
           if (
             !['preparing', 'prefill', 'finalize'].includes(record.stage) ||

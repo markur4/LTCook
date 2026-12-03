@@ -79,7 +79,11 @@ import type {
   ToolAuthorization,
   WorkspaceToolAuthorization,
 } from '../workflow-api/index.js';
-import { CoordinationStore } from '../storage/coordination.js';
+import {
+  CoordinationStore,
+  passAgentRecords,
+  type PassAgentBinding,
+} from '../storage/coordination.js';
 import { canonicalWorkspace } from './workspace.js';
 import type { RiedService } from '../repository/discovery.js';
 import type { RiedRequest } from '../repository/requests.js';
@@ -134,10 +138,7 @@ type RuntimeOptions = {
   evaluation?: { sessionId: string; toolBudget?: number };
 };
 
-type PassAgentBinding = NativeBinding & { id: string; passId: string; repositoryRoot?: string };
-
 const passWorktreeRecords = 'pass-worktree';
-const passAgentRecords = 'pass-agent';
 const deliverRecords = 'deliver-operation';
 const deliverIntegrationRecords = 'deliver-integration';
 const goalReportMissing = 'The assigned native turn settled without an accepted Task report';
@@ -397,9 +398,14 @@ export class RuntimeController implements RuntimeControllerContract {
   }
 
   private boundAgent(sessionId: string, nativeAgentId: string) {
-    return [...this.store.listBindings(sessionId), ...this.passAgents(sessionId)].find(
-      (binding) => binding.nativeAgentId === nativeAgentId && binding.state === 'bound',
-    );
+    const bindings = [
+      ...this.store.sessionBindingsForAgent(sessionId, nativeAgentId),
+      ...this.store.passBindingsForAgent(sessionId, nativeAgentId),
+    ];
+    const [binding] = bindings;
+    if (bindings.length !== 1 || binding?.state !== 'bound') return;
+    const [managedSessionId, otherSession] = this.store.sessionsForNativeAgent(nativeAgentId);
+    if (managedSessionId === sessionId && otherSession === undefined) return binding;
   }
 
   isAgentBound(sessionId: string, nativeAgentId: string): boolean {
@@ -792,8 +798,8 @@ export class RuntimeController implements RuntimeControllerContract {
   }
 
   deliverSession(nativeAgentId: string): string | undefined {
-    const sessionId = this.managedSessionForAgent(nativeAgentId);
-    if (!sessionId) return undefined;
+    const [sessionId, otherSession] = this.store.sessionsForNativeAgent(nativeAgentId);
+    if (!sessionId || otherSession) return undefined;
     try {
       this.deliverBinding(sessionId, nativeAgentId, 'status');
       return sessionId;
@@ -1579,15 +1585,9 @@ export class RuntimeController implements RuntimeControllerContract {
   }
 
   managedSessionForAgent(nativeAgentId: string): string | undefined {
-    return this.store
-      .listSessions()
-      .find(
-        ({ id }) =>
-          id === nativeAgentId ||
-          this.boundAgent(id, nativeAgentId) ||
-          this.passAgents(id).some((binding) => binding.nativeAgentId === nativeAgentId) ||
-          this.store.listBindings(id).some((binding) => binding.nativeAgentId === nativeAgentId),
-      )?.id;
+    const sessions = this.store.sessionsForNativeAgent(nativeAgentId);
+    if (sessions.length > 1) throw new Error('The native agent has ambiguous Session bindings');
+    return sessions[0];
   }
 
   reserveWorkflowAgent(nativeAgentId: string, sessionId: string, workspaceRoot: string): void {
@@ -1643,13 +1643,25 @@ export class RuntimeController implements RuntimeControllerContract {
     const launch = this.workflowLaunches.get(input.nativeAgentId);
     const sessionId = this.managedSessionForAgent(input.nativeAgentId) ?? launch?.sessionId;
     if (!sessionId) return { managed: false };
+    return this.workflowPolicyForBinding(
+      input,
+      sessionId,
+      this.boundAgent(sessionId, input.nativeAgentId),
+    );
+  }
+
+  private workflowPolicyForBinding(
+    input: NativeWorkflowPolicyRequest,
+    sessionId: string,
+    binding: NativeBinding | PassAgentBinding | undefined,
+  ): NativeWorkflowPolicy {
+    const launch = this.workflowLaunches.get(input.nativeAgentId);
     const session = this.session(sessionId);
     if (session.teamId === bugHunterTeamId || sessionId === this.evaluationSessionId)
       return { managed: false };
     const workspaceRoot = canonicalWorkspace(input.workspaceRoot);
     this.assertNativeWorkflowWorkspace(workspaceRoot);
     const sessionMode = readSessionMode(this.store, sessionId);
-    const binding = this.boundAgent(sessionId, input.nativeAgentId);
     if (!binding) {
       if (input.operation !== 'create' || launch?.workspaceRoot !== workspaceRoot)
         throw new Error('The managed native agent has no verified Session binding');
@@ -1664,9 +1676,7 @@ export class RuntimeController implements RuntimeControllerContract {
     }
     if (binding.workspaceRoot !== workspaceRoot)
       throw new Error('The native workspace changed after binding');
-    const scoped = this.passAgents(sessionId).find(
-      (candidate) => candidate.nativeAgentId === input.nativeAgentId,
-    );
+    const scoped = 'passId' in binding ? binding : undefined;
     let execution = false;
     if (scoped) {
       const checkout = this.checkoutRecord(sessionId, scoped.passId, scoped.repositoryRoot);
@@ -1678,6 +1688,7 @@ export class RuntimeController implements RuntimeControllerContract {
       )
         throw new Error('The authenticated Pass checkout is unavailable');
       execution =
+        this.initializedSessions.has(sessionId) &&
         !this.member(session, binding.memberKey).readOnly &&
         this.scheduler.isActiveExecutionPass(sessionId, scoped.passId) &&
         this.store.listAssignments(sessionId).some((assignment) => {
@@ -1720,7 +1731,9 @@ export class RuntimeController implements RuntimeControllerContract {
     if (policy.mode === 'chat')
       throw new Error('Select a preparation Mode to edit registered workflow documents');
     const session = this.session(policy.sessionId);
-    const auth = this.authorizeToolCall(policy.sessionId, nativeAgentId, 'edit', { path: file });
+    const auth = this.authorizeWorkspaceTool(policy.sessionId, nativeAgentId, 'edit', {
+      path: file,
+    });
     if (!auth.allowed) throw new Error(auth.reason);
     if (!this.preparationFileAllowed(session, nativeAgentId, auth.workspaceRoot, file))
       throw new Error('This command requires an exact preparation write grant');
@@ -5497,17 +5510,27 @@ Task to register: ${input.description}`,
     input: Record<string, unknown>,
     nativeContext?: { cwd: string; policyRevision: number },
   ): ToolAuthorization {
-    const authorization = this.authorizeToolCall(sessionId, nativeAgentId, toolName, input);
+    this.assertOpen();
+    const binding = this.boundAgent(sessionId, nativeAgentId);
+    const authorization = this.authorizeToolCall(
+      sessionId,
+      nativeAgentId,
+      toolName,
+      input,
+      binding,
+    );
     if (!nativeContext || !authorization.allowed)
       return { allowed: authorization.allowed, reason: authorization.reason };
 
     let policy: NativeWorkflowPolicy;
     try {
-      policy = this.nativeWorkflowPolicy({
-        nativeAgentId,
-        workspaceRoot: nativeContext.cwd,
-        operation: 'turn',
-      });
+      if (!binding)
+        return { allowed: false, reason: 'Native identity is not bound to this Session' };
+      policy = this.workflowPolicyForBinding(
+        { nativeAgentId, workspaceRoot: nativeContext.cwd, operation: 'turn' },
+        sessionId,
+        binding,
+      );
     } catch (error) {
       return {
         allowed: false,
@@ -5553,7 +5576,13 @@ Task to register: ${input.description}`,
           .list(sessionId)
           .find((record) => record.design.path === input.path || record.plan.path === input.path);
         if (!plan) {
-          const validation = this.authorizeToolCall(sessionId, nativeAgentId, 'edit', input);
+          const validation = this.authorizeToolCall(
+            sessionId,
+            nativeAgentId,
+            'edit',
+            input,
+            binding,
+          );
           if (
             validation.allowed &&
             this.preparationFileAllowed(
@@ -5604,15 +5633,22 @@ Task to register: ${input.description}`,
     toolName: string,
     input: Record<string, unknown>,
   ): WorkspaceToolAuthorization {
-    return this.authorizeToolCall(sessionId, nativeAgentId, toolName, input);
+    this.assertOpen();
+    return this.authorizeToolCall(
+      sessionId,
+      nativeAgentId,
+      toolName,
+      input,
+      this.boundAgent(sessionId, nativeAgentId),
+    );
   }
   private authorizeToolCall(
     sessionId: string,
     nativeAgentId: string,
     toolName: string,
     input: Record<string, unknown>,
+    binding: NativeBinding | PassAgentBinding | undefined,
   ): WorkspaceToolAuthorization {
-    this.assertOpen();
     if (toolName === DELIVER_TOOL_NAME) {
       if (!validDeliverInput(input))
         return { allowed: false, reason: 'Invalid Deliver arguments.' };
@@ -5646,15 +5682,14 @@ Task to register: ${input.description}`,
     }
     const session = this.session(sessionId);
     const { members, leaderKey, reviewPolicy } = this.teamFor(session).definition;
-    const binding = this.boundAgent(sessionId, nativeAgentId);
-    const member = members.find(({ key }) => key === binding?.memberKey);
+    const member = binding && members.find(({ key }) => key === binding.memberKey);
     if (!this.initializedSessions.has(sessionId))
       return {
         allowed: false,
         reason: 'Session native bindings have not been reconciled',
         unbound: !member,
       };
-    if (!member)
+    if (!binding || !member)
       return {
         allowed: false,
         reason: 'Native identity is not bound to this Session',
@@ -5682,10 +5717,8 @@ Task to register: ${input.description}`,
         reason: 'Registered Goal document',
         workspaceRoot: path.dirname(input.path),
       };
-    const scoped = this.passAgents(sessionId).find(
-      (entry) => entry.nativeAgentId === nativeAgentId,
-    );
-    if (scoped) {
+    if ('passId' in binding) {
+      const scoped = binding;
       const checkout = this.checkoutRecord(sessionId, scoped.passId, scoped.repositoryRoot);
       if (
         checkout?.state !== 'ready' ||
