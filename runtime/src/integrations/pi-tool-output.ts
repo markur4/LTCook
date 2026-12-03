@@ -91,7 +91,8 @@ function boundedOutput(
 
 const bypassParameter = Type.Optional(
   Type.Boolean({
-    description: 'Keep native output for this invocation when exact data is needed.',
+    description:
+      'Leave unset for ordinary diagnostics, logs, tests, builds, and verification. Set true only when the raw result is needed byte-for-byte, such as a patch or structured data for automated parsing.',
   }),
 );
 
