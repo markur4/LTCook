@@ -1425,12 +1425,6 @@ acceptance: try {
     await runtime.close();
     runtime = createController();
     api.setRuntime(runtime);
-    await runtime.openSession({
-      id: leaderId,
-      workspaceRoot: workspace,
-      leaderAgentId: leaderId,
-      teamSelection: 'default-minimal',
-    });
     assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
     await browser('reload');
     await browser('set', 'viewport', '390', '844');
@@ -1438,7 +1432,9 @@ acceptance: try {
     await browser('wait', indicator);
     assert.match(await browser('get', 'text', indicator), /Goal paused/);
     await browser('click', `${indicator} [aria-label="Goal paused"]`);
-    await clickButton('Resume Goal');
+    const resume = `${card} [aria-label="Resume Goal"]`;
+    await browser('wait', resume);
+    await browser('click', resume);
     await waitForState(
       'resumed Goal',
       () => runtime!.snapshot(leaderId).goal?.status === 'pursuing',

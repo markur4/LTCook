@@ -55,10 +55,16 @@ type WorkflowStatusProps = {
 
 export function WorkflowStatus(props: WorkflowStatusProps) {
   const [attempt, setAttempt] = useState(0);
+  const managed = useAgent(
+    props.agentId,
+    ({ metadata }) => metadata[workflowAgentMetadataKey] === props.agentId,
+  );
+  if (!managed && !props.fallback) return null;
   return (
     <ObservedWorkflowStatus
       key={JSON.stringify([props.hostId, props.workspaceId, props.agentId, attempt])}
       {...props}
+      managed={managed === true}
       onReconnect={() => setAttempt((value) => value + 1)}
     />
   );
@@ -73,12 +79,9 @@ function ObservedWorkflowStatus({
   fallback,
   surface,
   onReconnect,
-}: WorkflowStatusProps & { onReconnect(): void }) {
+  managed,
+}: WorkflowStatusProps & { managed: boolean; onReconnect(): void }) {
   const observed = useWorkflowState(agentId);
-  const managed = useAgent(
-    agentId,
-    ({ metadata }) => metadata[workflowAgentMetadataKey] === agentId,
-  );
   const state = observed.snapshot?.leaderAgentId === agentId ? observed.snapshot : undefined;
   const workflow = state ? state.workflow : fallback?.workflow;
   const sessionId = state?.sessionId ?? fallback?.sessionId;

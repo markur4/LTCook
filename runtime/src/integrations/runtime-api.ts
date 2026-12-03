@@ -859,7 +859,7 @@ export class RuntimeApi {
           .parse(parsed);
         const runtime = this.runtime;
         const read = () => readWorkflowState(this.runtime, scope);
-        const snapshot = read();
+        let snapshot = read();
         if (!snapshot) {
           response.writeHead(404).end('{}');
           return;
@@ -867,6 +867,16 @@ export class RuntimeApi {
         const { command } = scope;
         if (command && runtime) {
           if (scope.observe) throw new Error('Workflow observation cannot carry a command.');
+          const { session } = runtime.snapshot(snapshot.sessionId);
+          this.activation.register(session.workspaceRoot, session.id);
+          await runtime.openSession({
+            id: session.id,
+            teamSelection: session.teamId,
+            workspaceRoot: session.workspaceRoot,
+          });
+          snapshot = read();
+          if (runtime !== this.runtime || snapshot?.sessionId !== session.id)
+            throw new Error('The active LTCook Session binding changed.');
           if ('planId' in command && command.planId && command.planId !== snapshot.workflow?.planId)
             throw new Error('The active Plan changed. Refresh the workflow before retrying.');
           const selectedGoal =
@@ -877,8 +887,6 @@ export class RuntimeApi {
                 : undefined;
           if (selectedGoal && selectedGoal !== snapshot.goal?.id)
             throw new Error('The active Goal changed. Refresh the workflow before retrying.');
-          const sessionRoot = runtime.snapshot(snapshot.sessionId).session.workspaceRoot;
-          this.activation.register(sessionRoot, snapshot.sessionId);
           await runtime.execute(snapshot.sessionId, { kind: 'user' }, command);
           response.writeHead(200).end(JSON.stringify(read() ?? { kind: 'unavailable' }));
           return;

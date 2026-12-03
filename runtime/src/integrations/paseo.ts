@@ -1424,7 +1424,7 @@ export async function createPaseoAgentBackend(input: {
             env: agentEnv,
             metadata: {
               [RESOLVED_MODEL_METADATA_KEY]: model,
-              [workflowAgentMetadataKey]: nativeAgentId,
+              ...(!parent && !options.passId && { [workflowAgentMetadataKey]: nativeAgentId }),
               ...(options.teamId === bugHunterTeamId ? { [BUG_HUNTER_AGENT_METADATA]: true } : {}),
             },
           },

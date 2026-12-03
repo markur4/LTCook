@@ -3604,6 +3604,8 @@ Task to register: ${input.description}`,
         'planning.approve',
         'planning.reject',
         'planning.abandon',
+        'decision.create',
+        'decision.answer',
         'pass.abandon',
       ].includes(command.type)
     )
