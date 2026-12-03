@@ -65,8 +65,10 @@ entry to its issue.
 
 The [CSC report](code-smells.md) has the findings and verification evidence. The Explorer prerequisite shipped in [PR #62](https://github.com/markur4/LTCook/pull/62), and async workspace preparation shipped in [PR #75](https://github.com/markur4/LTCook/pull/75), recorded in [issue #99](https://github.com/markur4/LTCook/issues/99).
 
-The December 3 reconciliation retains the relative order of the remaining
-planned Passes. The new architectural follow-ups are listed under
+[CSC coordination PR #196](https://github.com/markur4/LTCook/pull/196#pass-sequence)
+tracks the order and dependencies of the architectural cleanup, including
+where an implementation Pass may need a separate PR. This backlog retains the
+scheduled Pass order. The new architectural follow-ups are listed under
 [Deferred](#deferred). The [Paseo pin qualification](https://github.com/markur4/LTCook/issues/128)
 retains its separate candidate and platform decision.
 

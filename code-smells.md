@@ -7,6 +7,8 @@ including [Native Modes / Deliver PR #191](https://github.com/markur4/LTCook/pul
 The review covers major ownership, traversal, and primary workflows. The
 optional deep edge-case scan was declined. GitHub Issues own actionable scope
 and [BACKLOG.md](BACKLOG.md#architecture-follow-ups) owns Pass order.
+[CSC coordination PR #196](https://github.com/markur4/LTCook/pull/196#pass-sequence)
+tracks dependencies, execution PRs, and outstanding decisions.
 
 - [Decisions and acceptance](#decisions-and-acceptance)
 - [Original CSC sequencing decisions](#original-csc-sequencing-decisions)
