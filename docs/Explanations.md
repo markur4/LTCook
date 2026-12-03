@@ -566,18 +566,16 @@ scoped approvals, and native bindings.
 It is not a configuration database or transcript mirror.
 
 The runtime's `pass.create` record tracks a Pass and can reference a Plan
-document through `planRef`. For a scheduled Pass, the runtime dispatches review
-after every other Task recorded for that Pass finishes. It completes the
-coordination record after those Tasks and the Team's review requirements are
-satisfied. Task, Step, and report changes invalidate an earlier revision's
-review. The full Team requires independent review, and the minimal Team permits
-self-review. A completed record is final.
+document through `planRef`. Review covers the current candidate. The full Team
+requires independent review, and the minimal Team permits self-review.
 
-The current scheduler has no post-review delivery stage. The Leader tracks
-delivery Tasks such as target integration and cleanup in the Pass checklist.
-The workflow owns those Tasks and the criteria for reporting Done. If the
-agreed delivery route is blocked, keep the workflow Pass open and report the
-blocker.
+For an approved managed Pass with GitHub delivery, the Leader registers each
+repository's integration Task and its dependent cleanup Task. When the Team
+requires review or a final review Task is registered, the scheduler gates
+integration on acceptance of the current candidate. The Leader uses Deliver for
+approved integration and cleanup. The Pass waits for verified integration and
+checkout release. A delivery blocker keeps the Pass open until resolved. A
+completed record is final.
 
 Scheduled Pass Tasks have stable request IDs, optional assignees, dependency IDs,
 named verification requirements, and exact approval scopes. Dependencies may
