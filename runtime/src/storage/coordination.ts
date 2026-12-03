@@ -38,6 +38,13 @@ type TaskRow = Omit<Task, 'passId' | 'blocker' | 'report' | 'phase' | 'requestId
   metadata: string;
 };
 type BindingRow = Omit<NativeBinding, 'blocker'> & { blocker: string | null };
+export type PassAgentBinding = NativeBinding & {
+  id: string;
+  passId: string;
+  repositoryRoot?: string;
+};
+export const passAgentRecords = 'pass-agent';
+
 type PassRow = Omit<Pass, 'planRef'> & { planRef: string | null };
 const SCHEMA_VERSION = 4;
 
@@ -1016,6 +1023,33 @@ export class CoordinationStore implements CoordinationApi {
         binding.blocker ?? null,
       );
     return binding;
+  }
+  sessionBindingsForAgent(sessionId: string, nativeAgentId: string): NativeBinding[] {
+    return this.rows<BindingRow>(
+      'SELECT session_id AS sessionId, team_id AS teamId, member_key AS memberKey, native_agent_id AS nativeAgentId, workspace_root AS workspaceRoot, state, blocker FROM bindings WHERE session_id = ? AND native_agent_id = ?',
+      sessionId,
+      nativeAgentId,
+    ).map(({ blocker, ...binding }) => ({ ...binding, ...(blocker === null ? {} : { blocker }) }));
+  }
+  passBindingsForAgent(sessionId: string, nativeAgentId: string): PassAgentBinding[] {
+    return this.rows<{ value: string }>(
+      "SELECT value FROM workflow_records WHERE session_id = ? AND kind = ? AND json_extract(value, '$.nativeAgentId') = ?",
+      sessionId,
+      passAgentRecords,
+      nativeAgentId,
+    ).map(({ value }) => JSON.parse(value) as PassAgentBinding);
+  }
+  sessionsForNativeAgent(nativeAgentId: string): string[] {
+    return this.rows<{ sessionId: string }>(
+      `SELECT id AS sessionId FROM sessions WHERE id = ?
+       UNION SELECT session_id FROM bindings WHERE native_agent_id = ?
+       UNION SELECT session_id FROM workflow_records WHERE kind = ? AND json_extract(value, '$.nativeAgentId') = ?
+       LIMIT 2`,
+      nativeAgentId,
+      nativeAgentId,
+      passAgentRecords,
+      nativeAgentId,
+    ).map(({ sessionId }) => sessionId);
   }
   listBindings(sessionId: string): NativeBinding[] {
     return this.rows<BindingRow>(

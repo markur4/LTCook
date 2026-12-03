@@ -12,9 +12,6 @@ const investigationTools = new Set([
   'find',
   'ls',
   'web_search',
-  'ltcook_web_search',
-  'ltcook_web_fetch',
-  'ltcook_web_content',
   'fetch_content',
   'get_search_content',
   'code_search',
@@ -23,11 +20,17 @@ const investigationTools = new Set([
   'ltcook_ried',
 ]);
 
+export function isManagedDiscoveryTool(name: unknown): name is string {
+  return isRepositoryTool(name) || isWebTool(name);
+}
+
 export function allowsRestrictedTool(name: string): boolean {
   // > The coordination tool enforces authority at the command level.
-  if (name === 'ltcook_team') return true;
   return (
-    investigationTools.has(name) || isRepositoryTool(name) || name === SESSION_MEMORY_TOOL_NAME
+    name === 'ltcook_team' ||
+    investigationTools.has(name) ||
+    isManagedDiscoveryTool(name) ||
+    name === SESSION_MEMORY_TOOL_NAME
   );
 }
 
@@ -37,10 +40,19 @@ export function nativeToolAllowed(readOnly: boolean, name: string): boolean {
 
 export function isManagedWorkspaceTool(name: unknown): name is string {
   return (
-    isWebTool(name) ||
-    isRepositoryTool(name) ||
+    isManagedDiscoveryTool(name) ||
     name === DELIVER_TOOL_NAME ||
     name === SESSION_MEMORY_TOOL_NAME ||
     name === WORKTREE_TOOL_NAME
+  );
+}
+
+/** Pi exposes its own workflow tools alongside the managed workspace routes. */
+export function isManagedPiTool(name: string): boolean {
+  return (
+    name === 'ltcook_team' ||
+    name === 'ltcook_original_tool_output' ||
+    name === 'ltcook_ried' ||
+    (name !== WORKTREE_TOOL_NAME && isManagedWorkspaceTool(name))
   );
 }

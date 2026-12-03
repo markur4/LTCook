@@ -32,14 +32,17 @@ import { repositoryEvidenceText } from '../tools/repository-evidence-text.js';
 import type { ToolDefinition } from '../tools/types.js';
 import {
   INSPECT_TOOL_NAME,
-  isRepositoryTool,
   REPO_LOCATE_TOOL_NAME,
   REPO_SEARCH_TIMEOUT_MS,
   SESSION_MEMORY_TOOL_NAME,
 } from '../tools/workspace-tools.js';
 import { sessionMemoryDescription, sessionMemoryInput } from '../tools/session-memory.js';
-import { isWebTool, webDefinitions } from '../tools/web.js';
-import { nativeToolAllowed } from '../tools/capabilities.js';
+import { webDefinitions } from '../tools/web.js';
+import {
+  isManagedDiscoveryTool,
+  isManagedPiTool,
+  nativeToolAllowed,
+} from '../tools/capabilities.js';
 import { loadTeam } from './team-loader.js';
 import {
   activeNativeWorkflowPolicy,
@@ -705,20 +708,12 @@ export default async function activate(
         } else if (operatorMcpPrefixes.some((prefix) => event.toolName.startsWith(prefix))) {
           if (!policy.execution)
             throw new Error('Operator MCP tools require an active approved Pass checkout.');
-        } else if (
-          event.toolName !== 'ltcook_team' &&
-          event.toolName !== DELIVER_TOOL_NAME &&
-          event.toolName !== SESSION_MEMORY_TOOL_NAME &&
-          event.toolName !== 'ltcook_original_tool_output' &&
-          event.toolName !== 'ltcook_ried' &&
-          !isRepositoryTool(event.toolName) &&
-          !isWebTool(event.toolName)
-        )
+        } else if (!isManagedPiTool(event.toolName))
           throw new Error('This native tool is unavailable under managed workflow policy.');
         await authorized(event.toolName, event.input, ctx.cwd, policy);
       } else {
         // > Repository and web tools use their existing invocation-time authorization.
-        if (isWebTool(event.toolName) || isRepositoryTool(event.toolName)) return;
+        if (isManagedDiscoveryTool(event.toolName)) return;
         const mutates = event.toolName === 'write' || event.toolName === 'edit';
         const file = 'path' in event.input ? event.input.path : undefined;
         if (
