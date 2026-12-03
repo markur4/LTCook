@@ -9,25 +9,18 @@ import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
-import { DELIVER_TOOL_NAME, type DeliverResult } from './tools/deliver.js';
+import type { DeliverResult } from './tools/deliver.js';
 import { managedDeliverTool } from './integrations/deliver-runtime.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
 import { readInspectGuidance } from './integrations/native-guidance.js';
-import { INSPECT_TOOL_NAME } from './tools/workspace-tools.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
 import { verifyDeployedBuild } from './integrations/deployed-build.js';
 import { PaseoWorkspaceServices } from './integrations/paseo-workspace-services.js';
 import { SessionWorktrees } from './integrations/session-worktrees.js';
 import { createColgrepProvider } from './repository/providers/colgrep.js';
 import type { RepositoryWorkspace } from './repository/workspace.js';
-import { InstructionAuditService } from './services/instruction-audit/service.js';
-import { InstructionAuditState } from './services/instruction-audit/state.js';
-import { continuousAuditLimitsFromEnvironment } from './services/instruction-audit/scheduler.js';
-import {
-  resolveAuditWorkspaceSources,
-  resolveInstructionSources,
-} from './services/instruction-audit/sources.js';
+import { startPaseoInstructionAudit } from './integrations/paseo-instruction-audit.js';
 import { createPaseoCatalog } from './integrations/paseo.js';
 import {
   repositoryIndexDiagnosticEvent,
@@ -191,8 +184,7 @@ async function run(): Promise<void> {
   let apiListening = false;
   let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   let evals: EvalRunService | undefined;
-  let instructionAudit: InstructionAuditService | undefined;
-  let disconnectAuditObservers: (() => void) | undefined;
+  let instructionAudit: Awaited<ReturnType<typeof startPaseoInstructionAudit>> | undefined;
   let memory: ConversationRecords | undefined;
   let workspaceServices: PaseoWorkspaceServices | undefined;
   let repositoryIndex: RepositoryIndexService | undefined;
@@ -242,7 +234,6 @@ async function run(): Promise<void> {
       if (bugScan) await attempt(() => bugScan!.service.close());
       if (repositoryIndex) await attempt(() => repositoryIndex!.close());
       if (memory) await attempt(() => memory!.close());
-      disconnectAuditObservers?.();
       if (instructionAudit) await attempt(() => instructionAudit!.close());
       if (runtime) await attempt(() => runtime!.close());
       if (evals) await attempt(() => evals!.close());
@@ -612,7 +603,7 @@ async function run(): Promise<void> {
         )
           workspaceMcp.refreshDeliverAvailability();
         if (event.type === 'session.created' || event.type === 'worktree.changed')
-          instructionAudit?.workspaceChanged();
+          instructionAudit?.audit.workspaceChanged();
         if (
           [
             'worktree.changed',
@@ -657,7 +648,7 @@ async function run(): Promise<void> {
     };
     api.setRuntime(runtimeController);
     runtimeController.recoverSubagentCleanup();
-    const { catalog, acceptObservation, resolveAuditSession } = createPaseoCatalog({
+    const catalogOptions = {
       api: nativeApi,
       runtime: runtimeController,
       appRoot,
@@ -665,83 +656,24 @@ async function run(): Promise<void> {
       tools,
       teamSelection,
       environment: process.env,
-    });
-    api.setCatalog(catalog, acceptObservation);
+    };
+    const catalogBinding = createPaseoCatalog(catalogOptions);
+    api.setCatalog(catalogBinding.catalog, catalogBinding.acceptObservation);
     try {
-      instructionAudit = new InstructionAuditService({
-        session: resolveAuditSession,
-        globalSources: () =>
-          resolveInstructionSources({
-            appRoot,
-            environment: process.env,
-            teams,
-            selectTeam: () => false,
-          }),
-        captureCatalog: (scope, source) => catalog.auditCapture(scope, source),
-        state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
-        continuous: continuousAuditLimitsFromEnvironment(process.env),
+      instructionAudit = await startPaseoInstructionAudit({
+        ...catalogOptions,
+        ...catalogBinding,
+        backend,
+        stateDirectory,
+        telemetry,
+        restartAvailable: Boolean(requestRestart),
         foregroundAllowed: () => runtimeController.canStartBackgroundInference(),
-        environment: process.env,
-        tools: new Set([
-          ...tools.definitions
-            .map(({ name }) => name)
-            .filter((name) => name !== INSPECT_TOOL_NAME && name !== DELIVER_TOOL_NAME),
-          'ltcook_team',
-          ...(requestRestart ? ['ltcook_restart'] : []),
-        ]),
-        record: (event) => telemetry.record(event),
-        async workspace(id) {
-          const native = await nativeApi.workspaces.ref(id).refresh();
-          const directory = native?.workspaceDirectory ?? native?.projectRootPath;
-          if (!directory || native?.internal || native?.archivingAt) return;
-          return resolveAuditWorkspaceSources({
-            id,
-            directory,
-            appRoot,
-            environment: process.env,
-            teams,
-            listTeamIds: (root) =>
-              new Set(runtimeController.listSessions(root).map(({ teamId }) => teamId)),
-            teamSelection,
-          });
-        },
       });
-      api.setInstructionAudit(instructionAudit);
-      instructionAudit.start();
-      const auditEvents = new AbortController();
-      const detachAgents = backend.subscribeLifecycle?.((agentId) => {
-        catalog.invalidate({ kind: 'agent', agentId });
-        instructionAudit?.foregroundChanged();
-      });
-      const detachWorkspaces = nativeApi.workspaces.subscribe((event) => {
-        catalog.invalidate();
-        if (event?.kind === 'upsert') instructionAudit?.workspaceChanged(event.workspace.id);
-        else instructionAudit?.workspaceChanged();
-      });
-      void nativeApi.workspaces.list({ subscribe: {} }).then(
-        ({ subscription }) => {
-          if (auditEvents.signal.aborted) void subscription?.release().catch(() => undefined);
-          else
-            auditEvents.signal.addEventListener(
-              'abort',
-              () => {
-                void subscription?.release().catch(() => undefined);
-              },
-              { once: true },
-            );
-        },
-        (error) => {
-          if (!auditEvents.signal.aborted)
-            void telemetry.log('warn', 'instruction-audit.workspace-events-unavailable', {
-              message: safeErrorMessage(error),
-            });
-        },
-      );
-      disconnectAuditObservers = () => {
-        detachAgents?.();
-        detachWorkspaces();
-        auditEvents.abort();
-      };
+      if (stopping) {
+        await instructionAudit.close();
+        return;
+      }
+      api.setInstructionAudit(instructionAudit.audit);
     } catch (error) {
       await telemetry.log('warn', 'instruction-audit.unavailable', {
         message: safeErrorMessage(error),
