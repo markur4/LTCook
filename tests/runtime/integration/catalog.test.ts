@@ -5,14 +5,20 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
+import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { catalogDetailSchema, catalogSnapshotSchema } from '@ltcook/inspection-contracts/catalog';
+import { RiedService } from '../../../runtime/src/repository/discovery.js';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import {
   CatalogPiObservations,
   createCatalogHarnessAdapter,
 } from '../../../runtime/src/services/catalog/harnesses.js';
 import { CatalogService } from '../../../runtime/src/services/catalog/service.js';
+import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
+import { createDeliverTool } from '../../../runtime/src/tools/deliver.js';
+import { createRiedTool } from '../../../runtime/src/tools/ried.js';
+import type { RuntimeController } from '../../../runtime/src/workflow-api/index.js';
 
 async function unusedPort(): Promise<number> {
   const server = createServer().listen(0, '127.0.0.1');
@@ -156,68 +162,147 @@ test('operator routes enforce authentication and disclose no historical source a
 });
 
 test('Catalog reports matching MCP offers without claiming native model exposure', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-catalog-offer-'));
+  const workspace = await openRepositoryWorkspace(root);
+  const scope = { kind: 'agent', agentId: 'fixture-agent' } as const;
+  const authority = '127.0.0.1:8080';
+  const api = new RuntimeApi(
+    {
+      nativeWorkflowPolicy: () => ({
+        managed: true,
+        sessionId: 'fixture-session',
+        mode: 'chat',
+        revision: 0,
+        workspaceRoot: workspace.root,
+        guidance: 'Fixture scope.',
+        execution: false,
+      }),
+    } as RuntimeController,
+    'catalog-fixture-operator',
+    authority,
+    new SessionActivation(),
+  );
+  const tools = new ToolCatalog([
+    createRiedTool(new RiedService(path.join(root, 'cache'))),
+    createDeliverTool(async () => {
+      throw new Error('Catalog must not invoke Deliver.');
+    }),
+  ]);
+  let deliverAvailable = true;
+  const mcp = new WorkspaceMcp(
+    tools,
+    authority,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => (deliverAvailable ? 'fixture-session' : undefined),
+    undefined,
+    async () => {
+      throw new Error('Catalog must not invoke workflow tools.');
+    },
+  );
+  let checkoutId = workspace.cacheIdentity;
+  let changeDeliverDuringCapture = false;
   const service = new CatalogService({
+    now: () => 100,
     resolve: async () => ({
       identity: 'fixture-agent-checkout',
       instructions: { roots: [], seeds: [], unavailable: [] },
       workspaces: new Map(),
       nativeSessionId: 'native-session',
-      checkoutId: 'fixture-checkout',
+      checkoutId,
       harness: 'codex',
     }),
     adapters: [
       {
         unavailable: [],
-        collect: () => ({
-          coverage: [],
-          entries: ['ltcook_ried', 'ltcook_deliver'].map((name) => ({
-            id: name,
-            name,
-            category: 'tools',
-            source: 'ltcook',
-            scopes: [{ kind: 'global' }],
-            provenance: [],
-            observations: [
-              {
-                claim: 'registered',
-                state: 'confirmed',
-                observedAt: 100,
-                freshness: 'current',
-                provenance: 'Runtime registry',
-              },
-            ],
-          })),
-        }),
+        collect: () => {
+          if (changeDeliverDuringCapture) deliverAvailable = true;
+          return {
+            coverage: [],
+            entries: tools.definitions.map(({ name }) => ({
+              id: `ltcook:tool:${name}`,
+              name,
+              category: 'tools',
+              source: 'ltcook',
+              scopes: [{ kind: 'global' }],
+              provenance: [],
+              observations: [
+                {
+                  claim: 'registered',
+                  state: 'confirmed',
+                  observedAt: 100,
+                  freshness: 'current',
+                  provenance: 'Runtime registry',
+                },
+              ],
+            })),
+          };
+        },
       },
     ],
   });
-  let checkoutId = 'fixture-checkout';
-  service.setWorkspaceToolOffer(async () => ({
-    checkoutId,
-    sessionKind: 'managed Codex',
-    restrictions: new Map([
-      ['ltcook_ried', undefined],
-      ['ltcook_deliver', 'Requires an authorized managed Pass.'],
-    ]),
-  }));
-  const scope = { kind: 'agent', agentId: 'fixture-agent' } as const;
-  const result = await service.snapshot(scope);
-  const ried = result.entries.find(({ name }) => name === 'ltcook_ried');
-  const deliver = result.entries.find(({ name }) => name === 'ltcook_deliver');
-  expect(ried?.observations).toMatchObject([
-    { claim: 'registered', state: 'confirmed' },
-    { claim: 'applicable', state: 'confirmed', checkoutId, nativeSessionId: 'native-session' },
-  ]);
-  expect(deliver?.observations.at(-1)).toMatchObject({
-    claim: 'applicable',
-    state: 'excluded',
-    reason: expect.stringContaining('Requires an authorized managed Pass.'),
-  });
-  checkoutId = 'previous-checkout';
-  const refreshed = await service.snapshot(scope, true);
-  expect(refreshed.entries.find(({ name }) => name === 'ltcook_ried')?.observations).toMatchObject([
-    { claim: 'registered', state: 'confirmed' },
-  ]);
+  api.setWorkspaceMcp(mcp);
+  api.setCatalog(service);
+  try {
+    const bearer = await mcp.grant(scope.agentId, workspace.root, true, true, true, true);
+    const initial = catalogSnapshotSchema.parse(await service.snapshot(scope));
+    const ried = initial.entries.find(({ name }) => name === 'ltcook_ried');
+    expect(ried?.observations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ claim: 'registered', state: 'confirmed' }),
+        expect.objectContaining({
+          claim: 'applicable',
+          state: 'confirmed',
+          checkoutId,
+          nativeSessionId: 'native-session',
+        }),
+      ]),
+    );
+    for (const name of ['ltcook_team', 'ltcook_workflow_document_write']) {
+      expect(initial.entries.find((entry) => entry.name === name)).toMatchObject({
+        transport: 'mcp',
+        observations: expect.arrayContaining([
+          expect.objectContaining({ claim: 'registered', state: 'confirmed' }),
+          expect.objectContaining({ claim: 'applicable', state: 'confirmed' }),
+        ]),
+      });
+    }
+    expect(initial.entries.flatMap(({ observations }) => observations)).not.toContainEqual(
+      expect.objectContaining({ claim: 'exposed' }),
+    );
+    expect(JSON.stringify(initial)).not.toContain(bearer);
+
+    deliverAvailable = false;
+    const previousDeliver = await service.detail(initial.id, 'ltcook:tool:ltcook_deliver');
+    expect(previousDeliver?.entry.observations).toContainEqual(
+      expect.objectContaining({ claim: 'applicable', state: 'confirmed', freshness: 'stale' }),
+    );
+    const updated = await service.snapshot(scope);
+    expect(updated.id).not.toBe(initial.id);
+    const updatedDeliver = updated.entries.find(({ name }) => name === 'ltcook_deliver');
+    expect(updatedDeliver?.observations).toContainEqual(
+      expect.objectContaining({
+        claim: 'applicable',
+        state: 'excluded',
+        reason: expect.stringContaining('Requires an authorized managed preparation or Pass.'),
+      }),
+    );
+
+    changeDeliverDuringCapture = true;
+    await expect(service.snapshot(scope, true)).rejects.toThrow('Catalog scope changed');
+    changeDeliverDuringCapture = false;
+
+    checkoutId = 'different-checkout';
+    const refreshed = await service.snapshot(scope);
+    expect(
+      refreshed.entries.find(({ name }) => name === 'ltcook_ried')?.observations,
+    ).toMatchObject([{ claim: 'registered', state: 'confirmed' }]);
+  } finally {
+    await api.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('manual Global refresh lists a configured Codex MCP server without contacting it', async () => {

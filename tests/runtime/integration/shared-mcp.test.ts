@@ -763,7 +763,32 @@ test('managed Codex offers scoped inventory and Inspect across verified checkout
   const authority = await localAuthority();
   const ried = new RiedService(path.join(root, 'cache'), undefined, () => ({ PATH: '' }));
   const tools = new ToolCatalog([...createTools(ried).definitions, createInspectTool()]);
-  const mcp = new WorkspaceMcp(tools, authority, undefined, undefined);
+  let inspectEnabled = true;
+  let holdFirstLookup = false;
+  const firstLookupStarted = Promise.withResolvers<void>();
+  const finishFirstLookup = Promise.withResolvers<void>();
+  const mcp = new WorkspaceMcp(
+    tools,
+    authority,
+    undefined,
+    undefined,
+    undefined,
+    async (workspaceRoot) => {
+      if (holdFirstLookup && workspaceRoot === first) {
+        firstLookupStarted.resolve();
+        await finishFirstLookup.promise;
+      }
+      return inspectEnabled;
+    },
+    undefined,
+    undefined,
+    async () => {
+      throw new Error('The checkout-read fixture does not execute workflow commands.');
+    },
+  );
+  await expect(mcp.grant('managed-codex', first, true, true, true, true)).rejects.toThrow(
+    'authorized workspace',
+  );
   const api = new RuntimeApi(
     undefined,
     'fixture-runtime-authority',
@@ -809,13 +834,12 @@ test('managed Codex offers scoped inventory and Inspect across verified checkout
       'ltcook_repo_locate',
       'ltcook_repo_search',
       'ltcook_ried',
+      'ltcook_team',
+      'ltcook_workflow_document_write',
     ]);
-    expect(await mcp.catalogToolOffer('managed-codex')).toMatchObject({
-      sessionKind: 'managed Codex',
-    });
-    expect(
-      (await mcp.catalogToolOffer('managed-codex'))?.restrictions.get('ltcook_deliver'),
-    ).toBeUndefined(); // Deliver is absent from this catalog.
+    const offer = await mcp.catalogToolOffer('managed-codex');
+    expect(offer?.sessionKind).toBe('managed Codex');
+    expect(offer?.restrictions.has('ltcook_deliver')).toBe(false);
     const inspect = { name: 'ltcook_explore_file', arguments: { file: 'value.json', mode: 'get' } };
     const summary = { name: 'ltcook_ried', arguments: { operation: 'summary' } };
     expect((await old.callTool(summary)).structuredContent).toMatchObject({
@@ -823,11 +847,19 @@ test('managed Codex offers scoped inventory and Inspect across verified checkout
     });
     expect(JSON.stringify((await old.callTool(inspect)).content)).toContain('first checkout');
 
+    holdFirstLookup = true;
+    const staleGrant = mcp.grant('managed-codex', first, true, true, true, true);
+    const staleGrantRejected = staleGrant.catch((error: unknown) => error);
+    await firstLookupStarted.promise;
     managedCheckout = second;
     await expect(old.listTools()).rejects.toThrow('authorized workspace');
     expect((await old.callTool(inspect)).isError).toBe(true);
     expect((await old.callTool(summary)).isError).toBe(true);
     const current = await connect(await mcp.grant('managed-codex', second, true, true, true, true));
+    finishFirstLookup.resolve();
+    expect(await staleGrantRejected).toMatchObject({
+      message: expect.stringContaining('authorized workspace'),
+    });
     expect((await current.callTool(summary)).structuredContent).toMatchObject({
       value: { workspaceRoot: second },
     });
@@ -848,10 +880,27 @@ test('managed Codex offers scoped inventory and Inspect across verified checkout
         })
       ).isError,
     ).toBe(true);
+
+    inspectEnabled = false;
+    const optedOut = await connect(
+      await mcp.grant('managed-codex', second, true, true, true, true),
+    );
+    await expectTools(optedOut, [
+      'ltcook_repo_locate',
+      'ltcook_repo_search',
+      'ltcook_ried',
+      'ltcook_team',
+      'ltcook_workflow_document_write',
+    ]);
+    expect(await optedOut.callTool(inspect)).toMatchObject({ isError: true });
+    expect((await optedOut.callTool(summary)).structuredContent).toMatchObject({
+      value: { workspaceRoot: second },
+    });
     await mcp.revoke('managed-codex');
     expect(await mcp.catalogToolOffer('managed-codex')).toBeUndefined();
-    await expect(current.listTools()).rejects.toThrow();
+    await expect(optedOut.listTools()).rejects.toThrow();
   } finally {
+    finishFirstLookup.resolve();
     await Promise.all(clients.map((client) => client.close()));
     await api.close();
     await rm(root, { recursive: true, force: true });

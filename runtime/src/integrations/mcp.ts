@@ -121,6 +121,8 @@ function offerRestriction(
   inspectAvailable: boolean,
   deliverAvailable: boolean,
 ): string | undefined {
+  if (name === TEAM_TOOL.name || name === DOCUMENT_WRITE_TOOL.name)
+    return grant.workflowManaged ? undefined : 'Requires a managed workflow MCP grant.';
   if (name === DELIVER_TOOL_NAME)
     return deliverAvailable ? undefined : 'Requires an authorized managed preparation or Pass.';
   if (name === INSPECT_TOOL_NAME && !inspectAvailable)
@@ -144,6 +146,7 @@ export class WorkspaceMcp {
   private readonly connections = new Map<string, Connection>();
   private readonly restartApprovals = new Map<string, RestartApproval>();
   private readonly descriptors: Tool[];
+  private readonly workflowTools: Tool[];
   private currentManagedCheckout?: (
     agentId: string,
     root: string,
@@ -182,6 +185,8 @@ export class WorkspaceMcp {
           : {}),
       }),
     );
+    this.workflowTools = this.invokeWorkflow ? [TEAM_TOOL, DOCUMENT_WRITE_TOOL] : [];
+    this.descriptors.push(...this.workflowTools);
   }
 
   async grant(
@@ -202,6 +207,13 @@ export class WorkspaceMcp {
       workspaceFileAccess &&
       this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
       ((await this.resolveInspectEnabled?.(workspaceRoot).catch(() => false)) ?? true);
+    // > Inspect resolution can outlast a checkout transition. Validate before replacing a grant.
+    if (
+      workflowManaged &&
+      (this.currentManagedCheckout?.(agentId, workspaceRoot, 'create') !== true ||
+        directoryIdentity(workspaceRoot) !== workspaceIdentity)
+    )
+      throw new Error('The authorized workspace is no longer available.');
     const existing = this.grants.get(agentId);
     if (
       existing?.workspaceRoot === workspaceRoot &&
@@ -262,6 +274,11 @@ export class WorkspaceMcp {
         : grant.deliveryOnly
           ? 'managed delivery-only'
           : 'ordinary',
+      workflowTools: this.workflowTools.map(({ name, description, inputSchema }) => ({
+        name,
+        description,
+        parameters: inputSchema,
+      })),
       restrictions: new Map(
         this.descriptors.map(({ name }) => [
           name,
@@ -367,7 +384,7 @@ export class WorkspaceMcp {
     return (
       this.tokens.get(grant.token) === grant &&
       (!grant.workflowManaged ||
-        (this.currentManagedCheckout?.(grant.agentId, grant.workspaceRoot, operation) ?? true))
+        this.currentManagedCheckout?.(grant.agentId, grant.workspaceRoot, operation) === true)
     );
   }
 
@@ -465,7 +482,6 @@ export class WorkspaceMcp {
       const tools = this.descriptors.filter(
         ({ name }) => !offerRestriction(grant, name, inspectAvailable, connection.deliverAvailable),
       );
-      if (grant.workflowManaged && this.invokeWorkflow) tools.push(TEAM_TOOL, DOCUMENT_WRITE_TOOL);
       return {
         tools:
           !grant.deliveryOnly &&

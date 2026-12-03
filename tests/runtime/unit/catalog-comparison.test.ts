@@ -133,6 +133,36 @@ test('excludes stale or misbound native evidence and rejects incomplete or unmat
   }
 });
 
+test('compares matching workspace adapter offers separately from native exposure', () => {
+  const tool = {
+    ...discoveredRead,
+    id: 'ltcook:tool:ltcook_ried',
+    name: 'ltcook_ried',
+    source: 'ltcook' as const,
+  };
+  const offered = (agentId: string, state: 'confirmed' | 'excluded') => ({
+    ...tool,
+    observations: [
+      {
+        ...observation(agentId, 'applicable', state),
+        provenance: 'Workspace MCP adapter offer',
+      },
+    ],
+  });
+  const [row] = compareCatalogSnapshots([
+    capture('eligible', [offered('eligible', 'confirmed')], 'codex'),
+    capture('restricted', [offered('restricted', 'excluded')], 'codex'),
+    capture('unverified', [offered('other-agent', 'confirmed')], 'codex'),
+  ]);
+  expect(row?.differs).toBe(true);
+  expect(
+    row?.cells.map(({ claims }) => claims.find(({ claim }) => claim === 'applicable')?.state),
+  ).toEqual(['confirmed', 'excluded', 'unknown']);
+  expect(
+    row?.cells.map(({ claims }) => claims.find(({ claim }) => claim === 'exposed')?.state),
+  ).toEqual(['unknown', 'unknown', 'unknown']);
+});
+
 test('preserves same-name variants and requires exact registration mappings across harnesses', () => {
   const pi = capture('pi-a', [
     { ...knownRead, restrictions: ['read-only'], parameters: { type: 'string' } },

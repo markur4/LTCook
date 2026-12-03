@@ -39,7 +39,7 @@ export interface CatalogComparisonRow {
 type AgentCapture = CatalogSnapshot & { scope: { kind: 'agent'; agentId: string } };
 
 const claimsByCategory = {
-  tools: ['configured', 'registered', 'active', 'exposed', 'executable'],
+  tools: ['configured', 'registered', 'applicable', 'active', 'exposed', 'executable'],
   instructions: ['applicable', 'selected', 'loaded'],
   skills: ['configured', 'applicable', 'active', 'selected', 'loaded', 'invoked'],
 } satisfies Record<CatalogCategory, readonly CatalogClaim[]>;
@@ -120,6 +120,7 @@ function cellFor(
   }
   const claims = (claimsByCategory[category] as readonly CatalogClaim[]).map((claim) => {
     const requiresBinding =
+      (category === 'tools' && claim === 'applicable') ||
       claim === 'active' ||
       claim === 'exposed' ||
       claim === 'executable' ||
