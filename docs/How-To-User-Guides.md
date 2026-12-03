@@ -1015,22 +1015,31 @@ follows the LTCook runtime lifecycle.
 
 ## Plan work and answer decisions
 
-Open an explicit project Session first. Have the Team write its Design under
-`<LTCOOK_RUNTIME_STATE_DIR>/documents/designs/`, using
-`Design-YYYY_MM_DD-HH_MM-<concise-title>.md`. Start planning with its absolute path:
+Open an explicit LTCook Session first. Managed Sessions start in Chat. Use
+`ltcook planning mode --session SESSION` to see the current Mode and its revision.
+Change it with `--set chat|design|plan --expected-revision REVISION` using the
+revision you just read. Selecting a Mode sets the working context. Core requires
+separate preparation grants or approved Pass assignments for changes.
 
 ```shell
-ltcook planning start --session SESSION --design /absolute/path/Design-2026_11_14-18_00-example.md --title example
-ltcook planning show --session SESSION --plan Plan-2026_11_14-18_05-example
-ltcook planning questions --session SESSION --plan Plan-2026_11_14-18_05-example
+ltcook planning design --session SESSION --title example
+ltcook planning continue --session SESSION --plan PLAN_ID
+ltcook planning show --session SESSION --plan PLAN_ID
 ```
 
-Use the registered Plan ID returned by `start`. Add `--prepare-only` to
-register the Design before Planning. When the Design is settled, use
-`ltcook planning continue --session SESSION --plan PLAN_ID --checkout INTENT.json`
-to create or adopt its preparation checkout. Use `--validation-path` for each
-authorized validation file. The same checkout and branch are used for that Pass.
-Deliver can publish the settled Design and Plan on the draft PR.
+Use the registered Plan ID returned by `design` or `start`. For direct Plan
+entry, run `ltcook planning start --session SESSION --title example`.
+When a Design already exists, use `start --design PATH` with its registered
+path. Add `--checkout INTENT.json` to the preparation command that should create
+or adopt the checkout. Use `--validation-path` for each authorized validation
+file. The same checkout and branch continue with the Pass. Deliver can
+publish the settled records on its draft PR.
+
+To open a Session with a managed Codex Leader, use
+`ltcook planning open-codex --session SESSION --workspace ROOT`. Managed Pi and
+Codex use the same Core state. Native permission enforcement in this increment
+requires Linux. The CLI remains available for approval when a native dialog is
+interrupted.
 
 `show` reads the presented Markdown and workflow state. Add `--json` for
 structured state.
@@ -1040,17 +1049,16 @@ inspect `questions` and answer explicitly through the authenticated CLI:
 
 ```shell
 ltcook planning answer --session SESSION --plan PLAN_ID --decision DECISION_ID --answer 'Use clean breaking changes'
-ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256
+ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256 --presentation PRESENTATION_ID
 ltcook planning reject --session SESSION --plan PLAN_ID
 ```
 
-Copy the presented revision from `show` when approving. Approval requires
+Copy the revision and presentation ID from `show` when approving. Approval requires
 finalization, complete topic coverage, answered mandatory categories and no
 outstanding blocking decisions. The revision covers the Plan text and the
-repository scope of every Pass. Rejection does not
-permit execution. Missing responses, defaults and cancellation remain pending.
-Session and Plan context are always explicit; these commands do not create a
-Session or infer one from the current directory.
+repository scope of every Pass. Rejection leaves execution unauthorized.
+Missing responses, defaults and cancellation remain pending. Supply the
+Session and Plan explicitly for every decision.
 
 After approval, Leader registers the initial execution Tasks and completes the
 scheduling handoff. The runtime dispatches eligible Tasks in creation order,

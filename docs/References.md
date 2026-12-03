@@ -78,12 +78,15 @@ commands provide launch operations and diagnostics:
 | `ltcook auth logout PROVIDER` | Sign out the shared Codex account for OpenAI, or the shared Pi credential for another provider. |
 | `ltcook auth check [--provider PROVIDER] [--model MODEL] [--json] [--no-refresh]` | Report credential readiness without printing credentials. Exit statuses are 0 ready, 1 not ready, and 2 invalid. `--no-refresh` applies to Pi credential checks. |
 | `ltcook launch write-native-config --workspace ROOT` | Write the private Pi settings and model registration under `PI_CODING_AGENT_DIR`; the Paseo config is not written by this command. |
-| `ltcook planning start --session SESSION --design PATH --title TITLE` | Request Plan prefill/finalization for a Design. |
+| `ltcook planning mode --session SESSION [--set MODE --expected-revision REVISION]` | Read or change the effective Session Mode using its current revision. |
+| `ltcook planning design --session SESSION --title TITLE` | Register a Design for Pass-Preparation. |
+| `ltcook planning open-codex --session SESSION --workspace ROOT` | Open an LTCook Session with a managed Codex Leader. |
+| `ltcook planning start --session SESSION --title TITLE [--design PATH]` | Start Planning directly or with a registered Design. |
 | `ltcook planning show --session SESSION --plan PLAN_ID [--json]` | Read current Plan Markdown and workflow state, or raw state with `--json`. |
 | `ltcook planning questions --session SESSION --plan PLAN_ID` | Inspect registered user decisions. |
 | `ltcook planning answer --session SESSION --plan PLAN_ID --decision ID --answer TEXT` | Persist an explicit authenticated user answer. |
 | `ltcook planning continue --session SESSION --plan PLAN_ID` | Continue authorized preparation or revise a presented Plan. |
-| `ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256` | Approve the exact presented Plan after coverage and decision gates pass. |
+| `ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256 --presentation PRESENTATION_ID` | Approve the exact Plan presentation after coverage and decision gates pass. |
 | `ltcook planning reject --session SESSION --plan PLAN_ID` | Reject execution. |
 | `ltcook guidance inspect --session SESSION [--agent ID]` | Inspect actual native loading and guidance diagnostics. |
 | `ltcook services start [--workspace ROOT]` | Start the LTCook Compose project in local mode. |
@@ -392,8 +395,7 @@ remove an owned checkout.
 | Initialized AppRC workspace settings and secrets | Optional project overrides; named registration is not required for a project path. |
 | Arbitrary workspace `.env` files | Not owned or loaded by LTCook automatically. |
 | `<appdata>/deployment` | Private Node, production application and service receipts. |
-| `<state>/runtime/documents/designs/Design-YYYY_MM_DD-HH_MM-title.md` | Team-authored Design, using creation-machine local time and timezone metadata. |
-| `<state>/runtime/documents/plans/Plan-YYYY_MM_DD-HH_MM-title.md` | Team-authored Plan; stable filename and append-only reporting convention. |
+| `<state>/runtime/documents` | Registered workflow document storage before checkout adoption. Core resolves each document by its stable identity. |
 | `<state>/runtime/coordination.sqlite` | Runtime coordination, document references, decisions and approval metadata. |
 | `<LTCOOK_RUNTIME_STATE_DIR>/workspace-organizer.json` | Workspace observations, classification deadlines, and archive state; separate from AppRC settings. |
 | Managed Paseo workspace and agent records | Auto-rename preference, first-prompt naming state, and manual title overrides. |
@@ -894,10 +896,15 @@ and returns `{"value":...}`. Planning CLI operations use the user bearer; native
 agents receive only their bound Session/agent credential. Agent-reported answers
 cannot authorize execution.
 
-Planning operations are `planning.start`, `planning.continue`, `planning.show`,
+The authenticated `mode.show` and `mode.set` commands read and change the
+Session Mode. Agent bindings can read the effective state. Only the user
+can change it, using the current Mode revision.
+
+Planning operations include `planning.design.start`, `planning.start`, `planning.continue`, `planning.show`,
 `planning.questions`, `planning.submit`, `decision.create`, `decision.answer`,
 `planning.approve` and `planning.reject`. Answers and approvals require explicit
-Session and Plan identity. Approval also requires the exact presented revision. Native user dialogs are correlated through the trusted host bridge;
+Session and Plan identity. Approval also requires the exact presented revision
+and presentation identity. Native user dialogs are correlated through the trusted host bridge;
 cancellation, missing events and timeouts remain pending. Duplicate matching
 responses are idempotent. The CLI provides recovery after interrupted delivery.
 
@@ -909,9 +916,9 @@ Passes to execute in dependency order. Teams seek renewed approval for material
 changes to the Design, scope or authorization. Record execution progress in the
 Tasks and Pass report.
 
-Initial document names use local timestamps and concise titles. Core retains
-timezone metadata and rejects collisions. A verified preparation checkout uses
-the registered `agents/draft-pr/` paths. Native file tools write the documents.
+New documents use registered canonical names and opaque identities. Core
+recovers relocation to the verified preparation checkout's `agents/draft-pr/`
+paths. A live path can change while the approved presentation remains available.
 `planning.show` exposes the exact presented revision, Markdown and Pass scope. See
 [planning and guidance](Explanations.md#guidance-and-planning) and the
 [CLI guide](How-To-User-Guides.md#plan-work-and-answer-decisions).

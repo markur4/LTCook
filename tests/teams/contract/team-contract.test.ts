@@ -6,7 +6,7 @@ import { loadSkillsFromDir } from '@earendil-works/pi-coding-agent';
 import type { TeamPackage } from '@ltcook/runtime/team-api';
 import defaultTeam from '@ltcook/team-default';
 import minimalTeam from '@ltcook/team-default-minimal';
-import { nativeToolAllowed } from '../../../runtime/src/integrations/native-policy.js';
+import { nativeToolAllowed } from '../../../runtime/src/tools/capabilities.js';
 
 const packages: TeamPackage[] = [defaultTeam, minimalTeam];
 const expectedMembers = new Map([

@@ -6,14 +6,9 @@ import type { BashOperations } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
 import { isWithin } from '../path-containment.js';
 import { isolatedLinuxSandboxArgs, linuxBubblewrap } from '../services/bugfix-verification.js';
-import { allowsRestrictedTool } from '../tools/capabilities.js';
 import type { NativeWorkflowPolicy } from '../workflow-api/index.js';
 
 export type ManagedNativePolicy = Extract<NativeWorkflowPolicy, { managed: true }>;
-
-export function nativeToolAllowed(readOnly: boolean, toolName: string): boolean {
-  return !readOnly || allowsRestrictedTool(toolName);
-}
 
 const PRIVATE_PARENT_KEYS = [
   'LTCOOK_API_TOKEN',

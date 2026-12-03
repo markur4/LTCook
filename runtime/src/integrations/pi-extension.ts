@@ -39,6 +39,7 @@ import {
 } from '../tools/workspace-tools.js';
 import { sessionMemoryDescription, sessionMemoryInput } from '../tools/session-memory.js';
 import { isWebTool, webDefinitions } from '../tools/web.js';
+import { nativeToolAllowed } from '../tools/capabilities.js';
 import { loadTeam } from './team-loader.js';
 import {
   activeNativeWorkflowPolicy,
@@ -46,7 +47,6 @@ import {
   literalNativeFile,
   managedFileOperations,
   managedPiShell,
-  nativeToolAllowed,
   type ManagedNativePolicy,
 } from './native-policy.js';
 import { installPiToolOutputCompression } from './pi-tool-output.js';

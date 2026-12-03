@@ -31,6 +31,10 @@ export function allowsRestrictedTool(name: string): boolean {
   );
 }
 
+export function nativeToolAllowed(readOnly: boolean, name: string): boolean {
+  return !readOnly || allowsRestrictedTool(name);
+}
+
 export function isManagedWorkspaceTool(name: unknown): name is string {
   return (
     isWebTool(name) ||

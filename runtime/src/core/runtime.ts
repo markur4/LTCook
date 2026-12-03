@@ -1536,6 +1536,8 @@ export class RuntimeController implements RuntimeControllerContract {
     const policy = this.nativeWorkflowPolicy({ nativeAgentId, workspaceRoot, operation: 'turn' });
     if (!policy.managed || !path.isAbsolute(file) || path.normalize(file) !== file)
       throw new Error('A managed, canonical document path is required');
+    if (policy.mode === 'chat')
+      throw new Error('Select a preparation Mode to edit registered workflow documents');
     const session = this.session(policy.sessionId);
     const auth = this.authorizeToolCall(policy.sessionId, nativeAgentId, 'edit', { path: file });
     if (!auth.allowed) throw new Error(auth.reason);
@@ -4698,6 +4700,8 @@ Task to register: ${input.description}`,
       return { allowed: false, reason: 'The Session Mode changed before tool execution' };
     if (toolName === 'bash' && !policy.execution)
       return { allowed: false, reason: 'Shell execution requires a current approved assignment' };
+    if (policy.mode === 'chat' && !policy.execution && ['write', 'edit'].includes(toolName))
+      return { allowed: false, reason: 'Select a preparation Mode to edit registered files' };
 
     if (toolName === 'read') {
       if (typeof input.path !== 'string' || !path.isAbsolute(input.path))

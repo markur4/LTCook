@@ -12,10 +12,8 @@ import type {
   TeamPackage,
 } from '../../../runtime/src/workflow-api/index.js';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
-import {
-  agentEnvironment,
-  nativeToolAllowed,
-} from '../../../runtime/src/integrations/native-policy.js';
+import { agentEnvironment } from '../../../runtime/src/integrations/native-policy.js';
+import { nativeToolAllowed } from '../../../runtime/src/tools/capabilities.js';
 import { panelSnapshot } from '../../../runtime/src/paseo-plugin/shared/panel-snapshot.js';
 import { Telemetry } from '../../../runtime/src/diagnostics/telemetry.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';

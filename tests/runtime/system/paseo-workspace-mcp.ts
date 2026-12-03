@@ -41,7 +41,11 @@ import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-lo
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
-import type { CreateAgentOptions, Task } from '../../../runtime/src/workflow-api/index.js';
+import type {
+  CreateAgentOptions,
+  PlanningRecord,
+  Task,
+} from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture, FakeAgents } from '../integration/runtime-fixtures.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
@@ -881,6 +885,10 @@ async function exercise(
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
     | { nativeTool: 'exec_command'; input: { cmd: string; nativeOutput?: boolean } }
     | {
+        nativeTool: 'ltcook_workflow_document_write';
+        input: { path: string; text: string };
+      }
+    | {
         nativeTool: typeof diagnosticMcpTool | typeof exactMcpTool;
         input: { format: 'text' | 'structured'; nativeOutput?: boolean };
       }
@@ -1109,6 +1117,35 @@ async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseo
     await assert.rejects(readFile(path.join(managedWorkspace, deniedFile)), { code: 'ENOENT' });
     assert.equal(await readFile(outside, 'utf8'), protectedContent);
     await assert.rejects(agent.setOptions({ plan_mode: true }), /LTCook controls managed Codex/);
+
+    const design = (await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      { type: 'planning.design.start', title: 'Scoped fixture Design' },
+    )) as PlanningRecord;
+    const designText = '# Scoped fixture Design\n';
+    await exercise(
+      agent,
+      'codex_managed_write_design',
+      {
+        nativeTool: 'ltcook_workflow_document_write',
+        input: { path: design.design.path, text: designText },
+      },
+      (content) => assert.match(content, /"digest"\s*:\s*"[0-9a-f]{64}"/),
+      false,
+    );
+    assert.equal(await readFile(design.design.path, 'utf8'), designText);
+    await exercise(
+      agent,
+      'codex_managed_write_outside_grant',
+      {
+        nativeTool: 'ltcook_workflow_document_write',
+        input: { path: path.join(managedWorkspace, deniedFile), text: designText },
+      },
+      (content) => assert.doesNotMatch(content, /"digest"\s*:/),
+      false,
+    );
+    await assert.rejects(readFile(path.join(managedWorkspace, deniedFile)), { code: 'ENOENT' });
 
     const unrelated = createRuntime({
       databasePath: ':memory:',

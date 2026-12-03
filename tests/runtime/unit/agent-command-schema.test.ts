@@ -193,7 +193,11 @@ test('Ollama coordination schema preserves commands and execution Pass requireme
   expect(create.anyOf).toHaveLength(2);
   expect(create.anyOf[0].properties.passId.description).toContain('must not be empty');
   expect(create.properties.requestId.description).toContain('must not be empty');
-  expect(original.properties.command.anyOf[0].properties.type.const).toBe('planning.show');
+  const commandTypes = original.properties.command.anyOf.map(
+    (branch: any) => branch.properties.type.const,
+  );
+  expect(commandTypes).toContain('planning.show');
+  expect(commandTypes).toContain('mode.show');
   const payload = {
     tools: [
       { type: 'function', function: { name: 'ltcook_team', parameters: original } },

@@ -190,7 +190,11 @@ function managedTurnParams(session, policy, params, profile, method) {
           ...session.ltcookWorkspaceMcp,
           enabled_tools: workspaceTools?.enabled_tools,
           default_tools_approval_mode: workspaceTools?.default_tools_approval_mode,
-          tools: workspaceTools?.tools,
+          tools: {
+            ...workspaceTools?.tools,
+            ltcook_team: { approval_mode: 'approve' },
+            ltcook_workflow_document_write: { approval_mode: 'approve' },
+          },
         },
       },
     }),

@@ -37,7 +37,8 @@ import {
   WORKTREE_TOOL_NAME,
   REPO_SEARCH_TOOL_NAME,
 } from '../tools/workspace-tools.js';
-import { agentEnvironment, nativeToolAllowed } from './native-policy.js';
+import { nativeToolAllowed } from '../tools/capabilities.js';
+import { agentEnvironment } from './native-policy.js';
 import { configurePiExtensions } from './pi-settings.js';
 import { isWithin } from '../path-containment.js';
 import { PASEO_EVAL_READ_ONLY_TOOLS } from '../guidance-api/index.js';
