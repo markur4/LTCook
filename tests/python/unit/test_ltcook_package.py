@@ -63,6 +63,18 @@ def _asset_source(root: Path) -> Path:
     )
     (contracts / "index.ts").write_text("export {};", encoding="utf-8")
     (contracts / "dist/index.js").write_text("export {};", encoding="utf-8")
+    inspection_contracts = root / "runtime/src/inspection-contracts"
+    (inspection_contracts / "dist").mkdir(parents=True)
+    (inspection_contracts / "package.json").write_text(
+        '{"name":"@ltcook/inspection-contracts"}', encoding="utf-8"
+    )
+    for module in ("catalog", "instruction-audit", "diagnostic-redaction"):
+        (inspection_contracts / f"{module}.ts").write_text(
+            "export {};", encoding="utf-8"
+        )
+        (inspection_contracts / f"dist/{module}.js").write_text(
+            "export {};", encoding="utf-8"
+        )
     for resource in ("rules/planning.md", "skills/ltcook-planning/SKILL.md"):
         path = root / "runtime/resources" / resource
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +97,8 @@ def _asset_source(root: Path) -> Path:
         "index.server.ts",
         "index.client.tsx",
         "shared/evals.ts",
+        "shared/catalog.ts",
+        "shared/instruction-audit.ts",
         "shared/team-catalog.ts",
         "shared/panel-snapshot.ts",
         "shared/panel-details.ts",
@@ -148,6 +162,10 @@ def test_bundle_archive_is_deterministic_and_excludes_development_installs(
     assert "runtime/src/models/contracts/package.json" in names
     assert "runtime/src/models/contracts/index.ts" in names
     assert "runtime/src/models/contracts/dist/index.js" in names
+    assert "runtime/src/inspection-contracts/package.json" in names
+    for module in ("catalog", "instruction-audit", "diagnostic-redaction"):
+        assert f"runtime/src/inspection-contracts/{module}.ts" in names
+        assert f"runtime/src/inspection-contracts/dist/{module}.js" in names
     assert "runtime/resources/skills/ltcook-planning/SKILL.md" in names
     assert "teams/default-minimal/dist/index.js" in names
     assert "containers/compose.yaml" in names
@@ -299,4 +317,16 @@ def test_bundle_rejects_missing_runtime_assets(tmp_path: Path, entry: str) -> No
     source = _asset_source(tmp_path / "source")
     (source / "runtime" / entry).unlink()
     with pytest.raises(FileNotFoundError, match="required before staging"):
+        archive_assets(source, tmp_path / "bundle.zip")
+
+
+def test_bundle_rejects_missing_compiled_contract_export(tmp_path: Path) -> None:
+    """Fail staging when the installed package cannot resolve a declared export."""
+    from ltcook_dev.packaging.package_assets import archive_assets
+
+    source = _asset_source(tmp_path / "source")
+    (source / "runtime/src/inspection-contracts/dist/instruction-audit.js").unlink()
+    with pytest.raises(
+        FileNotFoundError, match="Required runtime contract asset is missing"
+    ):
         archive_assets(source, tmp_path / "bundle.zip")

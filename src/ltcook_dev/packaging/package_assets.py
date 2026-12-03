@@ -31,10 +31,16 @@ REQUIRED_RUNTIME_ENTRIES = (
     "dist/guidance-api/index.js",
     "dist/workflow-api/index.js",
 )
-REQUIRED_MODEL_CONTRACT_ASSETS = (
+REQUIRED_CONTRACT_ASSETS = (
     "runtime/src/models/contracts/package.json",
     "runtime/src/models/contracts/index.ts",
     "runtime/src/models/contracts/dist/index.js",
+    "runtime/src/inspection-contracts/package.json",
+    *(
+        f"runtime/src/inspection-contracts/{entry}"
+        for module in ("catalog", "instruction-audit", "diagnostic-redaction")
+        for entry in (f"{module}.ts", f"dist/{module}.js")
+    ),
 )
 REQUIRED_PASEO_WEB_ASSETS = ("index.html", "ltcook-paseo-build.json")
 PACKAGED_WEB_BUILD_ASSETS = ("ltcook-build.json", "ltcook-build-check.js")
@@ -48,6 +54,8 @@ REQUIRED_PASEO_PLUGIN_ASSETS = (
     "index.server.ts",
     "index.client.tsx",
     "shared/evals.ts",
+    "shared/catalog.ts",
+    "shared/instruction-audit.ts",
     "shared/team-catalog.ts",
     "shared/panel-snapshot.ts",
     "shared/panel-details.ts",
@@ -177,12 +185,12 @@ def stage_assets(root: Path, destination: Path) -> tuple[Path, ...]:
             raise FileNotFoundError(
                 f"Compiled runtime entry is required before staging: {entry}"
             )
-    for asset in REQUIRED_MODEL_CONTRACT_ASSETS:
+    for asset in REQUIRED_CONTRACT_ASSETS:
         path = root / asset
         _no_links(path)
         if not path.is_file():
             raise FileNotFoundError(
-                f"Required model contract asset is missing: {asset}"
+                f"Required runtime contract asset is missing: {asset}"
             )
     web_directory = root / "runtime/dist/paseo-web"
     for name in REQUIRED_PASEO_WEB_ASSETS:
@@ -233,7 +241,7 @@ def stage_assets(root: Path, destination: Path) -> tuple[Path, ...]:
                 staging / "runtime/src" / boundary,
                 required=True,
             )
-        for asset in REQUIRED_MODEL_CONTRACT_ASSETS:
+        for asset in REQUIRED_CONTRACT_ASSETS:
             target = staging / asset
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / asset, target)
@@ -293,7 +301,7 @@ def validate_bundle(archive: Path) -> tuple[str, ...]:
         ),
         "runtime/src/workflow-api/commands.ts",
         *(f"runtime/{entry}" for entry in REQUIRED_RUNTIME_ENTRIES),
-        *REQUIRED_MODEL_CONTRACT_ASSETS,
+        *REQUIRED_CONTRACT_ASSETS,
         *(f"runtime/dist/paseo-plugin/{name}" for name in REQUIRED_PASEO_PLUGIN_ASSETS),
         *(
             f"runtime/dist/paseo-web/{name}"

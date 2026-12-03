@@ -234,6 +234,8 @@ File sizes screen for possible coupling; acceptance is actual ownership, not LOC
 
 **Required correction:** Put neutral schemas, types, relevant metadata and diagnostic redaction in actual domain owners; keep Paseo RPC and UI DTOs at the adapter. One schema owner, no duplicate compatibility definitions. Verify installed plugin imports, Catalog discovered/applicable/observed distinction, audit scope, redaction, freshness and representative native/GUI flows. No general shared-module dumping ground.
 
+**Implementation candidate.** [PR #214](https://github.com/markur4/LTCook/pull/214) gives Catalog, Instruction Audit and shared diagnostic redaction purpose-specific exports in the inspection-contracts workspace. Service and Paseo consumers use those exports. Bundle staging checks the source and compiled package entry points. Verification and accepted revision are recorded by the Pass.
+
 ### Primary operation traces and coverage
 
 - **Managed native tool:** adapter -> current bound identity -> Core tool policy -> NativeWorkflowAuthority native policy -> provider enforcement. [Core call path](https://github.com/markur4/LTCook/blob/2e0b8d92ee330e553b89a867c642715c3f327324/runtime/src/core/runtime.ts#L5395-L5533), [indexed lookup](https://github.com/markur4/LTCook/blob/2e0b8d92ee330e553b89a867c642715c3f327324/runtime/src/storage/coordination.ts#L1034-L1061). Preserve the distinct ordinary MCP grant and peer scope. No new primary-path bug or authority bypass was established.
