@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Value } from 'typebox/value';
 import team from '@ltcook/team-default-minimal';
 import {
@@ -62,6 +65,23 @@ const keptDiagnostic = 'MANAGED_DIAGNOSTIC_96BA';
 const originalDiagnostic = 'MANAGED_ORIGINAL_7D3E';
 let extractionCalls = 0;
 const originalOutputTool = 'ltcook_original_tool_output';
+const diagnosticMcpTool = 'mcp__fixture_diagnostics__diagnostics';
+const exactMcpTool = 'mcp__fixture_diagnostics__exact_diagnostics';
+const diagnosticMcpPath = '/fixture-diagnostics';
+const diagnosticMcpCalls: Array<'text' | 'structured'> = [];
+let exactMcpCalls = 0;
+
+function fixtureDiagnostics(source: string) {
+  return [
+    keptDiagnostic,
+    originalDiagnostic,
+    ...Array.from(
+      { length: 170 },
+      (_, index) => `Completed ${source} fixture step ${index + 1} with diagnostics available.`,
+    ),
+  ].join('\n');
+}
+
 let concurrentBash = false;
 const liveModel = process.env.LTCOOK_NATIVE_PI_MODEL;
 const verifyColgrep = Boolean(process.env.LTCOOK_COLGREP_DEPLOYMENT);
@@ -100,7 +120,10 @@ let argumentsJson = '{"operation":"summary"}';
 type FixtureTool = {
   type?: string;
   name?: string;
-  function?: { name: string };
+  function?: {
+    name: string;
+    parameters?: { maxProperties?: number; properties?: Record<string, unknown> };
+  };
   tools?: Array<{ name: string }>;
 };
 function toolNames(tools: FixtureTool[]) {
@@ -158,8 +181,76 @@ function verifyCodexRetryEvidence(content: string, lines: number[]) {
   );
 }
 
+async function serveDiagnosticMcp(request: IncomingMessage, response: ServerResponse) {
+  if (request.method !== 'POST') {
+    response.writeHead(405, { allow: 'POST' }).end();
+    return;
+  }
+  const server = new Server(
+    { name: 'fixture-diagnostics', version: '1' },
+    { capabilities: { tools: {} } },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [
+      {
+        name: 'diagnostics',
+        description: 'Read the offline fixture diagnostic report.',
+        inputSchema: {
+          type: 'object',
+          properties: { format: { type: 'string', enum: ['text', 'structured'] } },
+          required: ['format'],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: 'exact_diagnostics',
+        description: 'Read an exact diagnostic report with a fixed input shape.',
+        inputSchema: {
+          type: 'object',
+          properties: { format: { type: 'string', const: 'text' } },
+          required: ['format'],
+          additionalProperties: false,
+          maxProperties: 1,
+        },
+      },
+    ],
+  }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    try {
+      if (params.name === 'exact_diagnostics') {
+        assert.deepEqual(params.arguments, { format: 'text' });
+        exactMcpCalls++;
+        return { content: [{ type: 'text', text: fixtureDiagnostics('MCP exact') }] };
+      }
+      assert.equal(params.name, 'diagnostics');
+      const format = params.arguments?.format;
+      assert(format === 'text' || format === 'structured');
+      assert.deepEqual(params.arguments, { format });
+      diagnosticMcpCalls.push(format);
+      return {
+        content: [{ type: 'text', text: fixtureDiagnostics('MCP') }],
+        ...(format === 'structured' && { structuredContent: { retained: true } }),
+      };
+    } catch (error) {
+      providerError = error;
+      throw error;
+    }
+  });
+  const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
+  await server.connect(transport);
+  try {
+    await transport.handleRequest(request, response);
+  } finally {
+    await server.close();
+  }
+}
+
 const provider = createServer(async (request, response) => {
   try {
+    if (request.url === diagnosticMcpPath) {
+      await serveDiagnosticMcp(request, response);
+      return;
+    }
     if (request.method === 'GET') {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ object: 'list', data: [{ id: model, object: 'model' }] }));
@@ -192,10 +283,14 @@ const provider = createServer(async (request, response) => {
     const managedPi =
       (managedDeliver && marker === 'call_pi_managed_deliver') ||
       tool === 'bash' ||
+      tool === 'read' ||
+      tool === diagnosticMcpTool ||
+      tool === exactMcpTool ||
       tool === originalOutputTool;
     const codex = request.url?.endsWith('/responses') ?? false;
     const managedCodex = codex && expectedCodexMode !== undefined;
-    const servedTool = managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
+    const servedTool =
+      managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
     const messages = codex ? input.input : input.messages;
     const instructions = JSON.stringify([
       input.instructions,
@@ -269,6 +364,12 @@ const provider = createServer(async (request, response) => {
       calls++;
     } else {
       const tools = input.tools as FixtureTool[];
+      if (tool === exactMcpTool) {
+        const parameters = tools.find(({ function: call }) => call?.name === exactMcpTool)?.function
+          ?.parameters;
+        assert.equal(parameters?.maxProperties, 1);
+        assert.deepEqual(Object.keys(parameters?.properties ?? {}), ['format']);
+      }
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
       if (!managedDeliver && !managedPi)
@@ -397,6 +498,17 @@ await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
 const address = provider.address();
 assert(address && typeof address !== 'string');
 const endpoint = `http://127.0.0.1:${address.port}/v1`;
+await writeFile(
+  path.join(pi, 'mcp.json'),
+  JSON.stringify({
+    mcpServers: {
+      fixture_diagnostics: {
+        url: new URL(diagnosticMcpPath, endpoint).href,
+        exposure: 'direct',
+      },
+    },
+  }),
+);
 await writeFile(
   path.join(pi, 'models.json'),
   JSON.stringify({
@@ -560,7 +672,11 @@ async function start() {
             operation.expectedDigest,
           );
         }
-        const policy = runtime.nativeWorkflowPolicy({ nativeAgentId, workspaceRoot, operation: 'turn' });
+        const policy = runtime.nativeWorkflowPolicy({
+          nativeAgentId,
+          workspaceRoot,
+          operation: 'turn',
+        });
         assert(policy.managed);
         const result = await runtime.execute(
           policy.sessionId,
@@ -696,6 +812,11 @@ async function exercise(
     | { command: string; nativeOutput?: boolean }
     | { cmd: string; login: false }
     | { command: { type: 'mode.show' } }
+    | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
+    | {
+        nativeTool: typeof diagnosticMcpTool | typeof exactMcpTool;
+        input: { format: 'text' | 'structured'; nativeOutput?: boolean };
+      }
     | {
         reference: string;
         selection:
@@ -718,30 +839,34 @@ async function exercise(
   verifyResult?: (content: string) => void | Promise<void>,
   expectInspect = true,
 ) {
-  if (toolInput && 'cmd' in toolInput) tool = 'exec_command';
-  else if (toolInput && 'command' in toolInput)
-    tool = typeof toolInput.command === 'string' ? 'bash' : 'ltcook_team';
-  else
-    tool =
-      toolInput && 'reference' in toolInput
-        ? originalOutputTool
-        : toolInput && 'action' in toolInput
-          ? DELIVER_TOOL_NAME
-          : toolInput && 'section' in toolInput
-            ? 'ltcook_ried'
-            : toolInput && 'operation' in toolInput
-              ? 'ltcook_worktree'
-              : toolInput &&
-                  ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
-                ? 'ltcook_repo_locate'
-                : toolInput && 'query' in toolInput
-                  ? 'ltcook_repo_search'
-                  : toolInput && 'file' in toolInput
-                    ? 'ltcook_explore_file'
-                    : toolInput
-                      ? 'ltcook_summarize'
-                      : 'ltcook_ried';
-  argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
+  const direct = toolInput && 'nativeTool' in toolInput ? toolInput : undefined;
+  tool =
+    direct?.nativeTool ??
+    (toolInput && 'cmd' in toolInput
+      ? 'exec_command'
+      : toolInput && 'command' in toolInput
+        ? typeof toolInput.command === 'string'
+          ? 'bash'
+          : 'ltcook_team'
+        : toolInput && 'reference' in toolInput
+          ? originalOutputTool
+          : toolInput && 'action' in toolInput
+            ? DELIVER_TOOL_NAME
+            : toolInput && 'section' in toolInput
+              ? 'ltcook_ried'
+              : toolInput && 'operation' in toolInput
+                ? 'ltcook_worktree'
+                : toolInput &&
+                    ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
+                  ? 'ltcook_repo_locate'
+                  : toolInput && 'query' in toolInput
+                    ? 'ltcook_repo_search'
+                    : toolInput && 'file' in toolInput
+                      ? 'ltcook_explore_file'
+                      : toolInput
+                        ? 'ltcook_summarize'
+                        : 'ltcook_ried');
+  argumentsJson = JSON.stringify(direct?.input ?? toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
   inspectExpected = expectInspect;
   verifyRepositoryResult = verifyResult;
@@ -875,11 +1000,15 @@ async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseo
   assert.equal(typeof leaderAgentId, 'string', opened);
   const agent = active.api.agents.ref(leaderAgentId);
   try {
-    await runtime.execute(sessionId, { kind: 'user' }, {
-      type: 'mode.set',
-      mode: 'design',
-      expectedRevision: 0,
-    });
+    await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'mode.set',
+        mode: 'design',
+        expectedRevision: 0,
+      },
+    );
     expectedCodexMode = 'design';
     const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
     await exercise(
@@ -926,11 +1055,15 @@ async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseo
     }
 
     assert.deepEqual(
-      await runtime.execute(sessionId, { kind: 'user' }, {
-        type: 'mode.set',
-        mode: 'plan',
-        expectedRevision: 1,
-      }),
+      await runtime.execute(
+        sessionId,
+        { kind: 'user' },
+        {
+          type: 'mode.set',
+          mode: 'plan',
+          expectedRevision: 1,
+        },
+      ),
       { mode: 'plan', revision: 2 },
     );
     await agent.reload();
@@ -1097,6 +1230,7 @@ async function exerciseManagedDeliver(
                 nativeSessionId,
                 cwd: checkout,
                 callId: marker,
+                toolName: 'bash',
                 completedAt: timelineTime(entry.timestamp),
                 text: entry.item.detail.output,
                 bypass: false,
@@ -1189,22 +1323,20 @@ async function exerciseManagedDeliver(
           await readFile(path.join(checkout, 'counts.txt'), 'utf8'),
           'once\nonce\nonce\nonce\n',
         );
-        const page = await agent.timeline.refetch({
-          direction: 'tail',
-          projection: 'canonical',
-          limit: 64,
-        });
-        for (const [phase, cache] of [
-          ['miss', 'miss'],
-          ['hit', 'hit'],
-        ] as const) {
+        async function activityDetails(phase: string, toolName: string) {
+          const page = await agent.timeline.refetch({
+            direction: 'tail',
+            projection: 'canonical',
+            limit: 64,
+          });
           const nativeCall = page.entries.find(
             ({ item }) =>
               item.type === 'tool_call' &&
-              item.callId === `call_managed_shell_${phase}` &&
+              item.callId === `call_${phase}` &&
+              item.name === toolName &&
               item.status === 'completed',
           );
-          assert(nativeCall && page.agent && page.epoch);
+          assert(nativeCall && page.agent && page.epoch, `Missing native occurrence for ${phase}.`);
           const occurrence = timelineAnchor(
             nativeCall.item,
             page.epoch,
@@ -1222,17 +1354,122 @@ async function exerciseManagedDeliver(
                 headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
                 body: JSON.stringify({ action: 'read', ...address }),
               });
+              if (res.status === 403) return undefined;
               assert.equal(res.status, 200);
               return ToolOutputCompressionDetailsSchema.parse(await res.json());
             },
           );
           assert.equal(details.kind, 'available');
+          return details;
+        }
+
+        for (const phase of ['miss', 'hit'] as const) {
+          const details = await activityDetails(`managed_shell_${phase}`, 'bash');
           assert.equal(details.compression?.confirmation, 'committed');
-          assert.equal(details.compression.metrics?.cache, cache);
+          assert.equal(details.compression.metrics?.cache, phase);
           assert.match(details.compression.text ?? '', /Native exit code: 0/);
           assert(details.sections.some((section) => section.text.includes(originalDiagnostic)));
         }
         assert.equal(extractionCalls, 1, 'Identical fresh output reuses the extraction once.');
+
+        const logPath = 'diagnostics.log';
+        const logText = fixtureDiagnostics('native log');
+        await writeFile(path.join(checkout, logPath), logText);
+        let readProjection = '';
+        await exercise(
+          agent,
+          'managed_read_projection',
+          { nativeTool: 'read', input: { path: logPath } },
+          (content) => {
+            assert(content.includes(keptDiagnostic));
+            assert(!content.includes(originalDiagnostic));
+            readProjection = content;
+          },
+          false,
+        );
+        const log = await activityDetails('managed_read_projection', 'read');
+        assert.equal(log.compression?.confirmation, 'committed');
+        assert.equal(log.compression.text, readProjection);
+        assert(log.sections.some(({ text }) => text === logText));
+        assert.equal(extractionCalls, 2);
+
+        await exercise(
+          agent,
+          'managed_read_explicit_range',
+          { nativeTool: 'read', input: { path: logPath, offset: 1, limit: 172 } },
+          (content) => assert.equal(content, logText),
+          false,
+        );
+        assert.equal(extractionCalls, 2, 'An explicit native read range stays exact.');
+
+        const mcpText = fixtureDiagnostics('MCP');
+        let mcpProjection = '';
+        await exercise(
+          agent,
+          'managed_mcp_projection',
+          { nativeTool: diagnosticMcpTool, input: { format: 'text' } },
+          (content) => {
+            assert(content.includes(keptDiagnostic));
+            assert(!content.includes(originalDiagnostic));
+            mcpProjection = content;
+          },
+          false,
+        );
+        const mcp = await activityDetails('managed_mcp_projection', diagnosticMcpTool);
+        assert.equal(mcp.compression?.confirmation, 'committed');
+        assert.equal(mcp.compression.text, mcpProjection);
+        assert(mcp.sections.some(({ text }) => text.includes(originalDiagnostic)));
+        assert.equal(extractionCalls, 3);
+
+        const mcpReference = mcpProjection.match(/reference ([^)]+)\)/)?.[1];
+        assert(mcpReference);
+        await exercise(
+          agent,
+          'managed_mcp_retrieval',
+          { reference: mcpReference, selection: { mode: 'range', start: 2, end: 2 } },
+          (content) => {
+            assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m);
+            assert(!content.includes(keptDiagnostic));
+          },
+          false,
+        );
+        assert.deepEqual(
+          diagnosticMcpCalls,
+          ['text'],
+          'Retrieval leaves the MCP call count unchanged.',
+        );
+
+        await exercise(
+          agent,
+          'managed_mcp_bypass',
+          { nativeTool: diagnosticMcpTool, input: { format: 'text', nativeOutput: true } },
+          (content) => assert.equal(content, mcpText),
+          false,
+        );
+        const bypassedMcp = await activityDetails('managed_mcp_bypass', diagnosticMcpTool);
+        assert.equal(bypassedMcp.compression?.status, 'bypassed');
+
+        await exercise(
+          agent,
+          'managed_mcp_structured',
+          { nativeTool: diagnosticMcpTool, input: { format: 'structured' } },
+          (content) => assert.equal(content, mcpText),
+          false,
+        );
+        const structured = await activityDetails('managed_mcp_structured', diagnosticMcpTool);
+        assert(structured.sections.some(({ text }) => /"retained":\s*true/.test(text)));
+        assert.equal(extractionCalls, 3, 'Bypassed and structured MCP output stays native.');
+        assert.deepEqual(diagnosticMcpCalls, ['text', 'text', 'structured']);
+
+        await exercise(
+          agent,
+          'managed_mcp_exact_schema',
+          { nativeTool: exactMcpTool, input: { format: 'text' } },
+          (content) => assert.equal(content, fixtureDiagnostics('MCP exact')),
+          false,
+        );
+        assert.equal(exactMcpCalls, 1);
+        assert.equal(extractionCalls, 3, 'An exact MCP input schema stays native.');
       }
     } finally {
       await agent.archive();

@@ -1,10 +1,13 @@
 import {
   createBashToolDefinition,
+  createReadToolDefinition,
   type BashToolOptions,
+  type ReadToolOptions,
+  type ToolDefinition,
   type ExtensionAPI,
   type ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import { Type, type Static, type TSchema } from 'typebox';
 import { z } from 'zod';
 import { countCharacters, estimateTokens } from '@ltcook/model-contracts';
 import {
@@ -12,6 +15,8 @@ import {
   ToolOutputCompressionDetailsSchema,
   type ToolOutputCompressionDetails,
 } from '../paseo-plugin/shared/activity.js';
+
+import { diagnosticLog, directMcpOutput, mcpTextOnly } from './tool-output-sources.js';
 
 const recordType = 'ltcook.output-compression';
 const retrievalName = 'ltcook_original_tool_output';
@@ -84,37 +89,126 @@ function boundedOutput(
   return `Original available output, ${count} of ${lines.length} retained lines returned.${limit}\n${result}`;
 }
 
+const bypassParameter = Type.Optional(
+  Type.Boolean({
+    description: 'Keep native output for this invocation when exact data is needed.',
+  }),
+);
+
+const objectToolSchema = z.object({
+  type: z.literal('object'),
+  properties: z.record(z.string(), z.unknown()),
+});
+
+// > Other root keywords can constrain the added property or its relation to native arguments.
+const extensibleObjectKeywords = new Set([
+  '$schema',
+  '$defs',
+  'definitions',
+  'type',
+  'properties',
+  'required',
+  'additionalProperties',
+  'title',
+  'description',
+  'default',
+  'examples',
+  'deprecated',
+  'readOnly',
+  'writeOnly',
+]);
+
+function withNativeOutput<T extends TSchema, D, S>(
+  definition: ToolDefinition<T, D, S>,
+): ToolDefinition<T, D, S> | undefined {
+  const schema = objectToolSchema.safeParse(definition.parameters);
+  if (
+    !schema.success ||
+    Object.hasOwn(schema.data.properties, 'nativeOutput') ||
+    definition.prepareArguments ||
+    Object.keys(definition.parameters).some((keyword) => !extensibleObjectKeywords.has(keyword))
+  )
+    return undefined;
+  return {
+    ...definition,
+    parameters: {
+      ...definition.parameters,
+      properties: { ...schema.data.properties, nativeOutput: bypassParameter },
+    },
+    execute(id, params, signal, update, ctx) {
+      const { nativeOutput: _bypass, ...native } = params as Record<string, unknown>;
+      return definition.execute(id, native as Static<T>, signal, update, ctx);
+    },
+  };
+}
+
+/** Decorate an MCP declaration without changing the native server call. */
+export function registerMcpOutputTool<T extends TSchema, D, S>(
+  register: ExtensionAPI['registerTool'],
+  names: Set<string>,
+  definition: ToolDefinition<T, D, S>,
+): void {
+  const candidate = definition.exposure === 'direct' && directMcpOutput(definition.name);
+  const decorated = candidate ? withNativeOutput(definition) : undefined;
+  if (decorated) {
+    names.add(definition.name);
+    register(decorated);
+  } else {
+    names.delete(definition.name);
+    register(definition);
+  }
+}
+
+export type PiOutputSources = {
+  bash?: () => BashToolOptions;
+  read?: () => ReadToolOptions;
+  readDefinition?: (cwd: string) => ReturnType<typeof createReadToolDefinition>;
+  mcp: Set<string>;
+};
+
 /** Project only model-facing text after native execution. Pass-through retrieval reads the native entry. */
 export function installPiToolOutputCompression(
   pi: ExtensionAPI,
   rpc: Rpc,
-  bashOptions: () => BashToolOptions,
+  sources: PiOutputSources,
 ) {
-  const admitted = new Map<string, boolean>();
+  const admitted = new Map<string, { tool: string; bypass: boolean }>();
   const pending = new Map<string, Receipt>();
-  const exits = new Map<string, number>();
+  const eligible = new Map<string, { exit?: number }>();
+  const decoratedBuiltins = new Set<string>();
 
-  const bash = createBashToolDefinition(process.cwd(), bashOptions());
-  pi.registerTool({
-    ...bash,
-    defaultActive: false,
-    parameters: Type.Object({
-      ...bash.parameters.properties,
-      nativeOutput: Type.Optional(
-        Type.Boolean({
-          description: 'Keep native output for this invocation when exact data is needed.',
-        }),
-      ),
-    }),
-    execute(id, { nativeOutput: _bypass, ...args }, signal, update, ctx) {
-      return createBashToolDefinition(ctx.cwd, bashOptions()).execute(
-        id,
-        args,
-        signal,
-        update,
-        ctx,
-      );
-    },
+  pi.on('session_start', (_event, ctx) => {
+    const tools = pi.getAllTools();
+    const isBuiltin = (name: string) =>
+      tools.some((tool) => tool.name === name && tool.sourceInfo.path === `builtin:${name}`);
+    const bash = sources.bash;
+    if (bash && isBuiltin('bash')) {
+      const definition = createBashToolDefinition(ctx.cwd, bash());
+      const decorated = withNativeOutput({
+        ...definition,
+        defaultActive: false,
+        execute: (id, args, signal, update, toolCtx) =>
+          createBashToolDefinition(toolCtx.cwd, bash()).execute(id, args, signal, update, toolCtx),
+      });
+      if (decorated) {
+        pi.registerTool(decorated);
+        decoratedBuiltins.add('bash');
+      }
+    }
+    const read = sources.read;
+    const definition =
+      sources.readDefinition?.(ctx.cwd) ??
+      (read && isBuiltin('read') ? createReadToolDefinition(ctx.cwd, read()) : undefined);
+    if (definition) {
+      const decorated = withNativeOutput({
+        ...definition,
+        defaultActive: false,
+      });
+      if (decorated) {
+        pi.registerTool(decorated);
+        decoratedBuiltins.add('read');
+      }
+    }
   });
 
   const identity = (ctx: ExtensionContext) => ({
@@ -176,32 +270,36 @@ export function installPiToolOutputCompression(
   });
 
   pi.on('tool_execution_end', (event) => {
-    if (event.toolName !== 'bash' || event.parentToolCallId || !admitted.has(event.toolCallId))
-      return;
-    const native = z
-      .object({ exit_code: z.number().int(), truncated: z.literal(false) })
-      .safeParse(event.result.structuredContent);
-    if (native.success && !event.result.details?.truncation)
-      exits.set(event.toolCallId, native.data.exit_code);
+    const call = admitted.get(event.toolCallId);
+    if (!call || call.tool !== event.toolName || event.parentToolCallId) return;
+    if (event.toolName === 'bash') {
+      const native = z
+        .object({ exit_code: z.number().int(), truncated: z.literal(false) })
+        .safeParse(event.result.structuredContent);
+      if (native.success && !event.result.details?.truncation)
+        eligible.set(event.toolCallId, { exit: native.data.exit_code });
+    } else if (event.toolName === 'read') {
+      if (!event.isError && !event.result.details?.truncation) eligible.set(event.toolCallId, {});
+    } else if (
+      !event.result.details?.fullOutputPath &&
+      mcpTextOnly.safeParse(event.result.structuredContent).success
+    ) {
+      eligible.set(event.toolCallId, {});
+    }
   });
   pi.on('turn_end', async (event, ctx) => {
     const decisions = await Promise.all(
       event.toolResultEntryIds.map(async (target) => {
         const entry = ctx.sessionManager.getEntry(target);
-        if (
-          entry?.type !== 'message' ||
-          entry.message.role !== 'toolResult' ||
-          entry.message.toolName !== 'bash'
-        )
-          return;
+        if (entry?.type !== 'message' || entry.message.role !== 'toolResult') return;
         const result = entry.message;
-        const bypass = admitted.get(result.toolCallId);
-        const exit = exits.get(result.toolCallId);
-        exits.delete(result.toolCallId);
+        const call = admitted.get(result.toolCallId);
+        const native = eligible.get(result.toolCallId);
+        eligible.delete(result.toolCallId);
         admitted.delete(result.toolCallId);
-        if (bypass === undefined || exit === undefined) return;
+        if (!call || call.tool !== result.toolName || !native) return;
         const [content, ...rest] = result.content;
-        // Only a completed single text result with an authoritative exit status is qualified.
+        // Native metadata is captured before Pi persists the model-facing text entry.
         if (content?.type !== 'text' || rest.length || !ctx.model) return;
         const response = await rpc(
           '/v1/tool-output-compression',
@@ -209,9 +307,10 @@ export function installPiToolOutputCompression(
             action: 'project',
             ...identity(ctx),
             callId: result.toolCallId,
+            toolName: call.tool,
             completedAt: result.timestamp,
             text: content.text,
-            bypass,
+            bypass: call.bypass,
             provider: ctx.model.provider,
             model: ctx.model.id,
             providerEndpoint: ctx.model.baseUrl,
@@ -225,7 +324,13 @@ export function installPiToolOutputCompression(
         const { text, ...metrics } = value;
         const projection =
           value.status === 'compressed' && text
-            ? `Native exit code: ${exit}\n${text}\nOriginal available via ${retrievalName} (reference ${target}).`
+            ? [
+                native.exit === undefined ? undefined : `Native exit code: ${native.exit}`,
+                text,
+                `Original available via ${retrievalName} (reference ${target}).`,
+              ]
+                .filter((line) => line !== undefined)
+                .join('\n')
             : undefined;
         const projectedTokens = projection
           ? estimateTokens(countCharacters(projection))
@@ -300,13 +405,20 @@ export function installPiToolOutputCompression(
   pi.on('before_provider_request', (_event, ctx) => publish(ctx));
   pi.on('agent_settled', (_event, ctx) => {
     admitted.clear();
-    exits.clear();
+    eligible.clear();
     return publish(ctx);
   });
 
   return {
-    admitted(callId: string, bypass: boolean) {
-      admitted.set(callId, bypass);
+    admitted(callId: string, tool: string, input: Record<string, unknown>) {
+      const log =
+        tool === 'read' &&
+        typeof input.path === 'string' &&
+        diagnosticLog(input.path) &&
+        input.offset === undefined &&
+        input.limit === undefined;
+      if (((tool === 'bash' || log) && decoratedBuiltins.has(tool)) || sources.mcp.has(tool))
+        admitted.set(callId, { tool, bypass: input.nativeOutput === true });
     },
   };
 }

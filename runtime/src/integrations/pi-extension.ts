@@ -53,6 +53,8 @@ import { installPiToolOutputCompression } from './pi-tool-output.js';
 import { appendNativeModeGuidance, paseoEvaluationEnvironment } from './native-guidance.js';
 import { decisionTitle, formatPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
+
+export { registerMcpOutputTool } from './pi-tool-output.js';
 import { EVAL_MODEL, EVALUATION_EXECUTION_CONTEXT } from '../evals/setup.js';
 import { ollamaCoordinationPayload } from '../evals/ollama-schema.js';
 import {
@@ -80,13 +82,38 @@ async function activateOptionalBrowser(pi: ExtensionAPI): Promise<void> {
 }
 
 /** Replace host filesystem operations while preserving Pi's native tool schemas and results. */
+type FileAuthorization = (
+  name: 'read' | 'write' | 'edit',
+  input: { path: string },
+  cwd: string,
+) => Promise<{ root: string; file: string }>;
+
+function guardedRead(
+  cwd: string,
+  authorize: FileAuthorization,
+  options?: Parameters<typeof createReadToolDefinition>[1],
+): ReturnType<typeof createReadToolDefinition> {
+  return {
+    ...createReadToolDefinition(cwd, options),
+    defaultActive: false,
+    async execute(id, input, signal, update, ctx) {
+      const { root, file } = await authorize('read', input, ctx.cwd);
+      const operations = managedFileOperations(root, file).read;
+      return createReadToolDefinition(ctx.cwd, { ...options, operations }).execute(
+        id,
+        { ...input, path: file },
+        signal,
+        update,
+        ctx,
+      );
+    },
+  };
+}
+
 function registerManagedPiFileTools(
   pi: ExtensionAPI,
-  authorize: (
-    name: 'read' | 'write' | 'edit',
-    input: { path: string },
-    cwd: string,
-  ) => Promise<{ root: string; file: string }>,
+  authorize: FileAuthorization,
+  read: ReturnType<typeof createReadToolDefinition>,
 ): void {
   const confirmWrite = async (
     name: 'write' | 'edit',
@@ -99,21 +126,7 @@ function registerManagedPiFileTools(
       throw new Error('The native file grant changed before the mutation.');
   };
   const cwd = process.cwd();
-  pi.registerTool({
-    ...createReadToolDefinition(cwd),
-    defaultActive: false,
-    async execute(id, input, signal, update, ctx) {
-      const { root, file } = await authorize('read', input, ctx.cwd);
-      const operations = managedFileOperations(root, file).read;
-      return createReadToolDefinition(ctx.cwd, { operations }).execute(
-        id,
-        { ...input, path: file },
-        signal,
-        update,
-        ctx,
-      );
-    },
-  });
+  pi.registerTool(read);
   pi.registerTool({
     ...createWriteToolDefinition(cwd),
     defaultActive: false,
@@ -154,7 +167,7 @@ export default async function activate(
   pi: ExtensionAPI,
   inspection?: () => GuidanceInspection,
   catalog?: { nativeSessionId: string; servers: readonly { name: string; config: unknown }[] },
-  bashOptions?: Parameters<typeof installPiToolOutputCompression>[2],
+  outputSources?: Parameters<typeof installPiToolOutputCompression>[2],
 ): Promise<void> {
   const nativeAgentId = process.env.LTCOOK_NATIVE_AGENT_ID;
   const sessionId = process.env.LTCOOK_SESSION_ID;
@@ -607,21 +620,9 @@ export default async function activate(
     });
   }
   const shellOptions =
-    managedWorkflow && bashOptions
+    managedWorkflow && outputSources?.bash
       ? () => ({ operations: shell, exposeSessionEnvironment: false })
-      : bashOptions;
-  const outputCompression =
-    shellOptions &&
-    !bugScan &&
-    !member.readOnly &&
-    process.env.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false'
-      ? installPiToolOutputCompression(pi, rpc, shellOptions)
-      : undefined;
-  if (managedWorkflow && shellOptions && !outputCompression)
-    pi.registerTool({
-      ...createBashToolDefinition(process.cwd(), shellOptions()),
-      defaultActive: false,
-    });
+      : outputSources?.bash;
 
   const authorizeFile = async (
     toolName: string,
@@ -637,12 +638,30 @@ export default async function activate(
     assertNativeFileScope(root, file);
     return { file, root };
   };
-  if (managedWorkflow)
-    registerManagedPiFileTools(pi, async (name, input, cwd) => {
-      if (!nativeToolAllowed(member.readOnly, name))
-        throw new Error('This team member is restricted to read-only exploration.');
-      return authorizeFile(name, input, cwd, await currentPolicy(cwd));
+  const authorizeNativeFile: FileAuthorization = async (name, input, cwd) => {
+    if (!nativeToolAllowed(member.readOnly, name))
+      throw new Error('This team member is restricted to read-only exploration.');
+    return authorizeFile(name, input, cwd, await currentPolicy(cwd));
+  };
+  const read = (cwd: string) => guardedRead(cwd, authorizeNativeFile, outputSources?.read?.());
+  if (managedWorkflow) registerManagedPiFileTools(pi, authorizeNativeFile, read(process.cwd()));
+  const outputCompression =
+    outputSources &&
+    !bugScan &&
+    !member.readOnly &&
+    process.env.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false'
+      ? installPiToolOutputCompression(pi, rpc, {
+          ...outputSources,
+          bash: shellOptions,
+          ...(managedWorkflow && outputSources.read ? { readDefinition: read } : {}),
+        })
+      : undefined;
+  if (managedWorkflow && shellOptions && !outputCompression)
+    pi.registerTool({
+      ...createBashToolDefinition(process.cwd(), shellOptions()),
+      defaultActive: false,
     });
+  const operatorMcpPrefixes = catalog?.servers.map(({ name }) => `mcp__${name}__`) ?? [];
 
   pi.on('tool_call', async (event, ctx) => {
     if (passWorktree && path.resolve(ctx.cwd) !== passWorktree)
@@ -662,11 +681,16 @@ export default async function activate(
         const policy = await currentPolicy(ctx.cwd);
         if (fileTool) {
           await authorizeFile(event.toolName, event.input, ctx.cwd, policy);
+          if (!event.parentToolCallId)
+            outputCompression?.admitted(event.toolCallId, event.toolName, event.input);
           return;
         }
         if (event.toolName === 'bash') {
           if (!shellOptions || !policy.execution)
             throw new Error('Native shell commands require an active approved Pass checkout.');
+        } else if (operatorMcpPrefixes.some((prefix) => event.toolName.startsWith(prefix))) {
+          if (!policy.execution)
+            throw new Error('Operator MCP tools require an active approved Pass checkout.');
         } else if (
           event.toolName !== 'ltcook_team' &&
           event.toolName !== DELIVER_TOOL_NAME &&
@@ -700,11 +724,8 @@ export default async function activate(
             : event.input;
         await authorized(event.toolName, input);
       }
-      if (event.toolName === 'bash' && !event.parentToolCallId)
-        outputCompression?.admitted(
-          event.toolCallId,
-          'nativeOutput' in event.input && event.input.nativeOutput === true,
-        );
+      if (!event.parentToolCallId)
+        outputCompression?.admitted(event.toolCallId, event.toolName, event.input);
     } catch (error) {
       return {
         block: true,
