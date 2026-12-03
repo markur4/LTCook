@@ -33,10 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
-- Tool Output Compression reduces eligible managed Pi Bash text in model
-  context. The agent can request native output per invocation or retrieve
-  retained lines. Activity shows the original native result and the exact
-  committed projection for each occurrence.
+- Tool Output Compression reduces eligible managed Pi Bash results, whole
+  diagnostic log reads and direct text-only MCP results in model context.
+  The agent can request native output per invocation or retrieve retained
+  lines. Activity shows the original native result and the exact committed
+  projection for each occurrence.
 
 - The Paseo Tasks pane shows the native workflow phase, approval state,
   Pass position, and Task progress. Open the registered Design, Plan, Tasks,

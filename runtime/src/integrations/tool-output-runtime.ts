@@ -8,9 +8,15 @@ import {
   ActivityAnchorSchema,
   ToolOutputCompressionDetailsSchema,
 } from '../paseo-plugin/shared/activity.js';
-import { timelineAnchor, timelineTime } from '../paseo-plugin/server/activity-uses.js';
+import {
+  timelineAnchor,
+  timelineTime,
+  type TimelineItem,
+} from '../paseo-plugin/server/activity-uses.js';
 import { createHostedToolOutputCompression } from '../services/tool-output-compression.js';
 import type { RuntimeActor, RuntimeController } from '../workflow-api/index.js';
+
+import { diagnosticLog, directMcpOutput, mcpNativeText } from './tool-output-sources.js';
 
 const location = z.object({
   workspaceId: z.string().min(1).max(256),
@@ -24,6 +30,7 @@ const requestSchema = z.discriminatedUnion('action', [
   source.extend({
     action: z.literal('project'),
     callId: z.string().min(1).max(512),
+    toolName: z.string().min(1).max(256),
     completedAt: z.number().safe().nonnegative(),
     text: z.string().max(64_000),
     bypass: z.boolean(),
@@ -45,6 +52,26 @@ const requestSchema = z.discriminatedUnion('action', [
     agentId: z.string().min(1).max(256),
   }),
 ]);
+
+function nativeAvailableText(item: TimelineItem | undefined): string | undefined {
+  if (item?.type !== 'tool_call' || (item.status !== 'completed' && item.status !== 'failed'))
+    return;
+  const { name, detail } = item;
+  if (name === 'bash' && detail.type === 'shell') return detail.output;
+  if (
+    name === 'read' &&
+    detail.type === 'read' &&
+    detail.filePath &&
+    diagnosticLog(detail.filePath) &&
+    detail.offset === undefined &&
+    detail.limit === undefined
+  )
+    return detail.content;
+  if (directMcpOutput(name) && detail.type === 'unknown') {
+    const result = mcpNativeText.safeParse(detail.output);
+    if (result.success) return result.data.content[0].text;
+  }
+}
 
 function evidenceKey(agentId: string, value: z.infer<typeof location>) {
   const { workspaceId, occurrence } = value;
@@ -164,17 +191,11 @@ export function createToolOutputRuntime(
           (entry) => entry.seqEnd === occurrence.position && entry.turnId === occurrence.turnId,
         );
         const item = entry?.item;
-        if (
-          item?.type !== 'tool_call' ||
-          item.name !== 'bash' ||
-          item.callId !== occurrence.id ||
-          (item.status !== 'completed' && item.status !== 'failed') ||
-          item.detail.type !== 'shell' ||
-          item.detail.output === undefined
-        )
-          return undefined;
+        if (item?.type !== 'tool_call' || item.callId !== occurrence.id) return undefined;
+        const native = nativeAvailableText(item);
+        if (native === undefined) return undefined;
         const details = request.details;
-        const originalTokens = estimateTokens(countCharacters(item.detail.output));
+        const originalTokens = estimateTokens(countCharacters(native));
         if (details.status === 'compressed') {
           if (!details.text || details.confirmation !== 'committed') return undefined;
           if (estimateTokens(countCharacters(details.text)) >= originalTokens) return undefined;
@@ -203,7 +224,7 @@ export function createToolOutputRuntime(
       const calls = page.entries.filter(
         (entry) =>
           entry.item.type === 'tool_call' &&
-          entry.item.name === 'bash' &&
+          entry.item.name === request.toolName &&
           entry.item.callId === request.callId &&
           (entry.item.status === 'completed' || entry.item.status === 'failed') &&
           turnId &&
@@ -214,12 +235,8 @@ export function createToolOutputRuntime(
       const call = calls[0]!;
       // > The agent bearer scopes the caller. Native Paseo state independently establishes
       // > which result can be disclosed. Incomplete native timeline text stays native.
-      if (
-        call.item.type !== 'tool_call' ||
-        call.item.detail.type !== 'shell' ||
-        call.item.detail.output !== request.text
-      )
-        return undefined;
+      const native = nativeAvailableText(call.item);
+      if (native === undefined || native !== request.text) return undefined;
       const occurrence = timelineAnchor(
         call.item,
         page.epoch,
@@ -233,7 +250,7 @@ export function createToolOutputRuntime(
       // provider agents cannot send their original output to the host extractor.
       const observedModel = page.agent.runtimeInfo?.model;
       const decision = await extractor.project({
-        text: call.item.detail.output,
+        text: native,
         partition: request.provider,
         authorized:
           !request.bypass &&

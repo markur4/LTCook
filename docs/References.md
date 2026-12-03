@@ -319,15 +319,19 @@ not encryption of the AppRC-managed files.
 
 ### Tool Output Compression
 
-Qualified managed Pi Bash results can substitute verbatim diagnostic excerpts
-in model context while Pi keeps its native result, structured data and
-execution status. The runtime starts considering output at 2,000 estimated
+Qualified managed Pi results can substitute verbatim diagnostic excerpts in
+model context while Pi keeps its native result, structured data and execution
+status. Eligible sources include completed Bash, whole diagnostic `.log` reads,
+and direct MCP calls that return a single text block without additional
+structured content. Explicit read ranges, native clipping, mixed content and
+nested programmatic calls use native handling. Search and Locate use their
+existing result handling. The runtime starts considering output at 2,000 estimated
 tokens and uses hosted `@smol` with reasoning off. The complete extractor
 request must fit 8,000 estimated tokens and 32,000 bytes. Eligible output
 must already be authorized for the extractor's provider. Exact data,
 native-clipped results and unsupported paths use native handling.
 
-Use `nativeOutput: true` on a Bash invocation that needs its original
+Use `nativeOutput: true` on a supported invocation that needs its original
 model-facing result, subject to Pi's native limits. To inspect omitted text,
 the model can use the current agent session's reference with
 `ltcook_original_tool_output`. Prefer a line range or literal search with

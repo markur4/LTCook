@@ -8,6 +8,7 @@ import {
   readPaseoInstructionEvaluation,
 } from './native-guidance.js';
 import { loadTeam } from './team-loader.js';
+import { registerMcpOutputTool } from './pi-tool-output.js';
 import { Console } from 'node:console';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -268,9 +269,10 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     sessionManager,
     sessionStartEvent,
   }) => {
-    const guidance = managed
+    const team = managed ? await loadTeam(process.env.LTCOOK_TEAM ?? '') : undefined;
+    const guidance = team
       ? new NativeGuidance(
-          await loadTeam(process.env.LTCOOK_TEAM ?? ''),
+          team,
           process.env.LTCOOK_MEMBER_KEY ?? '',
           process.env.LTCOOK_GUIDANCE_DIR ??
             (() => {
@@ -297,6 +299,21 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         ? await openRepositoryWorkspace(cwd).catch(() => undefined)
         : undefined;
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+    const writableMember = team?.definition.members.some(
+      (member) => member.key === process.env.LTCOOK_MEMBER_KEY && !member.readOnly,
+    );
+    const compressionEnabled =
+      writableMember &&
+      !bugScan &&
+      !parsed.noTools &&
+      process.env.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false';
+    const projectMcp = compressionEnabled && !parsed.noMcp && !process.env.LTCOOK_EVAL_ARM;
+    const mcpOutputTools = new Set<string>();
+    const builtinSelected = (name: string) =>
+      !parsed.noBuiltinTools &&
+      !parsed.excludeTools?.length &&
+      (parsed.tools?.includes(name) ||
+        (!parsed.tools && (settingsManager.getDefaultTools()?.includes(name) ?? true)));
     const modelRuntime = await ModelRuntime.create({
       authPath,
       modelsPath: path.join(agentDir, 'models.json'),
@@ -370,7 +387,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       resourceLoaderOptions: {
         additionalExtensionPaths: bugScan
           ? undefined
-          : directPaseoTools
+          : directPaseoTools || projectMcp
             ? ['builtin:mcp', ...(extensionPaths ?? [])]
             : extensionPaths,
         additionalSkillPaths: [...(skillPaths ?? []), ...(guidance?.skillPaths ?? [])],
@@ -379,7 +396,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         additionalPromptTemplatePaths: promptTemplatePaths,
         additionalThemePaths: themePaths,
         extensionFactories: [
-          ...(injectedWorkspaceTools || directPaseoTools
+          ...(injectedWorkspaceTools || directPaseoTools || projectMcp
             ? [
                 {
                   name: 'mcp',
@@ -387,6 +404,14 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                   factory: (pi: Parameters<ExtensionFactory>[0]) =>
                     mcpExtension({
                       ...pi,
+                      registerTool: projectMcp
+                        ? (definition) =>
+                            registerMcpOutputTool(
+                              pi.registerTool.bind(pi),
+                              mcpOutputTools,
+                              definition,
+                            )
+                        : pi.registerTool.bind(pi),
                       getMcpServers: () =>
                         pi.getMcpServers().map((server) =>
                           injectedWorkspaceTools && server.name === WORKSPACE_MCP_SERVER
@@ -425,22 +450,25 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                       pathToFileURL(extensionFile).href
                     )) as typeof import('./pi-extension.js');
                     if (managed) {
-                      const qualifyBash =
-                        !parsed.noTools &&
-                        !parsed.noBuiltinTools &&
-                        !parsed.excludeTools?.length &&
-                        (parsed.tools?.includes('bash') ||
-                          (!parsed.tools &&
-                            (settingsManager.getDefaultTools()?.includes('bash') ?? true)));
                       await activate(
                         pi,
                         () => guidance!.inspection,
                         { nativeSessionId: sessionManager.getSessionId(), servers: mcpServers },
-                        qualifyBash
-                          ? () => ({
-                              commandPrefix: settingsManager.getShellCommandPrefix(),
-                              shellPath: settingsManager.getShellPath(),
-                            })
+                        compressionEnabled
+                          ? {
+                              ...(builtinSelected('bash') && {
+                                bash: () => ({
+                                  commandPrefix: settingsManager.getShellCommandPrefix(),
+                                  shellPath: settingsManager.getShellPath(),
+                                }),
+                              }),
+                              ...(builtinSelected('read') && {
+                                read: () => ({
+                                  autoResizeImages: settingsManager.getImageAutoResize(),
+                                }),
+                              }),
+                              mcp: mcpOutputTools,
+                            }
                           : undefined,
                       );
                     } else if (!injectedWorkspaceTools) {
