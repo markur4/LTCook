@@ -307,8 +307,9 @@ export function extractorAuthorizationIdentity(provider: string, auth: unknown):
     typeof auth.apiKey !== 'string'
   )
     return auth;
-  const encoded = auth.apiKey.split('.')[1];
-  if (!encoded || encoded.length > 32_000) return auth;
+  const [header, encoded, signature, extra] = auth.apiKey.split('.');
+  if (!header || !encoded || !signature || extra !== undefined || encoded.length > 32_000)
+    return auth;
   try {
     const claims = codexPrincipalClaims.safeParse(
       JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')),
@@ -349,6 +350,12 @@ export function createHostedToolOutputCompression(environment = process.env) {
       const auth = await pi.getAuth(model, { signal });
       if (!auth) return;
       signal.throwIfAborted();
+      // > Pi resolves credentials again inside complete(). Pin this request-local runtime
+      // > to the same observation that partitions the cache, even if the native login changes.
+      pi.getAuth = async (target, options) => {
+        options?.signal?.throwIfAborted();
+        return target === model && options?.apiKey === undefined ? auth : undefined;
+      };
       const endpoint = new URL(model.baseUrl);
       const prefix = endpoint.pathname.replace(/\/$/u, '');
       const officialFetch = ((

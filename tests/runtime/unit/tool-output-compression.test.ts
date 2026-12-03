@@ -61,10 +61,15 @@ test('reconstructs exact excerpts and reports completed cache selections per par
 });
 
 test('reuses hosted ranges after a token refresh for the same principal', async () => {
-  const credential = (account: string, subject: string, issued: number) => ({
+  const credential = (
+    account: string,
+    subject: string,
+    issued: number,
+    issuer = 'fixture-issuer',
+  ) => ({
     apiKey: `header.${Buffer.from(
       JSON.stringify({
-        iss: 'fixture-issuer',
+        iss: issuer,
         sub: subject,
         iat: issued,
         'https://api.openai.com/auth': { chatgpt_account_id: account },
@@ -88,9 +93,13 @@ test('reuses hosted ranges after a token refresh for the same principal', async 
   expect((await service.project(input())).metrics?.cache).toBe('miss');
   auth = credential('account-two', 'subject-two', 4);
   expect((await service.project(input())).metrics?.cache).toBe('miss');
+  auth = credential('account-two', 'subject-two', 5, 'another-fixture-issuer');
+  expect((await service.project(input())).metrics?.cache).toBe('miss');
   expect(extractorAuthorizationIdentity('openai', auth)).toBe(auth);
   const malformed = { apiKey: 'header.malformed.signature' };
   expect(extractorAuthorizationIdentity('openai-codex', malformed)).toBe(malformed);
+  const unsigned = { apiKey: auth.apiKey.replace(/signature$/, '') };
+  expect(extractorAuthorizationIdentity('openai-codex', unsigned)).toBe(unsigned);
 });
 
 test('checks authorization, text risk and complete request limits before resolving', async () => {
