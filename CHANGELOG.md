@@ -33,6 +33,12 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- New native Pi chats start managed with an explicit Unmanaged Pi choice.
+  Choose No Team to use the Core workflow without Team resources, or select an
+  installed Team in Pi. Activity shows the owning Session and its applied Team.
+- Plan approval records the effective review obligation of every approved Pass.
+
+
 - New Codex conversations in the bundled Paseo app start in managed Chat, with
   an Unmanaged Codex choice at creation. Managed Chat supports ordinary edits
   and tests inside the verified checkout according to native permissions.
@@ -343,6 +349,11 @@ All notable changes to `ltcook` will be documented in this file.
   unchanged, and redirected output stays uncolored.
 
 ### 🛠️ Changed
+
+- **Breaking:** 💥 Optional Team binding and approval-time review requirements
+  use a new coordination schema. Start with a clean store for the new build.
+- Activity contains Team inspection and native conversation navigation. Agent
+  Evals is available from Explorer, with Synthetic Setup available with No Team.
 
 - BACKLOG.md-only bookkeeping uses a shared local and CI check for whitespace,
   headings, anchors, and references. Mixed and behavioral changes use the

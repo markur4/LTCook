@@ -265,17 +265,21 @@ index 6689018..0aa89bd 100644
 diff --git a/packages/app/src/composer/draft/workspace-tab.tsx b/packages/app/src/composer/draft/workspace-tab.tsx
 --- a/packages/app/src/composer/draft/workspace-tab.tsx
 +++ b/packages/app/src/composer/draft/workspace-tab.tsx
-@@ -170,7 +170,15 @@
+@@ -170,7 +170,19 @@
      workspaceId,
      initialPrompt: text,
      clientMessageId: attempt.clientMessageId,
 -    ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
-+    ...((provider.split("/")[0] === "codex" || Object.keys(composerState.metadata).length > 0) && {
++    ...((["codex", "pi"].includes(provider.split("/")[0]!) || Object.keys(composerState.metadata).length > 0) && {
 +      metadata: {
 +        ...composerState.metadata,
 +        ...(provider.split("/")[0] === "codex" && {
 +          "ltcook.codexCreation":
 +            composerState.metadata["ltcook.codexCreation"] === "unmanaged" ? "unmanaged" : "managed",
++        }),
++        ...(provider.split("/")[0] === "pi" && {
++          "ltcook.piCreation":
++            composerState.metadata["ltcook.piCreation"] === "unmanaged" ? "unmanaged" : "managed",
 +        }),
 +      },
 +    }),
@@ -285,17 +289,21 @@ diff --git a/packages/app/src/composer/draft/workspace-tab.tsx b/packages/app/sr
 diff --git a/packages/app/src/screens/new-workspace-screen.tsx b/packages/app/src/screens/new-workspace-screen.tsx
 --- a/packages/app/src/screens/new-workspace-screen.tsx
 +++ b/packages/app/src/screens/new-workspace-screen.tsx
-@@ -465,7 +465,15 @@
+@@ -465,7 +465,19 @@
        thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
        providerOptions: composerState.providerOptions,
      },
 -    ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
-+    ...((provider.split("/")[0] === "codex" || Object.keys(composerState.metadata).length > 0) && {
++    ...((["codex", "pi"].includes(provider.split("/")[0]!) || Object.keys(composerState.metadata).length > 0) && {
 +      metadata: {
 +        ...composerState.metadata,
 +        ...(provider.split("/")[0] === "codex" && {
 +          "ltcook.codexCreation":
 +            composerState.metadata["ltcook.codexCreation"] === "unmanaged" ? "unmanaged" : "managed",
++        }),
++        ...(provider.split("/")[0] === "pi" && {
++          "ltcook.piCreation":
++            composerState.metadata["ltcook.piCreation"] === "unmanaged" ? "unmanaged" : "managed",
 +        }),
 +      },
 +    }),
@@ -313,16 +321,20 @@ diff --git a/packages/app/src/components/workspace-setup-dialog.tsx b/packages/a
    };
    text: string;
    attachments: NonNullable<CreateAgentRequestOptions["attachments"]>;
-@@ -145,6 +146,15 @@
+@@ -145,6 +146,19 @@
      ...(composerState.effectiveThinkingOptionId
        ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
        : {}),
-+    ...((provider.split("/")[0] === "codex" || Object.keys(composerState.metadata).length > 0) && {
++    ...((["codex", "pi"].includes(provider.split("/")[0]!) || Object.keys(composerState.metadata).length > 0) && {
 +      metadata: {
 +        ...composerState.metadata,
 +        ...(provider.split("/")[0] === "codex" && {
 +          "ltcook.codexCreation":
 +            composerState.metadata["ltcook.codexCreation"] === "unmanaged" ? "unmanaged" : "managed",
++        }),
++        ...(provider.split("/")[0] === "pi" && {
++          "ltcook.piCreation":
++            composerState.metadata["ltcook.piCreation"] === "unmanaged" ? "unmanaged" : "managed",
 +        }),
 +      },
 +    }),

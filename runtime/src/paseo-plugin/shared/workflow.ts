@@ -75,6 +75,7 @@ export const workflowDocumentRpc = defineRpc({
 
 export const workflowAgentMetadataKey = 'ltcook.workflowAgentId';
 export const codexCreationMetadataKey = 'ltcook.codexCreation';
+export const piCreationMetadataKey = 'ltcook.piCreation';
 const workflowId = z.string().min(1);
 const workflowRevision = z.string().regex(/^[a-f0-9]{64}$/);
 const controlVersion = z.number().int().nonnegative();
@@ -90,6 +91,9 @@ const WorkflowPassScopeSchema = z.array(
     key: workflowId,
     title: workflowId,
     dependsOn: z.array(workflowId).optional(),
+    reviewRequirement: z
+      .object({ mode: z.enum(['independent', 'self']), required: z.boolean() })
+      .optional(),
     repositories: z.array(
       z.object({
         root: workflowId,

@@ -10,7 +10,9 @@ import { canonicalWorkspace } from '../core/workspace.js';
 import { ResolvedModelSchema, type ResolvedModel } from '../models/aliases.js';
 import { isRuntimeCommand } from '../workflow-api/commands.js';
 import type { CreateAgentOptions, RuntimeActor, RuntimeController } from '../workflow-api/index.js';
-import type { SessionActivation } from './session-activation.js';
+import { selectedTeamId, type SessionActivation } from './session-activation.js';
+import { TeamSelectionRequestSchema } from '../paseo-plugin/shared/team-catalog.js';
+import type { TeamSelection } from '../workflow-api/index.js';
 
 export class SessionRouteError extends Error {
   constructor(
@@ -28,6 +30,7 @@ export type PrepareSession = (
   options: CreateAgentOptions,
   leaderAgentId: string,
   savedModel?: ResolvedModel,
+  useNativeModel?: boolean,
 ) => Promise<{ env: Record<string, string>; mcpServers?: Record<string, unknown> }>;
 
 type SessionRuntime = Pick<
@@ -39,12 +42,15 @@ type SessionRuntime = Pick<
   | 'execute'
   | 'isAgentBound'
   | 'managedCodexAgent'
+  | 'managedSessionForAgent'
 >;
 
 interface SessionRouteBody {
   sessionId?: string;
+  nativeAgentId?: string;
   workspaceRoot?: string;
-  teamSelection?: string;
+  teamSelection?: string | TeamSelection;
+  useNativeModel?: unknown;
   leaderAgentId?: string;
   shellEnvironment?: unknown;
   savedModel?: unknown;
@@ -85,22 +91,10 @@ function authenticatedSnapshot(
         'Session is not active in this runtime',
         'SESSION_IDENTITY_REQUIRED',
       );
-    const selected = runtime
-      .teamCatalog()
-      .find(
-        (team) =>
-          team.status === 'installed' &&
-          (team.selection === input.teamSelection || team.teamId === input.teamSelection),
-      );
-    const leader = snapshot.members.find(
-      (member) => member.member.key === snapshot.definition.leaderKey,
-    );
+    const selected = selectedTeamId(runtime, input.teamSelection);
+    const leader = snapshot.members.find((member) => member.member.key === snapshot.ownerKey);
     if (
-      (selected?.teamId !== snapshot.session.teamId &&
-        !(
-          input.teamSelection === undefined &&
-          runtime.managedCodexAgent?.(input.leaderAgentId, requestedWorkspace)
-        )) ||
+      (input.teamSelection !== undefined && selected !== snapshot.session.teamId) ||
       requestedWorkspace !== canonicalWorkspace(snapshot.session.workspaceRoot) ||
       leader?.binding?.state !== 'bound' ||
       leader.binding.nativeAgentId !== input.leaderAgentId
@@ -151,7 +145,7 @@ const sessionRoutes = {
       !workspaceRoot ||
       typeof sessionId !== 'string' ||
       !sessionId ||
-      ((typeof teamSelection !== 'string' || !teamSelection) &&
+      (!TeamSelectionRequestSchema.safeParse(teamSelection).success &&
         !(
           codex &&
           typeof codex === 'object' &&
@@ -198,8 +192,8 @@ const sessionRoutes = {
         teamId: snapshot.session.teamId,
         teamInstanceId: snapshot.session.teamInstanceId,
         leaderAgentId:
-          snapshot.members.find((item) => item.member.key === snapshot.definition.leaderKey)
-            ?.binding?.nativeAgentId ?? null,
+          snapshot.members.find((item) => item.member.key === snapshot.ownerKey)?.binding
+            ?.nativeAgentId ?? null,
       }),
     );
   }, 'user authentication required'),
@@ -207,18 +201,13 @@ const sessionRoutes = {
     async (input, response, _actor, { runtime, prepareSession }) => {
       if (!prepareSession) throw new SessionRouteError(503, 'Session preparation is not ready');
       const { sessionId, workspaceRoot, teamSelection, leaderAgentId } = input;
-      if (!sessionId || !workspaceRoot || !teamSelection || leaderAgentId !== sessionId)
+      if (!sessionId || !workspaceRoot || leaderAgentId !== sessionId)
         throw new SessionRouteError(400, 'Explicit Session Leader identity is required');
       const snapshot = runtime.snapshot(sessionId);
-      const team = runtime
-        .teamCatalog()
-        .find((entry) => entry.selection === teamSelection || entry.teamId === teamSelection);
-      const leader = snapshot.members.find(
-        (item) => item.member.key === snapshot.definition.leaderKey,
-      );
+      const selected = selectedTeamId(runtime, teamSelection);
+      const leader = snapshot.members.find((item) => item.member.key === snapshot.ownerKey);
       if (
-        !team ||
-        snapshot.session.teamId !== team.teamId ||
+        (teamSelection !== undefined && selected !== snapshot.session.teamId) ||
         canonicalWorkspace(workspaceRoot) !== snapshot.session.workspaceRoot ||
         !leader ||
         leader.binding?.nativeAgentId !== leaderAgentId
@@ -237,11 +226,74 @@ const sessionRoutes = {
         },
         leaderAgentId,
         savedModel,
+        input.useNativeModel === true,
       );
-      response.writeHead(200).end(JSON.stringify(prepared));
+      const { LTCOOK_RESOLVED_MODEL: _model, ...nativeEnv } = prepared.env;
+      response
+        .writeHead(200)
+        .end(
+          JSON.stringify(
+            input.useNativeModel === true ? { ...prepared, env: nativeEnv } : prepared,
+          ),
+        );
     },
     'user authentication required',
   ),
+  '/v1/session/team-context': sessionPost((input, response, _actor, { runtime }) => {
+    if (typeof input.nativeAgentId !== 'string' || !input.nativeAgentId)
+      throw new SessionRouteError(400, 'A native conversation identity is required');
+    const sessionId = runtime.managedSessionForAgent(input.nativeAgentId);
+    if (!sessionId) {
+      response.writeHead(200).end('null');
+      return;
+    }
+    const { session, members, ownerKey, definition, assignments, tasks, blockers } =
+      runtime.snapshot(sessionId);
+    if (
+      !runtime.isAgentBound(sessionId, input.nativeAgentId) &&
+      !members.some(({ binding }) => binding?.nativeAgentId === input.nativeAgentId)
+    ) {
+      response.writeHead(200).end('null');
+      return;
+    }
+    const owner = members.find(({ member }) => member.key === ownerKey)?.binding;
+    if (!owner?.nativeAgentId || owner.state !== 'bound')
+      throw new SessionRouteError(409, 'The owning native conversation binding is unavailable');
+    const titles = new Map(tasks.map((task) => [task.id, task.title]));
+    const work = new Map<string, string>();
+    for (const assignment of assignments) {
+      const title = titles.get(assignment.taskId);
+      if (title && assignment.status !== 'reported') work.set(assignment.nativeAgentId, title);
+    }
+    response.writeHead(200).end(
+      JSON.stringify({
+        sessionId,
+        workspaceRoot: session.workspaceRoot,
+        ownerAgentId: owner.nativeAgentId,
+        teamId: session.teamId,
+        teamName: definition?.name ?? null,
+        work: [...work].map(([agentId, title]) => ({ agentId, title })),
+        members: members.map(({ member, binding }) => ({
+          key: member.key,
+          name: member.name,
+          agentId: binding?.nativeAgentId ?? null,
+          roles: member.roles,
+          lifetime: member.lifetime,
+          readOnly: member.readOnly,
+        })),
+        ...(definition && {
+          review: {
+            mode: definition.reviewPolicy.mode,
+            required: definition.reviewPolicy.required,
+          },
+          routing: definition.routing,
+        }),
+        blockers,
+        rules:
+          definition?.resources.filter(({ kind }) => kind === 'rule').map(({ path }) => path) ?? [],
+      }),
+    );
+  }, 'user authentication required'),
   '/v1/team/catalog': sessionPost((_input, response, _actor, { runtime }) => {
     response.writeHead(200).end(JSON.stringify({ teams: runtime.teamCatalog() }));
   }, 'user authentication required'),
@@ -249,10 +301,13 @@ const sessionRoutes = {
     if (!input.workspaceRoot) throw new SessionRouteError(400, 'workspaceRoot is required');
     const catalog = runtime.teamCatalog();
     const sessions = runtime
-      .listSessions(input.workspaceRoot, input.teamSelection)
+      .listSessions(
+        input.workspaceRoot,
+        typeof input.teamSelection === 'string' ? input.teamSelection : undefined,
+      )
       .map((session) => {
         const selected = catalog.find((team) => team.teamId === session.teamId);
-        if (selected?.status !== 'installed')
+        if (session.teamId !== null && selected?.status !== 'installed')
           return {
             sessionId: session.id,
             teamId: session.teamId,
@@ -263,7 +318,7 @@ const sessionRoutes = {
           };
         const snapshot = runtime.snapshot(session.id);
         const leader = snapshot.members.find(
-          (item) => item.member.key === snapshot.definition.leaderKey,
+          (item) => item.member.key === snapshot.ownerKey,
         )?.binding;
         return {
           sessionId: session.id,
@@ -323,9 +378,7 @@ const sessionRoutes = {
       );
     const snapshot = authenticatedSnapshot(sessionId, input, services);
     if (leaderAgentId !== undefined) {
-      const leader = snapshot.members.find(
-        (member) => member.member.key === snapshot.definition.leaderKey,
-      );
+      const leader = snapshot.members.find((member) => member.member.key === snapshot.ownerKey);
       if (leader?.binding?.state !== 'bound' || leader.binding.nativeAgentId !== leaderAgentId)
         throw new SessionRouteError(403, 'Session identity does not match its native Leader');
     }
@@ -484,9 +537,7 @@ function readWorkflowState(
   if (!runtime || !sessionId || (input.sessionId !== undefined && input.sessionId !== sessionId))
     return;
   const snapshot = runtime.snapshot(sessionId);
-  const leader = snapshot.members.find(
-    ({ member }) => member.key === snapshot.definition.leaderKey,
-  )?.binding;
+  const leader = snapshot.members.find(({ member }) => member.key === snapshot.ownerKey)?.binding;
   if (
     !snapshot.sessionMode ||
     leader?.state !== 'bound' ||
@@ -603,7 +654,7 @@ export async function handleWorkflowState(
     services.activation.register(session.workspaceRoot, session.id);
     await runtime.openSession({
       id: session.id,
-      teamSelection: session.teamId,
+      teamSelection: session.teamId ?? { kind: 'none' },
       workspaceRoot: session.workspaceRoot,
     });
     snapshot = read();

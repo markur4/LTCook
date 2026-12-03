@@ -446,6 +446,7 @@ describe('Paseo Team RPC', () => {
           createdAt: '2026-02-01T00:00:00Z',
         },
         definition: { name: 'Test team', leaderKey: 'leader' },
+        ownerKey: 'leader',
         members: [],
         passes: [],
         tasks: [],
@@ -561,6 +562,7 @@ describe('Paseo Team RPC', () => {
       return Response.json({
         session: { id: identity.sessionId, teamId: 'team-id' },
         definition: { name: 'Test team', leaderKey: 'leader' },
+        ownerKey: 'leader',
         members: [],
         passes: [],
         tasks: [],

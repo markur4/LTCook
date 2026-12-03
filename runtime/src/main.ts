@@ -37,6 +37,7 @@ import { catalogModelAliases, resolveModel } from './models/aliases.js';
 import { createModelAliasSettings } from './integrations/model-alias-settings.js';
 import { redactDiagnosticText, Telemetry } from './diagnostics/telemetry.js';
 import { cleanSourceRevision, startBugHunter } from './services/bugscan-integration.js';
+import { workflowAgentMetadataKey } from './paseo-plugin/shared/workflow.js';
 const EX_TEMPFAIL = 75;
 const restartResult = z.looseObject({ state: z.string(), message: z.string() });
 function isListenAddressInUse(error: unknown): boolean {
@@ -780,8 +781,10 @@ async function run(): Promise<void> {
         return backend.resolveSelection(workspaceRoot, leaderFor(teamSelection), alias, reasoning);
       },
     });
-    api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel) => {
-      const prepared = await backend.prepare(options, leaderAgentId, savedModel);
+    api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel, useNativeModel) => {
+      const prepared = useNativeModel
+        ? await backend.prepareNative(options, leaderAgentId)
+        : await backend.prepare(options, leaderAgentId, savedModel);
       return {
         env: prepared.env,
         ...(prepared.mcpServers ? { mcpServers: prepared.mcpServers } : {}),
@@ -828,14 +831,22 @@ async function run(): Promise<void> {
       listProviderSubagents: host.listProviderSubagents,
       stateDirectory,
       isQueued(agents) {
-        const sessions = new Set(
-          agents.flatMap((agent) => {
-            const id = agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'];
-            return id ? [id] : [];
-          }),
-        );
-        for (const id of sessions) {
-          try {
+        try {
+          const sessions = new Set<string>();
+          for (const agent of agents) {
+            const id = runtimeController.managedSessionForAgent(agent.id);
+            if (id) {
+              if (!runtimeController.isAgentBound(id, agent.id)) return true;
+              sessions.add(id);
+            } else if (
+              agent.provider === 'ltcook' ||
+              agent.labels['ltcook.session'] ||
+              agent.metadata?.[workflowAgentMetadataKey] === agent.id
+            ) {
+              return true;
+            }
+          }
+          for (const id of sessions) {
             const snapshot = runtimeController.snapshot(id);
             if (
               snapshot.assignments.some(({ status }) => status !== 'reported') ||
@@ -847,10 +858,10 @@ async function run(): Promise<void> {
               snapshot.planning.some(({ stage }) => stage === 'awaiting-approval')
             )
               return true;
-          } catch {
-            // A missing managed binding is not evidence that its work has finished.
-            return true;
           }
+        } catch {
+          // > Keep the workspace available until Core can confirm its managed work.
+          return true;
         }
         return false;
       },

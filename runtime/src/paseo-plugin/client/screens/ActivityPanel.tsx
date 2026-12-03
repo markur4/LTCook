@@ -43,7 +43,7 @@ import { ActivityServices } from '../components/ActivityServices';
 import { WorkspaceInstructionAudit } from '../components/InstructionAudit';
 import { auditSourceNavigation } from '../audit-source-navigation';
 import type { Theme } from '../components/PanelChrome';
-import { useFocusedAgent } from '../explorer-panels';
+import { AGENT_EVALS_PANEL_ID, useFocusedAgent, useSessionTeam } from '../explorer-panels';
 import { WorkflowStatus } from './WorkflowStatus';
 import { openSkillDocument } from './SkillDocument';
 import { openRepositoryQuery } from './RepositoryQuery';
@@ -204,6 +204,15 @@ function ObservedActivity(
   const catalogSelection = useAgent(selectedAgentId, ({ cwd, model, currentModeId, status }) =>
     JSON.stringify([cwd, model, currentModeId, status]),
   );
+  const nativeStatus = useAgent(selectedAgentId, ({ status }) => status);
+  const teamState = useSessionTeam(selectedAgentId, nativeStatus);
+  const team = teamState?.context;
+  const [teamDetails, setTeamDetails] = useState(false);
+  const teamMembers = new Map(
+    (team?.members ?? []).flatMap((member) =>
+      member.agentId ? [[member.agentId, member] as const] : [],
+    ),
+  );
   const [agentViews, setAgentViews] = useState(workspaceView.agentViews);
   const [snapshot, setSnapshot] = useState<ActivitySnapshot>();
   const archiveSubagents = useRpc(activityArchiveSubagentsRpc);
@@ -334,6 +343,8 @@ function ObservedActivity(
       theme,
       agent,
       selected,
+      roles: teamMembers.get(agent.id)?.roles,
+      currentTask: team?.work.find(({ agentId }) => agentId === agent.id)?.title,
       view,
       historyWorkspaceId:
         !unavailable && agent.canOpenConversation && agent.tools !== null
@@ -403,6 +414,90 @@ function ObservedActivity(
         selection.worktree.identity === ragWorktree?.id));
   return (
     <>
+      <View testID="ltcook-activity-team" style={{ gap: 5 }}>
+        <Section theme={theme} title="Team" />
+        <ActivityText theme={theme} strong>
+          {team?.teamName ??
+            (teamState?.error ? 'Team unavailable' : teamState ? 'No Team' : 'Loading Team…')}
+        </ActivityText>
+        {teamState?.error && (
+          <ActivityText theme={theme} tone="warning">
+            {teamState.error}
+          </ActivityText>
+        )}
+        {team && openConversation && team.ownerAgentId !== selectedAgentId && (
+          <ActivityButton
+            theme={theme}
+            label="Open Team’s owning conversation"
+            onPress={() => openConversation?.(team.ownerAgentId)}
+          >
+            <ActivityText theme={theme}>Open owning conversation</ActivityText>
+          </ActivityButton>
+        )}
+        {team && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+            {team.teamId && (
+              <ActivityButton
+                theme={theme}
+                label="Team details"
+                expanded={teamDetails}
+                onPress={() => setTeamDetails((value) => !value)}
+              >
+                <ActivityText theme={theme}>Team details</ActivityText>
+              </ActivityButton>
+            )}
+            <ActivityButton
+              theme={theme}
+              label="Open Agent Evals"
+              onPress={() =>
+                client.openPanel(AGENT_EVALS_PANEL_ID, {
+                  workspaceId: selectedWorkspaceId,
+                  location: 'explorer',
+                })
+              }
+            >
+              <ActivityText theme={theme}>Agent Evals</ActivityText>
+            </ActivityButton>
+          </View>
+        )}
+        {team && teamDetails && (
+          <View style={{ gap: 4 }}>
+            {team.blockers.map((blocker) => (
+              <ActivityText key={blocker} theme={theme} tone="warning">
+                {blocker}
+              </ActivityText>
+            ))}
+            {team.review && (
+              <ActivityText theme={theme}>
+                {team.review.mode === 'independent' ? 'Independent review' : 'Self-review'}{' '}
+                {team.review.required ? 'required by default' : 'available'}
+              </ActivityText>
+            )}
+            {Object.entries(team.routing ?? {}).map(([operation, key]) => (
+              <ActivityText key={operation} theme={theme}>
+                {operation} → {team.members.find((member) => member.key === key)?.name ?? key}
+              </ActivityText>
+            ))}
+            {team.members
+              .filter(({ agentId }) => agentId === null)
+              .map((member) => (
+                <ActivityText key={member.key} theme={theme}>
+                  {member.name} · {member.lifetime}
+                  {member.readOnly ? ' · Read-only' : ''}
+                </ActivityText>
+              ))}
+            {team.rules.length > 0 && (
+              <ActivityButton
+                theme={theme}
+                label="Inspect Team guidance in Catalog"
+                onPress={() => openCatalog(team.ownerAgentId)}
+              >
+                <ActivityText theme={theme}>Inspect Team guidance in Catalog</ActivityText>
+              </ActivityButton>
+            )}
+          </View>
+        )}
+      </View>
       <WorkflowStatus
         agentId={selectedAgentId}
         surface="activity"
@@ -446,7 +541,6 @@ function ObservedActivity(
             }
           />
           <View testID="ltcook-activity-recent" style={{ gap: 5 }}>
-            <Section theme={theme} title="Recent" />
             <Section theme={theme} title="Agent" />
             <ActivityAgentCard {...agentCardProps(snapshot.agent, true)} />
             <Section
@@ -484,35 +578,55 @@ function ObservedActivity(
                 {archiveMessage}
               </ActivityText>
             )}
-            {subagents?.map((agent) => {
-              const managed = agent.canOpenConversation ? lifecycle.get(agent.id) : undefined;
+            {(['persistent', 'temporary', 'native'] as const).map((group) => {
+              const agents =
+                subagents?.filter((agent) => {
+                  const lifetime = lifecycle.get(agent.id)?.lifetime;
+                  const category =
+                    teamMembers.get(agent.id)?.lifetime ??
+                    (lifetime === 'persistent' ? 'persistent' : lifetime ? 'temporary' : 'native');
+                  return category === group;
+                }) ?? [];
+              if (!agents.length) return null;
               return (
-                <View
-                  key={agent.id}
-                  style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 4 }}
-                >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <ActivityAgentCard
-                      {...agentCardProps(agent)}
-                      lifecycle={managed}
-                      onArchive={
-                        managed?.canArchive && !archiving && !unavailable
-                          ? () => void archive(agent.id)
-                          : undefined
-                      }
-                      onOpenConversation={!unavailable ? openConversation : undefined}
-                    />
-                  </View>
-                  {agent.canOpenConversation && !unavailable && (
-                    <ActivityButton
-                      theme={theme}
-                      label={`Open Catalog for subagent ${agent.id}`}
-                      onPress={() => openCatalog(agent.id)}
-                      compact
-                    >
-                      <Icon name="Library" size={14} color={theme.colors.foregroundMuted} />
-                    </ActivityButton>
+                <View key={group} style={{ gap: 4 }}>
+                  {group !== 'native' && (
+                    <ActivityText theme={theme} strong>
+                      {group === 'persistent' ? 'Persistent' : 'Temporary'}
+                    </ActivityText>
                   )}
+                  {agents.map((agent) => {
+                    const managed = agent.canOpenConversation ? lifecycle.get(agent.id) : undefined;
+                    return (
+                      <View
+                        key={agent.id}
+                        style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 4 }}
+                      >
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <ActivityAgentCard
+                            {...agentCardProps(agent)}
+                            lifecycle={managed}
+                            onArchive={
+                              managed?.canArchive && !archiving && !unavailable
+                                ? () => void archive(agent.id)
+                                : undefined
+                            }
+                            onOpenConversation={!unavailable ? openConversation : undefined}
+                          />
+                        </View>
+                        {agent.canOpenConversation && !unavailable && (
+                          <ActivityButton
+                            theme={theme}
+                            label={`Open Catalog for subagent ${agent.id}`}
+                            onPress={() => openCatalog(agent.id)}
+                            compact
+                          >
+                            <Icon name="Library" size={14} color={theme.colors.foregroundMuted} />
+                          </ActivityButton>
+                        )}
+                      </View>
+                    );
+                  })}
                 </View>
               );
             })}

@@ -26,14 +26,16 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass — Local evaluation reliability](#planned-pass--local-evaluation-reliability)
+2. [Planned Pass — Native conversation Team transitions](#planned-pass--native-conversation-team-transitions)
+   1. [P2 / E1 \[Feature\] - _Verify native conversation Team changes_](#issue-215)
+3. [Planned Pass — Local evaluation reliability](#planned-pass--local-evaluation-reliability)
    1. [P1 / E1 \[Tooling\] - _Investigate intermittent Agent Evals retries_](#issue-106)
    2. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
-3. [Planned Pass — Effective Codex permission diagnostics](#planned-pass--effective-codex-permission-diagnostics)
+4. [Planned Pass — Effective Codex permission diagnostics](#planned-pass--effective-codex-permission-diagnostics)
    1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
-4. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
+5. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
    1. [P2 / E1 \[Feature\] - _Editable Mode Documents in Paseo with live diffs and user-edit preservation_](#issue-202)
-5. [Deferred](#deferred)
+6. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -128,6 +130,25 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 <a id="issue-105"></a>
 
 [PR #222](https://github.com/markur4/LTCook/pull/222) delivers authenticated runtime shutdown during uninstall for [#105](https://github.com/markur4/LTCook/issues/105).
+
+<br>
+
+---
+
+<br>
+
+# Planned Pass — Native conversation Team transitions
+
+<a id="issue-215"></a>
+
+## P2 / E1 [Feature] - _Verify native conversation Team changes_
+
+- **Issue:** https://github.com/markur4/LTCook/issues/215
+- **Area:** Core Session Team binding and native Paseo provider integration.
+- **Observed while:** Integrating native creation and Activity in [Pass 1](https://github.com/markur4/LTCook/pull/216).
+- **Why not fixed now:** Same-conversation switching needs shared native turn admission and verified provider resource replacement.
+- **Evidence:** Stock Codex retained outgoing developer guidance in an effective request after resume. Pi can resume the same identity and needs a guarded reload to avoid interrupting admitted work.
+- **Suggested next step:** Complete the approved Pi switching Pass, then qualify and expose supported stock Codex operations.
 
 <br>
 

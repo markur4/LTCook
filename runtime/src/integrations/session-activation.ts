@@ -12,13 +12,14 @@ import type {
   ManagedCodexLaunch,
   RuntimeController,
   SessionSnapshot,
+  TeamSelection,
 } from '../workflow-api/index.js';
 import { captureShellEnvironment } from './shell-environment.js';
 
 interface WorkspaceSessionRequest {
   workspaceRoot: string;
   sessionId: string;
-  teamSelection?: string;
+  teamSelection?: string | TeamSelection;
   leaderAgentId?: string;
   codex?: ManagedCodexLaunch;
 }
@@ -29,6 +30,17 @@ type ActivateWorkspace = (
 
 type ActivationResult = { snapshot: SessionSnapshot } | { conflict: string };
 type IndexAuthorization = { identity: string; stopIndexing?: () => void };
+
+export function selectedTeamId(
+  runtime: Pick<RuntimeController, 'teamCatalog'>,
+  selection?: string | TeamSelection,
+): string | null | undefined {
+  if (selection === undefined) return;
+  if (typeof selection !== 'string' && selection.kind === 'none') return null;
+  const key = typeof selection === 'string' ? selection : selection.teamId;
+  return runtime.teamCatalog().find((entry) => entry.selection === key || entry.teamId === key)
+    ?.teamId;
+}
 
 export class SessionActivation {
   private readonly registered = new Map<string, string>();
@@ -215,13 +227,10 @@ export class SessionActivation {
     const registeredWorkspace = this.registeredWorkspace(sessionId);
     if (registeredWorkspace && registeredWorkspace !== workspaceRoot)
       return { conflict: 'Session is already bound to a different workspace' };
-    const selectedTeam = () =>
-      runtime
-        .teamCatalog()
-        .find((team) => team.selection === teamSelection || team.teamId === teamSelection);
+    const selected = selectedTeamId(runtime, teamSelection);
     if (registeredWorkspace) {
       const snapshot = runtime.snapshot(sessionId);
-      if (teamSelection && snapshot.session.teamId !== selectedTeam()?.teamId)
+      if (teamSelection && snapshot.session.teamId !== selected)
         return { conflict: 'Session Team is immutable' };
       if (!leaderAgentId && !codex) {
         this.registerIndexScope(sessionId, workspaceRoot);
@@ -260,8 +269,7 @@ export class SessionActivation {
       canonicalWorkspace(snapshot.session.workspaceRoot) !== workspaceRoot
     )
       return { conflict: 'Runtime opened a different workspace session' };
-    const selected = selectedTeam();
-    if (teamSelection && snapshot.session.teamId !== selected?.teamId)
+    if (teamSelection && snapshot.session.teamId !== selected)
       return { conflict: 'Session Team is immutable' };
     this.register(workspaceRoot, snapshot.session.id, { authorizeRepositoryIndex: true });
     return { snapshot };

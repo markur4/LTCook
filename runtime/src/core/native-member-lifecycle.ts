@@ -1,3 +1,4 @@
+import type { SessionWorkflow } from './session-team.js';
 import type {
   AgentBackend,
   Assignment,
@@ -11,7 +12,6 @@ import type {
   Session,
   SubagentLifecycleStatus,
   Task,
-  TeamPackage,
 } from '../workflow-api/index.js';
 import {
   passAgentRecords,
@@ -37,7 +37,7 @@ interface NativeMemberLifecycleDependencies {
   onNativeChange: Parameters<NonNullable<AgentBackend['subscribeLifecycle']>>[0];
   assertOpen(): void;
   closed(): boolean;
-  teamFor(session: Session | string): TeamPackage;
+  workflowFor(session: Session | string): SessionWorkflow;
   teamInstalled(teamId: string): boolean;
   confirmLaunch(nativeAgentId: string): void;
   checkoutRequired(session: Session, passId: string): boolean;
@@ -167,7 +167,7 @@ export class NativeMemberLifecycle {
         if (
           actor.kind === 'agent' &&
           !leader &&
-          recipient.key !== this.dependencies.teamFor(sessionId).definition.leaderKey
+          recipient.key !== this.dependencies.workflowFor(sessionId).leaderKey
         ) {
           throw new Error('Bound non-leaders may send findings only to the leader');
         }
@@ -207,7 +207,7 @@ export class NativeMemberLifecycle {
   }
 
   codexForMember(session: Session, memberKey: string): CreateAgentOptions['codex'] {
-    if (memberKey === this.dependencies.teamFor(session).definition.leaderKey)
+    if (memberKey === this.dependencies.workflowFor(session).leaderKey)
       return this.store.record<CreateAgentOptions['codex']>(session.id, 'native-provider', 'codex');
   }
 
@@ -265,10 +265,10 @@ export class NativeMemberLifecycle {
       });
       return;
     }
-    if (
-      task.phase === 'integration' &&
-      !this.dependencies.teamFor(session).definition.reviewPolicy.required
-    ) {
+    const reviewRequirement =
+      this.store.getPass(session.id, task.passId).reviewRequirement ??
+      this.dependencies.workflowFor(session).reviewPolicy;
+    if (task.phase === 'integration' && !reviewRequirement.required) {
       const record = this.dependencies.checkoutRecord(
         session.id,
         task.passId,
@@ -365,14 +365,14 @@ export class NativeMemberLifecycle {
 
   member(session: Session, memberKey: string) {
     const member = this.dependencies
-      .teamFor(session)
-      .definition.members.find((item) => item.key === memberKey);
+      .workflowFor(session)
+      .members.find((item) => item.key === memberKey);
     if (member === undefined) throw new Error(`Undeclared team member: ${memberKey}`);
     return member;
   }
 
   leaderBinding(session: Session): NativeBinding | undefined {
-    const leaderKey = this.dependencies.teamFor(session).definition.leaderKey;
+    const leaderKey = this.dependencies.workflowFor(session).leaderKey;
     return this.store
       .listBindings(session.id)
       .find((binding) => binding.memberKey === leaderKey && binding.state === 'bound');
@@ -414,7 +414,11 @@ export class NativeMemberLifecycle {
   recoverSubagentCleanup(): void {
     this.dependencies.assertOpen();
     for (const session of this.store.listSessions()) {
-      if (session.teamId === bugHunterTeamId || !this.dependencies.teamInstalled(session.teamId))
+      if (
+        session.teamId === null ||
+        session.teamId === bugHunterTeamId ||
+        !this.dependencies.teamInstalled(session.teamId)
+      )
         continue;
       this.observeSessionSubagents(session);
     }
@@ -462,7 +466,7 @@ export class NativeMemberLifecycle {
       if (
         this.agents.inspectLifecycle &&
         session.teamId !== bugHunterTeamId &&
-        binding.memberKey !== this.dependencies.teamFor(session).definition.leaderKey &&
+        binding.memberKey !== this.dependencies.workflowFor(session).leaderKey &&
         binding.nativeAgentId &&
         binding.state !== 'creating' &&
         binding.state !== 'closed'
@@ -492,7 +496,7 @@ export class NativeMemberLifecycle {
         this.store.putBinding({ ...binding, state: 'bound', blocker: undefined });
       }
     }
-    for (const member of this.dependencies.teamFor(session).definition.members) {
+    for (const member of this.dependencies.workflowFor(session).members) {
       if (bindingsByMember.has(member.key)) continue;
       if (member.lifetime === 'temporary' || session.teamId === bugHunterTeamId) {
         const binding = this.store.putBinding({
@@ -558,15 +562,13 @@ export class NativeMemberLifecycle {
           this.store
             .listBindings(session.id)
             .find(
-              (binding) =>
-                binding.memberKey === this.dependencies.teamFor(session).definition.leaderKey,
+              (binding) => binding.memberKey === this.dependencies.workflowFor(session).leaderKey,
             )?.nativeAgentId ?? undefined,
         parentAgentId:
           this.store
             .listBindings(session.id)
             .find(
-              (binding) =>
-                binding.memberKey === this.dependencies.teamFor(session).definition.leaderKey,
+              (binding) => binding.memberKey === this.dependencies.workflowFor(session).leaderKey,
             )?.nativeAgentId ?? undefined,
       });
       this.nativeById.set(native.id, native);

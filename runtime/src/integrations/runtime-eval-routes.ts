@@ -48,6 +48,11 @@ export const evaluationRoutes = {
           403,
           'Evaluation Session does not match the registered workspace',
         );
+      if (session.teamId === null)
+        throw new SessionRouteError(
+          409,
+          'Current Setup requires a Team. Synthetic Setup is available with No Team.',
+        );
       const team = runtime
         .teamCatalog()
         .find((entry) => entry.teamId === session.teamId && entry.status === 'installed');
@@ -57,7 +62,10 @@ export const evaluationRoutes = {
       teamSelection = requestedTeam ?? team.selection;
     } else if (request.setup === 'current' && request.workspaceRoot && runtime) {
       const teamIds = new Set(
-        runtime.listSessions(request.workspaceRoot).map((session) => session.teamId),
+        runtime
+          .listSessions(request.workspaceRoot)
+          .map(({ teamId }) => teamId)
+          .filter((teamId) => teamId !== null),
       );
       if (teamIds.size > 1 && !requestedEntry)
         limitations.push(

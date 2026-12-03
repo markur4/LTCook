@@ -16,7 +16,7 @@ integrations.
 
 | Feature | Ordinary Pi | Managed Pi | Ordinary Codex | Managed Codex |
 | --- | --- | --- | --- | --- |
-| [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Unsupported | Supported | Unsupported | Limited · Regular creation starts managed in the bundled app on supported Linux hosts with stock Codex. The draft offers Unmanaged Codex. |
+| [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Native · The draft offers Unmanaged Pi. | Supported · New Pi drafts start managed with No Team. | Unsupported | Limited · Regular creation starts managed in the bundled app on supported Linux hosts with stock Codex. The draft offers Unmanaged Codex. |
 | LTCook Modes, Plan approval, Goal pursuit and Pass execution | Unsupported | Supported | Unsupported | Limited · Requires the managed Linux path. Core governs each approved Pass. Native Codex Plan mode in an ordinary agent session is separate. |
 | [Deliver](References.md#deliver) | Unsupported | Supported | Unsupported | Supported · Available with the applicable Core grant and workflow authority. |
 | Native permissions | Native | Limited · Linux checkout enforcement with Bubblewrap for shell execution. | Native | Limited · Chat honors Read-only or verified-checkout writes. Native Linux profiles enforce workflow and checkout authority. |
@@ -30,6 +30,8 @@ integrations.
 | --- | --- | --- | --- | --- |
 | Inspect | Supported · Requires the workspace grant. | Unsupported · Managed Pi has no file explorer read grant. | Supported · Requires the workspace MCP grant. | Unsupported · Absent from the managed workflow MCP grant. |
 | Activity | Supported | Supported | Supported | Supported |
+| Team selection at creation | Native | Supported · Installed Teams or No Team | Native | Limited · No Team is available in the native draft. |
+| Agent Evals Current Setup | Unsupported | Limited · Requires a Team | Unsupported | Limited · Requires a Team |
 | [Catalog](How-To-User-Guides.md#browse-catalog-in-paseo) | Limited · Coverage follows available source and native evidence. | Supported · Shows observed registration and active tools with evidence limits. | Limited · Passive discovery omits effective prompt and native exposure. | Limited · The same Codex evidence limits apply. |
 | [Instruction Audit](How-To-User-Guides.md#audit-written-instructions-in-paseo) | Supported | Supported | Supported | Supported |
 | [Output Compression](References.md#tool-output-compression) | Native | Supported · Qualified Bash, whole diagnostic log reads and single-text direct MCP results. | Native | Native |

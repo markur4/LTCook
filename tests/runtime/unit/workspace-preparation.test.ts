@@ -211,6 +211,17 @@ test.skipIf(process.platform === 'win32')(
       expect(second.model).toMatchObject({ provider: 'fixture', model: 'small-model' });
       expect(first.env.LTCOOK_BROWSER_ENABLED).toBe('true');
       expect(first.mcpServers?.context7).toBeDefined();
+      const nativeOptions = {
+        ...options,
+        member: { ...options.member, modelAlias: 'expensive' as const },
+      };
+      await expect(backend.prepare(nativeOptions, 'native')).rejects.toThrow(
+        'LTCOOK_MODEL_EXPENSIVE',
+      );
+      const native = await backend.prepareNative(nativeOptions, 'native');
+      expect(native.env.LTCOOK_RESOLVED_MODEL).toBe('');
+      expect(native.env.LTCOOK_AGENT_API_TOKEN).toBe('token-native');
+      expect(native.mcpServers?.context7).toEqual(first.mcpServers?.context7);
       const investigation = await backend.prepare(
         { ...options, teamId: bugHunterTeamId, member: bugHunterTeam.definition.members[0]! },
         'bugscan',

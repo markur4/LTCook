@@ -1,5 +1,17 @@
 import { z } from 'zod';
 
+export const teamMetadataKey = 'ltcook.team';
+export const nativeTeamMetadataKey = {
+  pi: 'ltcook.piTeam',
+  codex: 'ltcook.codexTeam',
+} as const;
+
+export const TeamSelectionSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('none') }),
+  z.strictObject({ kind: z.literal('team'), teamId: z.string().min(1) }),
+]);
+export const TeamSelectionRequestSchema = z.union([z.string().min(1), TeamSelectionSchema]);
+
 export const TeamCatalogEntrySchema = z.object({
   selection: z.string(),
   teamId: z.string(),
@@ -24,7 +36,7 @@ export const SessionListRequestSchema = z.object({
 
 export const SessionListEntrySchema = z.object({
   sessionId: z.string().min(1),
-  teamId: z.string().min(1),
+  teamId: z.string().min(1).nullable(),
   workspaceRoot: z.string().min(1),
   leaderAgentId: z.string().min(1).nullable(),
   blocker: z.string().optional(),

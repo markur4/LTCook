@@ -12,6 +12,7 @@ import {
 import { Select, useToast } from '@getpaseo/plugin/client/ui';
 import {
   codexCreationMetadataKey,
+  piCreationMetadataKey,
   workflowAgentMetadataKey,
   workflowControlRpc,
   workflowStateSubscription,
@@ -87,33 +88,36 @@ type ModeComposerProps = PluginComposerItemProps & {
 export function ModeComposerItem(props: ModeComposerProps) {
   const composer = useComposer();
   const toast = useToast();
-  if (composer.context !== 'agent' && composer.agent.provider?.split('/')[0] === 'codex') {
-    const unmanaged = composer.agent.metadata[codexCreationMetadataKey] === 'unmanaged';
+  const provider = composer.agent.provider?.split('/')[0];
+  if (composer.context !== 'agent' && (provider === 'pi' || provider === 'codex')) {
+    const name = provider === 'pi' ? 'Pi' : 'Codex';
+    const metadataKey = provider === 'pi' ? piCreationMetadataKey : codexCreationMetadataKey;
+    const unmanaged = composer.agent.metadata[metadataKey] === 'unmanaged';
     return (
       <Select
-        title="Codex conversation"
+        title={`${name} conversation`}
         icon="Layers"
         value={unmanaged ? 'unmanaged' : 'managed'}
         options={[
           {
             value: 'managed',
-            label: 'Managed Codex',
+            label: `Managed ${name}`,
             description: 'Chat, Design, Plan and Goal with checkout-scoped permissions',
           },
           {
             value: 'unmanaged',
-            label: 'Unmanaged Codex',
-            description: 'Use native Codex permissions and controls',
+            label: `Unmanaged ${name}`,
+            description: `Use native ${name} permissions and controls`,
           },
         ]}
         onValueChange={async ({ value }) => {
           try {
-            await composer.setMetadata({ [codexCreationMetadataKey]: value });
+            await composer.setMetadata({ [metadataKey]: value });
           } catch (failure) {
             toast.error(
               failure instanceof Error
                 ? failure.message
-                : 'Could not change Codex creation preference.',
+                : `Could not change ${name} creation preference.`,
             );
           }
         }}
