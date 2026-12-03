@@ -727,7 +727,6 @@ export async function executeEvaluationJob(job: EvaluationJob) {
     }));
     if (comparison) {
       const tools = createTools(ried, undefined, undefined, memory);
-      api.setWorkspaceTools(tools);
       api.setWorkspaceMcp(new WorkspaceMcp(tools, new URL(endpoint).host));
     }
     runtime = createRuntime({

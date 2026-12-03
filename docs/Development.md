@@ -184,6 +184,16 @@ Session open, prepare, list, snapshot, Team catalog, and command requests
 use `runtime/src/integrations/runtime-session-routes.ts`. The
 `session-activation.ts` service owns active workspace registration and pending
 Session opens. Core owns the durable Sessions and native bindings.
+[NativeWorkflowAuthority](../runtime/src/core/native-workflow-authority.ts)
+owns launch reservations and computes native execution policy from current
+bindings, verified checkouts, and active assignments. Runtime startup creates
+one tool catalog. Attaching its Workspace MCP transport makes that same catalog
+available to authenticated HTTP tool calls. The listener can still return a
+readiness response before the runtime is attached.
+
+The Session Memory domain owns its timeline message types and text
+processing. The Paseo integration translates canonical host events into
+those message types and preserves the existing runtime dispatch provenance.
 
 The Pass scheduler in `runtime/src/core/pass-scheduler.ts` owns each
 Session's scheduling queue and selects scheduled assignments. It delegates

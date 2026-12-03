@@ -31,6 +31,15 @@ export const riedInputSchema = Type.Object(
 
 export type RiedRequest = Static<typeof riedInputSchema>;
 
+export class RiedAccessError extends Error {
+  constructor(
+    readonly kind: 'forbidden' | 'unavailable' | 'checkout-changed' | 'invalid-request',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export function validateRiedRequest(input: unknown): RiedRequest {
   if (!Value.Check(riedInputSchema, input))
     throw invalidRepositoryFilterArgument(input) ?? new Error('Invalid RIED arguments');

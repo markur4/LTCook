@@ -7,7 +7,7 @@ import {
 } from '../session-memory/conversation.js';
 import type { MemorySourceMessage } from '../session-memory/units.js';
 import type { PastedDocuments } from '../session-memory/pasted-documents.js';
-import { readMemoryMessages } from '../paseo-plugin/server/memory-source.js';
+import { readMemoryMessages } from './paseo-memory-source.js';
 
 const runtimePrefix = 'ltcook-runtime-';
 

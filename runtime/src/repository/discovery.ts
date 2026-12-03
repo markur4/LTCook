@@ -10,7 +10,7 @@ import { readRepositoryOutline } from './outline.js';
 import { findRepositoryExecutable } from './process.js';
 import { readRecipes, type RepositoryRecipes } from './providers/recipes.js';
 import { readDevelopmentWorkflows } from './providers/workflows.js';
-import { validateRiedRequest, type RiedRequest } from './requests.js';
+import { RiedAccessError, validateRiedRequest, type RiedRequest } from './requests.js';
 import {
   RepositoryDiagnosticSchema,
   type RepositoryDiagnostic,
@@ -221,7 +221,8 @@ export class RiedService {
   private async openWorkspace(context: RiedContext): Promise<RepositoryWorkspace> {
     const workspace = await openRepositoryWorkspace(context.workspaceRoot);
     if (context.boundWorkspace && path.relative(workspace.root, context.workspaceRoot) !== '') {
-      throw new Error(
+      throw new RiedAccessError(
+        'checkout-changed',
         'The bound repository workspace no longer resolves to its recorded directory',
       );
     }
@@ -271,7 +272,10 @@ export class RiedService {
       if (filter) {
         const selected = await workspace.resolvePath(request.target, { allowRoot: true });
         if (selected.kind !== 'directory')
-          throw new Error('RIED outline filters require a directory target.');
+          throw new RiedAccessError(
+            'invalid-request',
+            'RIED outline filters require a directory target.',
+          );
       }
       const outline = await readRepositoryOutline(
         workspace,

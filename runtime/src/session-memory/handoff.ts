@@ -1,5 +1,5 @@
 import type { MemorySearchEntry } from './conversation.js';
-import { estimateMemoryTokens } from '../paseo-plugin/server/memory-text.js';
+import { estimateMemoryTokens } from './text.js';
 
 export type OriginalHistoryAvailability = 'available' | 'partial' | 'unavailable';
 

@@ -2,10 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {
-  estimateMemoryTokens,
-  memoryPreview,
-} from '../../../runtime/src/paseo-plugin/server/memory-text.js';
+import { estimateMemoryTokens, memoryPreview } from '../../../runtime/src/session-memory/text.js';
 import {
   ConversationRecords,
   type MemorySource,

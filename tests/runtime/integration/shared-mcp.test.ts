@@ -207,7 +207,6 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
       createSessionWorktreeTool(worktrees),
       createInspectTool(),
     ]);
-    api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(
       new WorkspaceMcp(
         tools,
