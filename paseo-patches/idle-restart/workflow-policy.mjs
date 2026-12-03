@@ -275,26 +275,37 @@ export function guardCodexRequests(session, client) {
   let activePolicy;
   let scopedThreadId;
   let chatTurn;
-  const settle = async (turn) => {
-    await codexSessionPolicy(session, 'turn', { action: 'settle', id: turn.id });
-    if (chatTurn === turn) chatTurn = undefined;
-  };
   if (session.ltcookLaunchPolicy) {
-    client.setNotificationHandler(async (method, params) => {
+    session.ltcookBeforeNotification = async (method, params) => {
       const turn = chatTurn;
-      if (turn && method === 'turn/completed' && params?.threadId === scopedThreadId) {
-        turn.completedId = params.turn?.id;
-        if (turn.nativeId && turn.nativeId === turn.completedId) {
-          try {
-            await settle(turn);
-          } catch {
-            // > Close the existing native process if Core could not acknowledge the receipt.
-            await session.disposeClient().catch(() => undefined);
-          }
-        }
+      if (
+        !turn ||
+        method !== 'turn/completed' ||
+        params?.threadId !== scopedThreadId ||
+        typeof params.turn?.id !== 'string' ||
+        params.turn.id !== (await turn.nativeId)
+      )
+        return;
+      try {
+        // > A completed model turn can leave native commands running with its permissions.
+        const terminals = await request(
+          'thread/backgroundTerminals/list',
+          { threadId: scopedThreadId },
+          5_000,
+        ).catch(() => undefined);
+        if (
+          !Array.isArray(terminals?.data) ||
+          terminals.data.length > 0 ||
+          terminals.nextCursor !== null
+        )
+          await session.disposeClient();
+        await codexSessionPolicy(session, 'turn', { action: 'settle', id: turn.id });
+      } catch {
+        // > A confirmed process exit also releases the lease when Core or the probe is unavailable.
+        await session.disposeClient().catch(() => undefined);
       }
-      return session.handleNotification(method, params);
-    });
+      chatTurn = undefined;
+    };
   }
   client.request = async (method, params, timeout) => {
     const alternative =
@@ -317,8 +328,7 @@ export function guardCodexRequests(session, client) {
       return request(method, params, timeout);
     }
     const turn = method === 'turn/start';
-    if (turn && chatTurn?.nativeId && chatTurn.nativeId === chatTurn.completedId)
-      await settle(chatTurn);
+    let resolveNativeId;
     let profileKind = policy.execution && turn ? 'write' : 'read';
     if (turn && policy.chatWrite && !codexReadOnly(session)) {
       const documents = chatDocumentDirectory(policy.workspaceRoot);
@@ -344,7 +354,10 @@ export function guardCodexRequests(session, client) {
         throw error;
       }
       if (policy.chatWrite) {
-        chatTurn = { id };
+        const nativeId = new Promise((resolve) => {
+          resolveNativeId = resolve;
+        });
+        chatTurn = { id, nativeId };
         profileKind = 'chat';
       }
     }
@@ -355,13 +368,13 @@ export function guardCodexRequests(session, client) {
       activePolicy = policy;
       try {
         const result = await request(method, input, timeout);
-        if (profileKind === 'chat') {
-          if (!chatTurn || typeof result?.turn?.id !== 'string') throw new Error(unavailable);
-          chatTurn.nativeId = result.turn.id;
-          if (chatTurn.nativeId === chatTurn.completedId) await settle(chatTurn);
+        if (resolveNativeId) {
+          if (typeof result?.turn?.id !== 'string') throw new Error(unavailable);
+          resolveNativeId(result.turn.id);
         }
         return result;
       } catch (error) {
+        resolveNativeId?.(undefined);
         activePolicy = undefined;
         // A missing acknowledgement can leave a turn running with sticky permissions.
         await session.disposeClient();

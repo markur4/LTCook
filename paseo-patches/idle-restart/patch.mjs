@@ -169,6 +169,11 @@ function patchCodex(source, options) {
   );
   source = addAtOpening(
     source,
+    '    async processNotification(method, params)',
+    '        await this.ltcookBeforeNotification?.(method, params);',
+  );
+  source = addAtOpening(
+    source,
     '    async setMode(modeId)',
     `        if (this.ltcookLaunchPolicy && modeId !== "read-only" && modeId !== "auto") {
             throw new Error("Managed Codex supports read-only and checkout-scoped workspace writes.");

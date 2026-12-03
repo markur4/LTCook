@@ -1059,12 +1059,12 @@ export class RuntimeApi {
           provider === 'codex' &&
           this.runtime?.managedCodexAgent?.(input.nativeAgentId, input.workspaceRoot) === true;
         const workspaceFileAccess =
-          workflowManaged || (!deliveryOnly && (provider === 'pi' || provider === 'codex'));
+          !deliveryOnly && !workflowManaged && (provider === 'pi' || provider === 'codex');
         const token = await mcp.grant(
           input.nativeAgentId,
           input.workspaceRoot,
-          workspaceFileAccess,
-          workspaceFileAccess,
+          workflowManaged || workspaceFileAccess,
+          workflowManaged || workspaceFileAccess,
           deliveryOnly || workflowManaged,
           workflowManaged,
         );

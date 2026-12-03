@@ -911,7 +911,10 @@ async function exercise(
     | { command: string; nativeOutput?: boolean }
     | ManagedCodexToolInput
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
-    | { nativeTool: 'exec_command'; input: { cmd: string; nativeOutput?: boolean } }
+    | {
+        nativeTool: 'exec_command';
+        input: { cmd: string; nativeOutput?: boolean; yield_time_ms?: number };
+      }
     | {
         nativeTool: typeof diagnosticMcpTool | typeof exactMcpTool;
         input: { format: 'text' | 'structured'; nativeOutput?: boolean };
@@ -1786,6 +1789,24 @@ try {
       false,
     );
     assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+    const chatThread = (await regularChat.refresh())?.agent.runtimeInfo?.sessionId;
+    assert(chatThread);
+    await exercise(
+      regularChat,
+      'codex_regular_chat_background_settlement',
+      {
+        nativeTool: 'exec_command',
+        input: {
+          cmd: 'while test ! -f finish-turn.txt; do /bin/sleep 0.1; done; printf late > late-result.txt',
+          yield_time_ms: 100,
+        },
+      },
+      (text) => assert.match(text, /running with session ID/i),
+      false,
+    );
+    await writeFile(path.join(chatRoot, 'finish-turn.txt'), 'Turn finished');
+    await delay(500);
+    await assert.rejects(readFile(path.join(chatRoot, 'late-result.txt')), { code: 'ENOENT' });
     await exercise(
       regularChat,
       'codex_regular_chat_protected_scope',
@@ -1825,6 +1846,7 @@ try {
       false,
     );
     assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+    assert.equal((await regularChat.refresh())?.agent.runtimeInfo?.sessionId, chatThread);
   } finally {
     expectedCodexMode = undefined;
     await regularChat.archive();
