@@ -45,7 +45,10 @@ import {
 import type { SessionActivation } from './session-activation.js';
 import type { ToolCatalog } from '../tools/catalog.js';
 import type { SessionWorktrees } from './session-worktrees.js';
-import { WorkflowControlStateSchema } from '../paseo-plugin/shared/workflow.js';
+import {
+  WorkflowControlCommandSchema,
+  WorkflowControlStateSchema,
+} from '../paseo-plugin/shared/workflow.js';
 import { z } from 'zod';
 import type { ResolvedModel } from '../models/aliases.js';
 import type { ModelAliasSettings } from './model-alias-settings.js';
@@ -201,6 +204,11 @@ function readWorkflowState(
     sessionId,
     leaderAgentId: input.nativeAgentId,
     sessionMode: snapshot.sessionMode,
+    blockingDecisions: snapshot.decisions.filter(
+      ({ planId, blocking, answer }) => planId === plan?.id && blocking && answer === undefined,
+    ),
+    canRevise: plan?.stage === 'awaiting-approval' || plan?.stage === 'rejected',
+    presentationId: plan?.presentationId,
     canContinue: plan?.stage === 'preparing' && plan.preparationOnly === true,
     goal: snapshot.goal,
     workflow: snapshot.workflow,
@@ -846,11 +854,33 @@ export class RuntimeApi {
           response.writeHead(403).end('{}');
           return;
         }
-        const scope = worktreeRequest.parse(parsed);
+        const scope = worktreeRequest
+          .extend({ command: WorkflowControlCommandSchema.optional() })
+          .parse(parsed);
+        const runtime = this.runtime;
         const read = () => readWorkflowState(this.runtime, scope);
         const snapshot = read();
         if (!snapshot) {
           response.writeHead(404).end('{}');
+          return;
+        }
+        const { command } = scope;
+        if (command && runtime) {
+          if (scope.observe) throw new Error('Workflow observation cannot carry a command.');
+          if ('planId' in command && command.planId && command.planId !== snapshot.workflow?.planId)
+            throw new Error('The active Plan changed. Refresh the workflow before retrying.');
+          const selectedGoal =
+            'goalId' in command
+              ? command.goalId
+              : command.type === 'planning.approve'
+                ? command.goal?.goalId
+                : undefined;
+          if (selectedGoal && selectedGoal !== snapshot.goal?.id)
+            throw new Error('The active Goal changed. Refresh the workflow before retrying.');
+          const sessionRoot = runtime.snapshot(snapshot.sessionId).session.workspaceRoot;
+          this.activation.register(sessionRoot, snapshot.sessionId);
+          await runtime.execute(snapshot.sessionId, { kind: 'user' }, command);
+          response.writeHead(200).end(JSON.stringify(read() ?? { kind: 'unavailable' }));
           return;
         }
         const service = this.services.worktrees;

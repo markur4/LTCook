@@ -1310,31 +1310,77 @@ acceptance: try {
     };
     plan = await submit(plan, false);
     plan = await submit(plan, true);
-    for (const decision of runtime
-      .snapshot(leaderId)
-      .decisions.filter(({ planId }) => planId === plan.id))
-      await runtime.execute(leaderId, user, {
-        type: 'decision.answer',
-        planId: plan.id,
-        decisionId: decision.id,
-        answer: 'Explicit offline fixture decision',
-      });
-    await clickButton('Review Plan');
     const review = '[data-testid="ltcook-workflow-review"]';
+    const title = leader!.agent.title!;
+    await clickButton('Review Plan');
     await browser('wait', review);
     await browser('wait', '--text', 'Verify this exact Native Modes Plan');
+    assert.match(
+      await browser('get', 'text', review),
+      /Execution scope[\s\S]*Verify the authorized Goal/,
+    );
+    const labels = {
+      intent: 'Intent',
+      'breaking-changes': 'Breaking changes',
+      verification: 'Verification',
+      other: 'Plan decision',
+    };
+    const pending = runtime
+      .snapshot(leaderId)
+      .decisions.filter(
+        ({ planId, blocking, answer }) => planId === plan.id && blocking && answer === undefined,
+      );
+    assert(pending.length > 0);
+    for (const decision of pending) {
+      const label = labels[decision.category];
+      await browser(
+        'fill',
+        `${review} [aria-label="Answer · ${label}"]`,
+        `Explicit browser answer for ${label}`,
+      );
+      await browser('click', `${review} [aria-label="Submit answer · ${label}"]`);
+      await waitForState(`recorded ${label}`, () =>
+        runtime!
+          .snapshot(leaderId)
+          .decisions.some(
+            ({ id, answer }) =>
+              id === decision.id && answer === `Explicit browser answer for ${label}`,
+          ),
+      );
+      await browser('wait', '--text', 'Verify this exact Native Modes Plan');
+    }
+    const previousPresentation = plan.presentationId;
     await writeFile(plan.plan.path, '# Changed after presentation\n');
-    await clickButton('Approve & Start Goal');
+    await browser('click', `${review} [aria-label="Approve & Start Goal"]`);
     await browser('wait', '--text', 'changed after presentation');
     assert.equal(runtime.snapshot(leaderId).approvals.length, 0);
-    await writeFile(plan.plan.path, '# Verify this exact Native Modes Plan\n');
-    await clickButton('Refresh review');
-    await clickButton('Approve & Start Goal');
+    await browser('click', `${review} [aria-label="Revise Plan"]`);
+    await waitForState('assigned revision', () => {
+      const revised = runtime!.snapshot(leaderId).planning[0];
+      return revised?.stage === 'finalize' && !!revised.assignmentId;
+    });
+    const finalizer = runtime
+      .snapshot(leaderId)
+      .assignments.find(({ id }) => id === runtime!.snapshot(leaderId).planning[0]?.assignmentId)!;
+    await waitForState('delivered revision assignment', () =>
+      runtime!
+        .snapshot(leaderId)
+        .assignments.some(({ id, status }) => id === finalizer.id && status === 'sent'),
+    );
+    plan = await submit(runtime.snapshot(leaderId).planning[0]!, true);
+    assert.notEqual(plan.presentationId, previousPresentation);
+    await browser('click', `${review} [aria-label="Refresh review"]`);
+    await browser('wait', '--text', 'Changed after presentation');
+    const idleDeadline = Date.now() + 10_000;
+    while ((await backend.inspectLifecycle?.(leaderId))?.pendingWork !== false) {
+      assert(Date.now() < idleDeadline, 'The native Leader settles the revised Plan turn');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    await browser('click', `${review} [aria-label="Approve & Start Goal"]`);
     await waitForState(
       'approved Goal',
       () => runtime!.snapshot(leaderId).goal?.status === 'pursuing',
     );
-    const title = leader!.agent.title!;
     await clickButton(title);
     await waitForComposer(title);
     await browser('wait', indicator);
@@ -1391,9 +1437,7 @@ acceptance: try {
     await waitForComposer();
     await browser('wait', indicator);
     assert.match(await browser('get', 'text', indicator), /Goal paused/);
-    await clickButton('Open Explorer sidebar');
-    if ((await browser('snapshot')).includes('button "Tasks"')) await clickButton('Tasks');
-    else await openExplorerPanel('Tasks');
+    await browser('click', `${indicator} [aria-label="Goal paused"]`);
     await clickButton('Resume Goal');
     await waitForState(
       'resumed Goal',

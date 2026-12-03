@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Linking, Text, View } from 'react-native';
+import { Linking, Text, TextInput, View } from 'react-native';
 import {
   useRpc,
   useTabState,
@@ -14,6 +14,7 @@ import {
   workflowDocumentRpc,
   workflowReviewRpc,
   type WorkflowControlCommand,
+  type WorkflowDecision,
   type WorkflowDocumentResultSchema,
 } from '../../shared/workflow';
 import { Action, Label, type Theme } from '../components/PanelChrome';
@@ -136,6 +137,55 @@ function WorkflowMarkdown({ selection, theme }: { selection: DocumentSelection; 
   );
 }
 
+const decisionLabels: Record<WorkflowDecision['category'], string> = {
+  intent: 'Intent',
+  'breaking-changes': 'Breaking changes',
+  verification: 'Verification',
+  other: 'Plan decision',
+};
+
+export function WorkflowDecisionInput({
+  decision,
+  theme,
+  disabled,
+  submit,
+}: {
+  decision: WorkflowDecision;
+  theme: Theme;
+  disabled: boolean;
+  submit(answer: string): void;
+}) {
+  const [answer, setAnswer] = useState('');
+  const label = decisionLabels[decision.category];
+  return (
+    <View style={{ gap: 6 }}>
+      <Label theme={theme} heading>
+        {label}
+      </Label>
+      <Label theme={theme}>{decision.prompt}</Label>
+      <TextInput
+        accessibilityLabel={`Answer · ${label}`}
+        editable={!disabled}
+        value={answer}
+        onChangeText={setAnswer}
+        style={{
+          color: theme.colors.foreground,
+          borderColor: theme.colors.border,
+          borderWidth: 1,
+          borderRadius: 6,
+          padding: 8,
+        }}
+      />
+      <Action
+        theme={theme}
+        title={`Submit answer · ${label}`}
+        disabled={disabled || !answer.trim()}
+        onPress={() => submit(answer.trim())}
+      />
+    </View>
+  );
+}
+
 function WorkflowReview({ selection, theme }: { selection: ReviewSelection; theme: Theme }) {
   const request = useRpc(workflowReviewRpc);
   const control = useRpc(workflowControlRpc);
@@ -172,8 +222,8 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
     setAttempt((value) => value + 1);
   }
 
-  async function submit(action: 'approve' | 'reject' | 'approve-and-start' | 'start') {
-    if (!review || refreshRequired || inFlight.current) return;
+  async function submit(action: 'approve' | 'reject' | 'approve-and-start' | 'start' | 'revise') {
+    if (!review || (refreshRequired && action !== 'revise') || inFlight.current) return;
     const goal = review.goal;
     if ((action === 'approve-and-start' || action === 'start') && !goal) return;
     const displayed = {
@@ -182,7 +232,13 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
       revision: review.revision,
     };
     let command: WorkflowControlCommand;
-    if (action === 'start' && goal) {
+    if (action === 'revise') {
+      command = {
+        type: 'planning.continue',
+        planId,
+        expectedPresentationId: review.presentationId,
+      };
+    } else if (action === 'start' && goal) {
       command = {
         ...displayed,
         type: 'goal.start',
@@ -207,11 +263,13 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
     try {
       await control({ agentId, command });
       setConfirmation(
-        action === 'reject'
-          ? 'Plan rejected.'
-          : action === 'approve'
-            ? 'Plan approved.'
-            : 'Goal started.',
+        action === 'revise'
+          ? 'Plan revision started. Open the Tasks or Activity panel to follow preparation.'
+          : action === 'reject'
+            ? 'Plan rejected.'
+            : action === 'approve'
+              ? 'Plan approved.'
+              : 'Goal started.',
       );
     } catch (failure) {
       setError(
@@ -221,6 +279,31 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
       inFlight.current = false;
       setBusy(false);
       setRefreshRequired(true);
+    }
+  }
+
+  async function answer(decision: WorkflowDecision, value: string) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      await control({
+        agentId,
+        command: {
+          type: 'decision.answer',
+          planId,
+          decisionId: decision.id,
+          expectedPrompt: decision.prompt,
+          answer: value,
+        },
+      });
+      refresh();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not record the decision.');
+      setRefreshRequired(true);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
     }
   }
 
@@ -243,6 +326,12 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
             {awaiting ? 'Awaiting approval' : 'Approved'} · Revision {review.revision.slice(0, 12)}
           </Label>
           <Markdown>{review.markdown}</Markdown>
+          <Label theme={theme} heading>
+            Execution scope
+          </Label>
+          <Text selectable style={{ color: theme.colors.foreground, fontFamily: 'monospace' }}>
+            {JSON.stringify(review.passSpecs, null, 2)}
+          </Text>
           {review.goal && (
             <>
               <Label theme={theme} heading>
@@ -254,18 +343,15 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
               <Markdown>{review.goal.markdown}</Markdown>
             </>
           )}
-          {blockers.length > 0 && (
-            <View style={{ gap: 4 }}>
-              <Label theme={theme}>
-                Answer these decisions in the native conversation, then refresh.
-              </Label>
-              {[...new Set(blockers)].map((blocker) => (
-                <Text key={blocker} style={{ color: theme.colors.statusDanger }}>
-                  {blocker}
-                </Text>
-              ))}
-            </View>
-          )}
+          {blockers.map((decision) => (
+            <WorkflowDecisionInput
+              key={JSON.stringify([decision.id, decision.prompt])}
+              decision={decision}
+              theme={theme}
+              disabled={actionsDisabled}
+              submit={(value) => void answer(decision, value)}
+            />
+          ))}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {awaiting && (
               <>
@@ -283,6 +369,12 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
                     onPress={() => void submit('approve-and-start')}
                   />
                 )}
+                <Action
+                  theme={theme}
+                  title="Revise Plan"
+                  disabled={busy || !!confirmation}
+                  onPress={() => void submit('revise')}
+                />
                 <Action
                   theme={theme}
                   title="Reject Plan"

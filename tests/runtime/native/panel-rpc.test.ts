@@ -69,18 +69,18 @@ describe('Paseo Team RPC', () => {
     };
     const sent: unknown[] = [];
     globalThis.fetch = (async (input, init) => {
+      expect(String(input)).toBe('http://runtime.invalid/v1/session/workflow-state');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer private-runtime-token');
       const body = JSON.parse(String(init?.body));
-      if (String(input).endsWith('/v1/session/workflow-state')) {
-        expect(body).toEqual({
-          sessionId: 'managed-session',
-          nativeAgentId: 'leader',
-          workspaceRoot: '/actual-checkout',
-        });
-        return Response.json(accepted);
-      }
-      sent.push(body);
-      return Response.json({ value: {} });
+      expect(body).toMatchObject({
+        sessionId: 'managed-session',
+        nativeAgentId: 'leader',
+        workspaceRoot: '/actual-checkout',
+      });
+      sent.push(body.command);
+      if (body.command.planId !== accepted.workflow.planId)
+        return Response.json({ error: 'The active Plan changed.' }, { status: 400 });
+      return Response.json(accepted);
     }) as typeof fetch;
     const paseo = {
       agents: {
@@ -112,12 +112,8 @@ describe('Paseo Team RPC', () => {
       await expect(invoke({ ...command, planId: 'other-plan' })).rejects.toThrow(
         'active Plan changed',
       );
-      expect(sent).toHaveLength(0);
       expect(await invoke()).toEqual(accepted);
-      expect(sent).toEqual([
-        { sessionId: 'managed-session', command: { type: 'mode.show' } },
-        { sessionId: 'managed-session', command },
-      ]);
+      expect(sent).toEqual([{ ...command, planId: 'other-plan' }, command]);
     } finally {
       dispose();
       globalThis.fetch = originalFetch;

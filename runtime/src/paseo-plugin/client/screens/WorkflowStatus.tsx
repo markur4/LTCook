@@ -1,8 +1,12 @@
 import { useState } from 'react';
 import { Linking, Text, TextInput, View } from 'react-native';
-import type { PluginClientContext } from '@getpaseo/plugin/client';
+import { useAgent, type PluginClientContext } from '@getpaseo/plugin/client';
 import { Select } from '@getpaseo/plugin/client/ui';
-import type { WorkflowControlCommand, WorkflowSnapshot } from '../../shared/workflow';
+import {
+  workflowAgentMetadataKey,
+  type WorkflowControlCommand,
+  type WorkflowSnapshot,
+} from '../../shared/workflow';
 import {
   modeOptions,
   useWorkflowState,
@@ -13,6 +17,7 @@ import { Action, Card, Label, type Theme } from '../components/PanelChrome';
 import {
   openWorkflowDocument,
   openWorkflowReview,
+  WorkflowDecisionInput,
   workflowDocumentTitles,
 } from './WorkflowDocument';
 
@@ -70,6 +75,10 @@ function ObservedWorkflowStatus({
   onReconnect,
 }: WorkflowStatusProps & { onReconnect(): void }) {
   const observed = useWorkflowState(agentId);
+  const managed = useAgent(
+    agentId,
+    ({ metadata }) => metadata[workflowAgentMetadataKey] === agentId,
+  );
   const state = observed.snapshot?.leaderAgentId === agentId ? observed.snapshot : undefined;
   const workflow = state ? state.workflow : fallback?.workflow;
   const sessionId = state?.sessionId ?? fallback?.sessionId;
@@ -82,7 +91,14 @@ function ObservedWorkflowStatus({
   const [goalDetails, setGoalDetails] = useState('');
   const [confirmAbandonment, setConfirmAbandonment] = useState<{ id: string; version: number }>();
 
-  if (!state && !workflow) return null;
+  if (!state && !workflow) {
+    return managed ? (
+      <Card theme={theme}>
+        <Label theme={theme}>Connecting to LTCook workflow…</Label>
+        <Action theme={theme} title="Refresh workflow" onPress={onReconnect} />
+      </Card>
+    ) : null;
+  }
   const pass = workflow?.pass;
   const pullRequest = workflow?.pullRequest ?? workflow?.planAnchorPullRequest;
   const canStartPreparation = !workflow || workflow.mode === 'complete';
@@ -212,6 +228,7 @@ function ObservedWorkflowStatus({
           </Label>
         )}
         {workflow?.approvalPending && <Label theme={theme}>Plan approval pending</Label>}
+        {state?.approval === 'approved' && <Label theme={theme}>Plan approved</Label>}
         {state?.approval === 'revoked' && <Label theme={theme}>Plan approval revoked</Label>}
         {state?.approval === 'rejected' && <Label theme={theme}>Plan rejected</Label>}
         {pass && (
@@ -236,6 +253,26 @@ function ObservedWorkflowStatus({
             {blocker}
           </Text>
         ))}
+        {state?.blockingDecisions?.map(
+          (decision) =>
+            workflow && (
+              <WorkflowDecisionInput
+                key={JSON.stringify([decision.id, decision.prompt])}
+                decision={decision}
+                theme={theme}
+                disabled={unavailable}
+                submit={(answer) =>
+                  void observed.send({
+                    type: 'decision.answer',
+                    planId: workflow.planId,
+                    decisionId: decision.id,
+                    expectedPrompt: decision.prompt,
+                    answer,
+                  })
+                }
+              />
+            ),
+        )}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {documentKinds.map((document) => {
             const reference = workflow?.documents[document];
@@ -277,6 +314,20 @@ function ObservedWorkflowStatus({
             )}
           {canReview && (
             <Action theme={theme} title="Review Plan" disabled={unavailable} onPress={openReview} />
+          )}
+          {state?.canRevise && workflow && (
+            <Action
+              theme={theme}
+              title="Revise Plan"
+              disabled={unavailable}
+              onPress={() =>
+                void observed.send({
+                  type: 'planning.continue',
+                  planId: workflow.planId,
+                  expectedPresentationId: state.presentationId,
+                })
+              }
+            />
           )}
           {state?.canContinue && workflow && (
             <Action

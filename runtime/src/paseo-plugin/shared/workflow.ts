@@ -77,12 +77,44 @@ export const workflowAgentMetadataKey = 'ltcook.workflowAgentId';
 const workflowId = z.string().min(1);
 const workflowRevision = z.string().regex(/^[a-f0-9]{64}$/);
 const controlVersion = z.number().int().nonnegative();
+const WorkflowDecisionSchema = z.object({
+  id: workflowId,
+  category: z.enum(['intent', 'breaking-changes', 'verification', 'other']),
+  prompt: z.string().min(1),
+});
+export type WorkflowDecision = z.infer<typeof WorkflowDecisionSchema>;
+
+const WorkflowPassScopeSchema = z.array(
+  z.object({
+    key: workflowId,
+    title: workflowId,
+    dependsOn: z.array(workflowId).optional(),
+    repositories: z.array(
+      z.object({
+        root: workflowId,
+        baseFromPass: workflowId.optional(),
+        checkout: z.object({
+          kind: z.enum(['create', 'adopt']),
+          path: workflowId,
+          branch: workflowId,
+          startRevision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+          targetBranch: workflowId,
+          signaturesRequired: z.boolean().optional(),
+        }),
+      }),
+    ),
+  }),
+);
+
 export const SessionModeSchema = z.enum(['chat', 'design', 'plan', 'goal']);
 export const WorkflowControlStateSchema = z.object({
   sessionId: workflowId,
   leaderAgentId: workflowId,
   sessionMode: z.object({ mode: SessionModeSchema, revision: controlVersion }),
   canContinue: z.boolean().optional(),
+  canRevise: z.boolean().optional(),
+  presentationId: workflowId.optional(),
+  blockingDecisions: z.array(WorkflowDecisionSchema).optional(),
   approval: z.enum(['none', 'pending', 'approved', 'rejected', 'revoked']).optional(),
   activePasses: z.array(z.object({ id: workflowId, title: z.string() })).optional(),
   goal: z
@@ -133,7 +165,18 @@ export const WorkflowControlCommandSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({ type: z.literal('planning.design.start'), ...preparation }),
   z.strictObject({ type: z.literal('planning.start'), ...preparation }),
-  z.strictObject({ type: z.literal('planning.continue'), planId: workflowId }),
+  z.strictObject({
+    type: z.literal('planning.continue'),
+    planId: workflowId,
+    expectedPresentationId: workflowId.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('decision.answer'),
+    planId: workflowId,
+    decisionId: workflowId,
+    expectedPrompt: workflowId,
+    answer: z.string().trim().min(1),
+  }),
   z.strictObject({
     type: z.literal('goal.register'),
     title: workflowId,
@@ -179,6 +222,7 @@ export const workflowReviewRpc = defineRpc({
   output: z.object({
     ...planConsent,
     markdown: z.string(),
+    passSpecs: WorkflowPassScopeSchema,
     stage: z.enum(['awaiting-approval', 'approved']),
     goal: z
       .object({
@@ -190,6 +234,6 @@ export const workflowReviewRpc = defineRpc({
         approved: z.boolean(),
       })
       .optional(),
-    blockingDecisions: z.array(z.string()).optional(),
+    blockingDecisions: z.array(WorkflowDecisionSchema).optional(),
   }),
 });

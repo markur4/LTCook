@@ -31,7 +31,6 @@ entry to its issue.
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
    4. [Native Deliver and Run](#native-deliver-and-run)
-   5. [Native workflow Modes](#native-workflow-modes)
 2. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
    1. [P2 / E1 \[Code smell\] - *Give managed tool classification and bound-member lookup explicit owners*](#issue-96)
 3. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)

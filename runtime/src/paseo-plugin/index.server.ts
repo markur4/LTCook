@@ -1095,18 +1095,17 @@ export default function contribute(server: PluginServerContext) {
     return WorkflowDocumentResultSchema.parse(await response.json());
   });
   server.handle(workflowControlRpc, async ({ agentId, command }, { paseo }) => {
-    const { state } = await readWorkflowControl(paseo, agentId);
-    if ('planId' in command && command.planId && command.planId !== state.workflow?.planId)
-      throw new Error('The active Plan changed. Refresh the workflow before retrying.');
-    const selectedGoal = 'goalId' in command ? command.goalId : undefined;
-    if (selectedGoal && selectedGoal !== state.goal?.id)
-      throw new Error('The active Goal changed. Refresh the workflow before retrying.');
-    await runtimeJson('/v1/command', {
-      sessionId: state.sessionId,
-      command: { type: 'mode.show' },
-    });
-    await runtimeJson('/v1/command', { sessionId: state.sessionId, command });
-    return (await readWorkflowControl(paseo, agentId)).state;
+    const identity = await workflowIdentity(paseo, agentId);
+    if (!identity) throw new Error('The active conversation has no managed LTCook Session.');
+    const confirmed = WorkflowControlStateSchema.parse(
+      await runtimeJson('/v1/session/workflow-state', { ...identity, command }),
+    );
+    if (
+      confirmed.leaderAgentId !== identity.nativeAgentId ||
+      confirmed.sessionId !== identity.sessionId
+    )
+      throw new Error('The active LTCook Session binding changed.');
+    return confirmed;
   });
   server.handle(workflowReviewRpc, async ({ agentId, planId }, { paseo }) => {
     const { state } = await readWorkflowControl(paseo, agentId);
@@ -1115,10 +1114,10 @@ export default function contribute(server: PluginServerContext) {
         'The active Plan changed. Refresh the workflow and open the current revision.',
       );
     const { sessionId } = state;
-    const [planResult, questionsResult] = await Promise.all([
-      runtimeJson('/v1/command', { sessionId, command: { type: 'planning.show', planId } }),
-      runtimeJson('/v1/command', { sessionId, command: { type: 'planning.questions', planId } }),
-    ]);
+    const planResult = await runtimeJson('/v1/command', {
+      sessionId,
+      command: { type: 'planning.show', planId },
+    });
     const { stage, presentationId, presented } = z
       .object({
         value: z.object({
@@ -1128,24 +1127,13 @@ export default function contribute(server: PluginServerContext) {
             id: z.string(),
             revision: z.string(),
             markdown: z.string(),
+            passSpecs: z.unknown(),
             goal: z.object({ id: z.string(), revision: z.string() }).optional(),
           }),
         }),
       })
       .parse(planResult).value;
     if (presented.id !== presentationId) throw new Error('The stored Plan presentation changed.');
-    const outstanding = z
-      .object({
-        value: z.array(
-          z.object({
-            prompt: z.string(),
-            blocking: z.boolean(),
-            answer: z.string().optional(),
-          }),
-        ),
-      })
-      .parse(questionsResult)
-      .value.filter(({ blocking, answer }) => blocking && !answer);
     const goalId =
       presented.goal?.id ?? (state.goal?.planId === planId ? state.goal.id : undefined);
     const goal = goalId ? await readWorkflowGoal(sessionId, goalId) : undefined;
@@ -1157,7 +1145,8 @@ export default function contribute(server: PluginServerContext) {
       presentationId,
       revision: presented.revision,
       markdown: presented.markdown,
-      blockingDecisions: outstanding.map(({ prompt }) => prompt),
+      passSpecs: presented.passSpecs,
+      blockingDecisions: state.blockingDecisions,
       ...(goal?.presented && {
         goal: {
           id: goal.id,
@@ -1177,10 +1166,7 @@ export default function contribute(server: PluginServerContext) {
       let cancelReader: (() => Promise<void>) | undefined;
       try {
         const identity = await workflowIdentity(paseo, agentId);
-        if (!identity) {
-          await push({ kind: 'unavailable' });
-          return;
-        }
+        if (!identity) throw new Error('Workflow binding unavailable.');
         const { endpoint, headers } = runtimeConfig();
         const response = await fetch(`${endpoint}/v1/session/workflow-state`, {
           method: 'POST',

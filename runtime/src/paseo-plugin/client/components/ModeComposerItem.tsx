@@ -86,7 +86,11 @@ export function ModeComposerItem(props: ModeComposerProps) {
   const composer = useComposer();
   const metadata = composer.agent.metadata[workflowAgentMetadataKey];
   return composer.context === 'agent' && typeof metadata === 'string' && metadata ? (
-    <BoundModeComposer key={metadata} {...props} agentId={metadata} />
+    <BoundModeComposer
+      key={JSON.stringify([props.host.id, metadata])}
+      {...props}
+      agentId={metadata}
+    />
   ) : null;
 }
 
