@@ -500,6 +500,8 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🔥 Removed
 
+- Retire the experimental custom Codex Output Compression patch and its test paths. Stock Codex keeps native tool output.
+
 - **Breaking:** 💥 BugHunter uses the registered editable LTCook checkout.
   Remove `runtime.services.bughunter.workspace` or
   `LTCOOK_BUGHUNTER_WORKSPACE` from existing configuration. Packaged

@@ -13,25 +13,6 @@ const rawHead = 'CODEX_WITNESS_NATIVE_HEAD_84B9';
 const rawMiddle = 'CODEX_WITNESS_NATIVE_MIDDLE_1AB0';
 const rawTail = 'CODEX_WITNESS_NATIVE_TAIL_2AAE';
 const projection = 'CODEX_WITNESS_REPLACEMENT_781B';
-const proofEnabled = process.argv.includes('--projection-proof');
-const proofOriginal = 'CODEX_PROJECTION_ORIGINAL_F207';
-const proofProjection = 'CODEX_PROJECTION_MODEL_4CE3';
-const proofCommand = 'bash ./projection.sh';
-const proofToken = 'synthetic-projection-grant';
-const projectionRequest = z.object({
-  version: z.literal(1),
-  nativeSessionId: z.string().min(1),
-  toolUseId: z.string().min(1),
-  turnId: z.string().min(1),
-  text: z.string(),
-  sessionId: z.literal('projection-fixture-session'),
-  nativeAgentId: z.literal('projection-fixture-agent'),
-  toolName: z.literal('exec_command'),
-  cwd: z.string().min(1),
-  model: z.string().min(1),
-});
-const projectionRequests: z.infer<typeof projectionRequest>[] = [];
-let rejectProjection = false;
 const command = 'bash ./output.sh';
 const deniedCommand = 'bash ./denied.sh';
 const backgroundCommand = 'bash ./background.sh';
@@ -84,17 +65,6 @@ const fixture = Bun.serve({
   port: 0,
   async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname === '/projection') {
-      if (!proofEnabled || request.headers.get('authorization') !== `Bearer ${proofToken}`)
-        return new Response(null, { status: 401 });
-      const input = projectionRequest.parse(await request.json());
-      assert(input.text.includes(proofOriginal) && !input.text.includes(proofProjection));
-      assert.equal(input.model, model);
-      projectionRequests.push(input);
-      return rejectProjection
-        ? new Response(null, { status: 503 })
-        : Response.json({ version: 1, text: proofProjection });
-    }
     if (request.method === 'GET') return Response.json({ object: 'list', data: [] });
     assert.equal(url.pathname, '/v1/responses');
     requests.push(await request.text());
@@ -193,12 +163,6 @@ function openServer() {
       LANG: 'C.UTF-8',
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
       ...(process.env.LD_LIBRARY_PATH && { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH }),
-      ...(proofEnabled && {
-        LTCOOK_CODEX_OUTPUT_PROJECTION_URL: `${fixture.url.origin}/projection`,
-        LTCOOK_AGENT_API_TOKEN: proofToken,
-        LTCOOK_SESSION_ID: 'projection-fixture-session',
-        LTCOOK_NATIVE_AGENT_ID: 'projection-fixture-agent',
-      }),
     },
   });
   let stderr = '';
@@ -492,115 +456,8 @@ try {
       });
     }
   }
-  let projectionProof;
-  if (proofEnabled) {
-    assert.equal(
-      projectionRequests.length,
-      0,
-      'Clipped, denied and background results stay native.',
-    );
-    const proofSource = [
-      "printf 'ran\\n' >> projection-runs",
-      `printf '%s\\n' '${proofOriginal}'`,
-      'for (( i=0; i<115; i++ )); do',
-      `  printf 'ordinary synthetic test result number %04d with trace data\\n' "$i"`,
-      'done',
-      'exit 7',
-    ].join('\n');
-    await writeFile(path.join(cwd, 'projection.sh'), proofSource);
-    recordedCommands.add(proofCommand);
-    const {
-      thread: { id: proofThread },
-    } = threadResult.parse(
-      await server.rpc('thread/start', { ...authority, historyMode: 'paginated' }),
-    );
-    const call = execCall(proofCommand, true);
-    const projected = await turn(
-      'Request default native shell output for projection.',
-      call,
-      proofThread,
-    );
-    const projectedProvider = functionOutput(projected.requests.at(-1)!);
-    assert(
-      projectedProvider.includes(proofProjection) && !projectedProvider.includes(proofOriginal),
-      projectedProvider,
-    );
-    assert.match(projectedProvider, /Process exited with code 7/);
-    assert.match(projectedProvider, /Wall time: /);
-    const projectedNative = projected.events
-      .filter(({ method }) => method === 'item/completed')
-      .map(({ params }) => commandItem.safeParse(params))
-      .find(({ success }) => success);
-    assert(projectedNative?.success);
-    const native = projectedNative.data.item;
-    assert.equal(native.exitCode, 7);
-    assert(native.aggregatedOutput && native.aggregatedOutput.includes(proofOriginal));
-    assert(!native.aggregatedOutput.includes(proofProjection));
-    const callback = projectionRequests[0];
-    assert(callback);
-    assert.equal(callback.nativeSessionId, proofThread);
-    assert.equal(callback.toolUseId, native.id);
-    assert.equal(callback.cwd, cwd);
-    assert.equal(callback.text, native.aggregatedOutput);
-    const next = await turn('Use the existing model-visible result.', undefined, proofThread);
-    const nextInput = next.requests.at(-1)!;
-    assert(nextInput.includes(proofProjection) && !nextInput.includes(proofOriginal));
-    await server.close();
-    server = openServer();
-    await init(server);
-    const reopened = threadResult.parse(
-      await server.rpc('thread/resume', { threadId: proofThread, ...authority }),
-    );
-    assert.equal(reopened.thread.id, proofThread);
-    const retained = JSON.stringify(
-      await server.rpc('thread/read', { threadId: proofThread, includeTurns: true }),
-    );
-    assert(
-      retained.includes(proofOriginal),
-      'Paginated native history retains the original after resume.',
-    );
-    const resumed = await turn('Inspect the persisted projection.', undefined, proofThread);
-    const resumedInput = resumed.requests.at(-1)!;
-    assert(resumedInput.includes(proofProjection) && !resumedInput.includes(proofOriginal));
-    const requestCount = requests.length;
-    const eventCount = events.length;
-    await server.rpc('thread/compact/start', { threadId: proofThread });
-    const completed = await server.waitFor('turn/completed', eventCount);
-    assert.equal(turnStatus.parse(completed.params).turn.status, 'completed');
-    const compactionInput = requests.slice(requestCount);
-    assert(compactionInput.some((input) => input.includes(proofProjection)));
-    assert(compactionInput.every((input) => !input.includes(proofOriginal)));
-    const bypass = await turn(
-      'Request exact native shell output for this call.',
-      {
-        ...call,
-        args: { ...call.args, nativeOutput: true },
-      },
-      proofThread,
-    );
-    assert(functionOutput(bypass.requests.at(-1)!).includes(proofOriginal));
-    assert.equal(projectionRequests.length, 1);
-    rejectProjection = true;
-    const fallback = await turn('Exercise an unavailable projection endpoint.', call, proofThread);
-    assert(functionOutput(fallback.requests.at(-1)!).includes(proofOriginal));
-    assert.equal(projectionRequests.length, 2);
-    assert.equal(await readFile(path.join(cwd, 'projection-runs'), 'utf8'), 'ran\nran\nran\n');
-    projectionProof = {
-      nativeOutcome: native.exitCode,
-      nativeBytes: Buffer.byteLength(native.aggregatedOutput),
-      modelBytes: Buffer.byteLength(projectedProvider),
-      exactNativeOccurrence: true,
-      projectedOnLaterTurn: true,
-      projectedOnResume: true,
-      compactionReadsProjection: true,
-      bypass: true,
-      fallback: true,
-      commandExecutions: 3,
-    };
-  }
   const evidence = {
     harness: 'Codex 0.171.0',
-    ...(projectionProof && { projectionProof }),
     ...(recordedOutputs.length && { recordedOutputs }),
     nativeApproval: approvals,
     initialRequest,

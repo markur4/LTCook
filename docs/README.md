@@ -30,6 +30,9 @@ the runtime, and interchangeable teams connect. Use
 
 ## Choose a document
 
+See [Feature support](Feature-Support.md) for the authoritative harness matrix.
+Update it in the same Pass that changes delivered support.
+
 | Document | Purpose |
 | --- | --- |
 | [Explanations](Explanations.md) | Explain application components and how their boundaries fit together. |

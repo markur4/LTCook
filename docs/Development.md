@@ -35,9 +35,36 @@ packaging internals, verification limits, troubleshooting, and release procedure
 
 # Work in the project
 
+## Harness support policy
+
+Pi is LTCook’s primary harness and the first target for new product features.
+Stock Codex remains an independently usable fallback for essential workflows
+and provides a second integration target for compatibility. Additional Codex
+features are desirable when their benefit justifies the implementation and
+maintenance cost. Optional enhancements must preserve native Codex behavior
+and fallback reliability.
+
+LTCook forbids compiling or recompiling Codex from source for LTCook
+purposes. LTCook must never maintain, build, package or distribute a modified
+Codex executable. Prefer officially distributed stock binaries and supported
+integration interfaces.
+
+Invasive hooks, indirect interception, extra service layers, protocol
+proxies and workarounds involving Codex internals require prior Design
+validation. Establish feasibility, actual benefit, maintenance implications,
+compatibility and security. Check whether a substantially simpler design
+can meet the need. Feature parity alone cannot justify an invasive integration.
+
+Maintain regression tests for essential workflows and the supported Codex
+integrations. Pi remains the primary harness for model-backed Agent Evals.
+Feature parity alone does not require duplicate Agent Evals.
+
+Keep the [feature support matrix](Feature-Support.md) current in the same Pass
+that changes delivered support.
+
 ## Prototype workflow
 
-Develop and test instructions and skills in Codex first. Use ordinary Codex
+For instruction and skill changes, keep the Codex-first prototype workflow. Use ordinary Codex
 chats in Paseo to check that the project and personal guidance, shared skills,
 and LTCook workspace tools reach the agent together. Keep the policy in its
 owning instructions or skill and use the fixed
