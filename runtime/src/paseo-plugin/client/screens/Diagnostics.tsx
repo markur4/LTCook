@@ -8,7 +8,8 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { ScrollView, Text, TextInput, View } from 'react-native';
 import { EvalRequestSchema, EvalResponseSchema } from '../../shared/evals';
-import { auditReportRpc, type AuditReport } from '../../shared/instruction-audit';
+import { auditReportRpc } from '../../shared/instruction-audit';
+import { type AuditReport } from '@ltcook/inspection-contracts/instruction-audit';
 import { auditSourceNavigation } from '../audit-source-navigation';
 import { AuditCatalogButton, AuditFindings } from '../components/InstructionAudit';
 import { Action, Card, Label } from '../components/PanelChrome';

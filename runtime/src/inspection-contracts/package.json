@@ -1,0 +1,30 @@
+{
+  "name": "@ltcook/inspection-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./catalog": {
+      "types": "./catalog.ts",
+      "bun": "./catalog.ts",
+      "default": "./dist/catalog.js"
+    },
+    "./instruction-audit": {
+      "types": "./instruction-audit.ts",
+      "bun": "./instruction-audit.ts",
+      "default": "./dist/instruction-audit.js"
+    },
+    "./diagnostic-redaction": {
+      "types": "./diagnostic-redaction.ts",
+      "bun": "./diagnostic-redaction.ts",
+      "default": "./dist/diagnostic-redaction.js"
+    }
+  },
+  "scripts": {
+    "build": "\"$npm_execpath\" build catalog.ts instruction-audit.ts diagnostic-redaction.ts --target=node --format=esm --packages=external --external './catalog.js' --outdir=dist"
+  },
+  "dependencies": {
+    "@ltcook/model-contracts": "0.1.0",
+    "zod": "4.6.7"
+  }
+}

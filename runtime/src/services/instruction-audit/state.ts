@@ -9,7 +9,7 @@ import {
   auditReportSchema,
   auditSettingsSchema,
   type AuditSettings,
-} from '../../paseo-plugin/shared/instruction-audit.js';
+} from '@ltcook/inspection-contracts/instruction-audit';
 
 const storedAnchorSchema = z.strictObject({
   fileHash: z.string(),

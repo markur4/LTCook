@@ -8,11 +8,10 @@ import {
 } from '@getpaseo/plugin/client';
 import type { PaseoAgent, PaseoWorkspace } from '@getpaseo/client';
 import { SettingsSelect, TextInput } from '@getpaseo/plugin/client/ui';
+import { catalogDetailRpc, catalogSnapshotRpc } from '../../shared/catalog';
 import {
   catalogCategorySchema,
-  catalogDetailRpc,
   catalogScopeSchema,
-  catalogSnapshotRpc,
   type CatalogCategory,
   type CatalogClaim,
   type CatalogDetail,
@@ -22,7 +21,7 @@ import {
   type CatalogSnapshot,
   type CatalogSource,
   type CatalogCoverage,
-} from '../../shared/catalog';
+} from '@ltcook/inspection-contracts/catalog';
 import {
   catalogCategorySummary,
   catalogCoverageFor,

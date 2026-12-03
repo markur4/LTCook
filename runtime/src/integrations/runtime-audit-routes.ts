@@ -1,10 +1,10 @@
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { globalInstructionAuditRpc } from '../paseo-plugin/shared/instruction-audit.js';
 import {
   auditCommandSchema,
   auditScopeSchema,
-  globalInstructionAuditRpc,
-} from '../paseo-plugin/shared/instruction-audit.js';
+} from '@ltcook/inspection-contracts/instruction-audit';
 import {
   auditScopeKey,
   type InstructionAuditService,

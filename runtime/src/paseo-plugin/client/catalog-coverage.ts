@@ -3,7 +3,7 @@ import type {
   CatalogClaim,
   CatalogSnapshot,
   CatalogSource,
-} from '../shared/catalog';
+} from '@ltcook/inspection-contracts/catalog';
 
 export type CatalogCoverageStatus = 'Complete' | 'Partial' | 'Unknown';
 

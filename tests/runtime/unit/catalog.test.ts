@@ -6,7 +6,7 @@ import type {
   CatalogCoverage,
   CatalogEntry,
   CatalogScope,
-} from '../../../runtime/src/paseo-plugin/shared/catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import {
   CatalogPiObservations,

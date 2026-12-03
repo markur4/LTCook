@@ -8,7 +8,7 @@ import {
   type CatalogEntry,
   type CatalogObservation,
   type CatalogSnapshot,
-} from '../../../runtime/src/paseo-plugin/shared/catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 
 const discoveredRead: CatalogEntry = {
   id: 'pi-read',

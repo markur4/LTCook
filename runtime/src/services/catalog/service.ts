@@ -14,7 +14,7 @@ import {
   type CatalogScopeOption,
   type CatalogSnapshot,
   type CatalogSource,
-} from '../../paseo-plugin/shared/catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 import {
   assertRepositoryPathVisible,
   isRepositoryPathVisible,

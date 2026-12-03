@@ -6,10 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
-import {
-  catalogDetailSchema,
-  catalogSnapshotSchema,
-} from '../../../runtime/src/paseo-plugin/shared/catalog.js';
+import { catalogDetailSchema, catalogSnapshotSchema } from '@ltcook/inspection-contracts/catalog';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import {
   CatalogPiObservations,
