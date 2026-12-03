@@ -94,14 +94,15 @@ jobs:
         run: |
           path=normal
           if [[ -n "$BASE" ]]; then
-            path=$(bash .github/scripts/verify-backlog.sh classify "$BASE" HEAD)
+            path=$(bash .github/scripts/verify-backlog.sh classify "$BASE" "$GITHUB_SHA")
           fi
           echo "path=$path" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
       - name: Verify the backlog-only candidate
         if: steps.verification.outputs.path == 'bookkeeping'
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: bash .github/scripts/verify-backlog.sh check "$BASE" HEAD
+          BASE: ${{ steps.verification.outputs.base }}
+        run: bash .github/scripts/verify-backlog.sh check "$BASE" "$GITHUB_SHA"
       - name: Install Bun
         if: steps.verification.outputs.path == 'normal'
         uses: oven-sh/setup-bun@v2
