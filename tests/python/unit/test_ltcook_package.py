@@ -62,6 +62,7 @@ def _asset_source(root: Path) -> Path:
         '{"name":"@ltcook/model-contracts"}', encoding="utf-8"
     )
     (contracts / "index.ts").write_text("export {};", encoding="utf-8")
+    (contracts / "token-estimation.ts").write_text("export {};", encoding="utf-8")
     (contracts / "dist/index.js").write_text("export {};", encoding="utf-8")
     inspection_contracts = root / "runtime/src/inspection-contracts"
     (inspection_contracts / "dist").mkdir(parents=True)
@@ -161,6 +162,7 @@ def test_bundle_archive_is_deterministic_and_excludes_development_installs(
     assert "runtime/dist/workflow-api/index.js" in names
     assert "runtime/src/models/contracts/package.json" in names
     assert "runtime/src/models/contracts/index.ts" in names
+    assert "runtime/src/models/contracts/token-estimation.ts" in names
     assert "runtime/src/models/contracts/dist/index.js" in names
     assert "runtime/src/inspection-contracts/package.json" in names
     for module in ("catalog", "instruction-audit", "diagnostic-redaction"):

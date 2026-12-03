@@ -34,6 +34,7 @@ REQUIRED_RUNTIME_ENTRIES = (
 REQUIRED_CONTRACT_ASSETS = (
     "runtime/src/models/contracts/package.json",
     "runtime/src/models/contracts/index.ts",
+    "runtime/src/models/contracts/token-estimation.ts",
     "runtime/src/models/contracts/dist/index.js",
     "runtime/src/inspection-contracts/package.json",
     *(

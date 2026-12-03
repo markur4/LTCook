@@ -180,6 +180,7 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
         "runtime/src/workflow-api/commands.ts": "export type RuntimeCommand = never;\n",
         "runtime/src/models/contracts/package.json": '{"name":"@ltcook/model-contracts"}\n',
         "runtime/src/models/contracts/index.ts": "export interface ModelContract {}\n",
+        "runtime/src/models/contracts/token-estimation.ts": "export {};\n",
         "runtime/src/models/contracts/dist/index.js": "export const modelContract = true;\n",
         "runtime/src/inspection-contracts/package.json": '{"name":"@ltcook/inspection-contracts"}\n',
         **{
