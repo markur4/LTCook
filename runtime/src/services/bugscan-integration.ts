@@ -4,8 +4,15 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { RuntimeController } from '../core/runtime.js';
+import type { Telemetry } from '../diagnostics/telemetry.js';
+import type { ActivityPreferences } from '../integrations/activity-preferences.js';
+import type { createColgrepProvider } from '../repository/providers/colgrep.js';
+import { startBugFix } from './bugfix-integration.js';
+import { BugFixGitSafetyError } from './bugfix-delivery.js';
+import { reserveBugHunterModelRequest } from './bughunter-model-usage.js';
+import type { BugHunterIssueEntry } from './bughunter-issues.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
-import { repositoryIndexWorkspaceId } from './repository-index.js';
+import { repositoryIndexWorkspaceId, type RepositoryIndexDiagnostic } from './repository-index.js';
 import {
   BugScanService,
   bugScanFindingsSchema,
@@ -263,4 +270,308 @@ export async function startBugScan(input: {
   });
 
   return { service, scope };
+}
+
+/** Own the installed BugHunter queue, foreground admission and background polling. */
+export async function startBugHunter(input: {
+  runtime: Parameters<typeof startBugScan>[0]['runtime'] &
+    Parameters<typeof startBugFix>[0]['runtime'] &
+    Pick<
+      RuntimeController,
+      'canStartBackgroundInference' | 'snapshot' | 'bugHunterRecords' | 'bugHunterModelScope'
+    >;
+  telemetry: Pick<Telemetry, 'record' | 'onUrgentDiagnostic'>;
+  colgrep: Pick<
+    ReturnType<typeof createColgrepProvider>,
+    'readStatus' | 'verifyAssets' | 'indexService'
+  >;
+  preferences: Pick<ActivityPreferences, 'enabled'>;
+  registeredWorkspace: (sessionId: string) => string | undefined;
+  environment: NodeJS.ProcessEnv;
+  logs: string;
+  stateDirectory: string;
+  runningBuildIdentity: string;
+  sourceRevision?: string;
+  signal: AbortSignal;
+}) {
+  const {
+    runtime: runtimeController,
+    telemetry,
+    colgrep,
+    preferences,
+    registeredWorkspace,
+    environment,
+    logs,
+    stateDirectory,
+    runningBuildIdentity,
+    sourceRevision,
+    signal,
+  } = input;
+  if (environment.LTCOOK_BUGHUNTER_ENABLED !== 'true' || signal.aborted) return;
+
+  let bugScan: Awaited<ReturnType<typeof startBugScan>> | undefined;
+  let bugFix: Awaited<ReturnType<typeof startBugFix>> | undefined;
+  let bugScanTimer: ReturnType<typeof setInterval> | undefined;
+  let onUrgentDiagnostic: (() => void) | undefined;
+  const assetPolling = new AbortController();
+  let closed = false;
+  let closing: Promise<void> | undefined;
+  const closeServices = async () => {
+    try {
+      await bugFix?.service.close();
+    } finally {
+      await bugScan?.service.close();
+    }
+  };
+  const close = () => {
+    closed = true;
+    assetPolling.abort();
+    if (bugScanTimer !== undefined) clearInterval(bugScanTimer);
+    if (telemetry.onUrgentDiagnostic === onUrgentDiagnostic)
+      telemetry.onUrgentDiagnostic = undefined;
+    return (closing ??= closeServices());
+  };
+  try {
+    const editableCheckout = environment.LTCOOK_INTERNAL_EDITABLE_CHECKOUT || undefined;
+    const mode = z.enum(['user', 'dev']).parse(environment.LTCOOK_BUGHUNTER_MODE ?? 'user');
+    if (editableCheckout && !path.isAbsolute(editableCheckout))
+      throw new Error('The registered editable checkout path must be absolute.');
+    const activeMinutes = Number(environment.LTCOOK_BUGHUNTER_ACTIVE_MINUTES ?? 45);
+    const budgetMs = z
+      .number()
+      .int()
+      .positive()
+      .max(2_147_483_647)
+      .parse(activeMinutes * 60_000);
+    const manualModelRequests = z
+      .number()
+      .int()
+      .positive()
+      .parse(Number(environment.LTCOOK_BUGHUNTER_MANUAL_MODEL_REQUESTS ?? 12));
+    const bugHunterStateDirectory = await realpath(stateDirectory);
+    const readPublishedIndex = async (workspace: RepositoryWorkspace) => {
+      const status = await colgrep.readStatus(workspace);
+      return status.availability === 'ready' ? status.generation : undefined;
+    };
+    let checkingAdmission = false;
+    let admitting = false;
+    let admissionBlocker: string | undefined;
+    const canStartBugHunterWork = () => admitting && preferences.enabled('bughunter');
+    const repairRunning = () => bugFix?.service.hasActive() ?? false;
+    const requestAdmission = () => {
+      if (closed || signal.aborted || checkingAdmission || !preferences.enabled('bughunter'))
+        return;
+      checkingAdmission = true;
+      admissionBlocker = 'Checking foreground agent activity.';
+      void runtimeController
+        .canStartBackgroundInference()
+        .then(
+          (allowed) => {
+            admissionBlocker = allowed ? undefined : 'Foreground agent work is active.';
+            if (!allowed || closed || signal.aborted || !preferences.enabled('bughunter')) return;
+            admitting = true;
+            try {
+              bugScan?.service.admit();
+              if (!bugScan?.service.hasActive()) bugFix?.poll();
+            } finally {
+              admitting = false;
+            }
+          },
+          () => {
+            admissionBlocker = 'Foreground agent inventory is unavailable.';
+          },
+        )
+        .catch(() => {
+          admissionBlocker = 'BugHunter could not advance its execution queue.';
+        })
+        .finally(() => {
+          checkingAdmission = false;
+        });
+    };
+    bugScan = await startBugScan({
+      runtime: runtimeController,
+      logPath: logs,
+      stateDirectory: bugHunterStateDirectory,
+      configuredWorkspace: editableCheckout,
+      currentBuildIdentity: runningBuildIdentity,
+      budgetMs,
+      canStartAutomatic: () => preferences.enabled('bughunter'),
+      canStartHunt: () => canStartBugHunterWork() && !repairRunning(),
+      requestAdmission,
+      readPublishedIndex,
+      admissionBlocker: () => {
+        if (!preferences.enabled('bughunter')) return 'BugHunter is disabled.';
+        if (repairRunning()) return 'A BugFix run is active.';
+        return admissionBlocker;
+      },
+      resolveSessionWorkspace: (id) => {
+        const current = registeredWorkspace(id);
+        if (current) return current;
+        try {
+          return runtimeController.snapshot(id).session.workspaceRoot;
+        } catch {
+          return undefined;
+        }
+      },
+    });
+    signal.throwIfAborted();
+    const scanScope = bugScan.scope;
+    const issuePublications = editableCheckout
+      ? runtimeController.bugHunterRecords<BugHunterIssueEntry[]>(scanScope, 'issue-publication')
+      : undefined;
+    const modelUsage = runtimeController.bugHunterRecords<Record<string, number>>(
+      scanScope,
+      'model-requests',
+    );
+    const allowModelRequest = (sessionId: string, agentId: string) => {
+      if (closed || signal.aborted || !preferences.enabled('bughunter')) return false;
+      const scope = runtimeController.bugHunterModelScope(sessionId, agentId);
+      if (!scope || scope.workspaceRoot !== scanScope) return false;
+      const activeFix = bugFix?.service
+        .list()
+        .find(({ huntId, status }) => huntId === scope.huntId && status === 'running');
+      const grant = bugFix?.authorization.current();
+      if (activeFix && grant?.revision !== activeFix.grantRevision) return false;
+      return reserveBugHunterModelRequest(
+        modelUsage,
+        scope.huntId,
+        grant?.maxModelRequests ?? manualModelRequests,
+      );
+    };
+    let fixSetupBlocker: string | undefined;
+    if (mode === 'dev' && editableCheckout) {
+      try {
+        bugFix = await startBugFix({
+          runtime: runtimeController,
+          bugScan: bugScan.service,
+          workspaceRoot: scanScope,
+          stateDirectory: bugHunterStateDirectory,
+          budgetMs,
+          canStart: canStartBugHunterWork,
+          readPublishedIndex,
+          runningBuild: sourceRevision
+            ? { identity: runningBuildIdentity, sourceRevision }
+            : undefined,
+          // > This target has no server-side protection for the reviewed base revision.
+          qualified: () => false,
+        });
+      } catch (error) {
+        fixSetupBlocker =
+          error instanceof BugFixGitSafetyError
+            ? error.message
+            : 'BugFix could not verify the registered LTCook repository. See diagnostics for details.';
+        await telemetry
+          .record({
+            code: 'bugfix.setup-blocked',
+            component: 'bugfix',
+            severity: 'warn',
+            outcome: 'blocked',
+            message: 'BugFix could not bind the authorized repository.',
+            cause: error,
+          })
+          .catch(() => {});
+      }
+    }
+    let readingDiagnostics = false;
+    let urgentPending = false;
+    let checkingAssets = false;
+    let nextAssetCheckAt = 0;
+    const checkAssets = () => {
+      if (checkingAssets || Date.now() < nextAssetCheckAt || !preferences.enabled('bughunter'))
+        return;
+      checkingAssets = true;
+      nextAssetCheckAt = Date.now() + 60_000;
+      const assetSignal = AbortSignal.any([
+        signal,
+        assetPolling.signal,
+        AbortSignal.timeout(60_000),
+      ]);
+      void colgrep
+        .verifyAssets(assetSignal)
+        .then(async (valid) => {
+          if (closed || signal.aborted || !preferences.enabled('bughunter')) return;
+          if (valid) {
+            nextAssetCheckAt = Date.now() + 5 * 60_000;
+            colgrep.indexService.assetsVerified();
+          }
+          await telemetry.record({
+            component: 'repository-index',
+            source: 'ltcook',
+            code: valid ? 'repository-index.assets-verified' : 'repository-index.assets-invalid',
+            severity: valid ? 'info' : 'error',
+            outcome: valid ? 'success' : 'failure',
+            operation: 'repository-index.assets',
+            context: { assetCheck: 'current' },
+          });
+          urgentPending = true;
+          poll();
+        })
+        .catch(() => {
+          // > A cancelled or incomplete check supplies no recovery or failure evidence.
+        })
+        .finally(() => {
+          checkingAssets = false;
+          nextAssetCheckAt = Math.max(nextAssetCheckAt, Date.now() + 15_000);
+        });
+    };
+    const poll = () => {
+      if (readingDiagnostics || closed || signal.aborted) return;
+      urgentPending = false;
+      readingDiagnostics = true;
+      checkAssets();
+      void bugScan?.service
+        .ingest()
+        .catch((error: unknown) =>
+          telemetry.record({
+            code: 'bugscan.intake-failed',
+            component: 'bugscan',
+            severity: 'error',
+            outcome: 'failure',
+            message: 'BugScan diagnostic intake could not advance.',
+            cause: error,
+          }),
+        )
+        .catch(() => {})
+        .finally(() => {
+          readingDiagnostics = false;
+          // > Repairs can become eligible even when intake found no new hunt.
+          requestAdmission();
+          if (urgentPending) poll();
+        });
+    };
+    signal.throwIfAborted();
+    onUrgentDiagnostic = () => {
+      urgentPending = true;
+      poll();
+    };
+    telemetry.onUrgentDiagnostic = onUrgentDiagnostic;
+    poll();
+    bugScanTimer = setInterval(poll, 15_000);
+    return {
+      scan: bugScan,
+      fix: bugFix,
+      fixSetupBlocker,
+      hasEditableCheckout: editableCheckout !== undefined,
+      mode,
+      readIssuePublications: issuePublications?.load,
+      allowModelRequest,
+      close,
+      observeIndexDiagnostic(diagnostic: RepositoryIndexDiagnostic) {
+        if (!closed) bugFix?.observeIndexDiagnostic(diagnostic);
+      },
+    };
+  } catch (error) {
+    await close().catch(() => undefined);
+    if (!signal.aborted)
+      await telemetry
+        .record({
+          code: 'bugscan.setup-blocked',
+          component: 'bugscan',
+          severity: 'warn',
+          outcome: 'blocked',
+          message: 'BugScan could not start for the configured scope.',
+          cause: error,
+        })
+        .catch(() => undefined);
+  }
 }
