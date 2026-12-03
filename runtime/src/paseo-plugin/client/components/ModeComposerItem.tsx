@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Text } from 'react-native';
 import {
   useAgent,
   useComposer,
@@ -8,8 +9,9 @@ import {
   type PluginComposerItemProps,
   type PluginButton,
 } from '@getpaseo/plugin/client';
-import { useToast } from '@getpaseo/plugin/client/ui';
+import { Select, useToast } from '@getpaseo/plugin/client/ui';
 import {
+  codexCreationMetadataKey,
   workflowAgentMetadataKey,
   workflowControlRpc,
   workflowStateSubscription,
@@ -84,6 +86,40 @@ type ModeComposerProps = PluginComposerItemProps & {
 
 export function ModeComposerItem(props: ModeComposerProps) {
   const composer = useComposer();
+  const toast = useToast();
+  if (composer.context !== 'agent' && composer.agent.provider?.split('/')[0] === 'codex') {
+    const unmanaged = composer.agent.metadata[codexCreationMetadataKey] === 'unmanaged';
+    return (
+      <Select
+        title="Codex conversation"
+        icon="Layers"
+        value={unmanaged ? 'unmanaged' : 'managed'}
+        options={[
+          {
+            value: 'managed',
+            label: 'Managed Codex',
+            description: 'Chat, Design, Plan and Goal with checkout-scoped permissions',
+          },
+          {
+            value: 'unmanaged',
+            label: 'Unmanaged Codex',
+            description: 'Use native Codex permissions and controls',
+          },
+        ]}
+        onValueChange={async ({ value }) => {
+          try {
+            await composer.setMetadata({ [codexCreationMetadataKey]: value });
+          } catch (failure) {
+            toast.error(
+              failure instanceof Error
+                ? failure.message
+                : 'Could not change Codex creation preference.',
+            );
+          }
+        }}
+      />
+    );
+  }
   const metadata = composer.agent.metadata[workflowAgentMetadataKey];
   return composer.context === 'agent' && typeof metadata === 'string' && metadata ? (
     <BoundModeComposer
@@ -113,7 +149,9 @@ function ModeControls({
   agentId,
   workspaceId,
   client,
+  theme,
 }: ModeComposerProps & { agentId: string; workspaceId: string }) {
+  const { agent } = useComposer();
   const state = useWorkflowState(agentId);
   const toast = useToast();
   const current = useRef(state);
@@ -204,5 +242,11 @@ function ModeControls({
     return () => pill.remove();
   }, [agentId, client, goalLabel, workspaceId]);
 
-  return null;
+  if (!snapshot?.chatCheckoutAccess || state.stale || !agent.mode) return null;
+  const canWrite = snapshot.chatCheckoutAccess === 'checkout-write' && agent.mode === 'auto';
+  return (
+    <Text style={{ color: theme.colors.foregroundMuted }}>
+      {canWrite ? 'Chat access · Checkout write' : 'Chat access · Read-only'}
+    </Text>
+  );
 }

@@ -8,15 +8,19 @@ import {
   type RepositoryWorkspace,
 } from '../repository/workspace.js';
 import type { RepositoryIndexService } from '../services/repository-index.js';
-import type { RuntimeController, SessionSnapshot } from '../workflow-api/index.js';
+import type {
+  ManagedCodexLaunch,
+  RuntimeController,
+  SessionSnapshot,
+} from '../workflow-api/index.js';
 import { captureShellEnvironment } from './shell-environment.js';
 
 interface WorkspaceSessionRequest {
   workspaceRoot: string;
   sessionId: string;
-  teamSelection: string;
+  teamSelection?: string;
   leaderAgentId?: string;
-  codex?: { model?: string };
+  codex?: ManagedCodexLaunch;
 }
 
 type ActivateWorkspace = (
@@ -217,7 +221,7 @@ export class SessionActivation {
         .find((team) => team.selection === teamSelection || team.teamId === teamSelection);
     if (registeredWorkspace) {
       const snapshot = runtime.snapshot(sessionId);
-      if (snapshot.session.teamId !== selectedTeam()?.teamId)
+      if (teamSelection && snapshot.session.teamId !== selectedTeam()?.teamId)
         throw new Error('Session Team is immutable');
       if (!leaderAgentId && !codex) {
         this.registerIndexScope(sessionId, workspaceRoot);
@@ -257,7 +261,7 @@ export class SessionActivation {
     )
       return { conflict: 'Runtime opened a different workspace session' };
     const selected = selectedTeam();
-    if (!selected || snapshot.session.teamId !== selected.teamId)
+    if (teamSelection && snapshot.session.teamId !== selected?.teamId)
       throw new Error('Session Team is immutable');
     this.register(workspaceRoot, snapshot.session.id, { authorizeRepositoryIndex: true });
     return { snapshot };

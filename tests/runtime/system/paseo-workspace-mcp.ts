@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { createHostClient } from '@getpaseo/client/node';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Value } from 'typebox/value';
@@ -41,7 +42,7 @@ import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-lo
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
-import type { Task } from '../../../runtime/src/workflow-api/index.js';
+import type { NativeLifecycleObservation, Task } from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture } from '../integration/runtime-fixtures.js';
 import {
   exerciseManagedCodex,
@@ -91,7 +92,7 @@ let concurrentBash = false;
 let verifyPiProjectedHistory: { callId: string; text: string } | undefined;
 const liveModel = process.env.LTCOOK_NATIVE_PI_MODEL;
 const verifyColgrep = Boolean(process.env.LTCOOK_COLGREP_DEPLOYMENT);
-let expectedCodexMode: 'design' | 'plan' | 'goal' | undefined;
+let expectedCodexMode: 'chat' | 'design' | 'plan' | 'goal' | undefined;
 if (verifyColgrep) {
   process.env.LTCOOK_COLGREP_CACHE_DIR = path.join(fixture, 'colgrep-cache');
 }
@@ -616,7 +617,21 @@ async function start() {
   deliveryRuntime = createRuntime({
     databasePath: ':memory:',
     stateDirectory: path.join(fixture, 'workspace-mcp-core'),
-    agents: new FixtureDeliveryAgents(),
+    agents: new (class extends FixtureDeliveryAgents {
+      async inspectLifecycle(id: string): Promise<NativeLifecycleObservation> {
+        assert(host);
+        const native = (await host.api.agents.ref(id).refresh())?.agent;
+        if (!native) return { state: 'missing', id };
+        return {
+          state: 'present',
+          id,
+          workspaceRoot: native.cwd ?? '',
+          parentAgentId: null,
+          pendingWork: native.status !== 'idle',
+          descendants: 'clear',
+        };
+      }
+    })(),
     team,
   });
   const activation = new SessionActivation();
@@ -830,7 +845,10 @@ async function exercise(
     | { command: string; nativeOutput?: boolean }
     | ManagedCodexToolInput
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
-    | { nativeTool: 'exec_command'; input: { cmd: string; nativeOutput?: boolean } }
+    | {
+        nativeTool: 'exec_command';
+        input: { cmd: string; nativeOutput?: boolean; yield_time_ms?: number };
+      }
     | {
         nativeTool: typeof diagnosticMcpTool | typeof exactMcpTool;
         input: { format: 'text' | 'structured'; nativeOutput?: boolean };
@@ -1607,6 +1625,95 @@ try {
   await exerciseLive(active, 'adjacent-lines');
   await exerciseLive(active, 'empty');
   assert(api);
+  const chatRoot = path.join(fixture, 'regular-codex-chat');
+  const chatDocuments = path.join(chatRoot, 'agents', 'draft-pr');
+  await mkdir(chatDocuments, { recursive: true });
+  await writeFile(path.join(chatDocuments, 'PLAN.md'), 'Protected document');
+  const outsideChat = path.join(fixture, 'chat-outside.txt');
+  await writeFile(outsideChat, 'Original outside content');
+  const regularChat = await active.api.agents.create({
+    cwd: chatRoot,
+    config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
+    metadata: { 'ltcook.codexCreation': 'managed' },
+  });
+  assert.equal(deliveryRuntime?.managedSessionForAgent(regularChat.id), regularChat.id);
+  expectedCodexMode = 'chat';
+  try {
+    await exercise(
+      regularChat,
+      'codex_regular_chat_edit',
+      {
+        nativeTool: 'exec_command',
+        input: {
+          cmd: 'printf "regular chat" > example.txt && test "$(cat example.txt)" = "regular chat"',
+        },
+      },
+      (text) => assert.match(text, /exited with code 0/),
+      false,
+    );
+    assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+    const chatThread = (await regularChat.refresh())?.agent.runtimeInfo?.sessionId;
+    assert(chatThread);
+    await exercise(
+      regularChat,
+      'codex_regular_chat_background_settlement',
+      {
+        nativeTool: 'exec_command',
+        input: {
+          cmd: 'while test ! -f finish-turn.txt; do /bin/sleep 0.1; done; printf late > late-result.txt',
+          yield_time_ms: 100,
+        },
+      },
+      (text) => assert.match(text, /running with session ID/i),
+      false,
+    );
+    await writeFile(path.join(chatRoot, 'finish-turn.txt'), 'Turn finished');
+    await delay(500);
+    await assert.rejects(readFile(path.join(chatRoot, 'late-result.txt')), { code: 'ENOENT' });
+    await exercise(
+      regularChat,
+      'codex_regular_chat_protected_scope',
+      {
+        nativeTool: 'exec_command',
+        input: {
+          cmd: 'printf changed > agents/draft-pr/PLAN.md',
+        },
+      },
+      (text) => assert.match(text, /read-only file system/i),
+      false,
+    );
+    assert.equal(await readFile(path.join(chatDocuments, 'PLAN.md'), 'utf8'), 'Protected document');
+    await exercise(
+      regularChat,
+      'codex_regular_chat_outside_checkout',
+      { nativeTool: 'exec_command', input: { cmd: 'printf outside > ../chat-outside.txt' } },
+      (text) => assert.match(text, /Process exited with code/),
+      false,
+    );
+    assert.equal(await readFile(outsideChat, 'utf8'), 'Original outside content');
+    const modeClient = createHostClient(active.listen, { clientId: 'native-permissions-fixture' });
+    try {
+      await modeClient.connect();
+      await modeClient.setAgentMode(regularChat.id, 'read-only');
+    } finally {
+      await modeClient.close();
+    }
+    await exercise(
+      regularChat,
+      'codex_regular_chat_read_only',
+      {
+        nativeTool: 'exec_command',
+        input: { cmd: 'printf changed > example.txt' },
+      },
+      (text) => assert.match(text, /read-only file system/i),
+      false,
+    );
+    assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+    assert.equal((await regularChat.refresh())?.agent.runtimeInfo?.sessionId, chatThread);
+  } finally {
+    expectedCodexMode = undefined;
+    await regularChat.archive();
+  }
   await exerciseManagedCodex(active, {
     apiOwner: api,
     fixture,

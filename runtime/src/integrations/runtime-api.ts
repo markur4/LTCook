@@ -200,10 +200,22 @@ function readWorkflowState(
       scope.resourceId === plan?.id &&
       scope.revision === plan?.revision,
   );
+  const codexChat =
+    snapshot.sessionMode.mode === 'chat' &&
+    runtime.managedCodexAgent?.(input.nativeAgentId, leader.workspaceRoot);
+  const policy =
+    codexChat &&
+    runtime.nativeWorkflowPolicy?.({
+      nativeAgentId: input.nativeAgentId,
+      workspaceRoot: leader.workspaceRoot,
+      operation: 'turn',
+    });
   return WorkflowControlStateSchema.parse({
     sessionId,
     leaderAgentId: input.nativeAgentId,
     sessionMode: snapshot.sessionMode,
+    ...(policy &&
+      policy.managed && { chatCheckoutAccess: policy.chatWrite ? 'checkout-write' : 'read-only' }),
     blockingDecisions: snapshot.decisions.filter(
       ({ planId, blocking, answer }) => planId === plan?.id && blocking && answer === undefined,
     ),
@@ -683,6 +695,24 @@ export class RuntimeApi {
       if (request.url === '/v1/workflow/native-policy') {
         const { nativeAgentId, workspaceRoot } = input;
         const operation = 'operation' in parsed ? parsed.operation : undefined;
+        const chatTurn =
+          'chatTurn' in parsed
+            ? z
+                .discriminatedUnion('action', [
+                  z.object({
+                    action: z.literal('admit'),
+                    id: z.uuid(),
+                    pid: z.number().int().positive(),
+                    revision: z.number().int().nonnegative(),
+                  }),
+                  z.object({ action: z.literal('settle'), id: z.uuid() }),
+                ])
+                .parse(parsed.chatTurn)
+            : undefined;
+        if (chatTurn && (actor.kind !== 'user' || operation !== 'turn')) {
+          response.writeHead(403).end('{"error":"Trusted native turn admission is required"}');
+          return;
+        }
         if (
           typeof nativeAgentId !== 'string' ||
           !nativeAgentId ||
@@ -710,6 +740,7 @@ export class RuntimeApi {
           nativeAgentId,
           workspaceRoot,
           operation,
+          chatTurn,
         });
         response.writeHead(200).end(JSON.stringify(policy));
         return;
@@ -1012,9 +1043,18 @@ export class RuntimeApi {
           throw new Error('A trusted launch workspace is required.');
         // > The authenticated Paseo launch authorizes LTCook reads in its workspace.
         const provider = 'provider' in parsed ? parsed.provider : undefined;
+        const managedSessionId = this.runtime?.managedSessionForAgent(input.nativeAgentId);
+        if (
+          provider === 'codex' &&
+          managedSessionId &&
+          'unmanagedCodex' in parsed &&
+          parsed.unmanagedCodex === true
+        )
+          throw new Error(
+            'This draft already has a managed binding. Choose Unmanaged Codex in a new draft.',
+          );
         const deliveryOnly =
-          ('deliveryOnly' in parsed && parsed.deliveryOnly === true) ||
-          Boolean(this.runtime?.managedSessionForAgent(input.nativeAgentId));
+          ('deliveryOnly' in parsed && parsed.deliveryOnly === true) || Boolean(managedSessionId);
         const workflowManaged =
           provider === 'codex' &&
           this.runtime?.managedCodexAgent?.(input.nativeAgentId, input.workspaceRoot) === true;
@@ -1023,8 +1063,8 @@ export class RuntimeApi {
         const token = await mcp.grant(
           input.nativeAgentId,
           input.workspaceRoot,
-          workspaceFileAccess,
-          workspaceFileAccess,
+          workflowManaged || workspaceFileAccess,
+          workflowManaged || workspaceFileAccess,
           deliveryOnly || workflowManaged,
           workflowManaged,
         );
