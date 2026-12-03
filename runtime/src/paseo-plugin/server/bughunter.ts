@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { PaseoAgentHandle, PaseoApi } from '@getpaseo/client';
 import type { z } from 'zod';
 import type { bugHunterDetailsSchema, bugHunterSubscription } from '../shared/bughunter';
-import { redactDiagnosticText } from '../shared/diagnostic-redaction';
+import { redactDiagnosticText } from '@ltcook/inspection-contracts/diagnostic-redaction';
 
 type Details = z.infer<typeof bugHunterDetailsSchema>;
 type Snapshot = z.infer<typeof bugHunterSubscription.event>;

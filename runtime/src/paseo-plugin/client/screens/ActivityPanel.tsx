@@ -20,12 +20,12 @@ import {
   type SubagentLifecycleStatus,
   type ToolCall,
 } from '../../shared/activity';
+import { catalogSnapshotRpc } from '../../shared/catalog';
 import {
   catalogCategorySchema,
-  catalogSnapshotRpc,
   type CatalogCategory,
   type CatalogSnapshot,
-} from '../../shared/catalog';
+} from '@ltcook/inspection-contracts/catalog';
 import type { ReviewWorktree } from '../../shared/session-worktrees';
 import {
   ActivityButton,

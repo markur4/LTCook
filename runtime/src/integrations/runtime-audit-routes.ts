@@ -3,8 +3,8 @@ import { z } from 'zod';
 import {
   auditCommandSchema,
   auditScopeSchema,
-  globalInstructionAuditRpc,
-} from '../paseo-plugin/shared/instruction-audit.js';
+  globalInstructionAuditRequestSchema,
+} from '@ltcook/inspection-contracts/instruction-audit';
 import {
   auditScopeKey,
   type InstructionAuditService,
@@ -38,7 +38,7 @@ export async function handleAuditRoute(
       respond(response, await service.command(auditCommandSchema.parse(body)));
       return;
     case '/v1/instruction-audit/global':
-      globalInstructionAuditRpc.input.parse(body);
+      globalInstructionAuditRequestSchema.parse(body);
       respond(response, await service.checkGlobal());
       return;
     case '/v1/instruction-audit/report': {

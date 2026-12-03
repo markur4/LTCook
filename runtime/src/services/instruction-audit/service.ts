@@ -3,7 +3,7 @@ import { MODEL_ALIASES } from '@ltcook/model-contracts';
 import type { DiagnosticEvent } from '../../diagnostics/telemetry.js';
 import { sanitizeEvaluationText } from '../../evals/diagnostics.js';
 import { reasoningOptions, resolveModel } from '../../models/aliases.js';
-import type { CatalogScope } from '../../paseo-plugin/shared/catalog.js';
+import type { CatalogScope } from '@ltcook/inspection-contracts/catalog';
 import {
   auditFindingSchema,
   auditReportSchema,
@@ -16,7 +16,7 @@ import {
   type AuditSessionIdentity,
   type AuditStatus,
   type GlobalInstructionAuditResult,
-} from '../../paseo-plugin/shared/instruction-audit.js';
+} from '@ltcook/inspection-contracts/instruction-audit';
 import type { AuditCatalogCapture } from '../catalog/service.js';
 import {
   analyzeInstructions,

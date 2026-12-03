@@ -4,7 +4,7 @@ import type { RuntimeActor } from '../workflow-api/index.js';
 import {
   catalogDetailRequestSchema,
   catalogSnapshotRequestSchema,
-} from '../paseo-plugin/shared/catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 import { CatalogSelectionError, type CatalogService } from '../services/catalog/service.js';
 
 const routes = {

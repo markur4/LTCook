@@ -3,7 +3,7 @@ import { expect, mock, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { AuditModel } from '../../../runtime/src/paseo-plugin/shared/instruction-audit.js';
+import type { AuditModel } from '@ltcook/inspection-contracts/instruction-audit';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import type { PreparedAuditModel } from '../../../runtime/src/services/instruction-audit/authorization.js';
 import type { ContinuousAuditLimits } from '../../../runtime/src/services/instruction-audit/scheduler.js';

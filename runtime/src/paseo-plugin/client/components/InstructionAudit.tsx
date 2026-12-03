@@ -7,14 +7,16 @@ import {
   globalInstructionAuditRpc,
   instructionAuditRpc,
   instructionAuditSubscription,
+} from '../../shared/instruction-audit';
+import {
   type AuditCommand,
   type AuditFinding,
   type AuditMode,
   type AuditModel,
   type AuditStatus,
   type GlobalInstructionAuditResult,
-} from '../../shared/instruction-audit';
-import type { CatalogScope } from '../../shared/catalog';
+} from '@ltcook/inspection-contracts/instruction-audit';
+import type { CatalogScope } from '@ltcook/inspection-contracts/catalog';
 import type { AuditFileLocation } from '../audit-source-navigation';
 import { CATALOG_SCREEN } from '../screens/Catalog';
 import { ActivityButton, ActivityCard, ActivityStatus, ActivityText } from './ActivityCard';

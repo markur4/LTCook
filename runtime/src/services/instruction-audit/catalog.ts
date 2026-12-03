@@ -3,11 +3,11 @@ import type {
   CatalogClaim,
   CatalogEntry,
   CatalogSource,
-} from '../../paseo-plugin/shared/catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 import type {
   AuditFinding,
   AuditSessionIdentity,
-} from '../../paseo-plugin/shared/instruction-audit.js';
+} from '@ltcook/inspection-contracts/instruction-audit';
 import type { AuditCatalogCapture } from '../catalog/service.js';
 import type { InstructionAuditFacts } from './analyzer.js';
 import { instructionHash, type InstructionInventory, type InstructionRoot } from './inventory.js';

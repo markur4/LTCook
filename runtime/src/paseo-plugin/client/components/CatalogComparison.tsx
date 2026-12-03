@@ -2,14 +2,14 @@ import { useMemo, useRef, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useRpc } from '@getpaseo/plugin/client';
 import { SettingsSelect } from '@getpaseo/plugin/client/ui';
+import { catalogSnapshotRpc } from '../../shared/catalog';
 import {
-  catalogSnapshotRpc,
   type CatalogCategory,
   type CatalogEntry,
   type CatalogScope,
   type CatalogScopeOption,
   type CatalogSnapshot,
-} from '../../shared/catalog';
+} from '@ltcook/inspection-contracts/catalog';
 import {
   compareCatalogSnapshots,
   type CatalogComparisonRow,

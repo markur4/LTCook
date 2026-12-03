@@ -26,17 +26,15 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass — CSC follow-up 4: Domain contract ownership](#planned-pass--csc-follow-up-4-domain-contract-ownership)
-   1. [P2 / E1 \[Code smell\] - _Move Catalog and Instruction Audit domain contracts out of the Paseo plugin_](#issue-207)
-3. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
+2. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - _Quiesce the detached runtime during uninstall_](#issue-105)
-4. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
+3. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
    1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
-5. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
+4. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
    1. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
-6. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+5. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - _Investigate intermittent Agent Evals retries_](#issue-106)
-7. [Deferred](#deferred)
+6. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -104,17 +102,10 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <br>
 
-# Planned Pass — CSC follow-up 4: Domain contract ownership
-
 <a id="issue-207"></a>
+<a id="planned-pass--csc-follow-up-4-domain-contract-ownership"></a>
 
-## P2 / E1 [Code smell] - _Move Catalog and Instruction Audit domain contracts out of the Paseo plugin_
-
-- **Issue:** https://github.com/markur4/LTCook/issues/207
-- **Area:** Catalog, Instruction Audit, diagnostics and installed plugin.
-- **Observed while:** Second architectural CSC scan of main at `2e0b8d9`.
-- **Evidence:** Backend modules import plugin-owned schemas, metadata and redaction.
-- **Suggested next step:** Move neutral contracts to domain owners and qualify installed plugin resolution. CSC-22.
+[PR #214](https://github.com/markur4/LTCook/pull/214) owns CSC-22 and closes [#207](https://github.com/markur4/LTCook/issues/207) when integrated.
 
 <br>
 

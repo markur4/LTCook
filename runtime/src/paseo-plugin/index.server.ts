@@ -6,11 +6,11 @@ import { defineRpc, PluginAttachmentItemSchema } from '@getpaseo/plugin';
 import {
   auditReportRpc,
   auditSourceRpc,
-  auditStatusSchema,
   globalInstructionAuditRpc,
   instructionAuditRpc,
   instructionAuditSubscription,
 } from './shared/instruction-audit';
+import { auditStatusSchema } from '@ltcook/inspection-contracts/instruction-audit';
 import { EvalRequestSchema, EvalResponseSchema } from './shared/evals';
 import {
   RagIndexActivitySchema,
