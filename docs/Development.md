@@ -475,9 +475,10 @@ For changes confined to bookkeeping in the root `BACKLOG.md`, review the
 actual candidate diff, fulfill applicable repository review, and run
 `just verify-backlog BASE HEAD` against the committed revisions being merged.
 Use the target revision as `BASE` and the candidate as `HEAD`. The shared
-check requires a nonempty diff that modifies only the regular backlog file. It
-runs `git diff --check` and checks headings, anchors, and references against the
-candidate tree. CI uses the same procedure for eligible pull requests and
+check requires a nonempty diff that modifies only the regular backlog file and
+preserves its header policy and `Ignore` section. It runs `git diff --check`
+and checks headings, anchors, and references against the candidate tree. CI
+uses the same procedure for eligible pull requests and
 pushes to `main`, within the existing quick-check status.
 
 Use the normal verification path for mixed changes and changes to code,

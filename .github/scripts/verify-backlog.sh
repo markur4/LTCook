@@ -28,13 +28,7 @@ if ! bookkeeping_candidate "$2" "$3"; then
     exit 1
 fi
 
-if [[ "$1" == classify ]]; then
-    printf 'bookkeeping\n'
-    exit 0
-fi
-
-git diff --check "$base" "$head" --
-python3 - "$head" <<'PY'
+python3 - "$1" "$base" "$head" <<'PY'
 import collections
 import re
 import subprocess
@@ -43,10 +37,41 @@ from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 
-def read_candidate(path):
+action, base, head = sys.argv[1:]
+
+
+def read_at(revision, path):
     return subprocess.check_output(
-        ["git", "show", f"{sys.argv[1]}:{path}"], text=True, encoding="utf-8"
+        ["git", "show", f"{revision}:{path}"], text=True, encoding="utf-8"
     )
+
+
+def governing_text(document):
+    toc = re.search(r"^## Table Of Contents$", document, re.MULTILINE)
+    ignore = list(
+        re.finditer(r"^## Ignore\n.*?(?=^#{1,6} |\Z)", document, re.MULTILINE | re.DOTALL)
+    )
+    if toc is None or len(ignore) != 1:
+        return None
+    return document[:toc.start()], ignore[0][0]
+
+
+try:
+    backlog = read_at(head, "BACKLOG.md")
+    original = governing_text(read_at(base, "BACKLOG.md"))
+    eligible = original is not None and original == governing_text(backlog)
+except (subprocess.CalledProcessError, UnicodeError):
+    eligible = False
+
+if action == "classify":
+    print("bookkeeping" if eligible else "normal")
+    sys.exit(0)
+if not eligible:
+    sys.exit("Backlog governing text changed or could not be verified. Use the normal path.")
+
+whitespace = subprocess.run(["git", "diff", "--check", base, head, "--"], check=False)
+if whitespace.returncode:
+    sys.exit(whitespace.returncode)
 
 
 def anchors_and_headings(document):
@@ -64,7 +89,6 @@ def anchors_and_headings(document):
     return used, headings
 
 
-backlog = read_candidate("BACKLOG.md")
 anchors, headings = anchors_and_headings(backlog)
 errors = []
 for heading in ("Backlog", "Table Of Contents", "Ignore", "Deferred"):
@@ -98,7 +122,7 @@ for target in re.findall(r"\[(?:\\.|[^\]\\\n])*\]\(([^)\s]+)\)", backlog):
         errors.append(f"Reference must stay inside the repository: {target}")
         continue
     try:
-        contents = read_candidate(path)
+        contents = read_at(head, path)
     except (subprocess.CalledProcessError, UnicodeError):
         errors.append(f"Unreadable repository reference: {target}")
         continue
