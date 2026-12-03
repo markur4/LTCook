@@ -4,7 +4,7 @@ import type { CommandContext, CommandRoutes } from './command-dispatch.js';
 import type { GoalRecord, GoalWorkflow } from './goal.js';
 import type { PlanningWorkflow } from './planning.js';
 import { readSessionMode } from './workflow-mode.js';
-import { recordStoredCommand } from './command-outcome.js';
+import { CommandRejectedError, recordStoredCommand } from './command-outcome.js';
 
 type WorkflowCommandKind = Extract<
   RuntimeCommand['type'],
@@ -53,7 +53,10 @@ export function createWorkflowCommands(
 
   function runGoalTransition(context: CommandContext, transition: () => Promise<unknown>) {
     if (context.actor.kind !== 'user')
-      throw new Error('Goal transitions require authenticated user authority');
+      throw new CommandRejectedError(
+        'forbidden',
+        'Goal transitions require authenticated user authority',
+      );
     return transition().finally(() =>
       deps.emit({ type: 'workflow.goal.changed', sessionId: context.session.id }),
     );
@@ -105,7 +108,10 @@ export function createWorkflowCommands(
     'mode.set': {
       async run({ session, actor, recordCommit }, command) {
         if (actor.kind !== 'user')
-          throw new Error('Mode transitions require authenticated user authority');
+          throw new CommandRejectedError(
+            'forbidden',
+            'Mode transitions require authenticated user authority',
+          );
         const result = await deps.selectSessionMode(
           session,
           command.mode,
@@ -187,7 +193,10 @@ export function createWorkflowCommands(
       effects: ['schedule', 'publication'],
       run({ session, actor, recordCommit }, command) {
         if (actor.kind !== 'user')
-          throw new Error('Goal transitions require authenticated user authority');
+          throw new CommandRejectedError(
+            'forbidden',
+            'Goal transitions require authenticated user authority',
+          );
         try {
           return deps.controlGoal(session, command, recordCommit);
         } finally {

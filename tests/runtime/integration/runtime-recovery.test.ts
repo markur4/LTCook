@@ -1417,9 +1417,9 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     expect(
       (await post('session/open', { ...identity, teamSelection: defaultTeam.definition.id }))
         .status,
-    ).toBe(400);
+    ).toBe(409);
     expect((await post('session/prepare', { ...identity, workspaceRoot: '/other' })).status).toBe(
-      400,
+      403,
     );
     expect(preparations).toHaveLength(0);
     expect((await post('session/prepare', identity)).status).toBe(200);
@@ -1447,7 +1447,7 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     expect((await post('snapshot', { workspaceRoot: '/workspace' })).status).toBe(404);
     expect(
       (await post('snapshot', { sessionId: identity.sessionId, workspaceRoot: '/other' })).status,
-    ).toBe(400);
+    ).toBe(403);
     expect(
       (await post('snapshot', { sessionId: identity.sessionId, workspaceRoot: '/workspace' }))
         .status,
@@ -1457,7 +1457,7 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     expect(((await sessionOnly.json()) as { session: { id: string } }).session.id).toBe(
       identity.sessionId,
     );
-    expect((await post('snapshot', { sessionId: 'unknown-session' })).status).toBe(400);
+    expect((await post('snapshot', { sessionId: 'unknown-session' })).status).toBe(404);
     agents.failNextCreateAfterSideEffect = true;
     const unresolved = await runtime.openSession({ workspaceRoot: '/workspace' });
     const listed = (await (await post('session/list', { workspaceRoot: '/workspace' })).json()) as {
@@ -1487,15 +1487,14 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     activation = new SessionActivation();
     api = new RuntimeApi(runtime, 'local-user-secret', `127.0.0.1:${address.port}`, activation);
     await api.listen();
-    expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(400);
+    expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(409);
     expect((await post('snapshot', identity, 'wrong-token')).status).toBe(401);
     for (const changed of [
       { workspaceRoot: '/other' },
       { teamSelection: defaultTeam.definition.id },
       { leaderAgentId: 'other-leader' },
-      { sessionId: 'unknown-session', leaderAgentId: 'unknown-session' },
     ])
-      expect((await post('snapshot', { ...identity, ...changed })).status).toBe(400);
+      expect((await post('snapshot', { ...identity, ...changed })).status).toBe(403);
     const recovered = await post('snapshot', identity);
     expect(recovered.status).toBe(200);
     const recoveredSnapshot = (await recovered.json()) as typeof saved & {
@@ -1549,7 +1548,7 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
       cli.session.id,
     );
     // > Read-only history recovery must not grant active Session command access.
-    expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(400);
+    expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(409);
     expect(
       (
         await post('command', {
@@ -1563,7 +1562,7 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(200);
     expect(
       (await post('snapshot', { sessionId: identity.sessionId, workspaceRoot: '/other' })).status,
-    ).toBe(400);
+    ).toBe(403);
     expect(agents.creates).toBe(creationsBeforeRecovery);
   } finally {
     await api.close();

@@ -49,6 +49,10 @@ type PassRow = Omit<Pass, 'planRef'> & { planRef: string | null };
 const SCHEMA_VERSION = 4;
 
 /** Owns the coordination database exclusively until close(). */
+export class SessionNotFoundError extends Error {}
+
+export class ReviewStateConflictError extends Error {}
+
 export class CoordinationStore implements CoordinationApi {
   private readonly database: Database.Database;
   private readonly ownerToken = randomUUID();
@@ -290,10 +294,12 @@ export class CoordinationStore implements CoordinationApi {
     });
   }
   getSession(sessionId: string): Session {
-    return this.row<Session>(
+    const [session] = this.rows<Session>(
       'SELECT id, team_id AS teamId, team_instance_id AS teamInstanceId, workspace_root AS workspaceRoot, created_at AS createdAt FROM sessions WHERE id = ?',
       sessionId,
     );
+    if (!session) throw new SessionNotFoundError('Coordination record not found');
+    return session;
   }
   listSessions(): Session[] {
     return this.rows<Session>(
@@ -885,13 +891,14 @@ export class CoordinationStore implements CoordinationApi {
           request?.revision !== input.revision ||
           JSON.stringify(request?.verification ?? []) !== JSON.stringify(input.verification ?? [])
         )
-          throw new Error('Conflicting duplicate review');
+          throw new ReviewStateConflictError('Conflicting duplicate review');
         return previous;
       }
       let pass = this.getPass(sessionId, input.passId);
-      if (pass.status === 'completed') throw new Error('A completed Pass cannot be reviewed again');
+      if (pass.status === 'completed')
+        throw new ReviewStateConflictError('A completed Pass cannot be reviewed again');
       if (input.revision !== undefined && input.revision !== pass.revision)
-        throw new Error('Review revision is stale');
+        throw new ReviewStateConflictError('Review revision is stale');
       if (input.assignmentId !== undefined) {
         const assignment = this.getAssignment(sessionId, input.assignmentId);
         const task = this.getTask(sessionId, assignment.taskId);

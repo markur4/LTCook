@@ -123,6 +123,21 @@ describe('native runtime boundary', () => {
       expect(await services.json()).toMatchObject({
         rag: { availability: 'unavailable', activity: 'unknown', indexingEnabled: null },
       });
+      api.beginShutdown();
+      const readSessionRoute = (route: string, token: string) =>
+        fetch(`${endpoint}${route}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ nativeAgentId }),
+        });
+      for (const route of [
+        '/v1/team/catalog',
+        '/v1/session/list',
+        '/v1/session/workflow-document',
+      ]) {
+        expect((await readSessionRoute(route, agent)).status).toBe(403);
+        expect((await readSessionRoute(route, secret)).status).toBe(503);
+      }
     } finally {
       await api.close();
     }

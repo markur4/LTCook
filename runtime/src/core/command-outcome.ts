@@ -90,7 +90,7 @@ export class UncertainCommandError extends Error {
 
 export class CommandRejectedError extends Error {
   constructor(
-    readonly kind: 'forbidden' | 'state-conflict',
+    readonly kind: 'invalid-request' | 'forbidden' | 'state-conflict' | 'unavailable',
     message: string,
   ) {
     super(message);
@@ -108,6 +108,6 @@ export function commandFailureResult(error: unknown) {
       error: redactDiagnosticText(error.message).slice(0, 1200),
       ...(error instanceof CommittedCommandError && { receipt: error.receipt }),
       ...(error instanceof UncertainCommandError && { command: error.command }),
-    };
+    } as const;
   }
 }

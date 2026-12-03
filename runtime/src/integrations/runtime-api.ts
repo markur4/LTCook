@@ -1,3 +1,4 @@
+import { SessionNotFoundError } from '../storage/coordination.js';
 import { commandFailureResult } from '../core/command-outcome.js';
 import { redactDiagnosticText } from '../diagnostics/telemetry.js';
 import type { Telemetry } from '../diagnostics/telemetry.js';
@@ -12,6 +13,7 @@ import type { RuntimeActor, RuntimeController } from '../workflow-api/index.js';
 import { handleAuditRoute, isAuditRoute } from './runtime-audit-routes.js';
 import type { InstructionAuditService } from '../services/instruction-audit/service.js';
 import {
+  catalogRoutePolicy,
   handleCatalogRoute,
   isCatalogRoute,
   type AcceptCatalogObservation,
@@ -34,7 +36,7 @@ import {
   type ActivityServices,
   type BugFixRoutes,
 } from './runtime-activity.js';
-import { handleToolRoute, isToolRoute } from './runtime-tool-routes.js';
+import { handleToolRoute, isToolRoute, toolRoutePolicy } from './runtime-tool-routes.js';
 import {
   handleSessionRoute,
   handleSessionWorktrees,
@@ -42,6 +44,7 @@ import {
   isSessionRoute,
   SESSION_OPEN_PATH,
   SessionRouteError,
+  sessionRoutePolicy,
   type PrepareSession,
 } from './runtime-session-routes.js';
 import type { SessionActivation } from './session-activation.js';
@@ -114,7 +117,7 @@ interface RouteRequest {
 
 interface RuntimeRoute {
   method: 'GET' | 'POST';
-  authority: 'authenticated' | 'user' | 'early-user';
+  authority: 'authenticated' | 'agent' | 'user' | 'early-user';
   handle(request: RouteRequest): void | Promise<void>;
   bodyLimit?: number;
   forbiddenMessage?: string;
@@ -712,20 +715,23 @@ export class RuntimeApi {
         });
       });
     if (isCatalogRoute(path))
-      return postRoute('authenticated', async ({ parsed, response, actor }) => {
-        if (!this.catalog || this.stopping) {
-          response.writeHead(503).end('{"error":"Catalog is unavailable"}');
-          return;
-        }
-        await handleCatalogRoute(
-          path,
-          parsed,
-          response,
-          actor,
-          this.catalog.service,
-          this.catalog.acceptObservation,
-        );
-      });
+      return {
+        ...catalogRoutePolicy(path),
+        handle: async ({ parsed, response, actor }) => {
+          if (!this.catalog || this.stopping) {
+            response.writeHead(503).end('{"error":"Catalog is unavailable"}');
+            return;
+          }
+          await handleCatalogRoute(
+            path,
+            parsed,
+            response,
+            actor,
+            this.catalog.service,
+            this.catalog.acceptObservation,
+          );
+        },
+      };
     if (isAuditRoute(path))
       return postRoute(
         'user',
@@ -788,31 +794,32 @@ export class RuntimeApi {
         'user authentication required',
       );
     if (isSessionRoute(path))
-      return postRoute(
-        path === SESSION_OPEN_PATH ? 'user' : 'authenticated',
-        async ({ parsed, response, actor }) => {
+      return {
+        ...sessionRoutePolicy(path),
+        bodyLimit: path === SESSION_OPEN_PATH ? 1_048_576 : undefined,
+        handle: async ({ parsed, response, actor }) => {
           if (this.stopping) return this.unavailable(response);
-          const runtime = this.runtime;
           await handleSessionRoute(path, parsed, response, actor, {
-            runtime,
+            runtime: this.runtime,
             activation: this.activation,
             prepareSession: this.prepareSession,
           });
         },
-        path === SESSION_OPEN_PATH ? 1_048_576 : undefined,
-        'user authentication required',
-      );
+      };
     if (isToolRoute(path))
-      return postRoute('authenticated', async ({ parsed, response, actor }) => {
-        if (this.stopping) return this.unavailable(response);
-        const runtime = this.runtime;
-        if (!runtime) return this.unavailable(response, 'LTCook runtime is not ready');
-        await handleToolRoute(path, parsed, response, actor, {
-          runtime,
-          catalog: this.workspaceTools?.catalog,
-          registeredWorkspace: (id) => this.activation.registeredWorkspace(id),
-        });
-      });
+      return {
+        ...toolRoutePolicy(path),
+        handle: async ({ parsed, response, actor }) => {
+          if (this.stopping) return this.unavailable(response);
+          const runtime = this.runtime;
+          if (!runtime) return this.unavailable(response, 'LTCook runtime is not ready');
+          await handleToolRoute(path, parsed, response, actor, {
+            runtime,
+            catalog: this.workspaceTools?.catalog,
+            registeredWorkspace: (id) => this.activation.registeredWorkspace(id),
+          });
+        },
+      };
   }
 
   private async handle(
@@ -897,7 +904,10 @@ export class RuntimeApi {
         response.writeHead(401).end('{"error":"unauthorized"}');
         return;
       }
-      if (route.authority === 'user' && actor.kind !== 'user') {
+      if (
+        (route.authority === 'user' && actor.kind !== 'user') ||
+        (route.authority === 'agent' && actor.kind !== 'agent')
+      ) {
         response
           .writeHead(403)
           .end(JSON.stringify(route.forbiddenMessage ? { error: route.forbiddenMessage } : {}));
@@ -911,7 +921,17 @@ export class RuntimeApi {
       }
       const command = commandFailureResult(error);
       if (command) {
-        response.writeHead(command.code === 'forbidden' ? 403 : 409).end(JSON.stringify(command));
+        const status = {
+          'invalid-request': 400,
+          forbidden: 403,
+          'state-conflict': 409,
+          unavailable: 503,
+          'committed-follow-up-failed': 409,
+          'external-outcome-uncertain': 409,
+        }[command.code];
+        response.writeHead(status).end(JSON.stringify(command));
+      } else if (error instanceof SessionNotFoundError) {
+        response.writeHead(404).end('{"error":"No session found","code":"SESSION_NOT_FOUND"}');
       } else if (error instanceof SessionRouteError) {
         response.writeHead(error.status).end(
           JSON.stringify({

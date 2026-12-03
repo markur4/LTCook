@@ -39,8 +39,12 @@ type ToolHandler = (
   services: ToolRouteServices,
 ) => void | Promise<void>;
 
+function toolPost(authority: 'agent' | 'authenticated', handler: ToolHandler) {
+  return { method: 'POST' as const, authority, handler };
+}
+
 const toolRoutes = {
-  async '/v1/workspace-tool'(input, response, actor, { catalog, runtime }) {
+  '/v1/workspace-tool': toolPost('agent', async (input, response, actor, { catalog, runtime }) => {
     const toolName = input.toolName;
     if (
       actor.kind !== 'agent' ||
@@ -115,71 +119,81 @@ const toolRoutes = {
     } finally {
       response.off('close', cancel);
     }
-  },
-  async '/v1/ried'(input, response, actor, { registeredWorkspace, runtime }) {
-    const { sessionId, nativeAgentId: _nativeAgentId, ...toolArgs } = input;
-    if (!sessionId) {
-      response.writeHead(400).end('{"error":"RIED requires a Session"}');
-      return;
-    }
-    let inventoryRequest: ReturnType<typeof validateRiedRequest>;
-    try {
-      inventoryRequest = validateRiedRequest(toolArgs);
-    } catch (error) {
-      const message =
-        error instanceof Error ? redactDiagnosticText(error.message) : 'Invalid RIED arguments';
-      response.writeHead(400).end(JSON.stringify({ error: message }));
-      return;
-    }
-    if (actor.kind === 'agent') {
-      if (!runtime.isAgentBound(sessionId, actor.nativeAgentId)) {
-        response.writeHead(403).end('{"error":"native agent is not bound to this session"}');
+  }),
+  '/v1/ried': toolPost(
+    'authenticated',
+    async (input, response, actor, { registeredWorkspace, runtime }) => {
+      const { sessionId, nativeAgentId: _nativeAgentId, ...toolArgs } = input;
+      if (!sessionId) {
+        response.writeHead(400).end('{"error":"RIED requires a Session"}');
         return;
       }
-    } else if (
-      registeredWorkspace(sessionId) !==
-      canonicalWorkspace(runtime.snapshot(sessionId).session.workspaceRoot)
-    ) {
-      response.writeHead(403).end('{"error":"session is not active in this runtime"}');
+      let inventoryRequest: ReturnType<typeof validateRiedRequest>;
+      try {
+        inventoryRequest = validateRiedRequest(toolArgs);
+      } catch (error) {
+        const message =
+          error instanceof Error ? redactDiagnosticText(error.message) : 'Invalid RIED arguments';
+        response.writeHead(400).end(JSON.stringify({ error: message }));
+        return;
+      }
+      if (actor.kind === 'agent') {
+        if (!runtime.isAgentBound(sessionId, actor.nativeAgentId)) {
+          response.writeHead(403).end('{"error":"native agent is not bound to this session"}');
+          return;
+        }
+      } else if (
+        registeredWorkspace(sessionId) !==
+        canonicalWorkspace(runtime.snapshot(sessionId).session.workspaceRoot)
+      ) {
+        response.writeHead(403).end('{"error":"session is not active in this runtime"}');
+        return;
+      }
+      try {
+        const value = await runtime.ried(
+          sessionId,
+          inventoryRequest,
+          actor.kind === 'agent' ? actor.nativeAgentId : undefined,
+        );
+        response.writeHead(200).end(JSON.stringify({ value }));
+      } catch (error) {
+        if (error instanceof RepositoryTargetError || error instanceof RepositoryFilterError) {
+          response
+            .writeHead(400)
+            .end(JSON.stringify({ error: redactDiagnosticText(error.message) }));
+          return;
+        }
+        if (error instanceof RiedAccessError) {
+          const status = {
+            forbidden: 403,
+            'checkout-changed': 409,
+            unavailable: 503,
+            'invalid-request': 400,
+          }[error.kind];
+          response
+            .writeHead(status)
+            .end(JSON.stringify({ error: redactDiagnosticText(error.message) }));
+          return;
+        }
+        response.writeHead(500).end(JSON.stringify({ error: 'RIED could not read the workspace' }));
+      }
+    },
+  ),
+  '/v1/tool/authorize': toolPost('agent', (input, response, actor, { runtime }) => {
+    if (actor.kind !== 'agent') {
+      response.writeHead(403).end('{"error":"Bound agent authority required"}');
       return;
     }
-    try {
-      const value = await runtime.ried(
-        sessionId,
-        inventoryRequest,
-        actor.kind === 'agent' ? actor.nativeAgentId : undefined,
-      );
-      response.writeHead(200).end(JSON.stringify({ value }));
-    } catch (error) {
-      if (error instanceof RepositoryTargetError || error instanceof RepositoryFilterError) {
-        response.writeHead(400).end(JSON.stringify({ error: redactDiagnosticText(error.message) }));
-        return;
-      }
-      if (error instanceof RiedAccessError) {
-        const status = {
-          forbidden: 403,
-          'checkout-changed': 409,
-          unavailable: 503,
-          'invalid-request': 400,
-        }[error.kind];
-        response
-          .writeHead(status)
-          .end(JSON.stringify({ error: redactDiagnosticText(error.message) }));
-        return;
-      }
-      response.writeHead(500).end(JSON.stringify({ error: 'RIED could not read the workspace' }));
-    }
-  },
-  '/v1/tool/authorize'(input, response, actor, { runtime }) {
     if (
-      actor.kind !== 'agent' ||
       !input.sessionId ||
       typeof input.toolName !== 'string' ||
       !input.input ||
       typeof input.input !== 'object' ||
       Array.isArray(input.input)
-    )
-      throw new Error('Bound agent, Session, toolName and input mapping required');
+    ) {
+      response.writeHead(400).end('{"error":"Session, toolName and input mapping required"}');
+      return;
+    }
     const { cwd, policyRevision } = input;
     if (
       (cwd !== undefined || policyRevision !== undefined) &&
@@ -189,7 +203,10 @@ const toolRoutes = {
         !Number.isSafeInteger(policyRevision) ||
         policyRevision < 0)
     ) {
-      throw new Error('A managed native check requires cwd and policyRevision');
+      response
+        .writeHead(400)
+        .end('{"error":"A managed native check requires cwd and policyRevision"}');
+      return;
     }
     const authorization = runtime.authorizeTool(
       input.sessionId,
@@ -201,13 +218,18 @@ const toolRoutes = {
         : undefined,
     );
     response.writeHead(200).end(JSON.stringify(authorization));
-  },
-} satisfies Record<string, ToolHandler>;
+  }),
+};
 
 type ToolRoute = keyof typeof toolRoutes;
 
 export function isToolRoute(path: string | undefined): path is ToolRoute {
   return path !== undefined && Object.hasOwn(toolRoutes, path);
+}
+
+export function toolRoutePolicy(route: ToolRoute) {
+  const { method, authority } = toolRoutes[route];
+  return { method, authority };
 }
 
 export function handleToolRoute(
@@ -217,5 +239,5 @@ export function handleToolRoute(
   actor: RuntimeActor,
   services: ToolRouteServices,
 ): void | Promise<void> {
-  return toolRoutes[route](parsed as ToolRouteBody, response, actor, services);
+  return toolRoutes[route].handler(parsed as ToolRouteBody, response, actor, services);
 }

@@ -14,9 +14,9 @@ import type { SessionActivation } from './session-activation.js';
 
 export class SessionRouteError extends Error {
   constructor(
-    readonly status: 400 | 403 | 409 | 503,
+    readonly status: 400 | 403 | 404 | 409 | 503,
     message: string,
-    readonly code?: 'SESSION_IDENTITY_REQUIRED',
+    readonly code?: 'SESSION_IDENTITY_REQUIRED' | 'SESSION_NOT_FOUND',
   ) {
     super(message);
   }
@@ -78,13 +78,13 @@ function authenticatedSnapshot(
     : undefined;
   const registeredWorkspace = activation.registeredWorkspace(sessionId);
   if (!registeredWorkspace) {
+    const snapshot = runtime.snapshot(sessionId);
     if (!requestedWorkspace || typeof input.leaderAgentId !== 'string' || !input.leaderAgentId)
       throw new SessionRouteError(
         409,
         'Session is not active in this runtime',
         'SESSION_IDENTITY_REQUIRED',
       );
-    const snapshot = runtime.snapshot(sessionId);
     const selected = runtime
       .teamCatalog()
       .find(
@@ -117,8 +117,17 @@ function authenticatedSnapshot(
   return snapshot;
 }
 
+function sessionPost(handler: SessionHandler, forbiddenMessage?: string) {
+  return {
+    method: 'POST' as const,
+    authority: forbiddenMessage ? ('user' as const) : ('authenticated' as const),
+    forbiddenMessage,
+    handler,
+  };
+}
+
 const sessionRoutes = {
-  async [SESSION_OPEN_PATH](input, response, actor, { runtime, activation }) {
+  [SESSION_OPEN_PATH]: sessionPost(async (input, response, actor, { runtime, activation }) => {
     const { workspaceRoot, sessionId, teamSelection, leaderAgentId, shellEnvironment } = input;
     const codex = 'codex' in input ? input.codex : undefined;
     if (
@@ -193,59 +202,50 @@ const sessionRoutes = {
             ?.binding?.nativeAgentId ?? null,
       }),
     );
-  },
-  async '/v1/session/prepare'(input, response, actor, { runtime, prepareSession }) {
-    if (actor.kind !== 'user') {
-      response.writeHead(403).end('{"error":"user authentication required"}');
-      return;
-    }
-    if (!prepareSession) throw new SessionRouteError(503, 'Session preparation is not ready');
-    const { sessionId, workspaceRoot, teamSelection, leaderAgentId } = input;
-    if (!sessionId || !workspaceRoot || !teamSelection || leaderAgentId !== sessionId)
-      throw new SessionRouteError(400, 'Explicit Session Leader identity is required');
-    const snapshot = runtime.snapshot(sessionId);
-    const team = runtime
-      .teamCatalog()
-      .find((entry) => entry.selection === teamSelection || entry.teamId === teamSelection);
-    const leader = snapshot.members.find(
-      (item) => item.member.key === snapshot.definition.leaderKey,
-    );
-    if (
-      !team ||
-      snapshot.session.teamId !== team.teamId ||
-      canonicalWorkspace(workspaceRoot) !== snapshot.session.workspaceRoot ||
-      !leader ||
-      leader.binding?.nativeAgentId !== leaderAgentId
-    )
-      throw new SessionRouteError(403, 'Session preparation identity does not match its binding');
-    const savedModel = Object.hasOwn(input, 'savedModel')
-      ? ResolvedModelSchema.parse(input.savedModel)
-      : undefined;
-    const prepared = await prepareSession(
-      {
-        member: leader.member,
-        sessionId: snapshot.session.id,
-        teamInstanceId: snapshot.session.teamInstanceId,
-        teamId: snapshot.session.teamId,
-        workspaceRoot: snapshot.session.workspaceRoot,
-      },
-      leaderAgentId,
-      savedModel,
-    );
-    response.writeHead(200).end(JSON.stringify(prepared));
-  },
-  '/v1/team/catalog'(_input, response, actor, { runtime }) {
-    if (actor.kind !== 'user') {
-      response.writeHead(403).end('{"error":"user authentication required"}');
-      return;
-    }
+  }, 'user authentication required'),
+  '/v1/session/prepare': sessionPost(
+    async (input, response, _actor, { runtime, prepareSession }) => {
+      if (!prepareSession) throw new SessionRouteError(503, 'Session preparation is not ready');
+      const { sessionId, workspaceRoot, teamSelection, leaderAgentId } = input;
+      if (!sessionId || !workspaceRoot || !teamSelection || leaderAgentId !== sessionId)
+        throw new SessionRouteError(400, 'Explicit Session Leader identity is required');
+      const snapshot = runtime.snapshot(sessionId);
+      const team = runtime
+        .teamCatalog()
+        .find((entry) => entry.selection === teamSelection || entry.teamId === teamSelection);
+      const leader = snapshot.members.find(
+        (item) => item.member.key === snapshot.definition.leaderKey,
+      );
+      if (
+        !team ||
+        snapshot.session.teamId !== team.teamId ||
+        canonicalWorkspace(workspaceRoot) !== snapshot.session.workspaceRoot ||
+        !leader ||
+        leader.binding?.nativeAgentId !== leaderAgentId
+      )
+        throw new SessionRouteError(403, 'Session preparation identity does not match its binding');
+      const savedModel = Object.hasOwn(input, 'savedModel')
+        ? ResolvedModelSchema.parse(input.savedModel)
+        : undefined;
+      const prepared = await prepareSession(
+        {
+          member: leader.member,
+          sessionId: snapshot.session.id,
+          teamInstanceId: snapshot.session.teamInstanceId,
+          teamId: snapshot.session.teamId,
+          workspaceRoot: snapshot.session.workspaceRoot,
+        },
+        leaderAgentId,
+        savedModel,
+      );
+      response.writeHead(200).end(JSON.stringify(prepared));
+    },
+    'user authentication required',
+  ),
+  '/v1/team/catalog': sessionPost((_input, response, _actor, { runtime }) => {
     response.writeHead(200).end(JSON.stringify({ teams: runtime.teamCatalog() }));
-  },
-  '/v1/session/list'(input, response, actor, { runtime }) {
-    if (actor.kind !== 'user') {
-      response.writeHead(403).end('{"error":"user authentication required"}');
-      return;
-    }
+  }, 'user authentication required'),
+  '/v1/session/list': sessionPost((input, response, _actor, { runtime }) => {
     if (!input.workspaceRoot) throw new SessionRouteError(400, 'workspaceRoot is required');
     const catalog = runtime.teamCatalog();
     const sessions = runtime
@@ -281,8 +281,8 @@ const sessionRoutes = {
         };
       });
     response.writeHead(200).end(JSON.stringify({ sessions }));
-  },
-  '/v1/snapshot'(input, response, actor, services) {
+  }, 'user authentication required'),
+  '/v1/snapshot': sessionPost((input, response, actor, services) => {
     const { sessionId } = input;
     if (actor.kind === 'user') {
       if (!sessionId) {
@@ -300,12 +300,8 @@ const sessionRoutes = {
     if (!services.runtime.isAgentBound(sessionId, actor.nativeAgentId))
       throw new SessionRouteError(403, 'Native agent is not bound to this session');
     response.writeHead(200).end(JSON.stringify(snapshot));
-  },
-  '/v1/session/workflow-document'(input, response, actor, services) {
-    if (actor.kind !== 'user') {
-      response.writeHead(403).end('{"error":"Workflow documents require an authenticated user"}');
-      return;
-    }
+  }),
+  '/v1/session/workflow-document': sessionPost((input, response, _actor, services) => {
     const { sessionId, planId, passId, document, leaderAgentId, tasksScopeId } = input;
     if (
       typeof sessionId !== 'string' ||
@@ -341,8 +337,8 @@ const sessionRoutes = {
       tasksScopeId,
     });
     response.writeHead(200).end(JSON.stringify(result));
-  },
-  async '/v1/command'(input, response, actor, { runtime, activation }) {
+  }, 'Workflow documents require an authenticated user'),
+  '/v1/command': sessionPost(async (input, response, actor, { runtime, activation }) => {
     if (!input.sessionId || !isRuntimeCommand(input.command))
       throw new SessionRouteError(400, 'sessionId and a valid runtime command are required');
     const metadataRecovery =
@@ -367,13 +363,18 @@ const sessionRoutes = {
     }
     const value = await runtime.execute(input.sessionId, actor, input.command);
     response.writeHead(200).end(JSON.stringify({ value }));
-  },
-} satisfies Record<string, SessionHandler>;
+  }),
+};
 
 type SessionRoute = keyof typeof sessionRoutes;
 
 export function isSessionRoute(path: string | undefined): path is SessionRoute {
   return path !== undefined && Object.hasOwn(sessionRoutes, path);
+}
+
+export function sessionRoutePolicy(route: SessionRoute) {
+  const { method, authority, forbiddenMessage } = sessionRoutes[route];
+  return { method, authority, forbiddenMessage };
 }
 
 export function handleSessionRoute(
@@ -392,7 +393,7 @@ export function handleSessionRoute(
     response.writeHead(503).end('{"error":"LTCook runtime is not ready"}');
     return;
   }
-  return sessionRoutes[route](parsed as SessionRouteBody, response, actor, {
+  return sessionRoutes[route].handler(parsed as SessionRouteBody, response, actor, {
     ...services,
     runtime,
   });

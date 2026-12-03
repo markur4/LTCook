@@ -1,3 +1,4 @@
+import { SessionRouteError } from './runtime-session-routes.js';
 import { canonicalWorkspace } from '../core/workspace.js';
 import type { EvalRunService } from '../evals/service.js';
 import type { RuntimeController } from '../workflow-api/index.js';
@@ -31,22 +32,28 @@ export const evaluationRoutes = {
                 (entry.selection === requestedTeam || entry.teamId === requestedTeam),
             );
     if (requestedTeam !== undefined && !requestedEntry)
-      throw new Error('The requested evaluation Team is not installed');
+      throw new SessionRouteError(400, 'The requested evaluation Team is not installed');
     if (request.sessionId) {
       if (request.setup !== 'current' || !request.workspaceRoot || !runtime)
-        throw new Error('A Current Setup workspace and active Session are required');
+        throw new SessionRouteError(
+          400,
+          'A Current Setup workspace and active Session are required',
+        );
       const session = runtime.snapshot(request.sessionId).session;
       if (
         canonicalWorkspace(session.workspaceRoot) !== canonicalWorkspace(request.workspaceRoot) ||
         registeredWorkspace(request.sessionId) !== canonicalWorkspace(request.workspaceRoot)
       )
-        throw new Error('Evaluation Session does not match the registered workspace');
+        throw new SessionRouteError(
+          403,
+          'Evaluation Session does not match the registered workspace',
+        );
       const team = runtime
         .teamCatalog()
         .find((entry) => entry.teamId === session.teamId && entry.status === 'installed');
-      if (!team) throw new Error('The Session Team is not installed');
+      if (!team) throw new SessionRouteError(409, 'The Session Team is not installed');
       if (requestedEntry && requestedEntry.teamId !== team.teamId)
-        throw new Error('Evaluation Team does not match the selected Session');
+        throw new SessionRouteError(409, 'Evaluation Team does not match the selected Session');
       teamSelection = requestedTeam ?? team.selection;
     } else if (request.setup === 'current' && request.workspaceRoot && runtime) {
       const teamIds = new Set(

@@ -1655,7 +1655,10 @@ Task to register: ${input.description}`,
   ) {
     const goal = this.goals.get(session.id, command.goalId);
     if (goal.version !== command.expectedVersion)
-      throw new Error('Goal changed. Refresh its state before retrying.');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Goal changed. Refresh its state before retrying.',
+      );
     if (command.action === 'abandon')
       return recordStoredCommand(
         recordCommit,
@@ -1663,7 +1666,10 @@ Task to register: ${input.description}`,
         this.goals.transition(session.id, goal.id, goal.version, { status: 'abandoned' }),
       );
     if (!goal.approvedLink || !goal.planId)
-      throw new Error('This Goal is waiting for its approved Plan');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'This Goal is waiting for its approved Plan',
+      );
     this.goals.approved(session.id, goal.id);
     if (command.action === 'pause')
       return recordStoredCommand(
@@ -1672,11 +1678,12 @@ Task to register: ${input.description}`,
         this.goals.transition(session.id, goal.id, goal.version, { status: 'pausing' }),
       );
     if (!['paused', 'blocked'].includes(goal.status))
-      throw new Error('Only a paused or blocked Goal can resume');
+      throw new CommandRejectedError('state-conflict', 'Only a paused or blocked Goal can resume');
     const plan = this.planning.get(session.id, goal.planId);
     const outstanding = this.outstandingGoalDelivery(goal, plan);
     if (outstanding)
-      throw new Error(
+      throw new CommandRejectedError(
+        'state-conflict',
         `Recover ${outstanding.action} operation ${outstanding.id} before resuming the Goal`,
       );
     for (const passId of plan.passIds ?? []) {
@@ -1688,7 +1695,10 @@ Task to register: ${input.description}`,
           !checkout.incarnation ||
           worktreeIncarnation(checkout.intent.path) !== checkout.incarnation
         )
-          throw new Error('Recover the running Pass checkout before resuming the Goal');
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Recover the running Pass checkout before resuming the Goal',
+          );
       }
     }
     const selected = readSessionMode(this.store, session.id);
@@ -2241,7 +2251,10 @@ Task to register: ${input.description}`,
   ) {
     const current = readSessionMode(this.store, session.id);
     if (current.revision !== expectedRevision)
-      throw new Error('Session Mode changed. Refresh the Session before retrying.');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Session Mode changed. Refresh the Session before retrying.',
+      );
     const active = this.goals.active(session.id);
     if (
       current.mode === 'goal' &&
@@ -2250,7 +2263,10 @@ Task to register: ${input.description}`,
       ['pursuing', 'blocked', 'pausing'].includes(active.status)
     ) {
       if (active.requestedMode && active.requestedMode !== mode)
-        throw new Error('A different Mode change is waiting for Goal work to settle');
+        throw new CommandRejectedError(
+          'state-conflict',
+          'A different Mode change is waiting for Goal work to settle',
+        );
       this.goals.transition(session.id, active.id, active.version, {
         status: 'pausing',
         requestedMode: mode,
@@ -2259,16 +2275,25 @@ Task to register: ${input.description}`,
       return current;
     }
     if (current.mode !== mode && !(await this.modeLeaderIsIdle(session)))
-      throw new Error('Wait for the native Leader to reach an idle boundary before changing Mode');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Wait for the native Leader to reach an idle boundary before changing Mode',
+      );
     const nativeAgentId = this.members.leaderBinding(session)?.nativeAgentId;
     if (
       current.mode !== mode &&
       nativeAgentId &&
       this.nativeAuthority.hasChatTurn(session.id, nativeAgentId)
     )
-      throw new Error('Wait for the managed Codex Chat turn to finish before changing Mode');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Wait for the managed Codex Chat turn to finish before changing Mode',
+      );
     if (readSessionMode(this.store, session.id).revision !== expectedRevision)
-      throw new Error('Session Mode changed. Refresh the Session before retrying.');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Session Mode changed. Refresh the Session before retrying.',
+      );
     verify?.();
     const selected = changeSessionMode(this.store, session.id, mode, expectedRevision);
     if (selected.revision !== current.revision)
