@@ -6,12 +6,12 @@ import json
 import os
 import select
 import shutil
-import signal
 import socket
 import subprocess
 import sys
 import time
 import zipfile
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
@@ -19,10 +19,13 @@ import pytest
 from apprc.definition.installation import EditableCheckout
 from apprc.distribution import decode_native_binding, read_project_metadata
 from apprc.distribution.runtime import materialize_project_snapshot
+from apprc.distribution.runtime._process_waiter import _open_process_waiter
 from apprc.user_files.installation.discovery import (
     inspect_installation,
     installation_directory,
 )
+
+from ltcook._runtime_client import RuntimeClientError, request_runtime_stop
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -150,7 +153,8 @@ def test_native_and_editable_uninstall_remove_selected_resources(
         (state_dir / ".ltcook-runtime/owner.json").read_text(encoding="utf-8")
     )["owner"]
     assert owner["instanceId"] == instance_id
-    descriptor = os.pidfd_open(owner["pid"])
+    kind, descriptor = _open_process_waiter(owner["pid"], owner["processStart"])
+    assert kind == "pidfd" and isinstance(descriptor, int)
     try:
         assert not select.select([descriptor], [], [], 0)[0]
         removed = subprocess.run(
@@ -168,10 +172,8 @@ def test_native_and_editable_uninstall_remove_selected_resources(
         )
     finally:
         if not select.select([descriptor], [], [], 0)[0]:
-            try:
-                signal.pidfd_send_signal(descriptor, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+            with suppress(RuntimeClientError):
+                request_runtime_stop(owner["environment"], instance_id)
         os.close(descriptor)
     _wait_for_removal(authority, metadata.identity.app_id)
     assert not command.exists()
