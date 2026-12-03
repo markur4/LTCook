@@ -18,10 +18,11 @@ import type {
   Session,
 } from '../workflow-api/index.js';
 import { workspacesOverlap } from './native-workflow-authority.js';
-import { passWorktreeRecords } from './pass-commands.js';
 import type { PlanningWorkflow } from './planning.js';
 import { sameCheckout } from './planning-documents.js';
 import { canonicalWorkspace } from './workspace.js';
+
+export const passWorktreeRecords = 'pass-worktree';
 
 interface ManagedCheckoutDependencies {
   planning(): Pick<PlanningWorkflow, 'list'>;
@@ -67,6 +68,34 @@ export class ManagedCheckout {
   checkoutRecord(sessionId: string, passId: string, repositoryRoot?: string) {
     const id = this.checkoutId(sessionId, passId, repositoryRoot);
     return this.store.record<PassWorktreeRecord>(sessionId, passWorktreeRecords, id);
+  }
+
+  records(sessionId: string): PassWorktreeRecord[] {
+    return this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords);
+  }
+
+  recordReleased(
+    sessionId: string,
+    record: PassWorktreeRecord,
+    integratedRevision = record.integratedRevision,
+  ): PassWorktreeRecord {
+    const current = this.store.record<PassWorktreeRecord>(
+      sessionId,
+      passWorktreeRecords,
+      record.id,
+    );
+    if (
+      !current ||
+      current.identity !== record.identity ||
+      current.incarnation !== record.incarnation
+    )
+      throw new Error('The approved Pass checkout has changed.');
+    if (current.state === 'released') return current;
+    return this.store.putRecord(sessionId, passWorktreeRecords, {
+      ...current,
+      integratedRevision,
+      state: 'released',
+    });
   }
 
   checkoutRequired(session: Session, passId: string) {

@@ -27,7 +27,7 @@ import { bugHunterTeamId } from '../services/bughunter-team.js';
 import type { ConversationRecords } from '../session-memory/conversation.js';
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
 import { recordStoredCommand, UncertainCommandError } from './command-outcome.js';
-import { passWorktreeRecords } from './pass-commands.js';
+import { passWorktreeRecords } from './managed-checkout.js';
 import { SubagentLifecycle } from './subagent-lifecycle.js';
 
 type TeamCommandKind = Extract<RuntimeCommand['type'], `team.${string}`>;

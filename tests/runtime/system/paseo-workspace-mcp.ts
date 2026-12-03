@@ -654,7 +654,7 @@ async function start() {
     colgrep,
     createSessionWorktreeTool(worktrees),
     createInspectTool(),
-    managedDeliverTool(() => deliveryRuntime, fixture),
+    managedDeliverTool(() => deliveryRuntime?.delivery, fixture),
   );
   if (liveModel) {
     tools = new ToolCatalog(
@@ -1039,7 +1039,7 @@ async function exerciseManagedDeliver(
       .snapshot(sessionId)
       .assignments.find(({ taskId }) => taskId === task.id);
     assert(assigned);
-    assert.equal(runtime.deliverSession(assigned.nativeAgentId), sessionId);
+    assert.equal(runtime.delivery.deliverSession(assigned.nativeAgentId), sessionId);
 
     // > Core dispatch is synchronous in the fixture. The approved identity is
     // > subsequently used by the real provider process for the native call.

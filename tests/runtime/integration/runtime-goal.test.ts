@@ -361,7 +361,7 @@ describe('Goal pursuit', () => {
         planId: planning.id,
       })) as typeof f.plan;
       const { revision } = shown.presented!.goal!;
-      const preparing = f.runtime.deliverBinding(
+      const preparing = f.runtime.delivery.deliverBinding(
         id,
         leaderId,
         'status',
@@ -371,9 +371,11 @@ describe('Goal pursuit', () => {
       const publish = { action: 'publish-document', document: 'goal' } as const;
       const signal = AbortSignal.timeout(1000);
       const immutable = { markdown: '# Approved objective\n', revision };
-      expect(f.runtime.deliverPublicationDocument(preparing, publish, signal)).toEqual(immutable);
+      expect(f.runtime.delivery.deliverPublicationDocument(preparing, publish, signal)).toEqual(
+        immutable,
+      );
       expect(
-        f.runtime.deliverPublicationDocument(
+        f.runtime.delivery.deliverPublicationDocument(
           preparing,
           { ...publish, body: 'replacement' },
           signal,
@@ -400,12 +402,15 @@ describe('Goal pursuit', () => {
         startedAt: '2026-12-03T12:00:00Z',
         checkpoint: { step: 'published', publicationRequest: request },
       } as const;
-      f.runtime.saveDeliverRecord(preparing, { ...deliveryRecord, outcome: { status: 'pending' } });
+      f.runtime.delivery.saveDeliverRecord(preparing, {
+        ...deliveryRecord,
+        outcome: { status: 'pending' },
+      });
       const approved = (await f.runtime.execute(id, user, {
         ...approval(f),
         goal: { goalId: goal.id, revision, expectedVersion: goal.version },
       })) as typeof f.plan;
-      const binding = f.runtime.deliverBinding(
+      const binding = f.runtime.delivery.deliverBinding(
         id,
         leaderId,
         'recover',
@@ -424,14 +429,14 @@ describe('Goal pursuit', () => {
         blocker: expect.stringContaining(deliveryRecord.id),
       });
       expect(() =>
-        f.runtime.saveDeliverRecord(binding, {
+        f.runtime.delivery.saveDeliverRecord(binding, {
           ...deliveryRecord,
           id: 'late-publication-admission',
           outcome: { status: 'pending' },
         }),
       ).toThrow('Goal pause holds new publication operations');
       expect(() =>
-        f.runtime.deliverBinding(
+        f.runtime.delivery.deliverBinding(
           id,
           leaderId,
           'publish-document',
@@ -443,7 +448,7 @@ describe('Goal pursuit', () => {
         ),
       ).toThrow('Goal pause holds new publication operations');
       expect(
-        f.runtime.deliverBinding(
+        f.runtime.delivery.deliverBinding(
           id,
           leaderId,
           'publish-document',
@@ -455,7 +460,10 @@ describe('Goal pursuit', () => {
           binding.scopeId,
         ).scopeId,
       ).toBe(binding.scopeId);
-      f.runtime.saveDeliverRecord(binding, { ...deliveryRecord, outcome: { status: 'success' } });
+      f.runtime.delivery.saveDeliverRecord(binding, {
+        ...deliveryRecord,
+        outcome: { status: 'success' },
+      });
       await f.runtime.execute(id, user, {
         type: 'mode.set',
         mode: 'goal',
@@ -463,8 +471,8 @@ describe('Goal pursuit', () => {
       });
       expect(f.runtime.snapshot(id).goal?.status).toBe('paused');
       writeFileSync(goalPath, '# Changed after consent\n');
-      f.runtime.retireDeliverDocuments(binding);
-      f.runtime.retireDeliverDocuments(binding);
+      f.runtime.delivery.retireDeliverDocuments(binding);
+      f.runtime.delivery.retireDeliverDocuments(binding);
       const retired = f.runtime.snapshot(id).goal!;
       expect(retired.document.id).toBe(goal.document.id);
       expect(retired.document.path).not.toBe(goalPath);
@@ -472,7 +480,9 @@ describe('Goal pursuit', () => {
       expect(
         f.runtime.workflowDocument(id, { ...selection, passId: approved.passIds![0] }),
       ).toEqual({ kind: 'local', markdown: immutable.markdown });
-      expect(f.runtime.deliverPublicationDocument(binding, publish, signal)).toEqual(immutable);
+      expect(f.runtime.delivery.deliverPublicationDocument(binding, publish, signal)).toEqual(
+        immutable,
+      );
       expect(f.runtime.workflowDocument(id, { ...selection, planId: 'unrelated-plan' })).toEqual({
         kind: 'unavailable',
       });

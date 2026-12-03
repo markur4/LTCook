@@ -150,7 +150,7 @@ test('native execution distinguishes current, stale and ambiguous Session bindin
     expect(runtime.isAgentBound(first.id, 'old-native-agent')).toBe(false);
     expect(runtime.isAgentBound(first.id, 'ambiguous-native-agent')).toBe(false);
     expect(runtime.isAgentBound(second.id, 'ambiguous-native-agent')).toBe(false);
-    expect(runtime.deliverSession('ambiguous-native-agent')).toBeUndefined();
+    expect(runtime.delivery.deliverSession('ambiguous-native-agent')).toBeUndefined();
     expect(() =>
       runtime.nativeWorkflowPolicy({
         nativeAgentId: 'ambiguous-native-agent',

@@ -31,7 +31,7 @@ import type { MemoryScope, MemoryTaskContext } from '../session-memory/units.js'
 import type { SubagentLifecycle } from './subagent-lifecycle.js';
 import type { PlanningWorkflow } from './planning.js';
 import type { GoalRecord } from './goal.js';
-import { passWorktreeRecords } from './pass-commands.js';
+import { passWorktreeRecords } from './managed-checkout.js';
 
 export const goalReportMissing = 'The assigned native turn settled without an accepted Task report';
 

@@ -1,6 +1,6 @@
 import { devNull } from 'node:os';
 import path from 'node:path';
-import type { RuntimeController } from '../core/runtime.js';
+import type { ManagedDelivery } from '../core/managed-delivery.js';
 import { createDeliverTransport } from './deliver-transport.js';
 import { worktreeIncarnation } from './pass-worktree-preparation.js';
 import {
@@ -173,8 +173,28 @@ async function containsIntegration(
   return tracked.code === 0;
 }
 
+type ManagedDeliverPorts = Pick<
+  ManagedDelivery,
+  | 'requireDeliverCleanup'
+  | 'retireDeliverDocuments'
+  | 'confirmDeliverCheckoutRemoval'
+  | 'finishDeliverCleanup'
+  | 'deliverBinding'
+  | 'deliverIntegration'
+  | 'deliverJournal'
+  | 'saveDeliverRecord'
+  | 'deliverPublicationDocument'
+  | 'prepareDeliverCheckout'
+  | 'observeDeliverCheckout'
+  | 'deliverVerification'
+  | 'recordDeliverIntegration'
+  | 'finishAbandonedCheckout'
+  | 'requireAbandonedCheckoutIdle'
+  | 'deliveryScopes'
+>;
+
 export function managedDeliverTool(
-  runtime: () => RuntimeController | undefined,
+  delivery: () => ManagedDeliverPorts | undefined,
   stateDirectory: string,
 ) {
   const protectedRoots = (checkout: string, root: string | undefined) => [
@@ -184,7 +204,7 @@ export function managedDeliverTool(
     runDeliverCommand(input, protectedRoots(scope.cwd, scope.repositoryRoot)),
   );
   function controller() {
-    const owner = runtime();
+    const owner = delivery();
     if (!owner) throw new Error('Deliver is not available until Core is ready.');
     return owner;
   }

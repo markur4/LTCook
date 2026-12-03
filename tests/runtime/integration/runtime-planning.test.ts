@@ -442,7 +442,7 @@ describe('authoritative planning workflow', () => {
           ],
         });
         await answerMandatory(f);
-        const preparing = f.runtime.deliverBinding(id, leaderId, 'status');
+        const preparing = f.runtime.delivery.deliverBinding(id, leaderId, 'status');
         const goal = f.runtime.snapshot(id).goal;
         const shown = (await f.runtime.execute(id, user, {
           type: 'planning.show',
@@ -459,31 +459,35 @@ describe('authoritative planning workflow', () => {
           }),
         })) as typeof f.plan;
         const passId = approved.passIds![0]!;
-        await f.runtime.prepareDeliverCheckout({ ...preparing, passId });
+        await f.runtime.delivery.prepareDeliverCheckout({ ...preparing, passId });
         const bindings = f.runtime
           .deliveryScopes(id, leaderId)
           .map(({ deliveryScopeId }) =>
-            f.runtime.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
+            f.runtime.delivery.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
           );
         const anchor = bindings.find(({ repositoryRoot }) => repositoryRoot === f.original);
         const secondary = bindings.find(({ repositoryRoot }) => repositoryRoot === siblingRoot);
         if (!anchor || !secondary) throw new Error('Expected both authorized delivery bindings');
         const readPlan = { action: 'publish-document', document: 'plan' } as const;
         const signal = AbortSignal.timeout(1000);
-        expect(f.runtime.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
+        expect(f.runtime.delivery.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
           markdown: '# Plan\n',
           revision: approved.revision,
           requirePrivateRepository: true,
         });
-        expect(f.runtime.deliverPublicationDocument(secondary, readPlan, signal)).toBeUndefined();
+        expect(
+          f.runtime.delivery.deliverPublicationDocument(secondary, readPlan, signal),
+        ).toBeUndefined();
         if (managedGoal) {
           const readGoal = { action: 'publish-document', document: 'goal' } as const;
-          expect(f.runtime.deliverPublicationDocument(anchor, readGoal, signal)).toEqual({
+          expect(f.runtime.delivery.deliverPublicationDocument(anchor, readGoal, signal)).toEqual({
             markdown: '# Approved objective\n',
             revision: shown.presented?.goal?.revision,
             requirePrivateRepository: true,
           });
-          expect(f.runtime.deliverPublicationDocument(secondary, readGoal, signal)).toBeUndefined();
+          expect(
+            f.runtime.delivery.deliverPublicationDocument(secondary, readGoal, signal),
+          ).toBeUndefined();
         }
       } finally {
         await f.runtime.close();

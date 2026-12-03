@@ -13,10 +13,11 @@ import {
   type PassWorktreeRecord,
 } from '../integrations/pass-worktree-preparation.js';
 import type { DeliverBinding } from '../operations/deliver-service.js';
-export const passWorktreeRecords = 'pass-worktree';
+import { passWorktreeRecords, type ManagedCheckout } from './managed-checkout.js';
 type PassCommandKind = 'pass.abandon' | 'pass.create' | 'pass.update' | 'pass.worktree.release';
 interface PassCommandsDependencies {
   store: CoordinationStore;
+  markCheckoutReleased: ManagedCheckout['recordReleased'];
   executionAllowed(sessionId: string, passId: string): boolean;
   executionPlan(sessionId: string, passId: string): PlanningRecord | undefined;
   passSpec(sessionId: string, passId: string): PlanPassSpec | undefined;
@@ -101,11 +102,7 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
           record,
           command.integratedRevision,
         );
-        const released = deps.store.putRecord(sessionId, passWorktreeRecords, {
-          ...record,
-          integratedRevision,
-          state: 'released',
-        });
+        const released = deps.markCheckoutReleased(sessionId, record, integratedRevision);
         recordCommit({ command: 'pass.worktree.release', passId: pass.id });
         deps.emit({ type: 'worktree.changed', sessionId });
         return released;
