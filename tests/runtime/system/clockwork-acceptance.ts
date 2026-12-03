@@ -47,7 +47,8 @@ const passCheckouts = new Map<string, PassCheckoutIntent>();
 const reviewedHeads = new Map<string, string>();
 const integratedRevisions = new Map<string, string>();
 let lifecycleBackend: AgentBackend;
-let correctionSettlement: { wait: Promise<void>; held: boolean } | undefined;
+const pauseProbe = 'FIXTURE_PAUSE_PROBE';
+let pauseTurn: { wait: Promise<void>; held: boolean } | undefined;
 let owner: ChildProcess | undefined;
 let cachedSnapshot: SessionSnapshot;
 let sequence = 0;
@@ -437,20 +438,18 @@ const provider = createServer(async (request, response) => {
     while (ownerRestart) await ownerRestart;
     await ownerRequest('snapshot');
     const action = await script(input.model, input.messages);
-    const settlement = correctionSettlement;
+    const heldTurn = pauseTurn;
+    const latestUser = input.messages.findLast(
+      (message) => (message as { role?: string }).role === 'user',
+    );
     if (
-      settlement &&
-      !action &&
-      input.model === 'senior' &&
-      input.messages.some((message) => JSON.stringify(message).includes('Repair local fixture')) &&
-      runtime
-        .snapshot(sessionId)
-        .tasks.some(
-          ({ requestId, status }) => requestId === 'system-correction' && status === 'completed',
-        )
+      heldTurn &&
+      input.model === 'leader' &&
+      JSON.stringify(latestUser ?? null).includes(pauseProbe)
     ) {
-      settlement.held = true;
-      await settlement.wait;
+      assert(!action, 'The pause probe must remain a read-only conversation');
+      heldTurn.held = true;
+      await heldTurn.wait;
     }
     if (action) toolCalls.push(action.name);
     const id = `fixture-${requests}`;
@@ -852,19 +851,30 @@ try {
       ),
   );
   assertSecondPassPending();
-  let settleCorrection!: () => void;
-  correctionSettlement = {
+  const leaderId = nativeIds.get('leader')!;
+  await backend.send(leaderId, 'FIXTURE_CORRECTION');
+  await waitFor('correction completed and base Leader idle', async () => {
+    const corrected = runtime
+      .snapshot(sessionId)
+      .tasks.some(
+        ({ requestId, status }) => requestId === 'system-correction' && status === 'completed',
+      );
+    if (!corrected) return false;
+    const observed = await lifecycleBackend.inspectLifecycle!(leaderId);
+    return observed.state === 'present' && !observed.pendingWork;
+  });
+
+  // > A scoped agent's grant ends when it reports. Hold an independent Leader reply instead.
+  let settlePauseTurn!: () => void;
+  pauseTurn = {
     held: false,
     wait: new Promise<void>((resolve) => {
-      settleCorrection = resolve;
+      settlePauseTurn = resolve;
     }),
   };
   try {
-    await backend.send(nativeIds.get('leader')!, 'FIXTURE_CORRECTION');
-    await waitFor(
-      'completed correction with a native turn still open',
-      () => correctionSettlement?.held === true,
-    );
+    await backend.send(leaderId, pauseProbe);
+    await waitFor('read-only Leader turn reaches the provider', () => pauseTurn?.held === true);
     const mode = runtime.snapshot(sessionId).sessionMode;
     assert(mode?.mode === 'goal');
     await runtime.execute(sessionId, user, {
@@ -875,8 +885,8 @@ try {
     assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'goal');
     assert.equal((await readGoal()).status, 'pausing');
   } finally {
-    correctionSettlement = undefined;
-    settleCorrection();
+    pauseTurn = undefined;
+    settlePauseTurn();
   }
   await waitFor(
     'Goal paused and Chat selected at native quiescence',

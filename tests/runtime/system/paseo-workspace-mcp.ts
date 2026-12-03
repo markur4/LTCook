@@ -1309,8 +1309,9 @@ async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseo
       'codex_managed_goal_draft_read',
       { command: { type: 'goal.show', goalId: goal.id } },
       (content) => {
-        const { value } = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
-        const working = value.working;
+        const { result } = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+        assert(result?.working, 'The managed Goal tool must return the working document');
+        const working = result.working;
         assert.equal(working.markdown, '# Managed Goal draft\n');
         assert.equal(working.reference.path, goal.document.path);
         goalDigest = working.digest;
