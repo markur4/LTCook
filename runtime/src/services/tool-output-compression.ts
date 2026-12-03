@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { z } from 'zod';
 import { redactDiagnosticText } from '../diagnostics/telemetry.js';
 import { assertOfficialEndpoint, isOpenAiProvider } from '../integrations/codex-auth.js';
 import { resolveModel } from '../models/aliases.js';
@@ -290,6 +291,43 @@ export function createToolOutputCompression({
   };
 }
 
+const codexPrincipalClaims = z.object({
+  iss: z.string().min(1),
+  sub: z.string().min(1),
+  'https://api.openai.com/auth': z.object({ chatgpt_account_id: z.string().min(1) }),
+});
+
+/** Compare the principal of the credential already obtained from Codex, only for cache reuse. */
+export function extractorAuthorizationIdentity(provider: string, auth: unknown): unknown {
+  if (
+    provider !== 'openai-codex' ||
+    !auth ||
+    typeof auth !== 'object' ||
+    !('apiKey' in auth) ||
+    typeof auth.apiKey !== 'string'
+  )
+    return auth;
+  const [header, encoded, signature, extra] = auth.apiKey.split('.');
+  if (!header || !encoded || !signature || extra !== undefined || encoded.length > 32_000)
+    return auth;
+  try {
+    const claims = codexPrincipalClaims.safeParse(
+      JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')),
+    );
+    if (claims.success) {
+      const {
+        iss,
+        sub,
+        'https://api.openai.com/auth': { chatgpt_account_id },
+      } = claims.data;
+      return { issuer: iss, subject: sub, account: chatgpt_account_id };
+    }
+  } catch {
+    // Use the rotated credential identity when the native principal cannot be determined.
+  }
+  return auth;
+}
+
 export function createHostedToolOutputCompression(environment = process.env) {
   return createToolOutputCompression({
     environment,
@@ -312,6 +350,12 @@ export function createHostedToolOutputCompression(environment = process.env) {
       const auth = await pi.getAuth(model, { signal });
       if (!auth) return;
       signal.throwIfAborted();
+      // > Pi resolves credentials again inside complete(). Pin this request-local runtime
+      // > to the same observation that partitions the cache, even if the native login changes.
+      pi.getAuth = async (target, options) => {
+        options?.signal?.throwIfAborted();
+        return target === model && options?.apiKey === undefined ? auth : undefined;
+      };
       const endpoint = new URL(model.baseUrl);
       const prefix = endpoint.pathname.replace(/\/$/u, '');
       const officialFetch = ((
@@ -329,7 +373,13 @@ export function createHostedToolOutputCompression(environment = process.env) {
         return fetch(request, { ...init, redirect: 'error' });
       }) as typeof fetch;
       return {
-        identity: inferenceRevision(selection, model, authPath, modelsPath, auth.auth),
+        identity: inferenceRevision(
+          selection,
+          model,
+          authPath,
+          modelsPath,
+          extractorAuthorizationIdentity(provider, auth.auth),
+        ),
         model: `${provider}/${model.id}`,
         async complete(systemPrompt, prompt, signal) {
           const completion = await pi.complete(
