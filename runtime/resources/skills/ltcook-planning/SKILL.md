@@ -53,8 +53,14 @@ satisfies a Task report or the Goal completion criteria.
 
 Use native permissions for read-only investigation, registered document
 editing, explicitly authorized validation edits, and subsequent execution.
-Use Deliver for the draft, managed Design and Plan records, Tasks and Pass
-report, and the repository's approved GitHub integration. Use the existing
-authorized Git commands for ordinary checkout operations. Publish only content
-permitted for the repository's audience and use `recover` for uncertain
-remote writes.
+Use `ltcook_deliver` within the authorized preparation or Pass Task. Call
+`status` to inspect the binding. Use `pr` for the draft and `publish-document`
+and `publish-index` for managed records and their index. Publish only content
+permitted for the repository's audience.
+
+Use `integrate` for the reviewed candidate after its integration prerequisites
+are satisfied. During the dependent cleanup Task, call `cleanup` after Deliver
+confirms integration and the checkout is idle and safe to retire. Deliver
+removes the eligible worktree and Pass branches and records the release. Report
+cleanup success only after release is confirmed. Use `recover` with the
+operation ID to reconcile an interrupted or uncertain operation before retrying.
