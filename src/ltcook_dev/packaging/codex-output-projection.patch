@@ -1,0 +1,521 @@
+diff --git a/codex-rs/core/src/tools/context.rs b/codex-rs/core/src/tools/context.rs
+index d70e299..38b612b 100644
+--- a/codex-rs/core/src/tools/context.rs
++++ b/codex-rs/core/src/tools/context.rs
+@@ -437,6 +437,7 @@ pub struct ExecCommandToolOutput {
+     pub wall_time: Duration,
+     /// Output retained by collection, before model-facing truncation.
+     pub(crate) raw_output: CapturedStream,
++    pub(crate) complete_for_model_projection: bool,
+     pub truncation_policy: TruncationPolicy,
+     pub max_output_tokens: Option<usize>,
+     pub process_id: Option<i32>,
+@@ -472,6 +473,16 @@ impl ToolOutput for ExecCommandToolOutput {
+         )
+     }
+
++    fn complete_native_command_output(&self) -> Option<&str> {
++        let text = &self.raw_output.text;
++        (self.complete_for_model_projection
++            && !self.event_call_id.is_empty()
++            && self.raw_output.omitted_bytes == 0
++            && !text.is_empty()
++            && !text.contains(['\0', '\u{fffd}']))
++        .then_some(text.as_str())
++    }
++
+     fn post_tool_use_id(&self, call_id: &str) -> String {
+         if self.event_call_id.is_empty() {
+             call_id.to_string()
+diff --git a/codex-rs/core/src/tools/context_tests.rs b/codex-rs/core/src/tools/context_tests.rs
+index aa9a5f3..1eceaf0 100644
+--- a/codex-rs/core/src/tools/context_tests.rs
++++ b/codex-rs/core/src/tools/context_tests.rs
+@@ -415,6 +415,7 @@ fn exec_command_tool_output_formats_truncated_response() {
+         arguments: "{}".to_string(),
+     };
+     let output = ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: "call-42".to_string(),
+         chunk_id: "abc123".to_string(),
+         wall_time: std::time::Duration::from_millis(1250),
+@@ -471,6 +472,7 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
+         (TruncationPolicy::Tokens(50), "tokens truncated"),
+     ] {
+         let response = ExecCommandToolOutput {
++            complete_for_model_projection: false,
+             event_call_id: "call-42".to_string(),
+             chunk_id: "abc123".to_string(),
+             wall_time: std::time::Duration::from_millis(/*millis*/ 1250),
+@@ -514,6 +516,7 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
+         "z".repeat(/*n*/ 100)
+     );
+     let mut output = ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: "call-omitted".to_string(),
+         chunk_id: "abc123".to_string(),
+         wall_time: std::time::Duration::from_millis(/*millis*/ 1250),
+diff --git a/codex-rs/core/src/tools/handlers/shell_spec.rs b/codex-rs/core/src/tools/handlers/shell_spec.rs
+index 2a58e35..a527030 100644
+--- a/codex-rs/core/src/tools/handlers/shell_spec.rs
++++ b/codex-rs/core/src/tools/handlers/shell_spec.rs
+@@ -1,4 +1,5 @@
+ use super::unified_exec::ExecCommandHandlerOptions;
++use crate::tools::output_projection::OutputProjection;
+ use codex_tools::JsonSchema;
+ use codex_tools::ResponsesApiTool;
+ use codex_tools::ToolSpec;
+@@ -68,6 +69,14 @@ pub(crate) fn create_exec_command_tool(options: ExecCommandHandlerOptions) -> To
+             )),
+         );
+     }
++    if OutputProjection::from_env().is_some() {
++        properties.insert(
++            "nativeOutput".to_string(),
++            JsonSchema::boolean(Some(
++                "Return native output for this invocation when exact text is needed.".to_string(),
++            )),
++        );
++    }
+     properties.extend(create_approval_parameters(
+         options.exec_permission_approvals_enabled,
+     ));
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+index 042ec8c..c0f88ef 100644
+--- a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+@@ -187,6 +187,7 @@ impl ExecCommandHandler {
+         .await;
+         if let Some(output) = intercepted_patch? {
+             return Ok(boxed_tool_output(ExecCommandToolOutput {
++                complete_for_model_projection: false,
+                 event_call_id: String::new(),
+                 chunk_id: String::new(),
+                 wall_time: std::time::Duration::ZERO,
+@@ -243,6 +244,7 @@ impl ExecCommandHandler {
+                 let original_token_count =
+                     original_token_count.unwrap_or_else(|| approx_token_count(&output_text));
+                 Ok(boxed_tool_output(ExecCommandToolOutput {
++                    complete_for_model_projection: false,
+                     event_call_id: context.call_id.clone(),
+                     chunk_id: generate_chunk_id(),
+                     wall_time: output.duration,
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec_tests.rs b/codex-rs/core/src/tools/handlers/unified_exec_tests.rs
+index 45bac34..ba7081b 100644
+--- a/codex-rs/core/src/tools/handlers/unified_exec_tests.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec_tests.rs
+@@ -605,6 +605,7 @@ async fn exec_command_post_tool_use_payload_uses_output_for_noninteractive_one_s
+         arguments: serde_json::json!({ "cmd": "echo three", "tty": false }).to_string(),
+     };
+     let output = ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: "call-43".to_string(),
+         chunk_id: "chunk-1".to_string(),
+         wall_time: std::time::Duration::from_millis(498),
+@@ -637,6 +638,7 @@ async fn exec_command_post_tool_use_payload_uses_output_for_interactive_completi
+         arguments: serde_json::json!({ "cmd": "echo three", "tty": true }).to_string(),
+     };
+     let output = ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: "call-44".to_string(),
+         chunk_id: "chunk-1".to_string(),
+         wall_time: std::time::Duration::from_millis(498),
+@@ -670,6 +672,7 @@ async fn exec_command_post_tool_use_payload_skips_running_sessions() {
+         arguments: serde_json::json!({ "cmd": "echo three", "tty": false }).to_string(),
+     };
+     let output = ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: "event-45".to_string(),
+         chunk_id: "chunk-1".to_string(),
+         wall_time: std::time::Duration::from_millis(498),
+@@ -697,6 +700,7 @@ async fn write_stdin_post_tool_use_payload_uses_original_exec_call_id_and_comman
+         .to_string(),
+     };
+     let output = ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: "exec-call-45".to_string(),
+         chunk_id: "chunk-2".to_string(),
+         wall_time: std::time::Duration::from_millis(498),
+@@ -730,6 +734,7 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
+         arguments: serde_json::json!({ "session_id": 45, "chars": "" }).to_string(),
+     };
+     let output_a = ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: "exec-call-a".to_string(),
+         chunk_id: "chunk-a".to_string(),
+         wall_time: std::time::Duration::from_millis(498),
+@@ -743,6 +748,7 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
+         tool_cwd: Some(PathUri::parse("file:///C:/workspace/alpha").expect("valid Windows cwd")),
+     };
+     let output_b = ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: "exec-call-b".to_string(),
+         chunk_id: "chunk-b".to_string(),
+         wall_time: std::time::Duration::from_millis(498),
+diff --git a/codex-rs/core/src/tools/mod.rs b/codex-rs/core/src/tools/mod.rs
+index 3bded55..f359ec6 100644
+--- a/codex-rs/core/src/tools/mod.rs
++++ b/codex-rs/core/src/tools/mod.rs
+@@ -15,6 +15,7 @@ mod native_tool_review;
+ pub(crate) use native_tool_review::review as review_native_tool_call;
+ pub(crate) mod network_approval;
+ pub(crate) mod orchestrator;
++pub(crate) mod output_projection;
+ pub(crate) mod parallel;
+ pub(crate) mod registry;
+ pub(crate) mod router;
+diff --git a/codex-rs/core/src/tools/parallel.rs b/codex-rs/core/src/tools/parallel.rs
+index d5f3fcd..a125b8a 100644
+--- a/codex-rs/core/src/tools/parallel.rs
++++ b/codex-rs/core/src/tools/parallel.rs
+@@ -21,6 +21,8 @@ use crate::tools::context::SharedTurnDiffTracker;
+ use crate::tools::context::ToolCallState;
+ use crate::tools::context::ToolPayload;
+ use crate::tools::lifecycle::notify_tool_aborted;
++use crate::tools::output_projection::NativeOutput;
++use crate::tools::output_projection::OutputProjection;
+ use crate::tools::registry::AnyToolResult;
+ use crate::tools::registry::ToolArgumentDiffConsumer;
+ use crate::tools::router::ToolCall;
+@@ -123,9 +125,18 @@ impl ToolCallRuntime {
+     #[instrument(level = "trace", skip_all)]
+     pub(crate) fn handle_tool_call(
+         self,
+-        call: ToolCall,
++        mut call: ToolCall,
+         cancellation_token: CancellationToken,
+     ) -> impl std::future::Future<Output = Result<ResponseItemEnvelope, CodexErr>> {
++        let projection = OutputProjection::for_call(&mut call, self.step_context.turn.history_mode)
++            .map(|endpoint| {
++                (
++                    endpoint,
++                    self.session.thread_id,
++                    Arc::clone(&self.step_context),
++                    cancellation_token.clone(),
++                )
++            });
+         let error_call = call.clone();
+         let source = call.direct_source();
+         let file_backed_tool_audio = self
+@@ -157,7 +168,26 @@ impl ToolCallRuntime {
+                     {
+                         call.set_tool_result_metadata(ToolResultMetadata::new(metadata));
+                     }
+-                    result.into_response(file_backed_tool_audio)
++                    let native = projection
++                        .as_ref()
++                        .and_then(|_| NativeOutput::from_result(&result));
++                    let mut response = result.into_response(file_backed_tool_audio);
++                    if let (
++                        Some((endpoint, session_id, step_context, cancellation)),
++                        Some(native),
++                    ) = (projection, native)
++                    {
++                        endpoint
++                            .apply(
++                                native,
++                                session_id,
++                                &step_context,
++                                &mut response.item,
++                                &cancellation,
++                            )
++                            .await;
++                    }
++                    response
+                 }
+                 Err(FunctionCallError::Fatal(message)) => return Err(CodexErr::Fatal(message)),
+                 Err(other) => {
+diff --git a/codex-rs/core/src/unified_exec/mod_tests.rs b/codex-rs/core/src/unified_exec/mod_tests.rs
+index 02e7d95..18c4d7f 100644
+--- a/codex-rs/core/src/unified_exec/mod_tests.rs
++++ b/codex-rs/core/src/unified_exec/mod_tests.rs
+@@ -203,6 +203,7 @@ async fn exec_command_with_tty(
+     }
+
+     Ok(ExecCommandToolOutput {
++        complete_for_model_projection: false,
+         event_call_id: context.call_id,
+         chunk_id: generate_chunk_id(),
+         wall_time,
+diff --git a/codex-rs/core/src/unified_exec/process_manager.rs b/codex-rs/core/src/unified_exec/process_manager.rs
+index 1b8e339..5d3d81c 100644
+--- a/codex-rs/core/src/unified_exec/process_manager.rs
++++ b/codex-rs/core/src/unified_exec/process_manager.rs
+@@ -857,8 +857,30 @@ impl UnifiedExecProcessManager {
+             (None, exit_code)
+         };
+
++        // The collected snapshot is eligible only when it contains the same complete stream
++        // that native command history retains, even if an output pipe closed just after a deadline.
++        let complete_for_model_projection = response_process_id.is_none()
++            && exit_code.is_some()
++            && !process.timed_out()
++            && !context.cancellation_token.is_cancelled()
++            && !prepared.tty
++            && !prepared.turn_environment.environment().is_remote()
++            && collected.omitted_bytes == 0
++            && collected.text.len() <= crate::tools::output_projection::MAX_OUTPUT_BYTES
++            && matches!(
++                context.step_context.turn.history_mode,
++                codex_protocol::protocol::ThreadHistoryMode::Paginated
++            )
++            && crate::tools::output_projection::OutputProjection::from_env().is_some()
++            && process
++                .output_handles()
++                .output_closed
++                .load(Ordering::Acquire)
++            && output_buffer.lock().await.transcript.total_bytes()
++                == collected_output.total_bytes();
+         let response = ExecCommandToolOutput {
+             event_call_id: context.call_id.clone(),
++            complete_for_model_projection,
+             chunk_id,
+             wall_time,
+             raw_output: collected,
+@@ -1126,6 +1148,7 @@ impl UnifiedExecProcessManager {
+
+         let response = ExecCommandToolOutput {
+             event_call_id,
++            complete_for_model_projection: false,
+             chunk_id,
+             wall_time,
+             raw_output: collected,
+diff --git a/codex-rs/tools/src/tool_output.rs b/codex-rs/tools/src/tool_output.rs
+index e80421c..61d81eb 100644
+--- a/codex-rs/tools/src/tool_output.rs
++++ b/codex-rs/tools/src/tool_output.rs
+@@ -47,6 +47,11 @@ pub trait ToolOutput: Send {
+
+     fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem;
+
++    /// Offers a complete native command body for optional model-only projection.
++    fn complete_native_command_output(&self) -> Option<&str> {
++        None
++    }
++
+     /// Returns the tool call id exposed to `PostToolUse` hooks for this output.
+     fn post_tool_use_id(&self, call_id: &str) -> String {
+         call_id.to_string()
+@@ -121,6 +126,10 @@ where
+         (**self).to_response_item(call_id, payload)
+     }
+
++    fn complete_native_command_output(&self) -> Option<&str> {
++        (**self).complete_native_command_output()
++    }
++
+     fn post_tool_use_id(&self, call_id: &str) -> String {
+         (**self).post_tool_use_id(call_id)
+     }
+diff --git a/codex-rs/core/src/tools/output_projection.rs b/codex-rs/core/src/tools/output_projection.rs
+new file mode 100644
+index 0000000..019ded2
+--- /dev/null
++++ b/codex-rs/core/src/tools/output_projection.rs
+@@ -0,0 +1,206 @@
++//! Optional loopback projection of completed native command output for model history.
++
++use std::time::Duration;
++
++use codex_http_client::HttpClientBuilder;
++use codex_http_client::bounded_response_bytes;
++use codex_protocol::ThreadId;
++use codex_protocol::models::FunctionCallOutputBody;
++use codex_protocol::models::ResponseItem;
++use codex_protocol::protocol::ThreadHistoryMode;
++use serde::Deserialize;
++use serde::Serialize;
++use serde_json::Value;
++use tokio_util::sync::CancellationToken;
++use url::Host;
++use url::Url;
++
++use crate::session::step_context::StepContext;
++use crate::tools::context::ToolPayload;
++use crate::tools::registry::AnyToolResult;
++use crate::tools::router::ToolCall;
++
++pub(crate) const MAX_OUTPUT_BYTES: usize = 32_000;
++const MAX_REQUEST_BYTES: usize = 64_000;
++const MAX_RESPONSE_BYTES: usize = 16_000;
++const REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
++const VERSION: u8 = 1;
++
++pub(crate) struct OutputProjection {
++    url: Url,
++    agent_token: String,
++    session_id: String,
++    native_agent_id: String,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ProjectionRequest<'a> {
++    version: u8,
++    native_session_id: ThreadId,
++    tool_use_id: &'a str,
++    turn_id: &'a str,
++    text: &'a str,
++    session_id: &'a str,
++    native_agent_id: &'a str,
++    tool_name: &'static str,
++    cwd: &'a str,
++    model: &'a str,
++}
++
++#[derive(Deserialize)]
++struct ProjectionResponse {
++    version: u8,
++    text: String,
++}
++
++pub(super) struct NativeOutput {
++    text: String,
++    tool_use_id: String,
++    cwd: String,
++}
++
++impl NativeOutput {
++    pub(super) fn from_result(result: &AnyToolResult) -> Option<Self> {
++        let text = result.result.complete_native_command_output()?;
++        let cwd = result.result.post_tool_use_cwd()?.to_abs_path().ok()?;
++        Some(Self {
++            text: text.to_owned(),
++            tool_use_id: result.result.post_tool_use_id(&result.call_id),
++            cwd: cwd.as_path().to_str()?.to_owned(),
++        })
++    }
++}
++
++impl OutputProjection {
++    pub(crate) fn from_env() -> Option<Self> {
++        let url = Url::parse(&bounded_env("LTCOOK_CODEX_OUTPUT_PROJECTION_URL", 4096)?).ok()?;
++        let loopback = match url.host()? {
++            Host::Ipv4(address) => address.is_loopback(),
++            Host::Ipv6(address) => address.is_loopback(),
++            Host::Domain(_) => false,
++        };
++        if !loopback
++            || url.scheme() != "http"
++            || url.port_or_known_default()? == 0
++            || !url.username().is_empty()
++            || url.password().is_some()
++            || url.query().is_some()
++            || url.fragment().is_some()
++        {
++            return None;
++        }
++        Some(Self {
++            url,
++            agent_token: bounded_env("LTCOOK_AGENT_API_TOKEN", 4096)?,
++            session_id: bounded_env("LTCOOK_SESSION_ID", 256)?,
++            native_agent_id: bounded_env("LTCOOK_NATIVE_AGENT_ID", 256)?,
++        })
++    }
++
++    pub(super) fn for_call(call: &mut ToolCall, history_mode: ThreadHistoryMode) -> Option<Self> {
++        if !call.tool_name.is_default_namespace() || call.tool_name.name != "exec_command" {
++            return None;
++        }
++        let projection = Self::from_env()?;
++        let ToolPayload::Function { arguments } = &mut call.payload else {
++            return None;
++        };
++        let mut input = serde_json::from_str::<serde_json::Map<String, Value>>(arguments).ok()?;
++        let bypass = match input.remove("nativeOutput") {
++            None => false,
++            Some(Value::Bool(bypass)) => {
++                // The native handler and its approval path receive their original argument schema.
++                *arguments = serde_json::to_string(&input).ok()?;
++                bypass
++            }
++            Some(_) => return None,
++        };
++        // Paginated history persists the original native command separately from model output.
++        (!bypass && history_mode == ThreadHistoryMode::Paginated).then_some(projection)
++    }
++
++    pub(super) async fn apply(
++        self,
++        native: NativeOutput,
++        native_session_id: ThreadId,
++        step_context: &StepContext,
++        item: &mut ResponseItem,
++        cancellation: &CancellationToken,
++    ) {
++        let ResponseItem::FunctionCallOutput { output, .. } = item else {
++            return;
++        };
++        let FunctionCallOutputBody::Text(framed) = &mut output.body else {
++            return;
++        };
++        let Some(header) = framed
++            .strip_suffix(native.text.as_str())
++            .filter(|header| header.ends_with("\nOutput:\n"))
++        else {
++            // A native model budget may have clipped the otherwise complete collection.
++            return;
++        };
++
++        let request = ProjectionRequest {
++            version: VERSION,
++            native_session_id,
++            tool_use_id: &native.tool_use_id,
++            turn_id: &step_context.turn.sub_id,
++            text: &native.text,
++            session_id: &self.session_id,
++            native_agent_id: &self.native_agent_id,
++            tool_name: "exec_command",
++            cwd: &native.cwd,
++            model: &step_context.settings.model_info.slug,
++        };
++        let shortened = tokio::select! {
++            biased;
++            _ = cancellation.cancelled() => None,
++            response = tokio::time::timeout(REQUEST_TIMEOUT, self.request(&request)) => {
++                response.ok().flatten()
++            }
++        };
++        if let Some(shortened) = shortened
++            && !shortened.trim().is_empty()
++            && shortened.len() < native.text.len()
++            && shortened.chars().count() < native.text.chars().count()
++        {
++            *framed = format!("{header}{shortened}");
++        }
++    }
++
++    async fn request(&self, request: &ProjectionRequest<'_>) -> Option<String> {
++        let body = serde_json::to_vec(request).ok()?;
++        if body.len() > MAX_REQUEST_BYTES {
++            return None;
++        }
++        // This is a fixed host callback. Avoid proxy discovery and redirects for the agent token.
++        let client = HttpClientBuilder::new()
++            .without_redirects()
++            .without_request_logging()
++            .build_direct()
++            .ok()?;
++        let response = client
++            .post(self.url.clone())
++            .bearer_auth(&self.agent_token)
++            .header(http::header::CONTENT_TYPE, "application/json")
++            .body(body)
++            .send()
++            .await
++            .ok()?;
++        if !response.status().is_success() {
++            return None;
++        }
++        let bytes = bounded_response_bytes(response, MAX_RESPONSE_BYTES)
++            .await
++            .ok()?;
++        let response: ProjectionResponse = serde_json::from_slice(&bytes).ok()?;
++        (response.version == VERSION).then_some(response.text)
++    }
++}
++
++fn bounded_env(name: &str, max_bytes: usize) -> Option<String> {
++    let value = std::env::var(name).ok()?;
++    (!value.trim().is_empty() && value.len() <= max_bytes).then_some(value)
++}
