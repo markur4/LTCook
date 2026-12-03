@@ -355,6 +355,9 @@ All notable changes to `ltcook` will be documented in this file.
 - Activity contains Team inspection and native conversation navigation. Agent
   Evals is available from Explorer, with Synthetic Setup available with No Team.
 
+- BACKLOG.md-only bookkeeping uses a shared local and CI check for whitespace,
+  headings, anchors, and references. Mixed and behavioral changes use the
+  applicable full verification path.
 
 - **Breaking:** 💥 Compose definitions and templates now live under
   `containers/` in a checkout and under `app/containers/` in a deployment.
