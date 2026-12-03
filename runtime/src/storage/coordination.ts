@@ -101,7 +101,10 @@ export class CoordinationStore implements CoordinationApi {
       PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
     this.acquireOwner();
   }
-  approvePlan(record: PlanningRecord): PlanningRecord {
+  approvePlan(
+    record: PlanningRecord,
+    startGoal?: (approved: PlanningRecord) => void,
+  ): PlanningRecord {
     return this.transaction(() => {
       const current = this.record<PlanningRecord>(record.sessionId, 'planning', record.id);
       if (
@@ -135,13 +138,15 @@ export class CoordinationStore implements CoordinationApi {
         decision: 'approved',
       });
       this.updatePass(record.sessionId, { passId: passIds[0]!, status: 'running' });
-      return this.putRecord(record.sessionId, 'planning', {
+      const approved = this.putRecord<PlanningRecord>(record.sessionId, 'planning', {
         ...current,
         passSpecs: presentation?.passSpecs ?? current.passSpecs,
         passIds,
         passId: passIds[0],
         stage: 'approved',
       });
+      startGoal?.(approved);
+      return approved;
     });
   }
   records<T>(sessionId: string, kind: string): T[] {
@@ -792,7 +797,8 @@ export class CoordinationStore implements CoordinationApi {
         .run(report.summary, task.revision + 1, task.id);
       if (
         task.scheduled &&
-        (input.outcome === 'failure' || verification.some((entry) => entry.result !== 'passed'))
+        (input.outcome === 'failure' ||
+          verification.some((entry) => !entry.goalObservation && entry.result !== 'passed'))
       ) {
         this.database.prepare("UPDATE tasks SET status='failed' WHERE id=?").run(task.id);
       }
@@ -922,6 +928,8 @@ export class CoordinationStore implements CoordinationApi {
     for (const requirement of task.verificationRequirements ?? []) {
       const entry = entries.find((item) => item.requirement === requirement);
       if (!entry?.evidence.trim()) throw new Error(`Missing verification evidence: ${requirement}`);
+      if (entry.goalObservation)
+        throw new Error(`A Goal observation cannot satisfy Task verification: ${requirement}`);
       if (requirePassed && entry.result !== 'passed')
         throw new Error(`Verification did not pass: ${requirement}`);
     }

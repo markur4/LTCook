@@ -6,12 +6,14 @@ import { createServer } from 'node:http';
 import { createServer as createSocketServer } from 'node:net';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { GoalRecord } from '../../../runtime/src/core/goal.js';
 import { agentBearer } from '../../../runtime/src/integrations/runtime-api.js';
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 import team from '../../../teams/default/src/index.js';
 import type {
   AgentBackend,
   PlanningRecord,
+  PlanPassSpec,
   RuntimeActor,
   RuntimeCommand,
   SessionSnapshot,
@@ -23,6 +25,10 @@ if (!directory || process.platform !== 'linux')
   throw new Error('Linux and an isolated test directory are required');
 const workspace = path.join(directory, 'workspace');
 const passCheckout = path.join(directory, 'pass-checkout');
+const followUpCheckout = path.join(directory, 'follow-up-checkout');
+const followUpTitle = 'Verify the dependent checkout';
+const followUpEvidence = 'follow-up evidence';
+const followUpCheck = 'test -s follow-up.txt && cat follow-up.txt';
 const deployment = path.join(directory, 'deployment');
 const agentHome = path.join(directory, 'pi');
 const authHome = path.join(directory, 'auth');
@@ -77,11 +83,11 @@ let providerError: unknown;
 let requests = 0;
 let shuttingDown = false;
 
-async function waitFor(label: string, predicate: () => boolean): Promise<void> {
+async function waitFor(label: string, predicate: () => boolean | Promise<boolean>): Promise<void> {
   const deadline = Date.now() + 45_000;
   while (true) {
     await ownerRequest('snapshot');
-    if (predicate()) return;
+    if (await predicate()) return;
     if (providerError) throw providerError;
     if (Date.now() >= deadline)
       throw new Error(
@@ -98,7 +104,6 @@ function script(
   messages: unknown[],
 ): { name: string; arguments: unknown } | undefined {
   const snapshot = runtime.snapshot(sessionId);
-  const pass = snapshot.passes.find((entry) => entry.status === 'running');
   const memberKey = model;
   const latestUser = [...messages]
     .reverse()
@@ -119,8 +124,11 @@ function script(
             ))),
     );
   const task = snapshot.tasks.find((entry) => entry.id === assignment?.taskId);
-  if (!pass) return;
   const original = snapshot.tasks.find((entry) => entry.requestId === 'system-original');
+  const passId = task?.passId ?? original?.passId;
+  const pass = snapshot.passes.find((entry) => entry.id === passId && entry.status === 'running');
+  if (!pass) return;
+  const followUp = pass.title === followUpTitle;
   const correction = snapshot.tasks.find((entry) => entry.requestId === 'system-correction');
   if (memberKey === 'leader' && text.includes('FIXTURE_CORRECTION') && original && !correction) {
     return command({
@@ -152,6 +160,31 @@ function script(
   const index = requestCounts.get(assignment.id) ?? 0;
   requestCounts.set(assignment.id, index + 1);
   if (task.requestId?.endsWith(':execution-handoff')) {
+    if (followUp) {
+      if (index === 0)
+        return command({
+          type: 'task.create',
+          passId: pass.id,
+          requestId: 'system-follow-up',
+          title: 'Verify the second checkout',
+          description:
+            'Copy the tracked baseline to a verification receipt in the dependent checkout',
+          acceptance:
+            'The receipt in the dependent checkout contains the tracked baseline evidence',
+          assigneeKey: 'senior',
+          verificationRequirements: ['local-check'],
+        });
+      if (index === 1)
+        return command({
+          type: 'report.create',
+          assignmentId: assignment.id,
+          summary: 'Registered dependent Pass verification',
+          evidence: 'One scheduled verification Task in the approved checkout',
+        });
+      if (index === 2)
+        return command({ type: 'task.update', taskId: task.id, status: 'completed' });
+      return;
+    }
     if (index === 0)
       return command({
         type: 'task.create',
@@ -187,10 +220,19 @@ function script(
     if (index === 3) return command({ type: 'task.update', taskId: task.id, status: 'completed' });
     return;
   }
+  const localCheck = followUp ? followUpCheck : 'test -f repaired.txt && cat repaired.txt';
+  const localEvidence = followUp ? followUpEvidence : 'repaired';
+  const latestToolResult = () =>
+    JSON.stringify(
+      [...messages].reverse().find((entry) => (entry as { role?: string }).role === 'tool') ?? null,
+    );
   if (task.phase === 'review') {
-    if (index === 0)
-      return { name: 'bash', arguments: { command: 'test -f repaired.txt && cat repaired.txt' } };
-    if (index === 1)
+    if (index === 0) return { name: 'bash', arguments: { command: localCheck } };
+    if (index === 1) {
+      assert(
+        latestToolResult().includes(localEvidence),
+        'Independent reviewer must observe the checkout evidence',
+      );
       return command({
         type: 'review.create',
         passId: pass.id,
@@ -199,6 +241,7 @@ function script(
         outcome: 'accepted',
         summary: 'Independent reviewer ran the local check and inspected the complete Pass.',
       });
+    }
     return;
   }
   const attempt = snapshot.assignments.filter((entry) => entry.taskId === task.id).length;
@@ -210,15 +253,15 @@ function script(
         command:
           task.requestId === 'system-correction'
             ? "printf 'repaired\\n' > repaired.txt && test -s repaired.txt && cat repaired.txt"
-            : 'test -f repaired.txt && cat repaired.txt',
+            : task.requestId === 'system-follow-up'
+              ? `cp baseline.txt follow-up.txt && ${localCheck}`
+              : localCheck,
       },
     };
   if (index === 1) {
-    const toolResult = JSON.stringify(
-      [...messages].reverse().find((entry) => (entry as { role?: string }).role === 'tool'),
-    );
+    const toolResult = latestToolResult();
     assert(
-      toolResult.includes(failed ? 'code 1' : 'repaired'),
+      toolResult.includes(failed ? 'code 1' : localEvidence),
       `Unexpected native verification output: ${toolResult}`,
     );
     return command({
@@ -231,7 +274,7 @@ function script(
         {
           requirement: 'local-check',
           result: failed ? 'failed' : 'passed',
-          evidence: failed ? 'test -f repaired.txt exited 1' : 'test -f repaired.txt exited 0',
+          evidence: failed ? 'test -f repaired.txt exited 1' : `Verified ${localEvidence}`,
         },
       ],
     });
@@ -246,7 +289,9 @@ const git = (...args: string[]) =>
     { cwd: workspace, encoding: 'utf8', stdio: 'pipe' },
   ).trim();
 git('init', '-b', 'main');
-git('commit', '--allow-empty', '--no-gpg-sign', '-m', 'Clockwork fixture');
+await writeFile(path.join(workspace, 'baseline.txt'), `${followUpEvidence}\n`);
+git('add', 'baseline.txt');
+git('commit', '--no-gpg-sign', '-m', 'Clockwork fixture');
 const startRevision = git('rev-parse', 'HEAD');
 await mkdir(path.join(deployment, 'app/node_modules/.bin'), { recursive: true });
 await mkdir(agentHome, { recursive: true });
@@ -483,6 +528,63 @@ try {
     });
   }
   await startOwner();
+  await waitFor('native Leader ready for Goal registration', async () => {
+    const leaderId = nativeIds.get('leader');
+    if (!leaderId) return false;
+    const leader = await backend.inspect(leaderId);
+    return leader !== null && ['ready', 'idle'].includes(leader.status);
+  });
+  const user = { kind: 'user' } as const;
+  const goal = (await runtime.execute(sessionId, user, {
+    type: 'goal.register',
+    title: 'Verify two dependent Passes offline',
+    strategy: { kind: 'sequential' },
+    requiredEvidence: [
+      { passKey: 'repair', verification: 'local-check', result: 'passed' },
+      { passKey: 'follow-up', verification: 'local-check', result: 'passed' },
+    ],
+  })) as GoalRecord;
+  const readGoal = async () =>
+    (await runtime.execute(sessionId, user, {
+      type: 'goal.show',
+      goalId: goal.id,
+    })) as GoalRecord;
+  assert.equal(goal.status, 'preparing');
+  const passSpecs: PlanPassSpec[] = [
+    {
+      key: 'repair',
+      title: 'Repair and verify the fixture',
+      repositories: [
+        {
+          root: workspace,
+          checkout: {
+            kind: 'create',
+            path: passCheckout,
+            branch: 'clockwork/verified',
+            startRevision,
+            targetBranch: 'main',
+          },
+        },
+      ],
+    },
+    {
+      key: 'follow-up',
+      title: followUpTitle,
+      dependsOn: ['repair'],
+      repositories: [
+        {
+          root: workspace,
+          checkout: {
+            kind: 'create',
+            path: followUpCheckout,
+            branch: 'clockwork/follow-up',
+            startRevision,
+            targetBranch: 'main',
+          },
+        },
+      ],
+    },
+  ];
   const designPath = path.join(
     runtime.snapshot(sessionId).documentsDirectory,
     'designs',
@@ -493,11 +595,11 @@ try {
   const plan = (await runtime.execute(
     sessionId,
     { kind: 'user' },
-    { type: 'planning.start', designPath, title: 'Offline system acceptance' },
+    { type: 'planning.start', designPath, title: 'Offline system acceptance', goalId: goal.id },
   )) as PlanningRecord;
   await writeFile(
     plan.plan.path,
-    '# Plan\nRun the scheduled verification, correction, retry and independent review.\n',
+    '# Plan\nRepair and verify the first checkout, then verify the dependent checkout.\n',
   );
   // > Setup uses the public planning contract; execution results below come only from real Pi tools.
   for (let stage = 0; stage < 2; stage++) {
@@ -517,13 +619,7 @@ try {
         evidence: plan.plan.path,
         ...(stage
           ? {
-              checkout: {
-                kind: 'create',
-                path: passCheckout,
-                branch: 'clockwork/verified',
-                startRevision,
-                targetBranch: 'main',
-              },
+              passSpecs,
               coverage: (
                 ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'] as const
               ).map((topic) => ({
@@ -547,17 +643,34 @@ try {
         answer: 'Explicit offline fixture authorization',
       },
     );
-  await runtime.execute(
-    sessionId,
-    { kind: 'user' },
-    {
-      type: 'planning.approve',
-      planId: plan.id,
-      presentationId: runtime.snapshot(sessionId).planning.find(({ id }) => id === plan.id)
-        ?.presentationId,
-      revision: runtime.snapshot(sessionId).planning.find(({ id }) => id === plan.id)!.revision!,
+  const displayed = (await runtime.execute(sessionId, user, {
+    type: 'planning.show',
+    planId: plan.id,
+  })) as PlanningRecord;
+  const presented = displayed.presented;
+  assert(presented?.id && presented.goal);
+  assert.equal(presented.goal.id, goal.id);
+  assert.equal((await readGoal()).planId, plan.id);
+  const approved = (await runtime.execute(sessionId, user, {
+    type: 'planning.approve',
+    planId: plan.id,
+    presentationId: presented.id,
+    revision: presented.revision,
+    goal: {
+      goalId: goal.id,
+      expectedVersion: (await readGoal()).version,
+      revision: presented.goal.revision,
     },
-  );
+  })) as PlanningRecord;
+  assert(approved.passIds?.length === 2);
+  assert.equal((await readGoal()).approvedRevision, presented.goal.revision);
+  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'goal');
+  const [firstPass, secondPass] = approved.passIds;
+  const assertSecondPassPending = () => {
+    const snapshot = runtime.snapshot(sessionId);
+    assert.equal(snapshot.passes.find(({ id }) => id === secondPass)?.status, 'pending');
+    assert(!snapshot.tasks.some(({ passId }) => passId === secondPass));
+  };
   await waitFor('failed prerequisite', () =>
     runtime
       .snapshot(sessionId)
@@ -573,6 +686,7 @@ try {
             ?.id,
       ),
   );
+  assertSecondPassPending();
   await backend.send(nativeIds.get('leader')!, 'FIXTURE_CORRECTION');
   await waitFor('completed correction', () =>
     runtime
@@ -581,6 +695,31 @@ try {
         (entry) => entry.requestId === 'system-correction' && entry.status === 'completed',
       ),
   );
+  await waitFor('native correction settles', async () => {
+    const correction = runtime
+      .snapshot(sessionId)
+      .tasks.find(({ requestId }) => requestId === 'system-correction');
+    const author = runtime
+      .snapshot(sessionId)
+      .assignments.find(({ taskId }) => taskId === correction?.id)?.nativeAgentId;
+    const observed = author ? await backend.inspect(author) : undefined;
+    return (
+      observed !== undefined &&
+      (observed === null || ['idle', 'ready', 'closed'].includes(observed.status))
+    );
+  });
+  const corrected = await readGoal();
+  await runtime.execute(sessionId, user, {
+    type: 'goal.control',
+    goalId: goal.id,
+    expectedVersion: corrected.version,
+    action: 'pause',
+  });
+  await waitFor(
+    'Goal paused at native idle boundary',
+    async () => (await readGoal()).status === 'paused',
+  );
+  assertSecondPassPending();
   const before = runtime.snapshot(sessionId);
   let releaseOwner!: () => void;
   ownerRestart = new Promise<void>((resolve) => {
@@ -597,23 +736,77 @@ try {
     releaseOwner();
   }
   assert.equal(runtime.snapshot(sessionId).session.id, before.session.id);
-  assert.equal(runtime.snapshot(sessionId).assignments.length, before.assignments.length);
-  await backend.send(nativeIds.get('leader')!, 'FIXTURE_RETRY');
-  await waitFor('Pass completion after independent review', () =>
-    runtime.snapshot(sessionId).passes.some((entry) => entry.status === 'completed'),
+  assert.deepEqual(
+    runtime.snapshot(sessionId).assignments.map(({ id }) => id),
+    before.assignments.map(({ id }) => id),
   );
+  const paused = await readGoal();
+  assert.equal(paused.status, 'paused');
+  assertSecondPassPending();
+  await runtime.execute(sessionId, user, {
+    type: 'goal.control',
+    goalId: goal.id,
+    expectedVersion: paused.version,
+    action: 'resume',
+  });
+  await backend.send(nativeIds.get('leader')!, 'FIXTURE_RETRY');
+  await waitFor('both approved Passes and the Goal complete', async () => {
+    const snapshot = runtime.snapshot(sessionId);
+    return (
+      [firstPass, secondPass].every((passId) =>
+        snapshot.passes.some(({ id, status }) => id === passId && status === 'completed'),
+      ) && (await readGoal()).status === 'completed'
+    );
+  });
   const result = runtime.snapshot(sessionId);
+  assert.equal(
+    result.approvals.filter(
+      ({ scope, decision }) =>
+        scope.action === 'plan.execute' && scope.resourceId === plan.id && decision === 'approved',
+    ).length,
+    1,
+  );
+  const followUpTask = result.tasks.find(({ requestId }) => requestId === 'system-follow-up');
+  assert(followUpTask?.passId === secondPass);
+  const followUpAssignments = result.assignments.filter(({ taskId }) => taskId === followUpTask.id);
+  assert.equal(followUpAssignments.length, 1);
+  assert(
+    result.reports.some(
+      ({ assignmentId, verification }) =>
+        assignmentId === followUpAssignments[0]?.id &&
+        verification?.some(
+          ({ requirement, result }) => requirement === 'local-check' && result === 'passed',
+        ),
+    ),
+  );
   assert.equal(await readFile(path.join(passCheckout, 'repaired.txt'), 'utf8'), 'repaired\n');
   await assert.rejects(readFile(path.join(workspace, 'repaired.txt'), 'utf8'), { code: 'ENOENT' });
   assert.equal(
     git('worktree', 'list', '--porcelain')
       .split('\n')
       .filter((line) => line.startsWith('worktree ')).length,
-    2,
+    3,
   );
-  assert(
-    result.reviews.some((review) => review.kind === 'independent' && review.outcome === 'accepted'),
+  assert.equal(
+    await readFile(path.join(followUpCheckout, 'follow-up.txt'), 'utf8'),
+    `${followUpEvidence}\n`,
   );
+  for (const checkout of [workspace, passCheckout])
+    await assert.rejects(readFile(path.join(checkout, 'follow-up.txt'), 'utf8'), {
+      code: 'ENOENT',
+    });
+  for (const passId of [firstPass, secondPass]) {
+    const revision = result.passes.find(({ id }) => id === passId)?.revision;
+    assert(
+      result.reviews.some(
+        (review) =>
+          review.passId === passId &&
+          review.revision === revision &&
+          review.kind === 'independent' &&
+          review.outcome === 'accepted',
+      ),
+    );
+  }
   assert.equal(
     result.assignments.filter(
       (entry) =>
@@ -629,6 +822,7 @@ try {
       providerRequests: requests,
       toolCalls: toolCalls.length,
       nativeAgents: nativeIds.size,
+      goal: 'Completed both approved Passes after pause, restart, and resume',
       restart: 'Runtime owner process restarted with native agents retained',
     }),
   );

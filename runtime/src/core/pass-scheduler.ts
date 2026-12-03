@@ -48,6 +48,9 @@ type SchedulerDependencies = {
   reviewBeforeIntegration?(session: Session, pass: Pass): boolean;
   reviewRepositories?(session: Session, pass: Pass): string[];
   reviewedCheckoutCurrent?(session: Session, task: Task): Promise<boolean | undefined>;
+  beforeAdvance?(session: Session): Promise<void>;
+  afterAdvance?(session: Session): Promise<void>;
+  completionEvidence?(session: Session, pass: Pass): boolean;
   onPassCompleted?(session: Session, pass: Pass): void;
 };
 
@@ -57,11 +60,24 @@ function isFinalReview(task: Task): boolean {
 
 export class PassScheduler {
   private readonly pendingBySession = new Map<string, Promise<void>>();
+  private readonly wakeups = new Set<string>();
 
   constructor(
     private readonly store: SchedulingStore,
     private readonly dependencies: SchedulerDependencies,
   ) {}
+
+  /** Coalesce native notifications into a queued evaluation of the same scheduler. */
+  wake(session: Session): void {
+    if (this.wakeups.has(session.id)) return;
+    this.wakeups.add(session.id);
+    queueMicrotask(() => {
+      this.wakeups.delete(session.id);
+      void this.schedule(session).catch(() =>
+        this.dependencies.emit({ type: 'scheduler.wakeup.failed', sessionId: session.id }),
+      );
+    });
+  }
 
   /** Serializes dispatch decisions while native members perform their work concurrently. */
   schedule(session: Session): Promise<void> {
@@ -71,7 +87,13 @@ export class PassScheduler {
       .then(async () => {
         this.dependencies.emit({ type: 'scheduler.start', sessionId: session.id });
         try {
-          await this.advanceSession(session);
+          let completed: boolean;
+          do {
+            if (this.dependencies.isClosed()) break;
+            await this.dependencies.beforeAdvance?.(session);
+            completed = await this.advanceSession(session);
+            await this.dependencies.afterAdvance?.(session);
+          } while (completed);
         } finally {
           this.dependencies.emit({ type: 'scheduler.end', sessionId: session.id });
         }
@@ -90,8 +112,9 @@ export class PassScheduler {
     );
   }
 
-  private async advanceSession(session: Session): Promise<void> {
-    if (this.dependencies.isClosed()) return;
+  private async advanceSession(session: Session): Promise<boolean> {
+    let completed = false;
+    if (this.dependencies.isClosed()) return completed;
     for (const pass of this.store.listPasses(session.id)) {
       if (pass.status !== 'running' || !this.dependencies.executionAllowed(session.id, pass.id))
         continue;
@@ -177,12 +200,18 @@ export class PassScheduler {
       if (
         !reviewComplete ||
         !this.tasksCompleted(session, latest) ||
+        this.dependencies.completionEvidence?.(session, pass) === false ||
         this.dependencies.completesAfterReview?.(session, pass) === false
       )
         continue;
-      const completed = this.store.updatePass(session.id, { passId: pass.id, status: 'completed' });
-      this.dependencies.onPassCompleted?.(session, completed);
+      const passResult = this.store.updatePass(session.id, {
+        passId: pass.id,
+        status: 'completed',
+      });
+      this.dependencies.onPassCompleted?.(session, passResult);
+      completed = true;
     }
+    return completed;
   }
 
   private tasksCompleted(session: Session, tasks: Task[]): boolean {
@@ -374,7 +403,11 @@ export class PassScheduler {
     if (
       assignments.some(
         (item) =>
-          item.memberKey === selected && item.id !== previous?.id && item.status !== 'reported',
+          item.memberKey === selected &&
+          item.id !== previous?.id &&
+          item.status !== 'reported' &&
+          this.store.getTask(session.id, item.taskId).passId === task.passId &&
+          (this.store.getTask(session.id, item.taskId).attempt ?? 1) === (item.attempt ?? 1),
       )
     )
       return;
@@ -382,6 +415,18 @@ export class PassScheduler {
       ? await this.dependencies.prepareMember(session, task, selected)
       : this.store.listBindings(session.id).find((item) => item.memberKey === selected);
     if (binding?.state !== 'bound' || !binding.nativeAgentId) return;
+    if (
+      this.store
+        .listAssignments(session.id)
+        .some(
+          (item) =>
+            item.nativeAgentId === binding.nativeAgentId &&
+            item.id !== previous?.id &&
+            item.status !== 'reported' &&
+            (this.store.getTask(session.id, item.taskId).attempt ?? 1) === (item.attempt ?? 1),
+        )
+    )
+      return;
     if (this.dependencies.canAssign?.(session, binding, previous) === false) return;
     if (
       !this.isActiveExecutionPass(session.id, task.passId) ||

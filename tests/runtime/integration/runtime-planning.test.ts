@@ -15,6 +15,7 @@ import {
 } from '../../../runtime/src/core/workflow-documents.js';
 import { worktreeIncarnation } from '../../../runtime/src/integrations/pass-worktree-preparation.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
+import type { GoalRecord, GoalStrategy } from '../../../runtime/src/workflow-api/index.js';
 import team from '@ltcook/team-default-minimal';
 import {
   Gate,
@@ -302,6 +303,163 @@ describe('authoritative planning workflow', () => {
         },
       );
   }
+  test.each([
+    {
+      kind: 'conditional',
+      branches: [
+        {
+          passKey: 'second',
+          when: { passKey: 'first', verification: 'criterion', result: 'failed' },
+        },
+      ],
+    },
+    {
+      kind: 'bounded',
+      slots: ['first', 'second'],
+      until: { passKey: 'first', verification: 'criterion', result: 'passed' },
+    },
+  ] satisfies GoalStrategy[])(
+    'Goal strategy $kind reconciles approved evidence and skips an explicit Pass',
+    async (strategy) => {
+      const f = await fixture();
+      const id = f.snapshot.session.id;
+      const user = { kind: 'user' } as const;
+      try {
+        const goal = (await f.runtime.execute(id, user, {
+          type: 'goal.register',
+          title: 'Verify the pursuit criterion',
+          planId: f.plan.id,
+          strategy,
+        })) as GoalRecord;
+        expect(readFileSync(goal.document.path, 'utf8')).toContain('Verify the pursuit criterion');
+        await finishStages(f, 'Resolved', {
+          passSpecs: [
+            { key: 'first', title: 'Check the criterion', repositories: [] },
+            {
+              key: 'second',
+              title: 'Continue when authorized',
+              repositories: [],
+              dependsOn: ['first'],
+            },
+          ],
+        });
+        await answerMandatory(f);
+        const shown = (await f.runtime.execute(id, user, {
+          type: 'planning.show',
+          planId: f.plan.id,
+        })) as typeof f.plan;
+        const revision = shown.presented!.goal!.revision;
+        const consent = approval(f);
+        await expect(
+          f.runtime.execute(id, user, {
+            ...consent,
+            goal: { goalId: goal.id, revision: '0'.repeat(64), expectedVersion: goal.version },
+          }),
+        ).rejects.toThrow();
+        expect(f.runtime.snapshot(id).approvals).toHaveLength(0);
+        expect(f.runtime.snapshot(id).passes).toHaveLength(0);
+        const approved = (await f.runtime.execute(id, user, {
+          ...consent,
+          goal: { goalId: goal.id, revision, expectedVersion: goal.version },
+        })) as typeof f.plan;
+        const [first, second] = approved.passIds!;
+        const active = f.runtime.snapshot(id);
+        expect(active.goal?.status).toBe('pursuing');
+        expect(active.approvals).toHaveLength(1);
+        const handoff = active.tasks.find((task) =>
+          task.requestId?.endsWith(':execution-handoff'),
+        )!;
+        const owner = active.assignments.find(({ taskId }) => taskId === handoff.id)!;
+        const leader = { kind: 'agent', nativeAgentId: owner.nativeAgentId } as const;
+        const check = (await f.runtime.execute(id, leader, {
+          type: 'task.create',
+          passId: first!,
+          title: 'Observe the criterion',
+          description: 'Record the scoped verification result',
+          acceptance: 'Record the Goal observation in an accepted report',
+          phase: 'verification',
+        })) as { id: string };
+        await f.runtime.execute(id, leader, {
+          type: 'report.create',
+          assignmentId: owner.id,
+          summary: 'Scheduled',
+          evidence: 'Registered the verification Task',
+        });
+        await f.runtime.execute(id, leader, {
+          type: 'task.update',
+          taskId: handoff.id,
+          status: 'completed',
+        });
+        const assignment = f.runtime
+          .snapshot(id)
+          .assignments.find(({ taskId }) => taskId === check.id)!;
+        await f.runtime.execute(
+          id,
+          { kind: 'agent', nativeAgentId: assignment.nativeAgentId },
+          {
+            type: 'report.create',
+            assignmentId: assignment.id,
+            outcome: 'success',
+            summary: 'Observed the criterion',
+            evidence: 'The diagnostic check recorded an accepted result',
+            verification: [
+              {
+                requirement: 'criterion',
+                result: 'passed',
+                evidence: 'Recorded positive evidence',
+                goalObservation: true,
+              },
+            ],
+          },
+        );
+        expect(f.runtime.snapshot(id).goal).toMatchObject({
+          status: 'completed',
+          skippedPassIds: [second],
+        });
+        expect(f.runtime.snapshot(id).tasks.some(({ passId }) => passId === second)).toBe(false);
+      } finally {
+        await f.runtime.close();
+      }
+    },
+  );
+
+  test('a Goal can start from the exact already approved Plan without authorizing another Pass', async () => {
+    const f = await fixture();
+    const id = f.snapshot.session.id;
+    const user = { kind: 'user' } as const;
+    try {
+      await finishStages(f);
+      await answerMandatory(f);
+      const consent = approval(f);
+      await f.runtime.execute(id, user, consent);
+      const before = f.runtime.snapshot(id);
+      const goal = (await f.runtime.execute(id, user, {
+        type: 'goal.register',
+        title: 'Pursue the existing scope',
+        planId: f.plan.id,
+      })) as GoalRecord;
+      const shown = (await f.runtime.execute(id, user, {
+        type: 'goal.show',
+        goalId: goal.id,
+      })) as { presented: { revision: string } };
+      await f.runtime.execute(id, user, {
+        type: 'goal.start',
+        goalId: goal.id,
+        planId: f.plan.id,
+        expectedVersion: goal.version,
+        revision: consent.revision,
+        presentationId: consent.presentationId,
+        goalRevision: shown.presented.revision,
+      });
+      const after = f.runtime.snapshot(id);
+      expect(after.approvals).toEqual(before.approvals);
+      expect(after.passes).toEqual(before.passes);
+      expect(after.goal?.status).toBe('pursuing');
+      expect(after.sessionMode?.mode).toBe('goal');
+    } finally {
+      await f.runtime.close();
+    }
+  });
   test('registers independent canonical documents for direct Plan entry', async () => {
     const f = await fixture(team, false, false, false, false, 'direct');
     const id = f.snapshot.session.id;

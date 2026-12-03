@@ -59,6 +59,21 @@ export interface PlanningDependencies {
   scheduleExecution(session: Session, record: PlanningRecord): Promise<void>;
   prepareCheckout?(session: Session, record: PlanningRecord): Promise<void>;
   preparationLeader?(session: Session): string;
+  assertGoalAvailable?(session: Session, goalId: string, planId?: string): void;
+  linkGoal?(session: Session, goalId: string, planId: string): void;
+  goalDocument?(sessionId: string, planId: string): DocumentReference | undefined;
+  relocateGoal?(sessionId: string, planId: string, document: DocumentReference): void;
+  presentGoal?(
+    sessionId: string,
+    plan: Pick<PlanningRecord, 'id' | 'passSpecs'>,
+  ): PlanPresentation['goal'];
+  startApprovedGoal?(
+    session: Session,
+    plan: PlanningRecord,
+    goal: NonNullable<Extract<RuntimeCommand, { type: 'planning.approve' }>['goal']>,
+    presentedGoal: PlanPresentation['goal'],
+  ): () => void;
+  satisfiedPass?(sessionId: string, passId: string): boolean | undefined;
   selectPreparationMode?(
     session: Session,
     mode: 'design' | 'plan',
@@ -200,14 +215,22 @@ export class PlanningWorkflow {
     this.checkRelocationCheckout(relocation.checkout, relocation.incarnation);
     const record = this.get(sessionId, relocation.planId);
     for (const move of relocation.moves) {
-      const current = record[move.source.kind];
-      if (current.id !== move.source.id || ![move.source.path, move.target].includes(current.path))
+      const { kind } = move.source;
+      const current =
+        kind === 'goal' ? this.dependencies.goalDocument?.(sessionId, record.id) : record[kind];
+      if (
+        !current ||
+        current.id !== move.source.id ||
+        ![move.source.path, move.target].includes(current.path)
+      )
         throw new Error('Document relocation no longer owns its registered source');
       publishDocumentMove(move, current.path === move.target, () =>
         this.saveRelocation(sessionId, relocation),
       );
       this.checkRelocationCheckout(relocation.checkout, relocation.incarnation);
-      record[move.source.kind] = { ...current, path: move.target };
+      const moved = { ...current, path: move.target };
+      if (kind === 'goal') this.dependencies.relocateGoal?.(sessionId, record.id, moved);
+      else record[kind] = moved;
     }
     if (relocation.purpose === 'adopt') record.documentCheckout = relocation.checkout;
     this.save(record);
@@ -249,6 +272,7 @@ export class PlanningWorkflow {
       throw new Error('Preparation documents are already registered to another Plan');
     this.checkRelocationCheckout(checkoutPath, incarnation);
     const directory = ensurePreparationDocuments(checkoutPath, incarnation);
+    const goal = this.dependencies.goalDocument?.(sessionId, planId);
     const relocation: DocumentRelocation = {
       id,
       planId,
@@ -256,7 +280,7 @@ export class PlanningWorkflow {
       incarnation,
       purpose: 'adopt',
       preserveSource: false,
-      moves: [record.design, record.plan].map((document) =>
+      moves: [record.design, record.plan, ...(goal ? [goal] : [])].map((document) =>
         beginDocumentMove(document, path.join(directory, `${document.kind.toUpperCase()}.md`)),
       ),
       state: 'pending',
@@ -414,8 +438,12 @@ export class PlanningWorkflow {
       const designPath = command.type === 'planning.start' ? command.designPath : undefined;
       const prepareOnly = command.type === 'planning.design.start' || command.prepareOnly === true;
       const prior = designPath ? this.priorDesign(sessionId, designPath) : undefined;
+      if (command.goalId)
+        this.dependencies.assertGoalAvailable?.(session, command.goalId, prior?.id);
       if (prior?.stage === 'preparing') {
         if (prepareOnly) throw new Error('This Design is already registered for preparation');
+        if (command.goalId && !this.dependencies.goalDocument?.(sessionId, prior.id))
+          throw new Error('Link the Goal to the registered preparation before continuing');
         return this.execute(session, actor, {
           type: 'planning.continue',
           planId: prior.id,
@@ -447,6 +475,7 @@ export class PlanningWorkflow {
         ...(prepareOnly ? { preparationOnly: true } : {}),
         ...(command.validationPaths?.length ? { validationPaths: command.validationPaths } : {}),
       });
+      if (command.goalId) this.dependencies.linkGoal?.(session, command.goalId, record.id);
       // > Persist registration and questions before the first externally visible dispatch.
       this.registerMandatoryDecisions(record, prior);
       if (record.stage === 'preparing') {
@@ -495,7 +524,7 @@ export class PlanningWorkflow {
         };
       });
     }
-    if (!('planId' in command)) throw new Error('Unsupported planning command');
+    if (!('planId' in command) || !command.planId) throw new Error('Unsupported planning command');
     const record = this.get(sessionId, command.planId);
     switch (command.type) {
       case 'planning.show': {
@@ -642,7 +671,11 @@ export class PlanningWorkflow {
           record.coverage = coverage as PlanCoverage[];
           record.passSpecs = this.approvedSpecs(session, record, command);
           const presentation = {
-            ...planPresentation(markdown, record.passSpecs),
+            ...planPresentation(
+              markdown,
+              record.passSpecs,
+              this.dependencies.presentGoal?.(sessionId, record),
+            ),
             id: randomUUID(),
           };
           this.store.putRecord(sessionId, 'plan-revision', presentation);
@@ -717,16 +750,22 @@ export class PlanningWorkflow {
           this.checkRelocationCheckout(adoption.checkout, adoption.incarnation);
         const specs =
           record.passSpecs && this.approvedSpecs(session, record, { passSpecs: record.passSpecs });
+        const goal = this.dependencies.presentGoal?.(sessionId, record);
         if (
           !specs ||
-          planPresentation(readPlanMarkdown(record), specs).revision !== presentation.revision ||
-          planPresentation(presentation.markdown, presentation.passSpecs).revision !==
-            presentation.revision
+          planPresentation(readPlanMarkdown(record), specs, goal).revision !==
+            presentation.revision ||
+          planPresentation(presentation.markdown, presentation.passSpecs, presentation.goal)
+            .revision !== presentation.revision
         )
           throw new Error(
             'The working Plan changed after presentation; register its new revision before approval',
           );
-        const approved = this.store.approvePlan(record);
+        const startGoal = command.goal
+          ? this.dependencies.startApprovedGoal?.(session, record, command.goal, presentation.goal)
+          : undefined;
+        if (command.goal && !startGoal) throw new Error('This Plan has no verified Goal to start');
+        const approved = this.store.approvePlan(record, startGoal);
         await this.dependencies.scheduleExecution(session, approved);
         return this.projected(approved);
       }
@@ -799,7 +838,6 @@ export class PlanningWorkflow {
         if (!record.preparationOnly) record = this.save({ ...record, stage: 'prefill' });
       }
       await this.advance(session, record);
-      if (record.stage === 'approved') await this.dependencies.scheduleExecution(session, record);
     }
   }
   bind(input: DecisionPresentation): void {
@@ -886,7 +924,10 @@ export class PlanningWorkflow {
         : dependencies.map((key) => passIds[specs.findIndex((spec) => spec.key === key)]);
     return (
       requiredPasses.every(
-        (id) => id !== undefined && this.store.getPass(sessionId, id).status === 'completed',
+        (id) =>
+          id !== undefined &&
+          (this.dependencies.satisfiedPass?.(sessionId, id) ??
+            this.store.getPass(sessionId, id).status === 'completed'),
       ) &&
       (record.revision === undefined ||
         this.store

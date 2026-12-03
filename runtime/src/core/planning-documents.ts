@@ -98,11 +98,15 @@ export function readPlanMarkdown(record: PlanningRecord): string {
   return markdown;
 }
 
-export function planPresentation(markdown: string, passSpecs: PlanPassSpec[]): PlanPresentation {
+export function planPresentation(
+  markdown: string,
+  passSpecs: PlanPassSpec[],
+  goal?: PlanPresentation['goal'],
+): PlanPresentation {
   const revision = createHash('sha256')
-    .update(JSON.stringify([markdown, passSpecs]))
+    .update(JSON.stringify(goal ? [markdown, passSpecs, goal] : [markdown, passSpecs]))
     .digest('hex');
-  return { revision, markdown, passSpecs };
+  return { revision, markdown, passSpecs, ...(goal && { goal }) };
 }
 
 export function sameCheckout(left: PassCheckoutIntent, right: PassCheckoutIntent): boolean {

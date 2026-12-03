@@ -88,6 +88,9 @@ commands provide launch operations and diagnostics:
 | `ltcook planning continue --session SESSION --plan PLAN_ID` | Continue authorized preparation or revise a presented Plan. |
 | `ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256 --presentation PRESENTATION_ID` | Approve the exact Plan presentation after coverage and decision gates pass. |
 | `ltcook planning reject --session SESSION --plan PLAN_ID --revision SHA256 --presentation PRESENTATION_ID` | Reject execution for the displayed Plan presentation. |
+| `ltcook planning goal register --session SESSION --title TITLE [--markdown PATH] [--plan PLAN_ID]` | Register the working Goal document and optionally link a compatible Plan. |
+| `ltcook planning goal show --session SESSION [--goal GOAL_ID]` | Read current Goal state and its reviewed revision when available. |
+| `ltcook planning goal pause\|resume\|abandon --session SESSION --goal GOAL_ID --expected-version VERSION` | Apply an authenticated transition to the current Goal state. |
 | `ltcook guidance inspect --session SESSION [--agent ID]` | Inspect actual native loading and guidance diagnostics. |
 | `ltcook services start [--workspace ROOT]` | Start the LTCook Compose project in local mode. |
 | `ltcook services stop [--workspace ROOT]` | Stop the SearXNG and Crawl4AI containers in local mode. |

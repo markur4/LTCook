@@ -51,7 +51,7 @@ export class SubagentLifecycle {
     private readonly store: CoordinationStore,
     private readonly agents: AgentBackend,
     private readonly dependencies: Dependencies,
-    onNativeChange: (agentId: string) => void,
+    onNativeChange: Parameters<NonNullable<AgentBackend['subscribeLifecycle']>>[0],
   ) {
     this.unsubscribe = this.agents.subscribeLifecycle?.(onNativeChange);
   }

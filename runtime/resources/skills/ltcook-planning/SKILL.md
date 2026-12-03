@@ -45,6 +45,12 @@ confirm worktree release before accepting cleanup. Continue to the next
 eligible Pass after cleanup completes. Seek user approval for a material change
 to Design, scope, or authorization.
 
+When a Goal is linked, read the status and exact Goal revision with `goal.show`.
+Keep the objective and stopping conditions in the registered `GOAL.md`. Refer
+to the approved ordinary Plan for implementation and delivery authority.
+Maintain current Task reports and acceptance evidence. An ended turn never
+satisfies a Task report or the Goal completion criteria.
+
 Use native permissions for read-only investigation, registered document
 editing, explicitly authorized validation edits, and subsequent execution.
 Use Deliver for the draft, managed Design and Plan records, Tasks and Pass

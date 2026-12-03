@@ -1071,8 +1071,23 @@ async function hasManagedChildren(api: PaseoApi, id: string): Promise<boolean> {
   return false;
 }
 
-function subscribeAgentLifecycle(api: PaseoApi, handler: (agentId: string) => void): () => void {
+function subscribeAgentLifecycle(
+  api: PaseoApi,
+  handler: Parameters<NonNullable<AgentBackend['subscribeLifecycle']>>[0],
+): () => void {
   const controller = new AbortController();
+  const nativeTurns = new Map<string, { turnId?: string; pendingWork: boolean }>();
+  const observe = (agent: PaseoAgent) => {
+    const turn = { turnId: agent.activeTurn?.turnId, pendingWork: nativeWorkPending(agent) };
+    const prior = nativeTurns.get(agent.id);
+    nativeTurns.set(agent.id, turn);
+    handler(
+      agent.id,
+      !prior || turn.turnId !== prior.turnId || turn.pendingWork !== prior.pendingWork
+        ? turn
+        : undefined,
+    );
+  };
   let releaseDirectory: (() => void) | undefined;
   const providerUpdates = api.observeEvents(['agent.provider_subagents.update'], {
     signal: controller.signal,
@@ -1104,16 +1119,17 @@ function subscribeAgentLifecycle(api: PaseoApi, handler: (agentId: string) => vo
       }
       const stop = subscription.subscribe({
         snapshot(page) {
-          for (const { agent } of page.entries) handler(agent.id);
+          for (const { agent } of page.entries) observe(agent);
         },
         update(message) {
           if (message.type !== 'agent_update') return;
           const update = message.payload;
           if (update.kind === 'remove') {
+            nativeTurns.delete(update.agentId);
             handler(update.agentId);
             return;
           }
-          handler(update.agent.id);
+          observe(update.agent);
           const parent = update.agent.labels[PARENT_AGENT_ID_LABEL];
           if (parent) handler(parent);
         },

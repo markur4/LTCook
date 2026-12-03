@@ -24,6 +24,7 @@
     - [Find and restore archived conversations](#find-and-restore-archived-conversations)
     - [Change the service settings](#change-the-service-settings)
   - [Plan work and answer decisions](#plan-work-and-answer-decisions)
+  - [Pursue an approved Goal](#pursue-an-approved-goal)
   - [Configure guidance](#configure-guidance)
   - [Configure research tools](#configure-research-tools)
 - [Extend and maintain configuration](#extend-and-maintain-configuration)
@@ -1017,7 +1018,7 @@ follows the LTCook runtime lifecycle.
 
 Open an explicit LTCook Session first. Managed Sessions start in Chat. Use
 `ltcook planning mode --session SESSION` to see the current Mode and its revision.
-Change it with `--set chat|design|plan --expected-revision REVISION` using the
+Change it with `--set chat|design|plan|goal --expected-revision REVISION` using the
 revision you just read. Selecting a Mode sets the working context. Core requires
 separate preparation grants or approved Pass assignments for changes.
 
@@ -1075,6 +1076,46 @@ the same approval.
 The Tasks checklist and Pass report record progress, evidence, and emerging
 issues. Lasting design decisions also belong in the Design. A material change
 to the Design, scope or authorization requires a new user decision.
+
+## Pursue an approved Goal
+
+Register the objective, constraints, and stopping conditions from your working
+Goal. Start Design or Planning with the returned Goal ID. Keep the executable
+scope in the ordinary Plan.
+
+```shell
+ltcook planning goal register --session SESSION --title example --markdown GOAL.md
+ltcook planning start --session SESSION --title example --goal GOAL_ID
+ltcook planning goal show --session SESSION --goal GOAL_ID
+```
+
+Once preparation is settled, approve and start with the Plan's revision and
+presentation ID and with the Goal revision and version returned for review.
+
+```shell
+ltcook planning approve --session SESSION --plan PLAN_ID \
+  --revision PLAN_SHA256 --presentation PRESENTATION_ID \
+  --goal GOAL_ID --goal-revision GOAL_SHA256 --goal-version VERSION
+```
+
+To pursue a compatible existing approval, register the Goal with
+`--plan PLAN_ID`. Then use `ltcook planning goal start` with that approved Plan's
+revision and presentation, and the reviewed Goal revision and version.
+
+`ltcook planning goal pause` stops new assignments and waits for the admitted
+native work to reach a safe boundary. Use `resume` after recovering any required
+bindings and worktrees. Use `abandon` to stop future pursuit and preserve its
+records. Each control takes the current `--expected-version`. A failed Task
+can block its dependents while other authorized work proceeds. Core finishes
+the Goal when the applicable Passes and required evidence have been accepted.
+
+Use sequential pursuit when the approved Pass prerequisites are sufficient.
+A conditional branch names an earlier Pass and a verification result. A
+bounded strategy names its ordered slots and the verification that ends
+iteration. In a Task report, mark a named diagnostic result with
+`goalObservation: true` when it is a Goal criterion. Required Task verification
+keeps its existing acceptance rules. Missing evidence leaves the relevant
+work pending.
 
 ## Configure guidance
 
