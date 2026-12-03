@@ -1042,11 +1042,20 @@ a cross-repository Goal requires a verified private anchor. The exact approved
 documents also remain readable through the managed Session after checkout
 retirement. Recover an interrupted document publication before cleanup.
 
-To open a Session with a managed Codex Leader, use
+In the bundled Paseo app, new Codex conversations start in managed Chat on a
+supported LTCook host. You can read, edit and run local tests inside the verified
+checkout with **Workspace write**, or select **Read-only**. Active workflow
+ownership and protected documents can restrict access further. Select
+**Unmanaged Codex** in the new conversation composer for native Codex controls
+and permissions such as Full Access. Existing conversations keep their
+management status.
+
+The CLI can also open a managed Codex Leader with
 `ltcook planning open-codex --session SESSION --workspace ROOT`. Managed Pi and
-Codex use the same Core state. Native permission enforcement in this increment
-requires Linux. The CLI remains available for approval when a native dialog is
-interrupted.
+Codex use the same Core workflow state. Managed native permissions require
+Linux and a compatible Codex binary and configuration. If managed startup is
+unavailable, the creation error explains the prerequisite. The CLI remains
+available for approval when a native dialog is interrupted.
 
 In a managed Paseo conversation, choose **LTCook Mode** in the message
 composer. Open **Tasks** to start a Design or Plan, register a Goal, and see

@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- New Codex conversations in the bundled Paseo app start in managed Chat, with
+  an Unmanaged Codex choice at creation. Managed Chat supports ordinary edits
+  and tests inside the verified checkout according to native permissions.
+
 - Managed Paseo conversations show confirmed Chat, Design, Plan, and Goal Modes
   in the composer. Review the exact Plan in Paseo, control Goal pursuit, and
   follow its Phase and Tasks. The bundled web app keeps the Goal indicator

@@ -98,7 +98,11 @@ const RESTART_TOOL: Tool = {
 };
 
 function allowsWorkspaceTool(grant: Grant, name: string): boolean {
-  if (grant.deliveryOnly) return name === DELIVER_TOOL_NAME;
+  if (grant.deliveryOnly)
+    return (
+      name === DELIVER_TOOL_NAME ||
+      (grant.workflowManaged && grant.repositorySearchAccess && isRepositoryTool(name))
+    );
   if (name === INSPECT_TOOL_NAME) return grant.inspectAccess;
   if (isRepositoryTool(name) || name === WORKTREE_TOOL_NAME) return grant.repositorySearchAccess;
   return true;
@@ -157,7 +161,7 @@ export class WorkspaceMcp {
     if (!isAbsolute(cwd)) throw new Error('MCP requires an absolute workspace directory.');
     const workspaceRoot = realpathSync(cwd);
     const workspaceIdentity = directoryIdentity(workspaceRoot);
-    if (workflowManaged && (workspaceFileAccess || repositorySearchAccess || !deliveryOnly))
+    if (workflowManaged && !deliveryOnly)
       throw new Error('Managed workflow MCP grants require restricted workspace access.');
     const inspectAccess =
       !deliveryOnly &&

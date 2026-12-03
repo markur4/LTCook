@@ -15,7 +15,13 @@ export type PrepareSession = (
 
 type SessionRuntime = Pick<
   RuntimeController,
-  'snapshot' | 'workflowDocument' | 'teamCatalog' | 'listSessions' | 'execute' | 'isAgentBound'
+  | 'snapshot'
+  | 'workflowDocument'
+  | 'teamCatalog'
+  | 'listSessions'
+  | 'execute'
+  | 'isAgentBound'
+  | 'managedCodexAgent'
 >;
 
 interface SessionRouteBody {
@@ -55,13 +61,7 @@ function authenticatedSnapshot(
     : undefined;
   const registeredWorkspace = activation.registeredWorkspace(sessionId);
   if (!registeredWorkspace) {
-    if (
-      !requestedWorkspace ||
-      typeof input.teamSelection !== 'string' ||
-      !input.teamSelection ||
-      typeof input.leaderAgentId !== 'string' ||
-      !input.leaderAgentId
-    )
+    if (!requestedWorkspace || typeof input.leaderAgentId !== 'string' || !input.leaderAgentId)
       throw new Error('Session is not active in this runtime');
     const snapshot = runtime.snapshot(sessionId);
     const selected = runtime
@@ -75,7 +75,11 @@ function authenticatedSnapshot(
       (member) => member.member.key === snapshot.definition.leaderKey,
     );
     if (
-      selected?.teamId !== snapshot.session.teamId ||
+      (selected?.teamId !== snapshot.session.teamId &&
+        !(
+          input.teamSelection === undefined &&
+          runtime.managedCodexAgent?.(input.leaderAgentId, requestedWorkspace)
+        )) ||
       requestedWorkspace !== canonicalWorkspace(snapshot.session.workspaceRoot) ||
       leader?.binding?.state !== 'bound' ||
       leader.binding.nativeAgentId !== input.leaderAgentId
@@ -93,7 +97,7 @@ function authenticatedSnapshot(
 }
 
 const sessionRoutes = {
-  async [SESSION_OPEN_PATH](input, response, _actor, { runtime, activation }) {
+  async [SESSION_OPEN_PATH](input, response, actor, { runtime, activation }) {
     const { workspaceRoot, sessionId, teamSelection, leaderAgentId, shellEnvironment } = input;
     const codex = 'codex' in input ? input.codex : undefined;
     if (
@@ -102,7 +106,12 @@ const sessionRoutes = {
         typeof codex !== 'object' ||
         Array.isArray(codex) ||
         leaderAgentId !== undefined ||
-        Object.keys(codex).some((key) => key !== 'model') ||
+        Object.keys(codex).some((key) => key !== 'model' && key !== 'nativeAgentId') ||
+        ('nativeAgentId' in codex &&
+          (actor.kind !== 'user' ||
+            typeof codex.nativeAgentId !== 'string' ||
+            !codex.nativeAgentId ||
+            codex.nativeAgentId !== sessionId)) ||
         ('model' in codex && (typeof codex.model !== 'string' || !codex.model)))
     ) {
       throw new Error('Invalid managed Codex Session configuration');
@@ -112,8 +121,13 @@ const sessionRoutes = {
       !workspaceRoot ||
       typeof sessionId !== 'string' ||
       !sessionId ||
-      typeof teamSelection !== 'string' ||
-      !teamSelection ||
+      ((typeof teamSelection !== 'string' || !teamSelection) &&
+        !(
+          codex &&
+          typeof codex === 'object' &&
+          'nativeAgentId' in codex &&
+          teamSelection === undefined
+        )) ||
       (shellEnvironment !== undefined &&
         (!shellEnvironment ||
           typeof shellEnvironment !== 'object' ||
@@ -134,7 +148,12 @@ const sessionRoutes = {
       leaderAgentId,
       shellEnvironment: shellEnvironment as Record<string, string> | undefined,
       ...(codex
-        ? { codex: { model: 'model' in codex ? (codex.model as string) : undefined } }
+        ? {
+            codex: {
+              model: 'model' in codex ? (codex.model as string) : undefined,
+              ...('nativeAgentId' in codex && { nativeAgentId: sessionId }),
+            },
+          }
         : {}),
     });
     if ('conflict' in result) {

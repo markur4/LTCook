@@ -24,7 +24,7 @@ import {
 import { resolveDeliverRepository } from '../integrations/deliver-runtime.js';
 import { TeamRegistry } from '../integrations/team-loader.js';
 import { PlanningWorkflow } from './planning.js';
-import { NativeWorkflowAuthority } from './native-workflow-authority.js';
+import { NativeWorkflowAuthority, workspacesOverlap } from './native-workflow-authority.js';
 import {
   preparedDocument,
   readPlanMarkdown,
@@ -52,6 +52,7 @@ import type { WorkType } from '../team-api/index.js';
 import type {
   AgentBackend,
   Assignment,
+  ManagedCodexLaunch,
   NativeWorkflowPolicy,
   CreateAgentOptions,
   NativeWorkflowPolicyRequest,
@@ -229,6 +230,7 @@ export class RuntimeController implements RuntimeControllerContract {
       checkout: (id, passId, repositoryRoot) => this.checkoutRecord(id, passId, repositoryRoot),
       isInitialized: (id) => this.initializedSessions.has(id),
       isPassActive: (id, passId) => this.scheduler.isActiveExecutionPass(id, passId),
+      checkoutClaimed: (workspace) => this.checkoutClaimed(workspace),
     });
     this.subagents = new SubagentLifecycle(
       this.store,
@@ -1737,6 +1739,26 @@ export class RuntimeController implements RuntimeControllerContract {
     }
   }
 
+  private checkoutClaimed(
+    workspace: string,
+    candidate?: { sessionId: string; id: string; record: PassWorktreeRecord },
+  ): boolean {
+    return this.store
+      .listSessions()
+      .some(({ id }) =>
+        this.store
+          .records<PassWorktreeRecord>(id, passWorktreeRecords)
+          .some(
+            (record) =>
+              (candidate?.sessionId !== id || candidate.id !== record.id) &&
+              record.state !== 'released' &&
+              (workspacesOverlap(canonicalWorkspace(record.intent.path), workspace) ||
+                (candidate?.record.repository === record.repository &&
+                  candidate.record.intent.branch === record.intent.branch)),
+          ),
+      );
+  }
+
   private async prepareRepositoryCheckout(
     session: Session,
     passId: string,
@@ -1787,21 +1809,10 @@ export class RuntimeController implements RuntimeControllerContract {
             AbortSignal.timeout(10_000),
           ),
         };
-        const conflict = this.store
-          .listSessions()
-          .some(({ id: sessionId }) =>
-            this.store
-              .records<PassWorktreeRecord>(sessionId, passWorktreeRecords)
-              .some(
-                (other) =>
-                  (sessionId !== session.id || other.id !== id) &&
-                  other.state !== 'released' &&
-                  (other.intent.path === checkout.path ||
-                    (other.repository === record?.repository &&
-                      other.intent.branch === checkout.branch)),
-              ),
-          );
-        if (conflict) throw new Error('The checkout or branch belongs to another Pass');
+        const workspace = canonicalWorkspace(checkout.path);
+        this.nativeAuthority.assertNoChatTurn(workspace);
+        if (this.checkoutClaimed(workspace, { sessionId: session.id, id, record }))
+          throw new Error('The checkout or branch belongs to another Pass');
         this.store.putRecord(session.id, passWorktreeRecords, record);
         this.emit({ type: 'worktree.changed', sessionId: session.id });
       }
@@ -3267,9 +3278,14 @@ Task to register: ${input.description}`,
     workspaceRoot: string;
     teamSelection?: string;
     leaderAgentId?: string;
-    codex?: CreateAgentOptions['codex'];
+    codex?: ManagedCodexLaunch;
   }): Promise<SessionSnapshot> {
     this.assertOpen();
+    if (
+      input.codex?.nativeAgentId &&
+      (input.id !== input.codex.nativeAgentId || input.leaderAgentId)
+    )
+      throw new Error('Fresh managed Codex creation requires the assigned Paseo identity');
     if (this.evaluationSessionId && input.id !== this.evaluationSessionId)
       throw new Error('Evaluation controllers accept only their disposable Session');
     if (input.leaderAgentId && input.id !== input.leaderAgentId)
@@ -3277,26 +3293,51 @@ Task to register: ${input.description}`,
     const selected = this.teams.resolve(
       input.teamSelection ?? this.defaultTeam?.definition.id ?? '',
     );
-    const existing =
-      input.id === undefined
-        ? undefined
-        : this.store.listSessions().find(({ id }) => id === input.id);
+    const getExisting = () => this.store.listSessions().find(({ id }) => id === input.id);
+    let existing = input.id === undefined ? undefined : getExisting();
+    const { nativeAgentId, model } = input.codex ?? {};
+    if (input.codex) {
+      this.nativeAuthority.assertWorkspace(canonicalWorkspace(input.workspaceRoot));
+      if (
+        input.leaderAgentId ||
+        selected.definition.id === bugHunterTeamId ||
+        this.evaluationSessionId
+      )
+        throw new Error('The requested Session cannot use a managed Codex Leader');
+      if (nativeAgentId && !existing) {
+        const native = await this.agents.inspectLifecycle?.(nativeAgentId);
+        existing = getExisting();
+        if (
+          !existing &&
+          (native?.id !== nativeAgentId ||
+            native.state !== 'missing' ||
+            this.nativeAuthority.managedSessionForAgent(nativeAgentId))
+        )
+          throw new Error('Managed Codex requires a fresh Paseo agent with no prior conversation');
+      }
+    }
     const session =
       existing ??
       this.store.createSession({
         id: input.id,
         teamId: selected.definition.id,
         workspaceRoot: input.workspaceRoot,
+        ...(nativeAgentId && {
+          codexLeader: { nativeAgentId, model, memberKey: selected.definition.leaderKey },
+        }),
       });
     this.assertSessionSelection(session, input.workspaceRoot);
     if (session.teamId !== selected.definition.id) throw new Error('Session Team is immutable');
     if (input.codex) {
-      this.nativeAuthority.assertWorkspace(session.workspaceRoot);
-      if (input.leaderAgentId || session.teamId === bugHunterTeamId || this.evaluationSessionId)
-        throw new Error('The requested Session cannot use a managed Codex Leader');
-      const saved = this.store.record<{ model?: string }>(session.id, 'native-provider', 'codex');
-      if (existing && (!saved || saved.model !== input.codex.model))
+      const saved = this.store.record<ManagedCodexLaunch>(session.id, 'native-provider', 'codex');
+      if (existing && (!saved || saved.model !== model || saved.nativeAgentId !== nativeAgentId))
         throw new Error('The Session Leader provider is already fixed');
+      if (
+        nativeAgentId &&
+        this.nativeAuthority.boundAgent(session.id, nativeAgentId)?.memberKey !==
+          selected.definition.leaderKey
+      )
+        throw new Error('The managed Codex launch no longer owns its native binding');
       if (!saved)
         this.store.putRecord(session.id, 'native-provider', { id: 'codex', ...input.codex });
     }
@@ -3321,7 +3362,10 @@ Task to register: ${input.description}`,
       });
       return this.snapshot(session.id);
     }
-    if (this.initializedSessions.has(session.id)) return this.snapshot(session.id);
+    // > The native open hook runs before Paseo registers its new agent. A first turn needs the
+    // > verified binding; workflow actions reconcile the Team after the native agent is present.
+    if (input.codex?.nativeAgentId || this.initializedSessions.has(session.id))
+      return this.snapshot(session.id);
     await this.initializeSession(session);
     void this.riedService?.warm({ ...session, boundWorkspace: true }).catch(() => undefined);
     return this.snapshot(session.id);
@@ -3667,6 +3711,13 @@ Task to register: ${input.description}`,
     }
     if (current.mode !== mode && !(await this.modeLeaderIsIdle(session)))
       throw new Error('Wait for the native Leader to reach an idle boundary before changing Mode');
+    const nativeAgentId = this.leaderBinding(session)?.nativeAgentId;
+    if (
+      current.mode !== mode &&
+      nativeAgentId &&
+      this.nativeAuthority.hasChatTurn(session.id, nativeAgentId)
+    )
+      throw new Error('Wait for the managed Codex Chat turn to finish before changing Mode');
     if (readSessionMode(this.store, session.id).revision !== expectedRevision)
       throw new Error('Session Mode changed. Refresh the Session before retrying.');
     verify?.();
@@ -5910,6 +5961,20 @@ Task to register: ${input.description}`,
   }
   private emit(event: RuntimeEvent): void {
     this.onEvent(event);
+    if (event.type !== 'worktree.changed') return;
+    const paths = this.store
+      .records<PassWorktreeRecord>(event.sessionId, passWorktreeRecords)
+      .map(({ intent }) => canonicalWorkspace(intent.path));
+    if (paths.length === 0) return;
+    for (const { id, workspaceRoot } of this.store.listSessions()) {
+      if (
+        id !== event.sessionId &&
+        this.store.record(id, 'native-provider', 'codex') &&
+        readSessionMode(this.store, id).mode === 'chat' &&
+        paths.some((checkout) => workspacesOverlap(workspaceRoot, checkout))
+      )
+        this.onEvent({ type: 'workflow.chat-access.changed', sessionId: id });
+    }
   }
   private assertOpen(): void {
     if (this.closed) throw new Error('Runtime is closed');

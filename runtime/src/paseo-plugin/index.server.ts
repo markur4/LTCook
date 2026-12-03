@@ -44,6 +44,7 @@ import { observeBugHunter } from './server/bughunter';
 import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/paseo-diagnostics';
 import { readSkillDocument } from './server/skill-documents';
 import {
+  codexCreationMetadataKey,
   workflowAgentMetadataKey,
   WorkflowGoalPursuitSchema,
   workflowControlRpc,
@@ -280,6 +281,10 @@ async function runtimeSessionRead(
     (native?.agent.provider === 'pi' || native?.agent.provider === 'codex') &&
     native.agent.labels['ltcook.member'] === 'leader' &&
     native.agent.labels['ltcook.session'] === sessionId;
+  const newCodexLeader =
+    native?.agent.provider === 'codex' &&
+    native.agent.id === sessionId &&
+    native.agent.metadata?.[workflowAgentMetadataKey] === sessionId;
   const teamSelection = profileLeader
     ? native.agent.metadata?.['ltcook.team']
     : managedLeader
@@ -289,8 +294,7 @@ async function runtimeSessionRead(
     !native ||
     native.agent.id !== leaderAgentId ||
     !native.agent.cwd ||
-    typeof teamSelection !== 'string' ||
-    !teamSelection
+    (!newCodexLeader && (typeof teamSelection !== 'string' || !teamSelection))
   )
     throw new Error(
       'Saved LTCook Leader identity is unavailable. Open a supported Leader conversation.',
@@ -299,7 +303,7 @@ async function runtimeSessionRead(
     ...body,
     leaderAgentId: native.agent.id,
     workspaceRoot: native.agent.cwd,
-    teamSelection,
+    ...(typeof teamSelection === 'string' && { teamSelection }),
   });
 }
 
@@ -310,7 +314,12 @@ function runtimeSnapshot(sessionId: string, paseo: PaseoApi, leaderAgentId?: str
 async function workflowIdentity(paseo: PaseoApi, agentId: string) {
   const native = (await paseo.agents.ref(agentId).refresh())?.agent;
   if (!native?.cwd || native.archivedAt || native.id !== agentId) return;
-  const sessionId = native.provider === 'ltcook' ? agentId : native.labels['ltcook.session'];
+  const freshlyManaged =
+    native.provider === 'codex' && native.metadata?.[workflowAgentMetadataKey] === agentId;
+  const sessionId =
+    native.provider === 'ltcook'
+      ? agentId
+      : (native.labels['ltcook.session'] ?? (freshlyManaged ? agentId : undefined));
   if (!sessionId) return;
   return { sessionId, nativeAgentId: agentId, workspaceRoot: native.cwd };
 }
@@ -914,6 +923,25 @@ export default function contribute(server: PluginServerContext) {
       if (savedModel?.success && savedModel.data.alias === 'medium')
         throw new Error('The saved @medium model alias is now @mid. Start a new Session.');
       if (!isLtcook) {
+        let freshCodex = false;
+        if (
+          request.provider === 'codex' &&
+          request.reason === 'create' &&
+          !request.background &&
+          !request.labels['ltcook.session'] &&
+          request.metadata[codexCreationMetadataKey] === 'managed'
+        ) {
+          const opened = z.object({ sessionId: z.string(), leaderAgentId: z.string() }).parse(
+            await runtimeJson('/v1/session/open', {
+              workspaceRoot: request.cwd,
+              sessionId: request.agentId,
+              codex: { nativeAgentId: request.agentId },
+            }),
+          );
+          if (opened.sessionId !== request.agentId || opened.leaderAgentId !== request.agentId)
+            throw new Error('LTCook did not confirm the managed Codex binding.');
+          freshCodex = true;
+        }
         const managed = Boolean(request.labels['ltcook.session']);
         if (!['pi', 'codex'].includes(request.provider) || isManagedPi) return;
         const { token, inspectGuidance } = z
@@ -924,6 +952,10 @@ export default function contribute(server: PluginServerContext) {
               workspaceRoot: request.cwd,
               provider: request.provider,
               ...(managed && { deliveryOnly: true }),
+              ...(request.reason === 'create' &&
+                request.metadata[codexCreationMetadataKey] === 'unmanaged' && {
+                  unmanagedCodex: true,
+                }),
             }),
           );
         const { endpoint } = runtimeConfig();
@@ -932,6 +964,7 @@ export default function contribute(server: PluginServerContext) {
           env: {
             ...request.env,
             LTCOOK_WORKSPACE_MCP: WORKSPACE_MCP_SERVER,
+            LTCOOK_WORKFLOW_FRESH_CODEX: freshCodex ? request.agentId : '',
             LTCOOK_WORKSPACE_INSPECT_GUIDANCE: inspectGuidance ?? '',
             LTCOOK_RUNTIME_USER_TOKEN: '',
             LTCOOK_API_TOKEN: '',

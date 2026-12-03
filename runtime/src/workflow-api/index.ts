@@ -68,10 +68,18 @@ export interface SessionModeState {
   mode: SessionMode;
   revision: number;
 }
+export interface ManagedCodexLaunch extends NonNullable<CreateAgentOptions['codex']> {
+  /** Agent ID of a fresh launch already owned by the authenticated Paseo creation path. */
+  nativeAgentId?: string;
+}
+
 export interface NativeWorkflowPolicyRequest {
   nativeAgentId: string;
   workspaceRoot: string;
   operation: 'create' | 'resume' | 'turn';
+  chatTurn?:
+    | { action: 'admit'; id: string; pid: number; revision: number }
+    | { action: 'settle'; id: string };
 }
 export type NativeWorkflowPolicy =
   | { managed: false }
@@ -80,6 +88,7 @@ export type NativeWorkflowPolicy =
       sessionId: string;
       workspaceRoot: string;
       execution: boolean;
+      chatWrite?: boolean;
       guidance: string;
     });
 
@@ -344,7 +353,7 @@ export interface RuntimeController {
     workspaceRoot: string;
     teamSelection?: string;
     leaderAgentId?: string;
-    codex?: CreateAgentOptions['codex'];
+    codex?: ManagedCodexLaunch;
   }): Promise<SessionSnapshot>;
   teamCatalog(): import('../integrations/team-loader.js').TeamCatalogEntry[];
   listSessions(workspaceRoot: string, teamSelection?: string): Session[];

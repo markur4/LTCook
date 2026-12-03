@@ -617,6 +617,7 @@ async function run(): Promise<void> {
           [
             'worktree.changed',
             'workflow.mode.changed',
+            'workflow.chat-access.changed',
             'workflow.goal.changed',
             'planning.changed',
             'session.initialized',
@@ -1002,7 +1003,7 @@ async function run(): Promise<void> {
       delete shellEnvironment.LTCOOK_SHELL_PROVENANCE;
       workspaceShellEnvironments.set(request.sessionId, shellEnvironment);
       try {
-        if (!request.leaderAgentId) await ensureProjectServices();
+        if (!request.leaderAgentId && !request.codex?.nativeAgentId) await ensureProjectServices();
         else
           void ensureProjectServices().catch((error: unknown) =>
             telemetry.log('error', 'runtime.services.unavailable', {
@@ -1012,7 +1013,7 @@ async function run(): Promise<void> {
         return await runtimeController.openSession({
           id: request.sessionId,
           workspaceRoot: targetWorkspace,
-          teamSelection: request.teamSelection,
+          teamSelection: request.teamSelection ?? teamSelection,
           ...(request.leaderAgentId ? { leaderAgentId: request.leaderAgentId } : {}),
           ...(request.codex ? { codex: request.codex } : {}),
         });

@@ -244,7 +244,12 @@ export class CoordinationStore implements CoordinationApi {
       throw error;
     }
   }
-  createSession(input: { id?: string; teamId: string; workspaceRoot: string }): Session {
+  createSession(input: {
+    id?: string;
+    teamId: string;
+    workspaceRoot: string;
+    codexLeader?: { nativeAgentId: string; memberKey: string; model?: string };
+  }): Session {
     const workspaceRoot = canonicalWorkspace(input.workspaceRoot);
     const session: Session = {
       id: input.id ?? randomUUID(),
@@ -269,6 +274,18 @@ export class CoordinationStore implements CoordinationApi {
           'INSERT INTO sessions (id,team_id,workspace_root,created_at,team_instance_id) VALUES (?,?,?,?,?)',
         )
         .run(session.id, session.teamId, workspaceRoot, session.createdAt, session.teamInstanceId);
+      if (input.codexLeader) {
+        const { nativeAgentId, memberKey, model } = input.codexLeader;
+        this.putRecord(session.id, 'native-provider', { id: 'codex', nativeAgentId, model });
+        this.putBinding({
+          sessionId: session.id,
+          teamId: session.teamId,
+          memberKey,
+          nativeAgentId,
+          workspaceRoot,
+          state: 'bound',
+        });
+      }
       return session;
     });
   }

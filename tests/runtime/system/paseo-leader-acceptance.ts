@@ -208,7 +208,8 @@ try {
     listen: '127.0.0.1:0',
     runtimeApiUrl: endpoint,
     userToken: secret,
-    pluginDirectory: path.join(root, 'runtime/src/paseo-plugin'),
+    // > The packaged plugin loads the paired Paseo patch that registers the trusted Pi history bridge.
+    pluginDirectory: path.join(root, 'runtime/dist/paseo-plugin'),
     environment,
     piCommand: path.join(root, 'runtime/dist/integrations/pi-rpc.js'),
   });

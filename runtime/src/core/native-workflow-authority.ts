@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type {
@@ -30,6 +31,32 @@ interface NativeWorkflowDependencies {
   ): PassWorktreeRecord | undefined;
   isInitialized(sessionId: string): boolean;
   isPassActive(sessionId: string, passId: string): boolean;
+  checkoutClaimed(workspaceRoot: string): boolean;
+}
+
+const chatTurnRecords = 'native-chat-turn';
+interface ChatTurn {
+  id: string;
+  workspaceRoot: string;
+  turnId: string;
+  process?: { pid: number; started: string };
+}
+
+function processStart(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat
+      .slice(stat.lastIndexOf(')') + 1)
+      .trim()
+      .split(/\s+/);
+    if (fields[0] !== 'Z' && fields[0] !== 'X') return fields[19];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+export function workspacesOverlap(first: string, second: string): boolean {
+  return isWithin(first, second, true) || isWithin(second, first, true);
 }
 
 /** Owns native launch reservations and the policy derived from current Session bindings. */
@@ -108,11 +135,63 @@ export class NativeWorkflowAuthority {
       throw new Error('The native workspace overlaps a protected control directory');
   }
 
+  private activeChatTurn(turn: ChatTurn): boolean {
+    return turn.process !== undefined && processStart(turn.process.pid) === turn.process.started;
+  }
+
+  hasChatTurn(sessionId: string, nativeAgentId: string): boolean {
+    const turn = this.store.record<ChatTurn>(sessionId, chatTurnRecords, nativeAgentId);
+    return turn !== undefined && this.activeChatTurn(turn);
+  }
+
+  assertNoChatTurn(workspaceRoot: string): void {
+    const conflict = this.store
+      .listSessions()
+      .some(({ id }) =>
+        this.store
+          .records<ChatTurn>(id, chatTurnRecords)
+          .some(
+            (turn) =>
+              workspacesOverlap(turn.workspaceRoot, workspaceRoot) && this.activeChatTurn(turn),
+          ),
+      );
+    if (conflict)
+      throw new Error('Wait for the managed Codex Chat turn in this checkout to finish');
+  }
+
   policy(input: NativeWorkflowPolicyRequest): NativeWorkflowPolicy {
     const launch = this.launches.get(input.nativeAgentId);
     const sessionId = this.managedSessionForAgent(input.nativeAgentId) ?? launch?.sessionId;
     if (!sessionId) return { managed: false };
-    return this.policyForBinding(input, sessionId, this.boundAgent(sessionId, input.nativeAgentId));
+    const policy = this.policyForBinding(
+      input,
+      sessionId,
+      this.boundAgent(sessionId, input.nativeAgentId),
+    );
+    const request = input.chatTurn;
+    if (!request || !policy.managed) return policy;
+    const existing = this.store.record<ChatTurn>(sessionId, chatTurnRecords, input.nativeAgentId);
+    if (request.action === 'settle') {
+      if (existing?.turnId === request.id)
+        this.store.putRecord(sessionId, chatTurnRecords, { ...existing, process: undefined });
+      return policy;
+    }
+    if (request.revision !== policy.revision) throw new Error('The active LTCook Mode changed');
+    if (!policy.chatWrite) return policy;
+    if (existing && this.activeChatTurn(existing)) {
+      if (existing.turnId === request.id && existing.process?.pid === request.pid) return policy;
+      throw new Error('A previous managed Codex Chat turn has yet to finish');
+    }
+    const started = processStart(request.pid);
+    if (!started) throw new Error('The Codex app server is unavailable');
+    // > The positive decision and admission are synchronous with Core checkout claims.
+    this.store.putRecord(sessionId, chatTurnRecords, {
+      id: input.nativeAgentId,
+      workspaceRoot: policy.workspaceRoot,
+      turnId: request.id,
+      process: { pid: request.pid, started },
+    } satisfies ChatTurn);
+    return policy;
   }
 
   policyForBinding(
@@ -173,13 +252,21 @@ export class NativeWorkflowAuthority {
           );
         });
     }
+    const chatWrite =
+      sessionMode.mode === 'chat' &&
+      !scoped &&
+      binding.memberKey === this.dependencies.leaderKey(session) &&
+      !this.dependencies.isReadOnly(session, binding.memberKey) &&
+      this.managedCodexAgent(input.nativeAgentId, workspaceRoot) &&
+      !this.dependencies.checkoutClaimed(workspaceRoot);
     return {
       managed: true,
       sessionId,
       ...sessionMode,
       workspaceRoot,
       execution,
-      guidance: sessionModeGuidance(sessionMode.mode, execution),
+      ...(chatWrite && { chatWrite }),
+      guidance: sessionModeGuidance(sessionMode.mode, execution, chatWrite),
     };
   }
 }

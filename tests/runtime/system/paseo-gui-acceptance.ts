@@ -819,6 +819,7 @@ acceptance: try {
       workspaceRoot: request.workspaceRoot,
       teamSelection: request.teamSelection,
       ...(request.leaderAgentId ? { leaderAgentId: request.leaderAgentId } : {}),
+      ...(request.codex ? { codex: request.codex } : {}),
     }),
   );
   const leaderFor = (selection: string) => {
@@ -1247,6 +1248,7 @@ acceptance: try {
       browser,
       clickButton,
       openExplorerPanel,
+      selectNewTabItem,
       waitForComposer,
       tapNativeChoice,
       setStage(name) {
@@ -2542,6 +2544,7 @@ acceptance: try {
     }[selection.document];
     return { kind: 'local', markdown };
   };
+  worktrees.changed(mobileSession.id);
   const beforeWorkflowCalls = modelCalls;
   const showWorkflowTasks = async () => {
     const snapshot = await browser('snapshot');

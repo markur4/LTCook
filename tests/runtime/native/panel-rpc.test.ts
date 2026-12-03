@@ -68,19 +68,22 @@ describe('Paseo Team RPC', () => {
       },
     };
     const sent: unknown[] = [];
+    let provider = 'codex';
+    let boundSession = 'managed-session';
+    let labels: Record<string, string> = { 'ltcook.session': boundSession };
     globalThis.fetch = (async (input, init) => {
       expect(String(input)).toBe('http://runtime.invalid/v1/session/workflow-state');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer private-runtime-token');
       const body = JSON.parse(String(init?.body));
       expect(body).toMatchObject({
-        sessionId: 'managed-session',
+        sessionId: boundSession,
         nativeAgentId: 'leader',
         workspaceRoot: '/actual-checkout',
       });
       sent.push(body.command);
       if (body.command.planId !== accepted.workflow.planId)
         return Response.json({ error: 'The active Plan changed.' }, { status: 400 });
-      return Response.json(accepted);
+      return Response.json({ ...accepted, sessionId: boundSession });
     }) as typeof fetch;
     const paseo = {
       agents: {
@@ -89,8 +92,9 @@ describe('Paseo Team RPC', () => {
             agent: {
               id: 'leader',
               cwd: '/actual-checkout',
-              provider: 'codex',
-              labels: { 'ltcook.session': 'managed-session' },
+              provider,
+              labels,
+              metadata: { 'ltcook.workflowAgentId': 'leader' },
             },
           }),
         }),
@@ -114,6 +118,12 @@ describe('Paseo Team RPC', () => {
       );
       expect(await invoke()).toEqual(accepted);
       expect(sent).toEqual([{ ...command, planId: 'other-plan' }, command]);
+      labels = {};
+      boundSession = 'leader';
+      expect(await invoke()).toEqual({ ...accepted, sessionId: 'leader' });
+      labels = { 'ltcook.session': 'member-scope' };
+      provider = 'ltcook';
+      expect(await invoke()).toEqual({ ...accepted, sessionId: 'leader' });
     } finally {
       dispose();
       globalThis.fetch = originalFetch;
