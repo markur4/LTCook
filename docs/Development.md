@@ -143,11 +143,18 @@ requirement imposed on users of the application.
 | AppRC-aware TypeScript development launcher | `src/ltcook_dev/runtime.py` |
 | TypeScript runtime, native integrations, panel | `runtime/src` |
 | Bundled teams and Markdown resources | `teams/default`, `teams/default-minimal` |
-| Compose definitions and templates | `services` |
+| Compose definitions and templates | `containers` |
 | Traditional Tests, including tests of Agent Evals | `tests` |
 | Checkout-only Agent Evals recipes and live runner | `evals` |
 | Agent Evals implementation and bundled scenarios | `runtime/src/evals`, `runtime/resources/evals` |
 | User and maintainer documentation | `docs` |
+
+LTCook Services run inside the LTCook runtime. Their implementations live in
+`runtime/src/services`. External container definitions and templates live in
+`containers`, and the [container integration](../runtime/src/integrations/containers.ts)
+controls the local Compose stack. The packaged deployment uses
+`app/containers/compose.yaml`. Reinstall an older local prototype to use this
+layout.
 
 The Python application resolves settings through AppRC. Keep native component
 translation in LTCook-owned paths and avoid a second hidden settings layer. The
@@ -184,6 +191,16 @@ Session open, prepare, list, snapshot, Team catalog, and command requests
 use `runtime/src/integrations/runtime-session-routes.ts`. The
 `session-activation.ts` service owns active workspace registration and pending
 Session opens. Core owns the durable Sessions and native bindings.
+[NativeWorkflowAuthority](../runtime/src/core/native-workflow-authority.ts)
+owns launch reservations and computes native execution policy from current
+bindings, verified checkouts, and active assignments. Runtime startup creates
+one tool catalog. Attaching its Workspace MCP transport makes that same catalog
+available to authenticated HTTP tool calls. The listener can still return a
+readiness response before the runtime is attached.
+
+The Session Memory domain owns its timeline message types and text
+processing. The Paseo integration translates canonical host events into
+those message types and preserves the existing runtime dispatch provenance.
 
 The Pass scheduler in `runtime/src/core/pass-scheduler.ts` owns each
 Session's scheduling queue and selects scheduled assignments. It delegates
@@ -1126,7 +1143,7 @@ for the measured results and coverage gaps.
 `src/ltcook_dev/packaging/package_assets.py` builds the canonical
 `src/ltcook_distr/bundle.zip` from validated production outputs. It contains the
 compiled runtime and all three public entry points, Core rules/skills/references,
-Pi/Paseo plugins, the patched Paseo web UI, built teams/resources, services, production
+Pi/Paseo plugins, the patched Paseo web UI, built teams/resources, container assets, production
 manifests/lock and Node selection, but no development dependencies.
 `BuildPy` validates and copies that archive; initialization extracts it into
 private staging while preparing the deployment.

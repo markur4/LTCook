@@ -1,35 +1,17 @@
 import type { PaseoApi } from '@getpaseo/client';
 
-export type MemoryMessage = {
-  seq: number;
-  author: 'user' | 'agent' | 'tool' | 'runtime' | 'unknown';
-  text: string;
-};
-
-export type PaseoMemoryMessage = MemoryMessage & {
-  turnId?: string;
-  messageId?: string;
-  timestamp?: string;
-  runtimeAssignment?: true;
-  tool?: {
-    kind: string;
-    name: string;
-    status: string;
-    exitCode?: number;
-    filePath?: string;
-  };
-};
+import type { MemoryTimelineMessage } from '../session-memory/message.js';
 
 type TimelineHandle = ReturnType<PaseoApi['agents']['ref']>['timeline'];
 type Timeline = Awaited<ReturnType<TimelineHandle['refetch']>>;
 
 export function readMemoryMessages(
   entries: Timeline['entries'],
-  identifyPromptAuthor: (id?: string) => PaseoMemoryMessage['author'] = () => 'unknown',
+  identifyPromptAuthor: (id?: string) => MemoryTimelineMessage['author'] = () => 'unknown',
   includeAllTools = false,
-): PaseoMemoryMessage[] {
+): MemoryTimelineMessage[] {
   return entries
-    .flatMap(({ seqEnd, turnId, timestamp, item }): PaseoMemoryMessage[] => {
+    .flatMap(({ seqEnd, turnId, timestamp, item }): MemoryTimelineMessage[] => {
       const origin = { seq: seqEnd, turnId, timestamp };
       switch (item.type) {
         case 'user_message': {

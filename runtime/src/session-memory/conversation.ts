@@ -1,10 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  budgetMemoryText,
-  estimateMemoryTokens,
-  memoryPreview,
-  memoryRelevance,
-} from '../paseo-plugin/server/memory-text.js';
+import { budgetMemoryText, estimateMemoryTokens, memoryPreview, memoryRelevance } from './text.js';
 import {
   ConversationStore,
   type ActionBatch,

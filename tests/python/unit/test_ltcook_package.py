@@ -117,8 +117,11 @@ def _asset_source(root: Path) -> Path:
         )
         (root / f"teams/{team}/dist/index.js").write_text(team, encoding="utf-8")
         (root / f"teams/{team}/resources/rules.md").write_text(team, encoding="utf-8")
-    (root / "services").mkdir()
-    (root / "services/compose.yaml").write_text("services: {}", encoding="utf-8")
+    (root / "containers/templates").mkdir(parents=True)
+    (root / "containers/compose.yaml").write_text("services: {}", encoding="utf-8")
+    (root / "containers/templates/settings.yml").write_text(
+        "fixture: true", encoding="utf-8"
+    )
     return root
 
 
@@ -147,6 +150,8 @@ def test_bundle_archive_is_deterministic_and_excludes_development_installs(
     assert "runtime/src/models/contracts/dist/index.js" in names
     assert "runtime/resources/skills/ltcook-planning/SKILL.md" in names
     assert "teams/default-minimal/dist/index.js" in names
+    assert "containers/compose.yaml" in names
+    assert "containers/templates/settings.yml" in names
     assert all("node_modules" not in name for name in names)
     with zipfile.ZipFile(first) as archive:
         assert archive.read(".ltcook-bundle") == b"ltcook\n"

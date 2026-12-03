@@ -124,6 +124,7 @@ test.skipIf(!Bun.which('git') || !existsSync(path.join(checkout, '.git')))(
   'traversal cases have source evidence in the committed archive and keep their labels outside it',
   async () => {
     const { files } = await repositoryTraversalSnapshot(checkout);
+    expect(files.has('containers/compose.yaml')).toBe(true);
     const cases = repositoryTraversalCases(files);
     expect(cases.length).toBeGreaterThanOrEqual(3);
     for (const { expectedFacts } of cases)

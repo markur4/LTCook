@@ -850,7 +850,14 @@ export default async function activate(
   });
   registerRiedTool(pi, async (input) => {
     const response = await rpc('/v1/ried', input);
-    if (!response.ok) throw new Error(`RIED request failed (${response.status})`);
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => undefined);
+      if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') {
+        const reason = redactDiagnosticText(body.error).trim().slice(0, 500);
+        if (reason) throw new Error(reason);
+      }
+      throw new Error(`RIED request failed (${response.status})`);
+    }
     return response.json();
   });
   const invokeWorkspaceTool = (

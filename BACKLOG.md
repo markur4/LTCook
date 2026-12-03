@@ -31,21 +31,18 @@ entry to its issue.
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
    4. [Native Deliver and Run](#native-deliver-and-run)
-2. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
-   1. [P3 / E1 \[Code smell\] - *Separate runtime composition, transport and coordination*](#issue-97)
-   2. [P3 / E2 \[Code smell\] - *Give LTCook Services and container deployment distinct homes*](#issue-95)
-3. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
+2. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
    1. [P3 / E3 \[Code smell\] - *Clarify model contract and documentation ownership*](#issue-100)
-4. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
+3. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
-5. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
+4. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
    1. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#issue-103)
    2. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
-6. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
+5. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
    1. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
-7. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+6. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
-8. [Deferred](#deferred)
+7. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
 
 <br>
@@ -74,36 +71,6 @@ remains independent of the runtime composition work.
 - **Observed while:** Qualifying routine delivery and verification workflows.
 - **Evidence:** [PR #182](https://github.com/markur4/LTCook/pull/182) qualifies Deliver for eligible managed preparation and execution. It records PR publication, merge, and checkout cleanup using the existing Core authority and journal.
 - **Remaining work:** [Run PR #147](https://github.com/markur4/LTCook/pull/147), Run's trusted gating evidence, release asset verification, and the remaining matched Agent Evals.
-
-<br>
-
----
-
-<br>
-
-# Planned Pass 2 — Runtime composition and coordination
-
-<a id="issue-97"></a>
-
-## P3 / E1 [Code smell] - *Separate runtime composition, transport and coordination*
-- **Issue:** https://github.com/markur4/LTCook/issues/97
-- **Area:** `runtime/src/main.ts`, `runtime/src/integrations/runtime-api.ts`, `runtime/src/integrations/mcp.ts`, and `runtime/src/core/runtime.ts`.
-- **Observed while:** Tracing shared runtime construction and HTTP/MCP dispatch.
-- **Why not fixed now:** The remaining Core boundaries and error propagation need focused work.
-- **Evidence:** The controller still combines policy, lifecycle, delivery and projection. Some adapters lose failure details.
-- **Context:** Preserve startup, approval, review and uncertain-send boundaries. CSC-02/04/09.
-- **Suggested next step:** Continue Core and transport extraction after [tool authorization](https://github.com/markur4/LTCook/issues/96), then preserve actionable adapter failures.
-
-<a id="issue-95"></a>
-
-## P3 / E2 [Code smell] - *Give LTCook Services and container deployment distinct homes*
-- **Issue:** https://github.com/markur4/LTCook/issues/95
-- **Area:** `runtime/src/session-memory/`, `runtime/src/services/`, `runtime/src/repository/`, `services/`, and `docs/`.
-- **Observed while:** Reviewing ownership of runtime Services and containers.
-- **Why not fixed now:** The approved moves follow the next CSC milestone.
-- **Evidence:** Services and external Compose deployment currently share ambiguous locations.
-- **Context:** Keep runtime Services under the single runtime, separate from container deployment and repository indexing.
-- **Suggested next step:** Coordinate the directory moves and affected packaging and docs with [runtime decomposition](https://github.com/markur4/LTCook/issues/97).
 
 <br>
 

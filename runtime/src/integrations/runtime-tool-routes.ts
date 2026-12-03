@@ -1,7 +1,9 @@
 import type { ServerResponse } from 'node:http';
 import { canonicalWorkspace } from '../core/workspace.js';
-import { validateRiedRequest } from '../repository/requests.js';
-import { openRepositoryWorkspace } from '../repository/workspace.js';
+import { RepositoryFilterError } from '../repository/filter.js';
+import { redactDiagnosticText } from '../diagnostics/telemetry.js';
+import { RiedAccessError, validateRiedRequest } from '../repository/requests.js';
+import { openRepositoryWorkspace, RepositoryTargetError } from '../repository/workspace.js';
 import { isManagedWorkspaceTool } from '../tools/capabilities.js';
 import type { ToolCatalog } from '../tools/catalog.js';
 import {
@@ -130,12 +132,32 @@ const toolRoutes = {
       response.writeHead(403).end('{"error":"session is not active in this runtime"}');
       return;
     }
-    const value = await runtime.ried(
-      sessionId,
-      inventoryRequest,
-      actor.kind === 'agent' ? actor.nativeAgentId : undefined,
-    );
-    response.writeHead(200).end(JSON.stringify({ value }));
+    try {
+      const value = await runtime.ried(
+        sessionId,
+        inventoryRequest,
+        actor.kind === 'agent' ? actor.nativeAgentId : undefined,
+      );
+      response.writeHead(200).end(JSON.stringify({ value }));
+    } catch (error) {
+      if (error instanceof RepositoryTargetError || error instanceof RepositoryFilterError) {
+        response.writeHead(400).end(JSON.stringify({ error: redactDiagnosticText(error.message) }));
+        return;
+      }
+      if (error instanceof RiedAccessError) {
+        const status = {
+          forbidden: 403,
+          'checkout-changed': 409,
+          unavailable: 503,
+          'invalid-request': 400,
+        }[error.kind];
+        response
+          .writeHead(status)
+          .end(JSON.stringify({ error: redactDiagnosticText(error.message) }));
+        return;
+      }
+      response.writeHead(500).end(JSON.stringify({ error: 'RIED could not read the workspace' }));
+    }
   },
   '/v1/tool/authorize'(input, response, actor, { runtime }) {
     if (

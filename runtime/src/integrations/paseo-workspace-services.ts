@@ -7,7 +7,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import type { PaseoAgent, PaseoApi, PaseoWorkspace } from '@getpaseo/client';
 import type { createHostClient } from '@getpaseo/client/node';
 import type { ProviderSubagentDescriptorPayload } from '@getpaseo/protocol/messages';
-import { readMemoryMessages } from '../paseo-plugin/server/memory-source.js';
+import { readMemoryMessages } from './paseo-memory-source.js';
 import { isWithin } from '../path-containment.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import { WorkspaceOrganizer } from '../services/workspace-organizer.js';

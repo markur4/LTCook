@@ -1,3 +1,4 @@
+import { RepositoryTargetError } from './workspace.js';
 import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, opendir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -87,7 +88,7 @@ async function walk(
 
 export function assertRepositoryPathVisible(target: string): void {
   if (!isRepositoryPathVisible(target))
-    throw new Error('Repository target is excluded from discovery');
+    throw new RepositoryTargetError('Repository target is excluded from discovery');
 }
 
 export function isRepositoryPathVisible(target: string): boolean {

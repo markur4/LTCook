@@ -84,8 +84,8 @@ function metadataCommand(argv: string[]): boolean {
 async function runServiceAction(action: string | undefined): Promise<void> {
   if (!action || !['start', 'stop', 'status', 'logs'].includes(action))
     throw new Error('Usage: runtime service-action <start|stop|status|logs>');
-  const { createServiceController } = await import('./services/controller.js');
-  const controller = createServiceController(process.env);
+  const { createContainerController } = await import('./integrations/containers.js');
+  const controller = createContainerController(process.env);
   const output = await controller[action as 'start' | 'stop' | 'status' | 'logs']();
   process.stdout.write(output ? `${output}\n` : 'Service action completed.\n');
 }
@@ -207,8 +207,8 @@ async function run(): Promise<void> {
   let serviceStartup: Promise<unknown> | undefined;
   const ensureProjectServices = async (): Promise<void> => {
     if (serviceConnection !== 'local') return;
-    serviceStartup ??= import('./services/controller.js')
-      .then(({ createServiceController }) => createServiceController(process.env).start())
+    serviceStartup ??= import('./integrations/containers.js')
+      .then(({ createContainerController }) => createContainerController(process.env).start())
       .catch((error) => {
         serviceStartup = undefined;
         throw error;
@@ -565,7 +565,6 @@ async function run(): Promise<void> {
         return { result };
       },
     );
-    api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(workspaceMcp);
     const backend = await createPaseoAgentBackend({
       telemetry,

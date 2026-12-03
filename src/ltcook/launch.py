@@ -388,7 +388,7 @@ def resolve_launch(
         environment["PI_CODING_AGENT_DIR"] = str(pi_home)
     if not environment.get("LTCOOK_COMPOSE_FILE"):
         environment["LTCOOK_COMPOSE_FILE"] = str(
-            deployment / "app" / "services" / "compose.yaml"
+            deployment / "app" / "containers" / "compose.yaml"
         )
     if not environment.get("LTCOOK_SERVICE_CONFIG_DIR"):
         environment["LTCOOK_SERVICE_CONFIG_DIR"] = str(deployment / "service-config")

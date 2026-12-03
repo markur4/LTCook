@@ -340,6 +340,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- **Breaking:** 💥 Compose definitions and templates now live under
+  `containers/` in a checkout and under `app/containers/` in a deployment.
+  Reinstall an older local prototype before using the new package layout.
+
 - Managed tools resolve authority from the current native Session or Pass
   binding. Ambiguous identities do not gain managed execution access.
 
@@ -516,6 +520,9 @@ All notable changes to `ltcook` will be documented in this file.
 <br>
 
 ### 🐛 Fixed
+
+- Managed Pi reports the reason when a RIED request is denied, the assigned
+  checkout changes, or the inventory service is unavailable.
 
 - BugFix accepts unused Git filters, including global Git LFS settings, and
   shows the specific setup blocker when it cannot bind the repair checkout.

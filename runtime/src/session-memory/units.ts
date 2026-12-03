@@ -1,5 +1,5 @@
-import type { PaseoMemoryMessage } from '../paseo-plugin/server/memory-source.js';
-import { estimateMemoryTokens } from '../paseo-plugin/server/memory-text.js';
+import type { MemoryTimelineMessage } from './message.js';
+import { estimateMemoryTokens } from './text.js';
 import type { MemoryAttachment } from './pasted-documents.js';
 
 export type MemoryScope = {
@@ -10,7 +10,7 @@ export type MemoryScope = {
   stepId?: string;
 };
 
-export type MemorySourceMessage = PaseoMemoryMessage & {
+export type MemorySourceMessage = MemoryTimelineMessage & {
   intermediate?: true;
   scope?: MemoryScope;
   task?: MemoryTaskContext;

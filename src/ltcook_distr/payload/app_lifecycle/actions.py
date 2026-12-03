@@ -130,7 +130,7 @@ def _stop_owned_services(deployment: Path) -> None:
             "Cannot safely purge services without their LTCook project identity."
         ) from exc
     no_links(compose_file)
-    expected_compose = deployment / "app" / "services" / "compose.yaml"
+    expected_compose = deployment / "app" / "containers" / "compose.yaml"
     if (
         receipt.get("schema") != 1
         or re.fullmatch(r"ltcook-[0-9a-f]{12}", expected_project) is None

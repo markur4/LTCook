@@ -21,7 +21,7 @@ def test_compose_stack_renders_without_starting_containers() -> None:
     environment["PODMAN_COMPOSE_PROVIDER"] = provider
     environment["CRAWL4AI_API_TOKEN"] = "render-only-token"
     environment["SEARXNG_SECRET"] = "render-only-secret"
-    compose_file = root / "services/compose.yaml"
+    compose_file = root / "containers/compose.yaml"
     result = subprocess.run(
         [
             podman,

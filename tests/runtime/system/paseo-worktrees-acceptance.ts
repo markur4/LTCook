@@ -101,7 +101,6 @@ function createApi() {
     undefined,
     { worktrees },
   );
-  instance.setWorkspaceTools(tools);
   instance.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
   return instance;
 }
