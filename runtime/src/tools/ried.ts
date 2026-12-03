@@ -34,13 +34,19 @@ export function createRiedTool(ried: RiedService) {
   return defineTool({
     ...riedToolDefinition,
     async execute(input, context) {
-      return {
-        value: await ried.get(
-          { id: context.agentId, workspaceRoot: context.workspaceRoot },
-          input,
-          context.workspaceFileAccess,
-        ),
-      };
+      const { repositoryWorkspace } = context;
+      await repositoryWorkspace?.assertUnchanged();
+      const value = await ried.get(
+        {
+          id: context.agentId,
+          workspaceRoot: context.workspaceRoot,
+          ...(repositoryWorkspace && { boundWorkspace: true, repositoryWorkspace }),
+        },
+        input,
+        context.workspaceFileAccess,
+      );
+      await repositoryWorkspace?.assertUnchanged();
+      return { value };
     },
   });
 }

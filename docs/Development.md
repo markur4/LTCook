@@ -14,6 +14,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Repository routing](#repository-routing)
     - [Paseo service navigation](#paseo-service-navigation)
   - [Workspace tool guidance](#workspace-tool-guidance)
+    - [Tool-registration policy](#tool-registration-policy)
   - [Shared personal skill discovery](#shared-personal-skill-discovery)
 - [Document the project](#document-the-project)
   - [Documentation authoring](#documentation-authoring)
@@ -298,18 +299,27 @@ this workspace context for its reports, controls, and source navigation.
 
 ## Workspace tool guidance
 
+### Tool-registration policy
+
+For each new or changed agent-facing tool, account for the following in the
+owning implementation, support matrix, and verification.
+
+| Requirement | Evidence |
+| --- | --- |
+| Implementation | Name the owner, schemas, permitted effects, and result meaning. |
+| Registration | Include the definition in the existing catalog and applicable native or MCP adapters. |
+| Support | Record an explicit outcome for ordinary Pi, managed Pi, ordinary Codex, and managed Codex. |
+| Authority | Document required grants and scope. Check current authority at invocation, including the requested action. |
+| Education | Give a concise selection cue and an appropriate alternative for unavailable tools or incomplete evidence. Keep examples in tool help or an existing on-demand skill. |
+| Exposure | Match generated guidance to the offered capabilities. Name deferred tools and their purpose before discovery. |
+| Inspection | Distinguish runtime registration, adapter offer, and evidence from the native harness. Include the relevant exclusion reason. |
+| Qualification | Test the actual adapter list and documented call shape against independent expectations. Cover denied paths, revoked grants, checkout transitions, and deliberately unsupported cases. Add or update relevant tool-selection Behavior Evaluation cases. |
+
 Runtime tool names and capability checks live in `runtime/src/tools`.
 Runtime startup supplies one catalog to the native HTTP and ordinary MCP
 handlers. Core checks current Session bindings and Pass authority for managed
 calls, and the MCP adapter checks ordinary workspace grants. The installed
 Paseo plugin keeps its MCP server registration name within its copied source tree.
-
-When adding a workspace tool or changing what agents should use it for, ship
-concise agent-facing guidance with the registration. Explain when to choose the
-tool, what evidence it returns, and what to do when the evidence is incomplete.
-Use consistent guidance across supported harnesses. When a harness discovers MCP
-tools on demand, put the tool name and its use case in the instructions the
-agent sees before discovery.
 
 Every new agent-facing LTCook tool needs a tool-selection Behavior Evaluation.
 Update the case when the circumstances for choosing the tool change. Ask the
@@ -629,6 +639,7 @@ with Instruction Audit, and already available native session metadata.
 | Source | Claims Catalog can verify | Coverage limits |
 |---|---|---|
 | LTCook, Teams, authorized files | Registration or declared content in the named domain, source identity, and verified file ranges | A declaration alone leaves session exposure and loading unknown. |
+| Workspace MCP adapter | Offer or exclusion for an authorized, matching session checkout | An adapter offer describes its tool list. Native exposure and per-action authority require their own evidence. |
 | Managed Pi | Registered and active tools plus authorized guidance file selections from a matching native observation | A prepared model request can filter active registrations. Execution authorization is decided per call. Selected file paths leave the loaded bytes, composed prompts, and skill invocation unknown. |
 | Codex | Passive local configuration and recognized instruction and skill sources, with native identity from the pinned Paseo snapshot | The pinned host does not export the effective prompt or native tool exposure list. Catalog avoids the command-list operation because it can wake or reconnect a session. |
 | MCP | Recognized declarations and tool metadata already materialized in a native registry | Global discovery and refresh make no new connection. A configured server can have unknown contents. |

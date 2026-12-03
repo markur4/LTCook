@@ -249,6 +249,14 @@ describe('authoritative planning workflow', () => {
         join(f.stateDirectory, 'documents/designs', f.plan.design.id, 'DESIGN.md'),
       );
       expect(f.plan.design.id).not.toBe(f.plan.plan.id);
+      const prefill = f.runtime
+        .snapshot(id)
+        .tasks.find(({ requestId }) => requestId === `${f.plan.id}:prefill`);
+      expect(prefill?.description).toContain(
+        'Use ltcook_ried for sections or refresh when it is offered.',
+      );
+      expect(prefill?.description).toContain('Otherwise, use authorized native reads');
+      expect(prefill?.description).not.toContain('call ltcook_ried for the inventory');
       await finishStages(f);
       await answerMandatory(f);
       const consent = approval(f);

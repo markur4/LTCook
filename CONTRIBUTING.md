@@ -306,7 +306,8 @@ installations, shared services and external workspaces are outside the instance.
   preserve original shell provenance between workspace resolutions.
 - Keep secret settings marked `secret=True`, and never log or document their
   values. Redaction controls display; it does not encrypt the AppRC-managed file.
-- Honor [workspace tool support](docs/Feature-Support.md) and grants for each
+- Follow the [tool-registration policy](docs/Development.md#tool-registration-policy) and
+  honor [workspace tool support](docs/Feature-Support.md) and grants for each
   harness and Session. An authenticated launch workspace grant authorizes
   LTCook's project file reads.
   Native editors and shells use the harness's own permissions. See

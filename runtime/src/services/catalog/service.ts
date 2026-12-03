@@ -64,6 +64,12 @@ export interface CatalogContribution {
   coverage: readonly CatalogCoverage[];
 }
 
+export interface CatalogWorkspaceToolOffer {
+  checkoutId: string;
+  sessionKind: 'ordinary' | 'managed Codex' | 'managed delivery-only';
+  restrictions: ReadonlyMap<string, string | undefined>;
+}
+
 export interface CatalogAdapter {
   unavailable: readonly CatalogCoverage[];
   collect(
@@ -734,8 +740,15 @@ export class CatalogService {
   private globalGeneration = 0;
   private generationCounter = 0;
   private sequence = 0;
+  private workspaceToolOffer?: (agentId: string) => Promise<CatalogWorkspaceToolOffer | undefined>;
 
   constructor(private readonly options: CatalogOptions) {}
+
+  setWorkspaceToolOffer(
+    read: (agentId: string) => Promise<CatalogWorkspaceToolOffer | undefined>,
+  ): void {
+    this.workspaceToolOffer = read;
+  }
 
   invalidate(scope?: CatalogScope): void {
     if (!scope) {
@@ -968,7 +981,7 @@ export class CatalogService {
   ): Promise<CatalogSnapshot> {
     const observedAt = this.now();
     const adapters = this.options.adapters ?? [];
-    const [instructions, results] = await Promise.all([
+    const [instructions, results, offer] = await Promise.all([
       instructionContribution(scope, context, observedAt, audit),
       Promise.allSettled(
         adapters.map(async (adapter) => {
@@ -979,6 +992,9 @@ export class CatalogService {
           };
         }),
       ),
+      scope.kind === 'agent' && context.checkoutId
+        ? this.workspaceToolOffer?.(scope.agentId).catch(() => undefined)
+        : undefined,
     ]);
     const entries = instructions.entries;
     const coverage = instructions.coverage;
@@ -993,6 +1009,25 @@ export class CatalogService {
             state: 'unknown',
             reason: row.reason ?? 'The discovery adapter was unavailable.',
           });
+      }
+    }
+    if (offer && offer.checkoutId === context.checkoutId && scope.kind === 'agent') {
+      for (const entry of entries) {
+        if (entry.source !== 'ltcook' || !offer.restrictions.has(entry.name)) continue;
+        const restriction = offer.restrictions.get(entry.name);
+        entry.observations.push({
+          claim: 'applicable',
+          state: restriction ? 'excluded' : 'confirmed',
+          observedAt,
+          freshness: 'current',
+          provenance: 'Workspace MCP adapter offer',
+          reason: restriction
+            ? `${offer.sessionKind} session. ${restriction}`
+            : `Offered by the MCP adapter for this ${offer.sessionKind} session.`,
+          agentId: scope.agentId,
+          nativeSessionId: context.nativeSessionId,
+          checkoutId: offer.checkoutId,
+        });
       }
     }
     const current = await this.options.resolve(scope);

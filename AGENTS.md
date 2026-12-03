@@ -24,6 +24,8 @@ records.
 - Publishing requires separate explicit authorization; do not turn repository push permission into release permission.
 
 ## Repo routing and project rules
+- Follow the [tool-registration policy](docs/Development.md#tool-registration-policy)
+  when changing agent-facing tools.
 - Follow [Working conventions](CONTRIBUTING.md#working-conventions) and the
   [repository layout](docs/Development.md#repository-routing).
 - Apply the prototype breaking-change rule in Contributing to every new format,

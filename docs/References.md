@@ -751,7 +751,8 @@ deadline. Completed searches remain available in partial responses.
 `ltcook_deliver` appears in eligible managed Pi and Codex Sessions during
 authorized preparation and execution. Core pins the repository, checkout,
 branch, target and native Task. The coordinator owns mutations. Ordinary Git
-commands retain their existing permissions.
+and GitHub commands retain their existing permissions for appropriate work
+outside that binding, including reads of unrelated issue or PR state.
 
 Use `{"action":"status"}` for current delivery and publication references.
 `diff` and `history` provide bounded local evidence. A commit specifies

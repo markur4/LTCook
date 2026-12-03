@@ -155,6 +155,71 @@ test('operator routes enforce authentication and disclose no historical source a
   }
 });
 
+test('Catalog reports matching MCP offers without claiming native model exposure', async () => {
+  const service = new CatalogService({
+    resolve: async () => ({
+      identity: 'fixture-agent-checkout',
+      instructions: { roots: [], seeds: [], unavailable: [] },
+      workspaces: new Map(),
+      nativeSessionId: 'native-session',
+      checkoutId: 'fixture-checkout',
+      harness: 'codex',
+    }),
+    adapters: [
+      {
+        unavailable: [],
+        collect: () => ({
+          coverage: [],
+          entries: ['ltcook_ried', 'ltcook_deliver'].map((name) => ({
+            id: name,
+            name,
+            category: 'tools',
+            source: 'ltcook',
+            scopes: [{ kind: 'global' }],
+            provenance: [],
+            observations: [
+              {
+                claim: 'registered',
+                state: 'confirmed',
+                observedAt: 100,
+                freshness: 'current',
+                provenance: 'Runtime registry',
+              },
+            ],
+          })),
+        }),
+      },
+    ],
+  });
+  let checkoutId = 'fixture-checkout';
+  service.setWorkspaceToolOffer(async () => ({
+    checkoutId,
+    sessionKind: 'managed Codex',
+    restrictions: new Map([
+      ['ltcook_ried', undefined],
+      ['ltcook_deliver', 'Requires an authorized managed Pass.'],
+    ]),
+  }));
+  const scope = { kind: 'agent', agentId: 'fixture-agent' } as const;
+  const result = await service.snapshot(scope);
+  const ried = result.entries.find(({ name }) => name === 'ltcook_ried');
+  const deliver = result.entries.find(({ name }) => name === 'ltcook_deliver');
+  expect(ried?.observations).toMatchObject([
+    { claim: 'registered', state: 'confirmed' },
+    { claim: 'applicable', state: 'confirmed', checkoutId, nativeSessionId: 'native-session' },
+  ]);
+  expect(deliver?.observations.at(-1)).toMatchObject({
+    claim: 'applicable',
+    state: 'excluded',
+    reason: expect.stringContaining('Requires an authorized managed Pass.'),
+  });
+  checkoutId = 'previous-checkout';
+  const refreshed = await service.snapshot(scope, true);
+  expect(refreshed.entries.find(({ name }) => name === 'ltcook_ried')?.observations).toMatchObject([
+    { claim: 'registered', state: 'confirmed' },
+  ]);
+});
+
 test('manual Global refresh lists a configured Codex MCP server without contacting it', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'ltcook-catalog-mcp-'));
   let connections = 0;

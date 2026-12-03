@@ -268,7 +268,8 @@ async function runCase(input: {
     .filter(Boolean)
     .join('\n\n');
 
-  const referenceTool = catalog.tools.find(({ name }) => name === fixture.tool)!;
+  const referenceTool = tools.find(({ name }) => name === fixture.tool);
+  if (!referenceTool) throw new Error('The expected tool is unavailable in this evaluation.');
   const capabilityPrompt = capabilityQuestion(fixture, referenceTool.description);
   const inputFingerprint = hash(
     JSON.stringify({

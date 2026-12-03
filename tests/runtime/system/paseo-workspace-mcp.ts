@@ -904,7 +904,7 @@ async function exercise(
                         : 'ltcook_ried');
   argumentsJson = JSON.stringify(direct?.input ?? toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
-  inspectExpected = expectInspect;
+  inspectExpected = expectedCodexMode !== undefined || expectInspect;
   verifyRepositoryResult = verifyResult;
   const before = calls;
   let outcome = await agent.run(`Call ${tool}. Fixture phase ${phase}.`, {
@@ -1097,7 +1097,7 @@ async function exerciseManagedDeliver(
           assert.equal(result.local.branch, branch);
           assert.equal(result.local.head, head);
         },
-        false,
+        provider === 'codex',
       );
       if (provider === 'pi') {
         await writeFile(
@@ -1629,6 +1629,7 @@ try {
   const chatDocuments = path.join(chatRoot, 'agents', 'draft-pr');
   await mkdir(chatDocuments, { recursive: true });
   await writeFile(path.join(chatDocuments, 'PLAN.md'), 'Protected document');
+  await writeFile(path.join(chatRoot, 'settings.json'), '{"profiles":[{"name":"fixture"}]}');
   const outsideChat = path.join(fixture, 'chat-outside.txt');
   await writeFile(outsideChat, 'Original outside content');
   const regularChat = await active.api.agents.create({
@@ -1639,6 +1640,11 @@ try {
   assert.equal(deliveryRuntime?.managedSessionForAgent(regularChat.id), regularChat.id);
   expectedCodexMode = 'chat';
   try {
+    await exercise(regularChat, 'codex_managed_reads_inventory', undefined, (text) => {
+      const { value } = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+      assert.equal(value.workspaceRoot, chatRoot);
+    });
+    await exerciseInspect(regularChat, 'codex_managed_inspects_file');
     await exercise(
       regularChat,
       'codex_regular_chat_edit',

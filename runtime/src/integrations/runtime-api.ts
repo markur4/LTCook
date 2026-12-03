@@ -193,6 +193,9 @@ export class RuntimeApi {
   }
 
   setWorkspaceMcp(mcp: WorkspaceMcp): void {
+    mcp.setManagedCheckoutAuthorization(
+      (agentId, root) => this.runtime?.managedCodexAgent?.(agentId, root) === true,
+    );
     this.workspaceTools = { catalog: mcp.catalog, mcp };
   }
   setWorkspaceTools(catalog: ToolCatalog): void {
@@ -233,6 +236,7 @@ export class RuntimeApi {
     this.instructionAudit = service;
   }
   setCatalog(service: CatalogService, acceptObservation?: AcceptCatalogObservation): void {
+    service.setWorkspaceToolOffer(async (id) => this.workspaceTools?.mcp?.catalogToolOffer(id));
     this.catalog = { service, acceptObservation };
   }
 
@@ -660,6 +664,7 @@ export class RuntimeApi {
         workflowManaged,
       );
       const inspectGuidance = await mcp.inspectGuidance(token);
+      this.catalog?.service.invalidate({ kind: 'agent', agentId: input.nativeAgentId });
       response.writeHead(200).end(JSON.stringify({ token, inspectGuidance }));
     }),
     '/v1/mcp/revoke': postRoute('user', async ({ input, response }) => {
@@ -668,6 +673,7 @@ export class RuntimeApi {
       const mcp = this.workspaceTools?.mcp;
       this.activation.revokeRepositoryIndex(input.nativeAgentId);
       await mcp?.revoke(input.nativeAgentId);
+      this.catalog?.service.invalidate({ kind: 'agent', agentId: input.nativeAgentId });
       response.writeHead(200).end('{}');
     }),
 

@@ -751,6 +751,113 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
   }
 });
 
+test('managed Codex offers scoped inventory and Inspect across verified checkout transitions', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-mcp-managed-tools-'));
+  const first = path.join(root, 'first');
+  const second = path.join(root, 'second');
+  await Promise.all([mkdir(first), mkdir(second)]);
+  await Promise.all([
+    writeFile(path.join(first, 'value.json'), '{"value":"first checkout"}'),
+    writeFile(path.join(second, 'value.json'), '{"value":"second checkout"}'),
+  ]);
+  const authority = await localAuthority();
+  const ried = new RiedService(path.join(root, 'cache'), undefined, () => ({ PATH: '' }));
+  const tools = new ToolCatalog([...createTools(ried).definitions, createInspectTool()]);
+  const mcp = new WorkspaceMcp(tools, authority, undefined, undefined);
+  const api = new RuntimeApi(
+    undefined,
+    'fixture-runtime-authority',
+    authority,
+    new SessionActivation(),
+  );
+  api.setWorkspaceMcp(mcp);
+  let managedCheckout = first;
+  mcp.setManagedCheckoutAuthorization(
+    (id, checkout) => id === 'managed-codex' && checkout === managedCheckout,
+  );
+  const clients: Client[] = [];
+  async function connect(token: string) {
+    const client = new Client({ name: 'workspace-tools-fixture', version: '1' });
+    clients.push(client);
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`http://${authority}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${token}` } },
+      }),
+    );
+    return client;
+  }
+  async function expectTools(client: Client, names: string[]) {
+    expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(names.sort());
+  }
+
+  await api.listen();
+  try {
+    for (const id of ['ordinary-pi', 'ordinary-codex']) {
+      await expectTools(await connect(await mcp.grant(id, first, true, true)), [
+        'ltcook_explore_file',
+        'ltcook_repo_locate',
+        'ltcook_repo_search',
+        'ltcook_ried',
+      ]);
+    }
+    // Managed Pi owns native inventory. Its delivery-only MCP connection has no file-read grant.
+    await expectTools(await connect(await mcp.grant('managed-pi', first, false, false, true)), []);
+
+    const old = await connect(await mcp.grant('managed-codex', first, true, true, true, true));
+    await expectTools(old, [
+      'ltcook_explore_file',
+      'ltcook_repo_locate',
+      'ltcook_repo_search',
+      'ltcook_ried',
+    ]);
+    expect(await mcp.catalogToolOffer('managed-codex')).toMatchObject({
+      sessionKind: 'managed Codex',
+    });
+    expect(
+      (await mcp.catalogToolOffer('managed-codex'))?.restrictions.get('ltcook_deliver'),
+    ).toBeUndefined(); // Deliver is absent from this catalog.
+    const inspect = { name: 'ltcook_explore_file', arguments: { file: 'value.json', mode: 'get' } };
+    const summary = { name: 'ltcook_ried', arguments: { operation: 'summary' } };
+    expect((await old.callTool(summary)).structuredContent).toMatchObject({
+      value: { workspaceRoot: first },
+    });
+    expect(JSON.stringify((await old.callTool(inspect)).content)).toContain('first checkout');
+
+    managedCheckout = second;
+    await expect(old.listTools()).rejects.toThrow('authorized workspace');
+    expect((await old.callTool(inspect)).isError).toBe(true);
+    expect((await old.callTool(summary)).isError).toBe(true);
+    const current = await connect(await mcp.grant('managed-codex', second, true, true, true, true));
+    expect((await current.callTool(summary)).structuredContent).toMatchObject({
+      value: { workspaceRoot: second },
+    });
+    expect(JSON.stringify((await current.callTool(inspect)).content)).toContain('second checkout');
+    expect(
+      (
+        await current.callTool({
+          name: inspect.name,
+          arguments: { file: '../first/value.json' },
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await current.callTool({
+          name: summary.name,
+          arguments: { operation: 'map', target: '../first' },
+        })
+      ).isError,
+    ).toBe(true);
+    await mcp.revoke('managed-codex');
+    expect(await mcp.catalogToolOffer('managed-codex')).toBeUndefined();
+    await expect(current.listTools()).rejects.toThrow();
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await api.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
 test('MCP restart requires matching Paseo approval and MCP acceptance before queueing', async () => {
   const workspace = await mkdtemp(path.join(tmpdir(), 'ltcook-mcp-restart-'));
   const authority = await localAuthority();

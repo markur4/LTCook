@@ -23,6 +23,7 @@ interface RiedContext {
   id: string;
   workspaceRoot: string;
   boundWorkspace?: true;
+  repositoryWorkspace?: RepositoryWorkspace;
 }
 
 interface HostInventory {
@@ -219,7 +220,8 @@ export class RiedService {
   }
 
   private async openWorkspace(context: RiedContext): Promise<RepositoryWorkspace> {
-    const workspace = await openRepositoryWorkspace(context.workspaceRoot);
+    const workspace =
+      context.repositoryWorkspace ?? (await openRepositoryWorkspace(context.workspaceRoot));
     if (context.boundWorkspace && path.relative(workspace.root, context.workspaceRoot) !== '') {
       throw new RiedAccessError(
         'checkout-changed',
@@ -295,6 +297,11 @@ export class RiedService {
         ...(request.base ? { base: request.base } : {}),
         ...(filter && { filter }),
       });
+      if (context.repositoryWorkspace && git.value.worktreeEntries) {
+        git.value.worktreeEntries = git.value.worktreeEntries.filter(
+          (entry) => entry.path === workspace.root,
+        );
+      }
       return {
         ...this.detail(workspace, 'section', git),
         section: 'git',

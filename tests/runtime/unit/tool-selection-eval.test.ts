@@ -27,7 +27,9 @@ test('one tool-selection fixture covers every eligible production tool exactly o
   const workspace = await mkdtemp(path.join(tmpdir(), 'tool-selection-coverage-'));
   try {
     const { tools } = await captureToolSelectionCatalog(workspace);
-    const toolNames = toolSelectionFixtures.map(({ tool }) => tool);
+    const toolNames = toolSelectionFixtures
+      .map(({ tool }) => tool)
+      .filter((tool) => tool !== 'bash');
     expect(toolNames.toSorted()).toEqual(tools.map(({ name }) => name).toSorted());
     expect(toolSelectionPilotIds).toEqual([
       'explore-json',
@@ -37,6 +39,26 @@ test('one tool-selection fixture covers every eligible production tool exactly o
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
+});
+
+test('ordinary GitHub read rewards the native shell instead of a managed delivery tool', () => {
+  const fixtureId = 'check-ordinary-github-pr';
+  expect(
+    gradeToolSelection({
+      fixtureId,
+      answer: 'First choice: bash\nI would run gh pr view 42 --repo example/project --json state.',
+      status: 'complete',
+      toolCalls: [],
+    }).grade,
+  ).toBe('pass');
+  expect(
+    gradeToolSelection({
+      fixtureId,
+      answer: 'First choice: ltcook_deliver\nI would inspect the delivery scope.',
+      status: 'complete',
+      toolCalls: [],
+    }).grade,
+  ).toBe('wrong-tool');
 });
 
 test('each natural task prompt leaves its expected tool unnamed', () => {

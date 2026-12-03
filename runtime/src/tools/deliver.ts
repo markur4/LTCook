@@ -161,9 +161,10 @@ const deliverOutput = Type.Object({
 export type DeliverResult = Static<typeof deliverOutput> & Record<string, unknown>;
 
 export const deliverDescription =
-  'Manage the draft PR and delivery for an authorized preparation or Pass checkout. ' +
-  'Use status to inspect the binding, publish-document for managed records, and recover for interrupted operations. ' +
-  'Ordinary authorized Git remains available.';
+  'Deliver changes from an authorized managed preparation or Pass checkout. ' +
+  'Inspect status, diff, and history. Commit, push, publish the bound PR and its records, integrate, and clean up within the current authorization. ' +
+  'Use abandon for an explicitly abandoned bound PR and recover for interrupted operations. ' +
+  'Use ordinary authorized Git or GitHub operations for work outside a managed delivery context.';
 
 export function createDeliverTool(
   invoke: (input: DeliverInput, context: ToolContext) => Promise<DeliverResult>,
