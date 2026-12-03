@@ -9,6 +9,7 @@ import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { PassScheduler } from '../../../runtime/src/core/pass-scheduler.js';
 import {
   readWorkflowDocument,
   resolveWorkflow,
@@ -1432,6 +1433,71 @@ describe('authoritative planning workflow', () => {
       await f.runtime.close();
     }
   });
+  test('recovers a saved Plan approval after scheduling rejects without renewing consent', async () => {
+    const f = await fixture();
+    const sessionId = f.snapshot.session.id;
+    const user = { kind: 'user' } as const;
+    try {
+      await finishStages(f);
+      await answerMandatory(f);
+      const consent = approval(f);
+      await expect(
+        f.runtime.execute(sessionId, user, { ...consent, revision: 'stale' }),
+      ).rejects.toThrow('stale');
+      expect(f.runtime.snapshot(sessionId).passes).toHaveLength(0);
+
+      const sendsBefore = f.agents.sends.length;
+      const failure = new Error('injected scheduling rejection');
+      const scheduler = spyOn(PassScheduler.prototype, 'schedule').mockImplementationOnce(
+        async () => {
+          throw failure;
+        },
+      );
+      try {
+        await expect(f.runtime.execute(sessionId, user, consent)).rejects.toMatchObject({
+          kind: 'committed-follow-up-failed',
+          receipt: {
+            command: 'planning.approve',
+            planId: consent.planId,
+            revision: consent.revision,
+          },
+          cause: failure,
+        });
+      } finally {
+        scheduler.mockRestore();
+      }
+
+      const committed = f.runtime.snapshot(sessionId);
+      expect(committed.passes).toHaveLength(1);
+      expect(
+        committed.approvals.filter(({ scope }) => scope.action === 'plan.execute'),
+      ).toHaveLength(1);
+      expect(f.agents.sends).toHaveLength(sendsBefore);
+
+      await f.runtime.close();
+      const recovered = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents: f.agents,
+      });
+      try {
+        await recovered.openSession({ id: sessionId, workspaceRoot: f.original });
+        const resumed = recovered.snapshot(sessionId);
+        expect(resumed.passes.map(({ id }) => id)).toEqual(committed.passes.map(({ id }) => id));
+        expect(resumed.approvals).toEqual(committed.approvals);
+        expect(
+          resumed.tasks.filter(({ requestId }) => requestId?.endsWith(':execution-handoff')),
+        ).toHaveLength(1);
+        expect(f.agents.sends).toHaveLength(sendsBefore + 1);
+      } finally {
+        await recovered.close();
+      }
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
   for (const uncertain of [false, true]) {
     test(`CLI approval persists one Leader handoff without replay (uncertain=${uncertain})`, async () => {
       const f = await fixture();

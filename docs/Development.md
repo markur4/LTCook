@@ -229,6 +229,13 @@ The Session Memory domain owns its timeline message types and text
 processing. The Paseo integration translates canonical host events into
 those message types and preserves the existing runtime dispatch provenance.
 
+Core command families declare their handlers and ordered follow-up effects
+together in `runtime/src/core`. The command dispatcher coordinates those
+effects and carries the saved record's identity when follow-up work fails.
+`native-member-lifecycle.ts` owns the native inventory, in-flight binding
+creation, and member reconciliation. It uses the current checkout authority
+and the existing subagent archive lifecycle.
+
 The Pass scheduler in `runtime/src/core/pass-scheduler.ts` owns each
 Session's scheduling queue and selects scheduled assignments. It delegates
 native delivery to RuntimeController. The Session projection in
