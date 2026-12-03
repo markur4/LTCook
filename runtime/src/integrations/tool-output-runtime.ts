@@ -1,0 +1,224 @@
+import { createHash } from 'node:crypto';
+import type { PaseoApi } from '@getpaseo/client';
+import { z } from 'zod';
+import { canonicalWorkspace } from '../core/workspace.js';
+import { isOpenAiProvider, assertOfficialEndpoint } from './codex-auth.js';
+import {
+  ActivityAnchorSchema,
+  ToolOutputCompressionDetailsSchema,
+} from '../paseo-plugin/shared/activity.js';
+import { timelineAnchor, timelineTime } from '../paseo-plugin/server/activity-uses.js';
+import { createHostedToolOutputCompression } from '../services/tool-output-compression.js';
+import type { RuntimeActor, RuntimeController } from '../workflow-api/index.js';
+
+const location = z.object({
+  workspaceId: z.string().min(1).max(256),
+  occurrence: ActivityAnchorSchema.extend({ kind: z.literal('tool') }),
+});
+const source = z.object({
+  nativeSessionId: z.string().min(1).max(256),
+  cwd: z.string().min(1).max(4096),
+});
+const requestSchema = z.discriminatedUnion('action', [
+  source.extend({
+    action: z.literal('project'),
+    callId: z.string().min(1).max(512),
+    completedAt: z.number().safe().nonnegative(),
+    text: z.string().max(64_000),
+    bypass: z.boolean(),
+    provider: z.string(),
+    providerEndpoint: z.string(),
+  }),
+  source.extend({ action: z.literal('access') }),
+  source.extend({
+    action: z.literal('record'),
+    location,
+    details: ToolOutputCompressionDetailsSchema.omit({ originalText: true }).extend({
+      text: z.string().max(5000).optional(),
+    }),
+  }),
+  location.extend({
+    action: z.literal('read'),
+    agentId: z.string().min(1).max(256),
+  }),
+]);
+
+function evidenceKey(agentId: string, value: z.infer<typeof location>) {
+  const { workspaceId, occurrence } = value;
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        agentId,
+        workspaceId,
+        occurrence.epoch,
+        occurrence.position,
+        occurrence.turnId ?? null,
+        occurrence.id,
+      ]),
+    )
+    .digest('hex');
+}
+
+type AuthorizationRuntime = Pick<
+  RuntimeController,
+  | 'resolvePassWorktree'
+  | 'managedSessionForAgent'
+  | 'isAgentBound'
+  | 'readToolOutputEvidence'
+  | 'recordToolOutputEvidence'
+>;
+type Compression = ReturnType<typeof createHostedToolOutputCompression>;
+type ProviderApproval = (provider: string, endpoint: string) => boolean;
+export type ToolOutputDependencies = {
+  extractor?: Compression;
+  permitsProvider?: ProviderApproval;
+};
+
+function matchesExtractorProvider(environment: NodeJS.ProcessEnv): ProviderApproval {
+  return (provider, endpoint) => {
+    if (!isOpenAiProvider(provider) || environment.LTCOOK_MODEL_SMOL?.split('/')[0] !== provider)
+      return false;
+    try {
+      assertOfficialEndpoint(provider, endpoint);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+/** Project only fresh output supplied by a managed native agent. Retain evidence against Paseo's canonical occurrence. */
+export function createToolOutputRuntime(
+  environment: NodeJS.ProcessEnv,
+  {
+    extractor = createHostedToolOutputCompression(environment),
+    permitsProvider = matchesExtractorProvider(environment),
+  }: ToolOutputDependencies = {},
+) {
+  let host: PaseoApi | undefined;
+  const enabled = environment.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false';
+  return {
+    attach(api: PaseoApi) {
+      host = api;
+    },
+    async handle(
+      runtime: AuthorizationRuntime,
+      actor: RuntimeActor,
+      sessionId: string | undefined,
+      payload: unknown,
+      signal: AbortSignal,
+    ): Promise<unknown> {
+      const request = requestSchema.parse(payload);
+      if (!host) return undefined;
+      if (request.action === 'read') {
+        if (actor.kind !== 'user') return undefined;
+        const definition = await host.agents.ref(request.agentId).refresh();
+        const agent = definition?.agent;
+        if (!agent || agent.archivedAt || agent.workspaceId !== request.workspaceId)
+          return undefined;
+        const session = runtime.managedSessionForAgent(agent.id) ?? agent.labels['ltcook.session'];
+        return session
+          ? runtime.readToolOutputEvidence(session, evidenceKey(agent.id, request))
+          : undefined;
+      }
+
+      if (
+        actor.kind !== 'agent' ||
+        !sessionId ||
+        !runtime.isAgentBound(sessionId, actor.nativeAgentId)
+      )
+        return undefined;
+      const handle = host.agents.ref(actor.nativeAgentId);
+      const [resolved, definition] = await Promise.all([
+        runtime.resolvePassWorktree(sessionId, actor.nativeAgentId, signal),
+        handle.refresh(),
+      ]);
+      const agent = definition?.agent;
+      if (
+        !agent ||
+        agent.archivedAt ||
+        (agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId) !==
+          request.nativeSessionId ||
+        (resolved.kind !== 'original' && resolved.kind !== 'assigned') ||
+        canonicalWorkspace(resolved.path) !== canonicalWorkspace(request.cwd) ||
+        canonicalWorkspace(agent.cwd) !== canonicalWorkspace(request.cwd)
+      )
+        return undefined;
+      if (request.action === 'access') return { allowed: true };
+      if (!enabled) return undefined;
+      if (request.action === 'record') {
+        const { workspaceId, occurrence } = request.location;
+        if (workspaceId !== agent.workspaceId) return undefined;
+        const page = await handle.timeline.refetch({
+          direction: 'after',
+          cursor: { epoch: occurrence.epoch, seq: Math.max(0, occurrence.position - 1) },
+          projection: 'canonical',
+          limit: 8,
+        });
+        if (
+          page.epoch !== occurrence.epoch ||
+          page.gap ||
+          page.error ||
+          !page.entries.some(
+            (entry) =>
+              entry.seqEnd === occurrence.position &&
+              entry.turnId === occurrence.turnId &&
+              entry.item.type === 'tool_call' &&
+              entry.item.callId === occurrence.id &&
+              entry.item.status !== 'running',
+          )
+        )
+          return undefined;
+        runtime.recordToolOutputEvidence(
+          sessionId,
+          evidenceKey(agent.id, request.location),
+          request.details,
+        );
+        return { recorded: true };
+      }
+
+      const page = await handle.timeline.refetch({
+        direction: 'tail',
+        projection: 'canonical',
+        limit: 64,
+      });
+      if (!page.epoch || !page.agent || page.agent.id !== agent.id || page.error || page.gap)
+        return undefined;
+      const turnId = page.agent.activeTurn?.turnId;
+      const calls = page.entries.filter(
+        (entry) =>
+          entry.item.type === 'tool_call' &&
+          entry.item.callId === request.callId &&
+          entry.item.status !== 'running' &&
+          turnId &&
+          entry.turnId === turnId &&
+          Math.abs(timelineTime(entry.timestamp) - request.completedAt) <= 5000,
+      );
+      if (calls.length !== 1) return undefined;
+      const call = calls[0]!;
+      const occurrence = timelineAnchor(
+        call.item,
+        page.epoch,
+        call.seqEnd,
+        timelineTime(call.timestamp),
+        call.turnId,
+      );
+      if (!occurrence) return undefined;
+
+      // Reuse the current provider's disclosure boundary. Local and different
+      // provider agents cannot send their original output to the host extractor.
+      const decision = await extractor.project({
+        text: request.text,
+        partition: request.provider,
+        authorized: !request.bypass && permitsProvider(request.provider, request.providerEndpoint),
+        signal,
+      });
+      return {
+        location: { workspaceId: agent.workspaceId, occurrence },
+        decision: request.bypass
+          ? { ...decision, status: 'bypassed', reason: 'native-output-requested' }
+          : decision,
+      };
+    },
+  };
+}

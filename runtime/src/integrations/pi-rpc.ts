@@ -425,10 +425,24 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                       pathToFileURL(extensionFile).href
                     )) as typeof import('./pi-extension.js');
                     if (managed) {
-                      await activate(pi, () => guidance!.inspection, {
-                        nativeSessionId: sessionManager.getSessionId(),
-                        servers: mcpServers,
-                      });
+                      const qualifyBash =
+                        !parsed.noTools &&
+                        !parsed.noBuiltinTools &&
+                        !parsed.excludeTools?.length &&
+                        (parsed.tools?.includes('bash') ||
+                          (!parsed.tools &&
+                            (settingsManager.getDefaultTools()?.includes('bash') ?? true)));
+                      await activate(
+                        pi,
+                        () => guidance!.inspection,
+                        { nativeSessionId: sessionManager.getSessionId(), servers: mcpServers },
+                        qualifyBash
+                          ? () => ({
+                              commandPrefix: settingsManager.getShellCommandPrefix(),
+                              shellPath: settingsManager.getShellPath(),
+                            })
+                          : undefined,
+                      );
                     } else if (!injectedWorkspaceTools) {
                       const sessionId = sessionManager.getSessionId();
                       activateStandaloneRied(pi, cwd, sessionId);

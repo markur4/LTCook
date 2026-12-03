@@ -600,6 +600,7 @@ async function run(): Promise<void> {
     });
     runtime = runtimeController;
     const nativeApi = host.api;
+    api.setToolOutputHost(nativeApi);
     api.setSubagentWorkspaceLookup(async (id) => {
       const result = await nativeApi.agents.ref(id).refresh();
       return result && !result.agent.archivedAt && result.agent.workspaceId

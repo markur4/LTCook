@@ -43,6 +43,9 @@ class RuntimeSettings(rc.Config):
     browser_home: str = rc.field("LTCOOK_BROWSER_HOME", default="")
     codesearch_enabled: bool = rc.field("LTCOOK_CODESEARCH_ENABLED", default=True)
     inspect_enabled: bool = rc.field("LTCOOK_INSPECT_ENABLED", default=True)
+    tool_output_compression_enabled: bool = rc.field(
+        "LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED", default=True
+    )
     context7_enabled: bool = rc.field("LTCOOK_CONTEXT7_ENABLED", default=False)
     context7_url: str = rc.field(
         "LTCOOK_CONTEXT7_URL", default="https://mcp.context7.com/mcp"

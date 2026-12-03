@@ -22,6 +22,8 @@ import {
 import type { CatalogService } from '../services/catalog/service.js';
 import type { EvalRunService } from '../evals/service.js';
 import type { PaseoHost } from './paseo.js';
+import type { PaseoApi } from '@getpaseo/client';
+import { createToolOutputRuntime, type ToolOutputDependencies } from './tool-output-runtime.js';
 import type { PaseoWorkspaceServices } from './paseo-workspace-services.js';
 import type { ConversationRecords } from '../session-memory/conversation.js';
 import {
@@ -176,6 +178,12 @@ async function streamWorktrees(
 }
 
 export class RuntimeApi {
+  private toolOutput?: ReturnType<typeof createToolOutputRuntime>;
+
+  setToolOutputHost(api: PaseoApi, dependencies?: ToolOutputDependencies): void {
+    this.toolOutput ??= createToolOutputRuntime(this.environment, dependencies);
+    this.toolOutput.attach(api);
+  }
   private server: Server | undefined;
   private memory?: ConversationRecords;
   private memoryContext?: (
@@ -264,7 +272,7 @@ export class RuntimeApi {
     private readonly secret: string,
     private readonly listenAddress: string,
     private readonly activation: SessionActivation,
-    _startupEnvironment: NodeJS.ProcessEnv = process.env,
+    private readonly environment: NodeJS.ProcessEnv = process.env,
     private readonly telemetry?: Telemetry,
     private readonly services: RuntimeApiServices = {},
   ) {
@@ -451,6 +459,7 @@ export class RuntimeApi {
       catalogRoute !== undefined ||
       [
         '/v1/model/catalog',
+        '/v1/tool-output-compression',
         '/v1/model/resolve',
         '/v1/model/aliases/read',
         '/v1/model/aliases/edit',
@@ -934,6 +943,30 @@ export class RuntimeApi {
         return;
       }
       const runtime = this.runtime;
+      if (request.url === '/v1/tool-output-compression') {
+        const cancel = new AbortController();
+        const closed = () => cancel.abort();
+        response.once('close', closed);
+        try {
+          const value =
+            runtime &&
+            (await this.toolOutput?.handle(
+              runtime,
+              actor,
+              input.sessionId,
+              parsed,
+              AbortSignal.any([
+                cancel.signal,
+                this.shutdownController.signal,
+                AbortSignal.timeout(20_000),
+              ]),
+            ));
+          response.writeHead(value ? 200 : 403).end(JSON.stringify(value ?? {}));
+        } finally {
+          response.removeListener('close', closed);
+        }
+        return;
+      }
       if (sessionRoute) {
         await handleSessionRoute(sessionRoute, parsed, response, actor, {
           runtime,

@@ -292,6 +292,8 @@ export type PassWorktreeResolution =
   | { kind: 'pending' | 'invalid' | 'ambiguous' | 'unavailable'; reason: string; passId?: string };
 
 export interface RuntimeController {
+  readToolOutputEvidence(sessionId: string, key: string): unknown;
+  recordToolOutputEvidence(sessionId: string, key: string, value: unknown): void;
   managedSessionForAgent(nativeAgentId: string): string | undefined;
   isAgentBound(sessionId: string, nativeAgentId: string): boolean;
   resolvePassWorktree(

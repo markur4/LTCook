@@ -35,6 +35,7 @@ import { sessionMemoryDescription, sessionMemoryInput } from '../tools/session-m
 import { isWebTool, webDefinitions } from '../tools/web.js';
 import { loadTeam } from './team-loader.js';
 import { nativeToolAllowed } from './native-policy.js';
+import { installPiToolOutputCompression } from './pi-tool-output.js';
 import { paseoEvaluationEnvironment } from './native-guidance.js';
 import { decisionTitle, formatPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
@@ -68,6 +69,7 @@ export default async function activate(
   pi: ExtensionAPI,
   inspection?: () => GuidanceInspection,
   catalog?: { nativeSessionId: string; servers: readonly { name: string; config: unknown }[] },
+  bashOptions?: Parameters<typeof installPiToolOutputCompression>[2],
 ): Promise<void> {
   const nativeAgentId = process.env.LTCOOK_NATIVE_AGENT_ID;
   const sessionId = process.env.LTCOOK_SESSION_ID;
@@ -431,6 +433,13 @@ export default async function activate(
     }
   });
   const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
+  const outputCompression =
+    bashOptions &&
+    !bugScan &&
+    !member.readOnly &&
+    process.env.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false'
+      ? installPiToolOutputCompression(pi, rpc, bashOptions)
+      : undefined;
   pi.on('tool_call', async (event, ctx) => {
     if (passWorktree && path.resolve(ctx.cwd) !== passWorktree)
       return { block: true, reason: 'The native session is outside its assigned Pass checkout.' };
@@ -475,6 +484,11 @@ export default async function activate(
       const authorization = (await response.json()) as { allowed?: boolean; reason?: string };
       if (authorization.allowed !== true)
         return { block: true, reason: authorization.reason ?? 'Runtime denied tool execution.' };
+      if (event.toolName === 'bash' && !event.parentToolCallId)
+        outputCompression?.admitted(
+          event.toolCallId,
+          'nativeOutput' in event.input && event.input.nativeOutput === true,
+        );
     } catch {
       return {
         block: true,
