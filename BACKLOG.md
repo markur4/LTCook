@@ -67,8 +67,19 @@ The earlier CSC coordination [#196](https://github.com/markur4/LTCook/pull/196) 
 <a id="issue-100"></a>
 <a id="issue-187"></a>
 <a id="native-workflow-modes"></a>
+<a id="approved-csc-sequence-and-follow-up-queue"></a>
 
 Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCook/pull/132) superseded the old production Memory decomposition and [#76](https://github.com/markur4/LTCook/pull/76), [#178](https://github.com/markur4/LTCook/pull/178) delivered model ownership (#100). [#192](https://github.com/markur4/LTCook/pull/192) and [#193](https://github.com/markur4/LTCook/pull/193) are merged. See [code-smells.md](code-smells.md) for all historical finding dispositions.
+
+<a id="in-progress--managed-codex"></a>
+<a id="issue-203"></a>
+
+[PR #209](https://github.com/markur4/LTCook/pull/209) delivered native managed Codex conversations and closed [#203](https://github.com/markur4/LTCook/issues/203).
+
+<a id="native-deliver-and-run"></a>
+<a id="issue-144"></a>
+
+Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182](https://github.com/markur4/LTCook/pull/182). Run was retired. [#147](https://github.com/markur4/LTCook/pull/147) closed unmerged, and [#211](https://github.com/markur4/LTCook/pull/211) removed the active [#144](https://github.com/markur4/LTCook/issues/144) backlog entry.
 
 <a id="issue-204"></a>
 <a id="planned-pass--csc-follow-up-1-core-command-and-native-lifecycle-ownership"></a>
@@ -114,6 +125,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <br>
 
+<a id="planned-pass--detached-runtime-uninstall"></a>
+
 # Planned Pass 4 — Detached runtime uninstall
 
 <a id="issue-105"></a>
@@ -125,7 +138,7 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 - **Observed while:** Aligning uninstall with the AppRC lifecycle.
 - **Why not fixed now:** Automatic shutdown needs authenticated listener and runtime identity.
 - **Evidence:** Cleanup stops Compose. The detached Node runtime can remain live while uninstall removes managed state.
-- **Context:** The removal guide requires explicit stop commands today.
+- **Context:** The active implementation is [PR #222](https://github.com/markur4/LTCook/pull/222).
 - **Suggested next step:** Reuse the authenticated runtime stop path and fail safely when the recorded runtime cannot be confirmed stopped.
 
 <br>
@@ -139,6 +152,11 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 # Planned Pass — Local evaluation reliability
 
+Use the existing local evaluation setup for both issues and report separate
+results. Review current evidence and run bounded qualification during
+preparation where needed. Close findings that no longer reproduce. Propose
+implementation only for a demonstrated current defect.
+
 <a id="issue-106"></a>
 
 ## P1 / E1 [Tooling] - _Investigate intermittent Agent Evals retries_
@@ -146,10 +164,9 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 - **Issue:** https://github.com/markur4/LTCook/issues/106
 - **Area:** `runtime/src/evals/` and `runtime/src/integrations/pi-extension.ts`
 - **Observed while:** Verifying Agent Evals diagnostics.
-- **Why not fixed now:** The evidenced retries need focused diagnosis.
-- **Evidence:** Repeated runs varied in attempts and blocking behavior.
-- **Context:** Use retained sanitized diagnostics.
-- **Suggested next step:** Investigate recurring timeouts or tool loops before raising routine repetition.
+- **Why not fixed now:** The historical retry variation predates current safeguards and does not establish a current defect.
+- **Evidence:** The [triage record](https://github.com/markur4/LTCook/issues/106#issuecomment-7386657202) links the current safeguards and explains the limits of the older runs.
+- **Suggested next step:** Inspect recent sanitized traces and run a bounded local reproduction if needed. Close as stale if no actionable failure remains. Keep the existing repetition and success criteria.
 
 
 <a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
@@ -160,9 +177,9 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 - **Issue:** https://github.com/markur4/LTCook/issues/104
 - **Area:** `runtime/src/tools/summarize.ts` and the summarization evaluations.
 - **Observed while:** Qualifying local summarizers with fixed operational passages.
-- **Why not fixed now:** Candidate settings need comparison in the existing qualification suite.
-- **Evidence:** Some attempts omitted operational identifiers or reversed a recovery decision.
-- **Suggested next step:** Compare prompts or generation settings using the existing qualification before changing the default.
+- **Why not fixed now:** The latest overall qualification was blocked by an invalid source quotation from the grader.
+- **Evidence:** The [triage record](https://github.com/markur4/LTCook/issues/104#issuecomment-7386655436) records a 17/17 baseline and distinguishes the grading failure from earlier summary omissions.
+- **Suggested next step:** Verify grading and run bounded qualification on the current production profile. Close if it passes. Fix only a demonstrated omission, reversed decision, or cutoff.
 
 <br>
 
