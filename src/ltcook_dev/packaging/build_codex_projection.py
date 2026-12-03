@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -76,6 +77,8 @@ def build_codex_projection(tree: Path, staging: Path) -> None:
     source = checkout / "codex-rs"
     _normalize_workspace_lock(source)
     target_dir = staging / "codex-projection-target"
+    # > Do not make the shipped binary depend on the build host's shared libraries.
+    build_environment = {**os.environ, "OPENSSL_STATIC": "1", "BZIP2_STATIC": "1"}
     subprocess.run(
         (
             "cargo",
@@ -92,6 +95,7 @@ def build_codex_projection(tree: Path, staging: Path) -> None:
             "codex",
         ),
         cwd=source,
+        env=build_environment,
         check=True,
     )
     output = tree / CODEX_ASSET
@@ -99,6 +103,17 @@ def build_codex_projection(tree: Path, staging: Path) -> None:
     binary = output / "codex"
     shutil.copyfile(target_dir / CODEX_TARGET / "release/codex", binary)
     binary.chmod(0o755)
+    probe_environment = dict(os.environ)
+    probe_environment.pop("LD_LIBRARY_PATH", None)
+    version = subprocess.check_output(
+        (str(binary), "--version"),
+        cwd=staging,
+        text=True,
+        env=probe_environment,
+        timeout=15,
+    ).strip()
+    if version != f"codex-cli {CODEX_VERSION}":
+        raise ValueError(f"Unexpected packaged Codex version: {version}")
     for notice in ("LICENSE", "NOTICE"):
         shutil.copyfile(checkout / notice, output / notice)
     (output / "build.json").write_text(

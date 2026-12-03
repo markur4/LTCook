@@ -1146,7 +1146,9 @@ inside its private export and calls the SDK snapshot/native APIs. It emits
 ignored `.cache/apprc/`. Native compilation requires uv >=0.11.6 and Rust/LLVM;
 the SDK accepts supported newer uv versions as well.
 The native Linux build also compiles the pinned Codex projection patch in
-private staging using the upstream Rust toolchain. The bundle records the
+private staging using the upstream Rust toolchain. OpenSSL and bzip2 link
+statically so the executable can start without the build host’s library path.
+The bundle records the
 source revision, target, patch and executable digests, and upstream notices.
 The runtime selects the installed private binary through Paseo’s Codex
 provider command. It does not replace the standalone Codex used for shared
