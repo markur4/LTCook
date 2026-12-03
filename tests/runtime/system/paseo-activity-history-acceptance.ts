@@ -249,7 +249,7 @@ async function verifyBrowser(agentId: string, childId: string) {
   await choose(`${scope} [aria-label="Recent"]`);
   await browser('wait', `${card} [aria-label*="32 recent,"]`);
   const child = `[data-testid="ltcook-activity-agent-${childId}"]`;
-  await choose(`${child} [aria-label*=" recent,"]`);
+  await choose(`${child} [aria-label="Expand History sample two details"]`);
   await choose(`${child} [aria-label="Session History"]`);
   const childSearch = `${child} [data-testid="ltcook-activity-history-search"]`;
   await browser('fill', childSearch, 'echo');

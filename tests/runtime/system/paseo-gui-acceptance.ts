@@ -1422,7 +1422,8 @@ acceptance: try {
   const createFixtureProfile = (selection: string) =>
     host.api.agents.create({
       cwd: workspace,
-      config: { provider: 'ltcook', model: 'fixture/test' },
+      title: `Fixture ${selection} Leader`,
+      config: { provider: 'ltcook/fixture/test' },
       metadata: { 'ltcook.team': selection },
     });
   await openFixtureChat(leaderId);

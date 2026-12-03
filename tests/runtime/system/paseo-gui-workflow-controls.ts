@@ -243,6 +243,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     acceptance: 'Record deterministic evidence',
   })) as { id: string };
   await openExplorerPanel('Tasks');
+  await browser('wait', '--text', 'Pause Goal');
   await clickButton('Pause Goal');
   await waitForState('pausing Goal', () => runtime.snapshot(leaderId).goal?.status === 'pausing');
   await runtime.execute(leaderId, owner, {
