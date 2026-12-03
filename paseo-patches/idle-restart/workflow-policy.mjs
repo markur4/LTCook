@@ -108,6 +108,8 @@ export function managedCodexLaunch(launchPrefix, policy) {
       '-c',
       'shell_environment_policy.inherit="none"',
       '-c',
+      'shell_environment_policy.set.PATH="/usr/local/bin:/usr/bin:/bin"',
+      '-c',
       'default_permissions=":read-only"',
     ];
     for (const [kind, name] of Object.entries(profile)) {

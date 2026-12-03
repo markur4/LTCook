@@ -1645,7 +1645,7 @@ try {
       {
         nativeTool: 'exec_command',
         input: {
-          cmd: 'printf "regular chat" > example.txt && test "$(/bin/cat example.txt)" = "regular chat"',
+          cmd: 'printf "regular chat" > example.txt && test "$(cat example.txt)" = "regular chat"',
         },
       },
       (text) => assert.match(text, /exited with code 0/),
