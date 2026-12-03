@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Deliver publishes managed Goal and Plan revisions on the authorized Plan
+  anchor and retains acknowledged document links after checkout retirement.
+
 - Managed Goals can start with one exact Plan approval and continue through
   dependent, conditional, and bounded Passes. The runtime persists pause,
   resume, and completion based on accepted Task and delivery evidence.

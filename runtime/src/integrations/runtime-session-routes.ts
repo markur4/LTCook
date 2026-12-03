@@ -273,7 +273,10 @@ const sessionRoutes = {
       typeof planId !== 'string' ||
       !planId ||
       (passId !== undefined && (typeof passId !== 'string' || !passId)) ||
-      (document !== 'design' && document !== 'plan' && document !== 'tasks') ||
+      (document !== 'goal' &&
+        document !== 'design' &&
+        document !== 'plan' &&
+        document !== 'tasks') ||
       (tasksScopeId !== undefined &&
         (document !== 'tasks' ||
           typeof tasksScopeId !== 'string' ||

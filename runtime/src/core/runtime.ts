@@ -707,18 +707,32 @@ export class RuntimeController implements RuntimeControllerContract {
     if (plan.preparationOnly && !abandoned && action !== 'status')
       throw new Error('Continue settled Design preparation before PR publication.');
     const preparation = checkout.id.startsWith('preparation:') && plan.stage !== 'approved';
+    const recoveringPreparation =
+      checkout.id.startsWith('preparation:') &&
+      plan.stage === 'approved' &&
+      (action === 'status' ||
+        action === 'recover' ||
+        this.admittedPublication(
+          {
+            sessionId: session.id,
+            passId: checkout.passId,
+            scopeId: selection,
+          },
+          mutation,
+        ));
     const delivered = checkout.state === 'released' && checkout.integratedRevision !== undefined;
     if (
       (action === 'abandon' && !abandoned) ||
       (!abandoned &&
         !preparation &&
+        !recoveringPreparation &&
         !delivered &&
         !this.scheduler.isActiveExecutionPass(session.id, checkout.passId))
     )
       throw new Error('The publication scope is not active or retained.');
     const phase = abandoned
       ? 'abandoned'
-      : preparation
+      : preparation || recoveringPreparation
         ? 'preparation'
         : delivered
           ? 'cleanup'
@@ -739,6 +753,17 @@ export class RuntimeController implements RuntimeControllerContract {
 
   private validateDeliveryPublication(binding: DeliverBinding, mutation?: DeliverMutation): void {
     const publication = mutation?.publication;
+    const goal =
+      publication && binding.planId && this.goals.forPlan(binding.sessionId, binding.planId);
+    if (
+      goal &&
+      goal.approvedLink &&
+      ['pausing', 'paused'].includes(goal.status) &&
+      !this.admittedPublication(binding, mutation)
+    )
+      throw new Error(
+        'Goal pause holds new publication operations. Recover admitted work by operation ID.',
+      );
     if (publication?.kind === 'index')
       this.assertPublishableMarkdown(binding, publication.markdown);
     if (publication?.kind === 'lifecycle') {
@@ -751,6 +776,19 @@ export class RuntimeController implements RuntimeControllerContract {
         throw new Error('Preparation can publish only its preparation lifecycle.');
     }
     if (mutation?.prContent) this.assertPublishableMarkdown(binding, mutation.prContent);
+  }
+
+  private admittedPublication(
+    binding: Pick<DeliverBinding, 'sessionId' | 'passId' | 'scopeId'>,
+    mutation?: DeliverMutation,
+  ): boolean {
+    if (!mutation?.operationId || !mutation.publication) return false;
+    return this.deliverJournal(binding).some(
+      ({ id, outcome, checkpoint }) =>
+        id === mutation.operationId &&
+        ['pending', 'unknown'].includes(outcome.status) &&
+        JSON.stringify(checkpoint.publicationRequest) === JSON.stringify(mutation.publication),
+    );
   }
 
   deliverSession(nativeAgentId: string): string | undefined {
@@ -904,16 +942,30 @@ export class RuntimeController implements RuntimeControllerContract {
     const document = input.document;
     let markdown: string;
     let revision: string | undefined;
-    if (document === 'plan' || document === 'design') {
+    const goal = this.goals.forPlan(binding.sessionId, plan.id);
+    if (document === 'goal' || document === 'plan' || document === 'design') {
       const anchor = workflowAnchorCheckout(
         plan,
         this.store.records<PassWorktreeRecord>(binding.sessionId, passWorktreeRecords),
         this.preparationCheckoutId(plan.id),
+        goal?.skippedPassIds,
       );
       if (binding.scopeId !== (anchor?.deliveryScopeId ?? anchor?.id) || input.body !== undefined)
         return undefined;
     }
-    if (document === 'plan') {
+    if (document === 'goal') {
+      if (input.path !== undefined) return undefined;
+      if (!goal) return undefined;
+      const reference = this.planning.presented(binding.sessionId, plan.id)?.goal;
+      const goalRevision = goal.approvedRevision
+        ? this.goals.approved(binding.sessionId, goal.id)
+        : reference?.id === goal.id
+          ? this.goals.revision(binding.sessionId, goal.id, reference.revision)
+          : undefined;
+      if (!goalRevision) return undefined;
+      markdown = goalRevision.markdown;
+      revision = goalRevision.revision;
+    } else if (document === 'plan') {
       const presented = this.planning.presented(binding.sessionId, plan.id);
       if (!presented) return undefined;
       if (input.path && path.resolve(binding.worktree, input.path) !== plan.plan.path)
@@ -948,7 +1000,17 @@ export class RuntimeController implements RuntimeControllerContract {
       } else return undefined;
     }
     this.assertPublishableMarkdown(binding, markdown);
-    return { markdown, revision };
+    const repositoryRoots = new Set(
+      plan.passSpecs?.flatMap(({ repositories }) => repositories.map(({ root }) => root)),
+    );
+    const requirePrivateRepository =
+      (document === 'goal' || document === 'plan') &&
+      (repositoryRoots.size !== 1 || !repositoryRoots.has(binding.repositoryRoot));
+    return {
+      markdown,
+      revision,
+      ...(requirePrivateRepository && { requirePrivateRepository: true as const }),
+    };
   }
 
   private deliveryTasksMarkdown(binding: DeliverBinding): string {
@@ -1005,8 +1067,18 @@ export class RuntimeController implements RuntimeControllerContract {
   }
 
   private assertPublishableMarkdown(binding: DeliverBinding, markdown: string): void {
-    const privatePaths = [binding.worktree, binding.repositoryRoot, process.env.HOME].filter(
-      (value): value is string => Boolean(value && path.isAbsolute(value) && value.length > 3),
+    const plan = binding.planId && this.planning.get(binding.sessionId, binding.planId);
+    const repositories = plan
+      ? plan.passSpecs?.flatMap(({ repositories }) => repositories.map(({ root }) => root))
+      : [];
+    const privatePaths = [
+      binding.worktree,
+      binding.repositoryRoot,
+      process.env.HOME,
+      this.planning.documentsDirectory,
+      ...(repositories ?? []),
+    ].filter((value): value is string =>
+      Boolean(value && path.isAbsolute(value) && value.length > 3),
     );
     if (
       privatePaths.some((location) => markdown.includes(location)) ||
@@ -1067,7 +1139,13 @@ export class RuntimeController implements RuntimeControllerContract {
     const plan = this.planning.get(sessionId, binding.planId);
     if (plan.preparationOnly && binding.phase !== 'abandoned') return;
     const checkouts = this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords);
-    const primary = workflowAnchorCheckout(plan, checkouts, this.preparationCheckoutId(plan.id));
+    const goal = this.goals.forPlan(sessionId, plan.id);
+    const primary = workflowAnchorCheckout(
+      plan,
+      checkouts,
+      this.preparationCheckoutId(plan.id),
+      goal?.skippedPassIds,
+    );
     const anchorScope = primary?.deliveryScopeId ?? primary?.id;
     const context: ToolContext = {
       sessionId,
@@ -1114,6 +1192,7 @@ export class RuntimeController implements RuntimeControllerContract {
       return;
     }
     if (queued?.length) status = await invoke({ action: 'status' });
+    if (goal?.approvedLink && ['pausing', 'paused'].includes(goal.status)) return;
     let remote = status.remote as DeliverRemoteResult | undefined;
     if (!remote?.pullRequest && binding.phase === 'preparation' && !binding.worktreeRetired) {
       // > Resolve the exact, publishable Design before its bytes can be committed.
@@ -1142,15 +1221,19 @@ export class RuntimeController implements RuntimeControllerContract {
     if (!remote?.pullRequest) return;
     if (binding.phase === 'preparation') {
       await invoke({ action: 'publish-document', document: 'design' });
-      if (plan.stage === 'awaiting-approval')
+      if (plan.stage === 'awaiting-approval') {
+        if (goal) await invoke({ action: 'publish-document', document: 'goal' });
         await invoke({ action: 'publish-document', document: 'plan' });
+      }
       await invoke({
         action: 'set-lifecycle',
         label: plan.stage === 'awaiting-approval' ? 'planned' : 'preparing',
       });
     } else {
-      if (binding.scopeId === anchorScope)
+      if (binding.scopeId === anchorScope) {
+        if (goal) await invoke({ action: 'publish-document', document: 'goal' });
         await invoke({ action: 'publish-document', document: 'plan' });
+      }
       await invoke({ action: 'publish-document', document: 'tasks' });
       const currentLabel = (status.publication as DeliverPublicationState | undefined)?.lifecycle;
       if (binding.worktreeRetired || remote.pullRequestState === 'MERGED')
@@ -1174,13 +1257,14 @@ export class RuntimeController implements RuntimeControllerContract {
     const anchorRemote = anchor?.remote as DeliverRemoteResult | undefined;
     if (anchorScope && anchorRemote?.status === 'success')
       observedRemotes.set(anchorScope, anchorRemote);
-    const sameRepository = primary?.remoteRepository === binding.remoteRepository;
+    const sameRepository = Boolean(
+      primary?.remoteRepository &&
+      primary.remoteRepository.toLowerCase() === binding.remoteRepository?.toLowerCase(),
+    );
     const isPublicLink = (remote: DeliverRemoteResult | undefined, url: string) =>
       remote?.status === 'success' && remote.privateRepository === false && remote.url === url;
     const anchorVisible =
-      sameRepository ||
-      published?.privateRepository === true ||
-      (anchorPublication && isPublicLink(anchorRemote, anchorPublication.url));
+      sameRepository || (anchorPublication && isPublicLink(anchorRemote, anchorPublication.url));
     const publishedLinks = worktrees.flatMap((record) => {
       if (!record.passId || !record.remoteRepository) return [];
       const history = this.deliverJournal({
@@ -1198,7 +1282,12 @@ export class RuntimeController implements RuntimeControllerContract {
         : [];
     });
     const publicLinks = new Set<string>();
-    if (published?.privateRepository === false || anchorRemote?.privateRepository === false) {
+    if (
+      publishedLinks.some(
+        ({ repository }) =>
+          repository !== binding.remoteRepository || repository !== primary?.remoteRepository,
+      )
+    ) {
       await Promise.all(
         publishedLinks.map(async (link) => {
           let remote = observedRemotes.get(link.scope);
@@ -1219,10 +1308,7 @@ export class RuntimeController implements RuntimeControllerContract {
     const siblings = publishedLinks
       .filter(
         ({ url, repository }) =>
-          url !== state.url &&
-          (published?.privateRepository === true ||
-            repository === binding.remoteRepository ||
-            publicLinks.has(url)),
+          url !== state.url && (repository === binding.remoteRepository || publicLinks.has(url)),
       )
       .map(({ url }) => url);
     if (anchorPublication?.url && anchorVisible && anchorPublication.url !== state.url)
@@ -1239,17 +1325,13 @@ export class RuntimeController implements RuntimeControllerContract {
       anchorScope &&
       anchorPublication &&
       anchorPublication.url !== state.url &&
-      (sameRepository ||
-        anchorRemote?.privateRepository === true ||
-        isPublicLink(published, state.url))
+      (sameRepository || isPublicLink(published, state.url))
     ) {
       const known = publishedLinks
         .filter(
           ({ url, repository }) =>
             url !== anchorPublication.url &&
-            (anchorRemote?.privateRepository === true ||
-              repository === primary?.remoteRepository ||
-              publicLinks.has(url)),
+            (repository === primary?.remoteRepository || publicLinks.has(url)),
         )
         .map(({ url }) => url);
       await invoke({
@@ -1266,7 +1348,13 @@ export class RuntimeController implements RuntimeControllerContract {
     state: DeliverPublicationState,
     related: string[],
   ): string {
-    const names = { design: 'Design', plan: 'Plan', tasks: 'Tasks', report: 'Pass report' };
+    const names = {
+      goal: 'Goal',
+      design: 'Design',
+      plan: 'Plan',
+      tasks: 'Tasks',
+      report: 'Pass report',
+    };
     const links = Object.entries(state.documents ?? {}).flatMap(([kind, document]) =>
       document.parts.map(({ url }, index) => {
         const title = names[kind as keyof typeof names];
@@ -1326,13 +1414,14 @@ export class RuntimeController implements RuntimeControllerContract {
     if (!existsSync(directory)) mkdirSync(directory, { mode: 0o700 });
     const plan = binding.planId && this.planning.get(binding.sessionId, binding.planId);
     for (const [kind, filename] of [
+      ['goal', 'GOAL.md'],
       ['design', 'DESIGN.md'],
       ['plan', 'PLAN.md'],
       ['tasks', 'TODO.md'],
       ['report', 'REPORT.md'],
     ] as const) {
       const source = path.join(current, filename);
-      const registered = kind === 'design' || kind === 'plan';
+      const registered = kind === 'goal' || kind === 'design' || kind === 'plan';
       if (
         registered &&
         plan &&
@@ -1349,7 +1438,7 @@ export class RuntimeController implements RuntimeControllerContract {
         );
         continue;
       }
-      if (!existsSync(source)) continue;
+      if (kind === 'goal' || !existsSync(source)) continue;
       preparedDocument(
         {
           id: filename,
@@ -1455,7 +1544,18 @@ export class RuntimeController implements RuntimeControllerContract {
       record.repositoryIdentity !== binding.repositoryIdentity
     )
       throw new Error('Deliver journal scope mismatch.');
+    if (record.outcome.status === 'pending' && record.checkpoint.publicationRequest)
+      this.validateDeliveryPublication(binding, {
+        step: record.checkpoint.step,
+        operationId: record.id,
+        publication: record.checkpoint.publicationRequest,
+      });
     this.store.putRecord(binding.sessionId, deliverRecords, record);
+    if (
+      this.goals.active(binding.sessionId)?.status === 'pausing' &&
+      !['pending', 'unknown'].includes(record.outcome.status)
+    )
+      this.scheduler.wake(this.session(binding.sessionId));
   }
 
   async prepareDeliverCheckout(binding: DeliverBinding): Promise<void> {
@@ -3073,6 +3173,26 @@ Task to register: ${input.description}`,
     return true;
   }
 
+  private outstandingGoalDelivery(
+    goal: GoalRecord,
+    plan: PlanningRecord,
+  ): DeliverRecord | undefined {
+    const scopeIds = new Set([
+      this.preparationCheckoutId(plan.id),
+      ...this.store
+        .records<PassWorktreeRecord>(goal.sessionId, passWorktreeRecords)
+        .filter(({ passId }) => passId && plan.passIds?.includes(passId))
+        .map((checkout) => checkout.deliveryScopeId ?? checkout.id),
+    ]);
+    return this.store
+      .records<DeliverRecord>(goal.sessionId, deliverRecords)
+      .find(
+        (record) =>
+          scopeIds.has(record.scopeId ?? record.passId) &&
+          (record.outcome.status === 'pending' || record.outcome.status === 'unknown'),
+      );
+  }
+
   private async controlGoal(
     session: Session,
     command: Extract<RuntimeCommand, { type: 'goal.control' }>,
@@ -3090,6 +3210,11 @@ Task to register: ${input.description}`,
     if (!['paused', 'blocked'].includes(goal.status))
       throw new Error('Only a paused or blocked Goal can resume');
     const plan = this.planning.get(session.id, goal.planId);
+    const outstanding = this.outstandingGoalDelivery(goal, plan);
+    if (outstanding)
+      throw new Error(
+        `Recover ${outstanding.action} operation ${outstanding.id} before resuming the Goal`,
+      );
     for (const passId of plan.passIds ?? []) {
       if (this.store.getPass(session.id, passId).status !== 'running') continue;
       for (const checkout of this.store.records<PassWorktreeRecord>(
@@ -3132,9 +3257,24 @@ Task to register: ${input.description}`,
       if (goal.status !== 'pausing') return;
     }
     if (goal.status === 'pausing') {
+      const outstanding = this.outstandingGoalDelivery(goal, plan);
+      if (outstanding) {
+        const waiting = this.goals.transition(session.id, goal.id, goal.version, {
+          status: 'pausing',
+          blocker: `Recover ${outstanding.action} operation ${outstanding.id} to settle Goal pause`,
+        });
+        if (waiting.version !== goal.version)
+          this.emit({ type: 'workflow.goal.changed', sessionId: session.id });
+        return;
+      }
       if ((await this.goalIsIdle(goal, plan)) && (await this.modeLeaderIsIdle(session))) {
         const current = this.goals.active(session.id);
-        if (current?.id !== goal.id || current.version !== goal.version) return;
+        if (
+          current?.id !== goal.id ||
+          current.version !== goal.version ||
+          this.outstandingGoalDelivery(goal, plan)
+        )
+          return;
         const selected = readSessionMode(this.store, session.id);
         if (goal.requestedMode && selected.mode === 'goal') {
           changeSessionMode(this.store, session.id, goal.requestedMode, selected.revision);
@@ -3366,15 +3506,20 @@ Task to register: ${input.description}`,
     selection: WorkflowDocumentSelection,
   ): WorkflowDocumentResult {
     const workflow = this.resolveSessionWorkflow(this.sessionSnapshot(sessionId));
+    const stable = selection.document === 'plan' || selection.document === 'goal';
     if (
       !workflow ||
       selection.planId !== workflow.snapshot.planId ||
-      selection.passId !== workflow.snapshot.pass?.id ||
+      (!stable && selection.passId !== workflow.snapshot.pass?.id) ||
       (selection.tasksScopeId !== undefined &&
         (selection.document !== 'tasks' ||
           selection.tasksScopeId !== workflow.snapshot.tasksScopeId))
     )
       return { kind: 'unavailable' };
+    if (stable && selection.passId && selection.passId !== workflow.snapshot.pass?.id) {
+      const plan = this.planning.get(sessionId, selection.planId);
+      if (!plan.passIds?.includes(selection.passId)) return { kind: 'unavailable' };
+    }
     return readWorkflowDocument(workflow.documents[selection.document]);
   }
 
@@ -3399,6 +3544,14 @@ Task to register: ${input.description}`,
           : undefined,
       preparationId: (planId) => this.preparationCheckoutId(planId),
       presented: (planId) => this.planning.presented(sessionId, planId),
+      goal: (planId) => this.goals.forPlan(sessionId, planId),
+      goalRevision: (goalId, revision) => {
+        try {
+          return this.goals.revision(sessionId, goalId, revision);
+        } catch {
+          return undefined;
+        }
+      },
       journal: (checkout) =>
         this.deliverJournal({
           sessionId,
@@ -3462,6 +3615,7 @@ Task to register: ${input.description}`,
         'planning.reject',
         'planning.abandon',
         'pass.abandon',
+        'goal.control',
         'task.create',
         'task.update',
         'task.retry',
