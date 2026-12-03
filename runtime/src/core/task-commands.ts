@@ -31,7 +31,7 @@ import type { MemoryScope, MemoryTaskContext } from '../session-memory/units.js'
 import type { SubagentLifecycle } from './subagent-lifecycle.js';
 import type { PlanningWorkflow } from './planning.js';
 import type { GoalRecord } from './goal.js';
-import { passWorktreeRecords } from './managed-checkout.js';
+import type { ManagedCheckout } from './managed-checkout.js';
 
 export const goalReportMissing = 'The assigned native turn settled without an accepted Task report';
 
@@ -84,6 +84,7 @@ interface TaskCommandsDependencies {
   sanitizeBugScanEvidence(evidence: string): string;
   deliverAssignment(assignment: Assignment): Promise<void>;
   memoryContext(agentId: string): { scope?: MemoryScope; task?: MemoryTaskContext } | undefined;
+  recordReviewedHead: ManagedCheckout['recordReviewedHead'];
   emit(event: RuntimeEvent): void;
 }
 
@@ -661,10 +662,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
         );
         recordCommit({ command: 'review.create', reviewId: review.id });
         if (reviewedCheckout && reviewedHead)
-          deps.store.putRecord(sessionId, passWorktreeRecords, {
-            ...reviewedCheckout,
-            reviewedHead,
-          });
+          deps.recordReviewedHead(sessionId, reviewedCheckout, reviewedHead);
         if (actor.kind === 'agent' && session.teamId !== bugHunterTeamId)
           deps.memory?.finalize(actor.nativeAgentId);
         return review;

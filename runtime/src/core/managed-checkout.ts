@@ -22,7 +22,7 @@ import type { PlanningWorkflow } from './planning.js';
 import { sameCheckout } from './planning-documents.js';
 import { canonicalWorkspace } from './workspace.js';
 
-export const passWorktreeRecords = 'pass-worktree';
+const passWorktreeRecords = 'pass-worktree';
 
 interface ManagedCheckoutDependencies {
   planning(): Pick<PlanningWorkflow, 'list'>;
@@ -96,6 +96,49 @@ export class ManagedCheckout {
       integratedRevision,
       state: 'released',
     });
+  }
+
+  recordAbandoned(sessionId: string, record: PassWorktreeRecord): void {
+    this.store.putRecord(sessionId, passWorktreeRecords, { ...record, abandoned: true });
+  }
+
+  recordReviewedHead(sessionId: string, record: PassWorktreeRecord, reviewedHead: string): void {
+    const current = this.store.record<PassWorktreeRecord>(
+      sessionId,
+      passWorktreeRecords,
+      record.id,
+    );
+    if (
+      current?.state !== 'ready' ||
+      current.identity !== record.identity ||
+      current.incarnation !== record.incarnation
+    )
+      throw new Error('The approved Pass checkout has changed.');
+    this.store.putRecord(sessionId, passWorktreeRecords, { ...current, reviewedHead });
+  }
+
+  confirmRelease(...args: Parameters<typeof confirmPassWorktreeReleased>) {
+    return confirmPassWorktreeReleased(...args);
+  }
+
+  async recordObservedCompletion(session: Session, passId: string): Promise<void> {
+    const record = this.checkoutRecord(session.id, passId);
+    if (record?.state !== 'ready' || record.reviewedHead) return;
+    const verified = await inspectPassWorktree(
+      record.repositoryRoot ?? session.workspaceRoot,
+      record,
+    ).catch(() => undefined);
+    const current = this.checkoutRecord(session.id, passId);
+    if (
+      verified?.identity === record.identity &&
+      verified?.incarnation === record.incarnation &&
+      verified?.entry?.head &&
+      current?.state === 'ready' &&
+      current.identity === record.identity &&
+      current.incarnation === record.incarnation &&
+      !current.reviewedHead
+    )
+      this.recordReviewedHead(session.id, current, verified.entry.head);
   }
 
   checkoutRequired(session: Session, passId: string) {
@@ -261,12 +304,11 @@ export class ManagedCheckout {
         !this.dependencies.hasDeliverRemovalCheckpoint(session.id, passId) &&
         (await this.dependencies.passCanRelease(session.id, passId, record.intent.path))
       ) {
-        const released = await confirmPassWorktreeReleased(root, record, undefined, signal).then(
-          () => true,
-          () => false,
+        const releaseProof = await this.confirmRelease(root, record, undefined, signal).catch(
+          () => undefined,
         );
-        if (released) {
-          this.store.putRecord(session.id, passWorktreeRecords, { ...record, state: 'released' });
+        if (releaseProof) {
+          this.recordReleased(session.id, record, releaseProof.integratedRevision);
           this.dependencies.emit({ type: 'worktree.changed', sessionId: session.id });
           return { kind: 'original', path: session.workspaceRoot };
         }

@@ -6,11 +6,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   inspectPassWorktree,
   worktreeIncarnation,
-  type PassWorktreeRecord,
 } from '../integrations/pass-worktree-preparation.js';
 import { TeamRegistry } from '../integrations/team-loader.js';
 import { PlanningWorkflow } from './planning.js';
-import { ManagedCheckout, passWorktreeRecords } from './managed-checkout.js';
+import { ManagedCheckout } from './managed-checkout.js';
 import { WorkflowPublication } from './workflow-publication.js';
 import { ManagedDelivery } from './managed-delivery.js';
 import { CommandDispatcher, type CommandCaller, type CommandEffect } from './command-dispatch.js';
@@ -210,6 +209,8 @@ export class RuntimeController implements RuntimeControllerContract {
         this.delivery.deliveryReviewTask(sessionId, passId, root),
       checkoutId: (sessionId, passId, root) => this.checkouts.checkoutId(sessionId, passId, root),
       emit: (event) => this.emit(event),
+      recordReviewedHead: (sessionId, record, head) =>
+        this.checkouts.recordReviewedHead(sessionId, record, head),
       deliverAssignment: (assignment) => this.deliverAssignment(assignment),
     });
     this.riedService = options.ried;
@@ -381,8 +382,7 @@ export class RuntimeController implements RuntimeControllerContract {
         this.members.leaderBinding(this.session(sessionId))?.nativeAgentId,
       plan: (sessionId, planId) => this.planning.get(sessionId, planId),
       goal: (sessionId, planId) => this.goals.forPlan(sessionId, planId),
-      checkoutRecords: (sessionId) =>
-        this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords),
+      checkoutRecords: (sessionId) => this.checkouts.records(sessionId),
       preparationCheckoutId: (planId) => this.checkouts.preparationCheckoutId(planId),
       deliveryScopeIds: (sessionId) => this.delivery.deliveryScopeIds(sessionId),
       deliverBinding: (sessionId, agentId, action, mutation, scope) =>
@@ -409,6 +409,10 @@ export class RuntimeController implements RuntimeControllerContract {
       {
         ...createPassCommands({
           ...passOperations,
+          confirmCheckoutRelease: (...args) => this.checkouts.confirmRelease(...args),
+          checkoutRecords: (sessionId) => this.checkouts.records(sessionId),
+          markCheckoutAbandoned: (sessionId, record) =>
+            this.checkouts.recordAbandoned(sessionId, record),
           markCheckoutReleased: (sessionId, record, revision) =>
             this.checkouts.recordReleased(sessionId, record, revision),
           passCanRelease: (sessionId, passId, path, root) =>
@@ -431,6 +435,8 @@ export class RuntimeController implements RuntimeControllerContract {
             this.checkouts.resolvePassCheckout(session, passId, signal, root),
           member: (session, key) => this.members.member(session, key),
           goalForPass: (id, passId) => this.goalForPass(id, passId),
+          recordReviewedHead: (sessionId, record, head) =>
+            this.checkouts.recordReviewedHead(sessionId, record, head),
           activeBugHunterTask: (id, agentId) => this.activeBugHunterTask(id, agentId),
           bugFixReportAllowed: (id, task) =>
             this.bugFixTaskAuthorized(this.bugFixExecution(id, task.passId!), task),
@@ -1630,8 +1636,8 @@ Task to register: ${input.description}`,
   ): DeliverRecord | undefined {
     const scopeIds = new Set([
       this.checkouts.preparationCheckoutId(plan.id),
-      ...this.store
-        .records<PassWorktreeRecord>(goal.sessionId, passWorktreeRecords)
+      ...this.checkouts
+        .records(goal.sessionId)
         .filter(({ passId }) => passId && plan.passIds?.includes(passId))
         .map((checkout) => checkout.deliveryScopeId ?? checkout.id),
     ]);
@@ -1671,10 +1677,7 @@ Task to register: ${input.description}`,
       );
     for (const passId of plan.passIds ?? []) {
       if (this.store.getPass(session.id, passId).status !== 'running') continue;
-      for (const checkout of this.store.records<PassWorktreeRecord>(
-        session.id,
-        passWorktreeRecords,
-      )) {
+      for (const checkout of this.checkouts.records(session.id)) {
         if (checkout.passId !== passId || checkout.state === 'released') continue;
         if (
           checkout.state !== 'ready' ||
@@ -2036,7 +2039,7 @@ Task to register: ${input.description}`,
       );
     if (leaderId && leader?.state === 'bound') leaderAgentIds.push(leaderId);
     return resolveWorkflow(snapshot, {
-      checkouts: this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords),
+      checkouts: this.checkouts.records(sessionId),
       leaderAgentIds,
       leaderWorkspace:
         leaderId && leader?.state === 'bound'
@@ -2198,22 +2201,7 @@ Task to register: ${input.description}`,
     for (const pass of this.store.listPasses(session.id)) {
       if (pass.status !== 'completed' || !this.passAssignmentsSettled(session.id, pass.id))
         continue;
-      const record = this.checkouts.checkoutRecord(session.id, pass.id);
-      if (record?.state !== 'ready' || record.reviewedHead) continue;
-      const verified = await inspectPassWorktree(
-        record.repositoryRoot ?? session.workspaceRoot,
-        record,
-      ).catch(() => undefined);
-      if (
-        verified?.identity === record.identity &&
-        verified?.incarnation === record.incarnation &&
-        verified?.entry?.head &&
-        this.checkouts.checkoutRecord(session.id, pass.id)?.state === 'ready'
-      )
-        this.store.putRecord(session.id, passWorktreeRecords, {
-          ...record,
-          reviewedHead: verified.entry.head,
-        });
+      await this.checkouts.recordObservedCompletion(session, pass.id);
     }
   }
 
@@ -3389,8 +3377,8 @@ Task to register: ${input.description}`,
   private emit(event: RuntimeEvent): void {
     this.onEvent(event);
     if (event.type !== 'worktree.changed') return;
-    const paths = this.store
-      .records<PassWorktreeRecord>(event.sessionId, passWorktreeRecords)
+    const paths = this.checkouts
+      .records(event.sessionId)
       .map(({ intent }) => canonicalWorkspace(intent.path));
     if (paths.length === 0) return;
     for (const { id, workspaceRoot } of this.store.listSessions()) {

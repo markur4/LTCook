@@ -10,7 +10,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import {
-  confirmPassWorktreeReleased,
   inspectPassWorktree,
   worktreeIncarnation,
   type PassWorktreeRecord,
@@ -931,7 +930,7 @@ export class ManagedDelivery {
       this.deliverIntegration(binding)?.revision !== proof.revision
     )
       throw new Error('The approved Pass checkout has changed.');
-    const { entries } = await confirmPassWorktreeReleased(
+    const { entries } = await this.checkouts.confirmRelease(
       binding.repositoryRoot,
       record,
       proof.revision,

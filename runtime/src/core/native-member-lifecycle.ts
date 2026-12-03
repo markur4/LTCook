@@ -27,7 +27,7 @@ import { bugHunterTeamId } from '../services/bughunter-team.js';
 import type { ConversationRecords } from '../session-memory/conversation.js';
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
 import { recordStoredCommand, UncertainCommandError } from './command-outcome.js';
-import { passWorktreeRecords } from './managed-checkout.js';
+import type { ManagedCheckout } from './managed-checkout.js';
 import { SubagentLifecycle } from './subagent-lifecycle.js';
 
 type TeamCommandKind = Extract<RuntimeCommand['type'], `team.${string}`>;
@@ -62,6 +62,7 @@ interface NativeMemberLifecycleDependencies {
   ): Promise<PassWorktreeResolution>;
   deliveryReviewTask(sessionId: string, passId: string, repositoryRoot?: string): Task | undefined;
   checkoutId(sessionId: string, passId: string, repositoryRoot?: string): string;
+  recordReviewedHead: ManagedCheckout['recordReviewedHead'];
   emit(event: RuntimeEvent): void;
   deliverAssignment(assignment: Assignment): Promise<void>;
 }
@@ -286,10 +287,7 @@ export class NativeMemberLifecycle {
         if (!observed.entry?.head || observed.incarnation !== record.incarnation)
           throw new Error('The integration candidate could not be verified');
         if (observed.entry.head !== record.reviewedHead)
-          this.store.putRecord(session.id, passWorktreeRecords, {
-            ...record,
-            reviewedHead: observed.entry.head,
-          });
+          this.dependencies.recordReviewedHead(session.id, record, observed.entry.head);
       }
     }
     const id = `${this.dependencies.checkoutId(session.id, checkout.passId, checkout.repositoryRoot)}:${memberKey}`;

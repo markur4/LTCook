@@ -692,7 +692,7 @@ async function start() {
       undefined,
       colgrep.indexService,
       async (workspaceRoot) => workspaceRoot !== canonicalOptOut,
-      (agentId) => deliveryRuntime?.deliverSession(agentId),
+      (agentId) => deliveryRuntime?.delivery.deliverSession(agentId),
       () => readInspectGuidance(path.join(root, 'runtime/resources')),
       async (nativeAgentId, workspaceRoot, operation) => {
         const runtime = deliveryRuntime;

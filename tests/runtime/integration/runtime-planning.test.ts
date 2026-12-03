@@ -460,7 +460,7 @@ describe('authoritative planning workflow', () => {
         })) as typeof f.plan;
         const passId = approved.passIds![0]!;
         await f.runtime.delivery.prepareDeliverCheckout({ ...preparing, passId });
-        const bindings = f.runtime
+        const bindings = f.runtime.delivery
           .deliveryScopes(id, leaderId)
           .map(({ deliveryScopeId }) =>
             f.runtime.delivery.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
@@ -1134,6 +1134,17 @@ describe('authoritative planning workflow', () => {
               ? { kind: 'original', path: f.original }
               : { kind: 'invalid', passId: approved.passId },
           );
+          if (integrated) {
+            await expect(
+              reopened.execute(id, user, {
+                type: 'pass.worktree.release',
+                passId: approved.passId,
+              }),
+            ).resolves.toMatchObject({
+              state: 'released',
+              integratedRevision: git('rev-parse', 'main').trim(),
+            });
+          }
         } finally {
           await reopened.close();
         }
