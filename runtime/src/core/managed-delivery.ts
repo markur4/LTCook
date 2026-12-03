@@ -435,7 +435,8 @@ export class ManagedDelivery {
     return this.store.listTasks(sessionId).some((task) => {
       if (task.passId !== passId || task.status === 'cancelled') return false;
       const running = task.status === 'running';
-      if (running && task.requestId?.endsWith(':execution-handoff')) return true;
+      if ((task.status === 'pending' || running) && task.requestId?.endsWith(':execution-handoff'))
+        return true;
       if ((task.repositoryRoot ?? firstRoot) !== checkout.repositoryRoot) return false;
       return running || (task.scheduled && task.phase === 'integration');
     });
