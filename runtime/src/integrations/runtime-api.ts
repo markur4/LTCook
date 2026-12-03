@@ -195,7 +195,7 @@ export class RuntimeApi {
   setWorkspaceMcp(mcp: WorkspaceMcp): void {
     mcp.setManagedCheckoutAuthorization((nativeAgentId, workspaceRoot, operation) => {
       try {
-        const policy = this.runtime?.nativeWorkflowPolicy({
+        const policy = this.runtime?.nativeWorkflowPolicy?.({
           nativeAgentId,
           workspaceRoot,
           operation,
