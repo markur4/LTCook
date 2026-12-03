@@ -89,6 +89,7 @@ function fixtureDiagnostics(source: string) {
 }
 
 let concurrentBash = false;
+let verifyPiProjectedHistory: { callId: string; text: string } | undefined;
 const liveModel = process.env.LTCOOK_NATIVE_PI_MODEL;
 const verifyColgrep = Boolean(process.env.LTCOOK_COLGREP_DEPLOYMENT);
 if (verifyColgrep) {
@@ -338,7 +339,7 @@ const provider = createServer(async (request, response) => {
     }
     const managedDeliver = tool === DELIVER_TOOL_NAME;
     const managedPi =
-      (managedDeliver && marker === 'call_pi_managed_deliver') ||
+      (managedDeliver && /^call_pi(?:_second)?_managed_deliver$/.test(marker)) ||
       tool === 'bash' ||
       tool === 'read' ||
       tool === diagnosticMcpTool ||
@@ -348,6 +349,19 @@ const provider = createServer(async (request, response) => {
       managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
     const codex = request.url?.endsWith('/responses') ?? false;
     const messages = codex ? input.input : input.messages;
+    if (!codex && verifyPiProjectedHistory) {
+      const expected = verifyPiProjectedHistory;
+      const previous = messages.find(
+        (item: Record<string, unknown>) =>
+          item.role === 'tool' && item.tool_call_id === expected.callId,
+      );
+      assert.equal(
+        previous?.content,
+        expected.text,
+        'Pi reload retains the exact prior projection.',
+      );
+      assert(!expected.text.includes(originalDiagnostic));
+    }
     if (codex && verifyCodexProjectedHistory) {
       const requestText = JSON.stringify(messages);
       assert(requestText.includes(codexProjectionMarker) && !requestText.includes(codexRawMarker));
@@ -968,27 +982,44 @@ async function exerciseManagedDeliver(
   const apiOwner = api;
   assert(apiOwner);
   const user = { kind: 'user' as const };
-  for (const provider of ['pi', 'codex'] as const) {
-    await deliveryRuntime?.close();
-    const runtime = createRuntime({
-      databasePath: ':memory:',
-      stateDirectory: path.join(fixture, `deliver-core-${provider}`),
-      agents: new FixtureDeliveryAgents(),
-      team,
-    });
-    deliveryRuntime = runtime;
-    apiOwner.setRuntime(runtime);
-    const sessionId = `fixture-${provider}-delivery`;
-    const checkout = path.join(fixture, `${provider}-delivery`);
-    const branch = `deliver-${provider}`;
+  let primaryPi:
+    | {
+        sessionId: string;
+        agentId: string;
+        nativeSessionId: string;
+        checkout: string;
+        reference: string;
+        original: string;
+      }
+    | undefined;
+  for (const [provider, purpose] of [
+    ['pi', 'pi'],
+    ['pi', 'pi_second'],
+    ['codex', 'codex'],
+  ] as const) {
+    if (purpose !== 'pi_second') {
+      await deliveryRuntime?.close();
+      deliveryRuntime = createRuntime({
+        databasePath: ':memory:',
+        stateDirectory: path.join(fixture, `deliver-core-${provider}`),
+        agents: new FixtureDeliveryAgents(),
+        team,
+      });
+      apiOwner.setRuntime(deliveryRuntime);
+    }
+    const runtime = deliveryRuntime;
+    assert(runtime);
+    const sessionId = `fixture-${purpose}-delivery`;
+    const checkout = path.join(fixture, `${purpose}-delivery`);
+    const branch = `deliver-${purpose}`;
     const snapshot = await runtime.openSession({ id: sessionId, workspaceRoot: repository });
-    const execution = await approveExecutionFixture(runtime, sessionId, false, {
-      kind: 'create',
-      path: checkout,
-      branch,
-      startRevision: head,
-      targetBranch: 'main',
-    });
+    const execution = await approveExecutionFixture(
+      runtime,
+      sessionId,
+      false,
+      { kind: 'create', path: checkout, branch, startRevision: head, targetBranch: 'main' },
+      `Review managed ${purpose} execution`,
+    );
     const scheduled = runtime.snapshot(sessionId);
     const handoffTask = scheduled.tasks.find(({ requestId }) =>
       requestId?.endsWith(':execution-handoff'),
@@ -1060,7 +1091,7 @@ async function exerciseManagedDeliver(
     try {
       await exercise(
         agent,
-        `${provider}_managed_deliver`,
+        `${purpose}_managed_deliver`,
         { action: 'status' },
         (content) => {
           const result = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
@@ -1143,6 +1174,94 @@ async function exerciseManagedDeliver(
             "printf 'once\\n' >> counts.txt",
           ].join('\n'),
         );
+        async function activityDetails(phase: string, toolName: string) {
+          const page = await agent.timeline.refetch({
+            direction: 'tail',
+            projection: 'canonical',
+            limit: 64,
+          });
+          const nativeCall = page.entries.find(
+            ({ item }) =>
+              item.type === 'tool_call' &&
+              item.callId === `call_${phase}` &&
+              item.name === toolName &&
+              item.status === 'completed',
+          );
+          assert(nativeCall && page.agent && page.epoch, `Missing native occurrence for ${phase}.`);
+          const occurrence = timelineAnchor(
+            nativeCall.item,
+            page.epoch,
+            nativeCall.seqEnd,
+            timelineTime(nativeCall.timestamp),
+            nativeCall.turnId,
+          );
+          assert(occurrence);
+          const details = await readToolCallDetails(
+            agent,
+            { workspaceId: page.agent.workspaceId, agentId: agent.id, occurrence },
+            async (address) => {
+              const res = await fetch(`http://${authority}/v1/tool-output-compression`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'read', ...address }),
+              });
+              if (res.status === 403) return undefined;
+              assert.equal(res.status, 200);
+              return ToolOutputCompressionDetailsSchema.parse(await res.json());
+            },
+          );
+          assert.equal(details.kind, 'available');
+          return details;
+        }
+
+        if (purpose === 'pi_second') {
+          const preceding = primaryPi;
+          assert(preceding);
+          const nativeSessionId = (await agent.refresh())?.agent.runtimeInfo?.sessionId;
+          assert(nativeSessionId);
+          assert.notEqual(nativeSessionId, preceding.nativeSessionId);
+          assert.notEqual(sessionId, preceding.sessionId);
+          assert.notEqual(agent.id, preceding.agentId);
+          assert.notEqual(checkout, preceding.checkout);
+          const range = { mode: 'range', start: 2, end: 2 } as const;
+          const before = extractionCalls;
+          let secondReference = '';
+          await exercise(
+            agent,
+            'managed_shell_second_session',
+            { command: 'bash ./bound-output.sh' },
+            (content) => {
+              assert.match(content, /Native exit code: 0/);
+              assert(content.includes(keptDiagnostic) && !content.includes(originalDiagnostic));
+              secondReference = content.match(/reference ([^)]+)\)/)?.[1] ?? '';
+              assert(secondReference && secondReference !== preceding.reference);
+            },
+            false,
+          );
+          const second = await activityDetails('managed_shell_second_session', 'bash');
+          assert.equal(second.compression?.confirmation, 'committed');
+          assert.equal(second.compression.metrics?.cache, 'hit');
+          assert.equal(second.compression.metrics?.avoidedTokens, 2101);
+          assert(second.sections.some(({ text }) => text === preceding.original));
+          assert.equal(extractionCalls, before, 'The same host reuses extraction across Sessions.');
+          await exercise(
+            agent,
+            'managed_shell_other_session_reference',
+            { reference: preceding.reference, selection: range },
+            (content) => assert.match(content, /unavailable in this agent session/),
+            false,
+          );
+          await exercise(
+            agent,
+            'managed_shell_second_session_retrieval',
+            { reference: secondReference, selection: range },
+            (content) => assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m),
+            false,
+          );
+          assert.equal(await readFile(path.join(checkout, 'counts.txt'), 'utf8'), 'once\n');
+          continue;
+        }
+
         let reference = '';
         for (const phase of ['miss', 'hit']) {
           const previousReference = reference;
@@ -1270,54 +1389,50 @@ async function exerciseManagedDeliver(
           await readFile(path.join(checkout, 'counts.txt'), 'utf8'),
           'once\nonce\nonce\nonce\n',
         );
-        async function activityDetails(phase: string, toolName: string) {
-          const page = await agent.timeline.refetch({
-            direction: 'tail',
-            projection: 'canonical',
-            limit: 64,
-          });
-          const nativeCall = page.entries.find(
-            ({ item }) =>
-              item.type === 'tool_call' &&
-              item.callId === `call_${phase}` &&
-              item.name === toolName &&
-              item.status === 'completed',
-          );
-          assert(nativeCall && page.agent && page.epoch, `Missing native occurrence for ${phase}.`);
-          const occurrence = timelineAnchor(
-            nativeCall.item,
-            page.epoch,
-            nativeCall.seqEnd,
-            timelineTime(nativeCall.timestamp),
-            nativeCall.turnId,
-          );
-          assert(occurrence);
-          const details = await readToolCallDetails(
-            agent,
-            { workspaceId: page.agent.workspaceId, agentId: agent.id, occurrence },
-            async (address) => {
-              const res = await fetch(`http://${authority}/v1/tool-output-compression`, {
-                method: 'POST',
-                headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-                body: JSON.stringify({ action: 'read', ...address }),
-              });
-              if (res.status === 403) return undefined;
-              assert.equal(res.status, 200);
-              return ToolOutputCompressionDetailsSchema.parse(await res.json());
-            },
-          );
-          assert.equal(details.kind, 'available');
-          return details;
-        }
 
+        let original: string | undefined;
+        let projection: string | undefined;
         for (const phase of ['miss', 'hit'] as const) {
           const details = await activityDetails(`managed_shell_${phase}`, 'bash');
           assert.equal(details.compression?.confirmation, 'committed');
           assert.equal(details.compression.metrics?.cache, phase);
           assert.match(details.compression.text ?? '', /Native exit code: 0/);
-          assert(details.sections.some((section) => section.text.includes(originalDiagnostic)));
+          const available = details.sections.find(({ text }) => text.includes(originalDiagnostic));
+          assert(available);
+          if (phase === 'hit') {
+            original = available.text;
+            projection = details.compression.text;
+          }
         }
         assert.equal(extractionCalls, 1, 'Identical fresh output reuses the extraction once.');
+        const beforeReload = (await agent.refresh())?.agent.runtimeInfo?.sessionId;
+        assert(original && projection && beforeReload);
+        primaryPi = {
+          sessionId,
+          agentId: agent.id,
+          nativeSessionId: beforeReload,
+          checkout,
+          reference,
+          original,
+        };
+        assert.equal((await agent.reload())?.agent.id, agent.id);
+        verifyPiProjectedHistory = { callId: 'call_managed_shell_hit', text: projection };
+        try {
+          await exercise(
+            agent,
+            'managed_shell_after_reload',
+            { reference, selection: { mode: 'range', start: 2, end: 2 } },
+            (content) => assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m),
+            false,
+          );
+          assert.equal((await agent.refresh())?.agent.runtimeInfo?.sessionId, beforeReload);
+        } finally {
+          verifyPiProjectedHistory = undefined;
+        }
+        assert.equal(
+          await readFile(path.join(checkout, 'counts.txt'), 'utf8'),
+          'once\nonce\nonce\nonce\n',
+        );
 
         const logPath = 'diagnostics.log';
         const logText = fixtureDiagnostics('native log');

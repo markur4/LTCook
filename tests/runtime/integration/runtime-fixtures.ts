@@ -141,6 +141,7 @@ export async function approveExecutionFixture(
   sessionId: string,
   release = true,
   checkout?: import('../../../runtime/src/workflow-api/index.js').PassCheckoutIntent,
+  title = 'Review execution',
 ) {
   const { writeFileSync } = await import('node:fs');
   const snapshot = runtime.snapshot(sessionId);
@@ -149,7 +150,7 @@ export async function approveExecutionFixture(
   const plan = (await runtime.execute(
     sessionId,
     { kind: 'user' },
-    { type: 'planning.start', designPath, title: 'Review execution' },
+    { type: 'planning.start', designPath, title },
   )) as import('../../../runtime/src/workflow-api/index.js').PlanningRecord;
   writeFileSync(plan.plan.path, '# Plan');
   for (let stage = 0; stage < 2; stage++) {
