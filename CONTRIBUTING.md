@@ -31,7 +31,8 @@ detailed environment, packaging, and verification guidance.
 Check [existing issues](https://github.com/markur4/LTCook/issues) and
 [BACKLOG.md](BACKLOG.md) for overlapping work. Read the relevant component in
 [Explanations](docs/Explanations.md), inspect its source and tests, and preserve
-unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md).
+unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md) and the
+[Pi-first harness support policy](docs/Development.md#harness-support-policy).
 
 ---
 
