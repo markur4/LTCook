@@ -126,7 +126,7 @@ test('manages a native Pi draft with No Team and keeps the selected native model
       ...openRequest,
       provider: 'pi',
       reason: 'resume',
-      metadata: { 'ltcook.workflowAgentId': 'native-leader' },
+      metadata: { 'ltcook.piCreation': 'managed', 'ltcook.workflowAgentId': 'native-leader' },
     },
   });
   expect(calls).toEqual([
