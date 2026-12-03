@@ -374,8 +374,8 @@ verified checkout. Core pins the effective GitHub repository when it registers
 the checkout. The adapter checks that pin at each remote mutation. The existing
 operation journal stores managed record references and pending writes.
 
-Integration follows the approved Task prerequisites and the Team's current
-review. Deliver uses GitHub's merge-commit action with the reviewed head SHA.
+Integration follows the approved Task prerequisites and the review obligation
+pinned for the Pass at Plan approval. Deliver uses GitHub's merge-commit action with the reviewed head SHA.
 It rechecks the target before submission and confirms the merge's parents, tree
 and reachability afterward. Preserve repository protections and use ordinary
 authorized Git commands where the repository requires its configured hooks.
@@ -709,7 +709,8 @@ configuration while confining filesystem writes to disposable workspace and run
 state. Native Windows/macOS behavioral execution is unsupported until an
 appropriate sandbox is implemented; do not launch Windows executables from WSL.
 
-For Current Setup, the Paseo panel uses the selected Leader's Team. The CLI uses
+For Current Setup, Agent Evals uses the Team applied to the owning managed
+conversation. Use Synthetic Setup when the Session has No Team. The CLI uses
 an explicitly exported `LTCOOK_TEAM` when present, including when reusing a
 runtime. Otherwise it uses the configured runtime Team and reports when the
 workspace has Sessions from multiple Teams. Only non-secret evaluation settings

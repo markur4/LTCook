@@ -67,11 +67,9 @@ REQUIRED_PASEO_PLUGIN_ASSETS = (
     "client/components/StatusBadge.tsx",
     "client/screens/Diagnostics.tsx",
     "client/screens/TeamStatus.tsx",
-    "client/screens/TeamOverview.tsx",
-    "client/screens/TeamsBrowser.tsx",
+    "client/screens/ActivityPanel.tsx",
     "client/components/TeamComposerItem.tsx",
     "client/screens/TaskBoard.tsx",
-    "client/screens/AgentFocus.tsx",
 )
 
 

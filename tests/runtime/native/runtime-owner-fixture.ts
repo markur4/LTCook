@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -36,7 +37,20 @@ async function run(): Promise<void> {
     : null;
   const token = required('LTCOOK_API_TOKEN');
   const apiListen = required('LTCOOK_API_LISTEN');
-  const instanceId = randomUUID();
+  const instanceId = process.argv[2] === '--restart-instance-id' ? process.argv[3]! : randomUUID();
+  const lifecyclePython = process.env.LTCOOK_INTERNAL_LIFECYCLE_PYTHON;
+  if (lifecyclePython) {
+    const admission = spawnSync(
+      lifecyclePython,
+      ['-m', 'ltcook._runtime_lifecycle', String(process.pid), instanceId],
+      { stdio: 'inherit' },
+    );
+    if (admission.error) throw admission.error;
+    if (admission.status !== 0) {
+      process.exitCode = admission.status ?? 1;
+      return;
+    }
+  }
   const activation = new SessionActivation();
   const api = new RuntimeApi(undefined, token, apiListen, activation);
   const endpoint = await api.listen();

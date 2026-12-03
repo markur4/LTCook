@@ -32,6 +32,115 @@ afterEach(() => {
 });
 
 describe('authoritative planning workflow', () => {
+  test('keeps No Team bound to its native owner and dispatches Plan preparation there', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ltcook-no-team-'));
+    temporaryDirectories.push(directory);
+    const agents = new FakeAgents();
+    const id = 'standalone-owner';
+    agents.agents.set(id, { id, status: 'ready', workspaceRoot: directory });
+    const options = {
+      databasePath: join(directory, 'coordination.sqlite'),
+      stateDirectory: join(directory, 'state'),
+      team: defaultTeam,
+      agents,
+    };
+    const runtime = createRuntime(options);
+    try {
+      const session = await runtime.openSession({
+        id,
+        leaderAgentId: id,
+        workspaceRoot: directory,
+        teamSelection: { kind: 'none' },
+      });
+      expect(session.session.teamId).toBeNull();
+      expect(session.session.teamInstanceId).toBeNull();
+      expect(session.definition).toBeUndefined();
+      expect(session.members.map(({ binding }) => binding?.nativeAgentId)).toEqual([id]);
+      await runtime.openSession({ id, workspaceRoot: directory });
+      await runtime.execute(id, { kind: 'user' }, { type: 'planning.start', title: 'Solo Plan' });
+      const { assignments, sessionMode, members } = runtime.snapshot(id);
+      expect(assignments.map(({ nativeAgentId }) => nativeAgentId)).toEqual([id]);
+      expect(members).toHaveLength(1);
+      expect(sessionMode?.mode).toBe('plan');
+    } finally {
+      await runtime.close();
+    }
+
+    const recovered = createRuntime(options);
+    try {
+      const session = await recovered.openSession({ id, workspaceRoot: directory });
+      expect(session.session.teamId).toBeNull();
+      expect(session.members[0]?.binding?.nativeAgentId).toBe(id);
+      expect(recovered.managedSessionForAgent(id)).toBe(id);
+    } finally {
+      await recovered.close();
+    }
+  });
+
+  test('presents and pins review requirements for every approved Pass across reopen', async () => {
+    const f = await fixture(defaultTeam);
+    const id = f.snapshot.session.id;
+    const user = { kind: 'user' } as const;
+    const independent = { mode: 'independent', required: true } as const;
+    const self = { mode: 'self', required: true } as const;
+    try {
+      await answerMandatory(f);
+      await finishStages(f, 'Resolved', {
+        passSpecs: [
+          { key: 'first', title: 'Independent review', repositories: [] },
+          { key: 'second', title: 'Self review', repositories: [], reviewRequirement: self },
+        ],
+      });
+      const presentation = (await f.runtime.execute(id, user, {
+        type: 'planning.show',
+        planId: f.plan.id,
+      })) as import('../../../runtime/src/workflow-api/index.js').PlanningRecord;
+      expect(
+        presentation?.presented?.passSpecs.map(({ reviewRequirement }) => reviewRequirement),
+      ).toEqual([independent, self]);
+      await f.runtime.execute(id, user, approval(f));
+      expect(
+        f.runtime.snapshot(id).passes.map(({ reviewRequirement }) => reviewRequirement),
+      ).toEqual([independent, self]);
+    } finally {
+      await f.runtime.close();
+    }
+
+    const recovered = createRuntime({
+      agents: f.agents,
+      databasePath: f.databasePath,
+      stateDirectory: f.stateDirectory,
+      team: {
+        ...defaultTeam,
+        definition: { ...defaultTeam.definition, reviewPolicy: team.definition.reviewPolicy },
+      },
+    });
+    try {
+      const session = await recovered.openSession({ id, workspaceRoot: f.original });
+      expect(session.passes.map(({ reviewRequirement }) => reviewRequirement)).toEqual([
+        independent,
+        self,
+      ]);
+      const leaderId = session.members.find(({ member }) => member.key === 'leader')?.binding
+        ?.nativeAgentId;
+      if (!leaderId) throw new Error('Native fixture did not bind the Session Leader');
+      await expect(
+        recovered.execute(
+          id,
+          { kind: 'agent', nativeAgentId: leaderId },
+          {
+            type: 'review.create',
+            passId: session.passes[0]!.id,
+            outcome: 'accepted',
+            summary: 'Incorrect attempt to satisfy an independent gate by self-review',
+          },
+        ),
+      ).rejects.toThrow('not an independent reviewer');
+    } finally {
+      await recovered.close();
+    }
+  });
+
   test('persists authenticated Session Mode and rejects stale or agent transitions', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-session-mode-'));
     temporaryDirectories.push(directory);

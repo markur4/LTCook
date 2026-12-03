@@ -1,19 +1,50 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   useAgent,
   useAgents,
   useComposers,
   usePaseo,
+  useRpc,
   type PluginClientContext,
   type PluginHostProps,
 } from '@getpaseo/plugin/client';
 import { useToast } from '@getpaseo/plugin/client/ui';
+import { activityTeamRpc, type SessionTeamContext } from '../shared/activity';
 
 export const ACTIVITY_PANEL_ID = 'activity-status';
-export const TEAM_PANEL_ID = 'team-status';
+export const AGENT_EVALS_PANEL_ID = 'agent-evals';
 export const TASKS_PANEL_ID = 'tasks';
 
 const activityOpenedKey = 'ltcook.activityOpened';
+
+export function useSessionTeam(agentId?: string, status?: string | null) {
+  const request = useRpc(activityTeamRpc);
+  const [result, setResult] = useState<{
+    agentId: string;
+    context?: SessionTeamContext | null;
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!agentId) return;
+    let active = true;
+    void request({ agentId }).then(
+      (context) => {
+        if (active) setResult({ agentId, context });
+      },
+      (failure: unknown) => {
+        if (active)
+          setResult({
+            agentId,
+            error: failure instanceof Error ? failure.message : String(failure),
+          });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [agentId, request, status]);
+  return result?.agentId === agentId ? result : undefined;
+}
 
 export function useFocusedAgent(client: Pick<PluginClientContext, 'composers'>, hostId: string) {
   const focused = useComposers({ focused: true })[0];

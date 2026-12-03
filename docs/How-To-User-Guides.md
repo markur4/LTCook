@@ -189,12 +189,19 @@ can contain sensitive details; do not share these files without reviewing them.
 If browser opening fails, the terminal prints the URL and continues following
 logs. WSL host navigation requires working interop and localhost forwarding.
 
-Opening the UI does not create a Session or start agents. In Paseo, use
-**+ → LTCook**, choose an installed **Team**, and send a message. The native
-agent is the Leader; its chat opens directly. On desktop, use the Team dropdown.
-On narrow screens, open the composer controls and select a Team from the native
-sheet before sending. Use the Model control to [choose an alias](#choose-a-model-alias)
-for the Leader. For hosted models, [authenticate with Pi](#authenticate-with-pi).
+Use Paseo’s **New agent** flow and choose **Pi** or **Codex**. The first
+message creates the conversation. New Pi chats start managed with **No Team**.
+Use the draft’s **Team** control to choose an installed Team or keep **No Team**.
+Either choice retains LTCook Modes and managed checkout permissions. Select
+**Unmanaged Pi** to use Pi’s native workflow and permissions. Managed Codex
+also offers **No Team** and has a separate **Unmanaged Codex** choice.
+For hosted models, [authenticate with Pi](#authenticate-with-pi).
+
+After creation, **Activity** shows the Session’s Team above **Agent** and
+**Subagents**. The Agent card describes the focused tab, and the Team section
+follows the owning conversation. Select a subagent’s name to open its chat or
+its chevron to inspect details. Open **Agent Evals** from Activity or Explorer.
+Current Setup uses the applied Team. Synthetic Setup is available with No Team.
 
 The chat composer shows live generation speed in tokens per second, refreshed
 every two seconds while the agent runs. A rate marked `≈` is estimated from
@@ -251,10 +258,10 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   affected scope, evidence, next action, recovery status, and separate reasons
   why an investigation or repair is waiting. Source repairs require a registered
   editable LTCook checkout and the existing repair authorization.
-- **Team** shows the focused LTCook Session's Leader, persistent and temporary
-  members, available temporary roles, active Passes, progress, and blockers.
-  **Agent Focus** shows role settings, assignments, handoffs, and reports.
-  **Open conversation** opens the native chat for a connected member.
+- **Activity** shows the focused agent and, for a managed conversation, its
+  Session's Team and work. Expand **Team details** to inspect roles and
+  available members. Select a connected subagent's name to open its native
+  chat. Use the adjacent expander to inspect that agent in Activity.
 - **Tasks** opens the Task Board for that Session. An active workflow shows the
   current preparation or execution activity, pending approval, the Pass's
   position in the Plan, Task progress, and concrete blockers. Use **Design**,
@@ -265,7 +272,7 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   and report.
 
 The Command Center also offers **Open Activity panel**, **Open Workspace
-Services**, **Open Team panel**, and **Open Tasks panel**.
+Services**, and **Open Tasks panel**. Activity links to **Agent Evals**.
 
 In the bundled Paseo web app, **Changes** follows the focused agent's verified
 checkout. LTCook prepares and records the shared checkout for a managed Git Pass
@@ -684,13 +691,6 @@ use bare `ltcook` for Paseo and `ltcook app ...` for maintenance.
 
 ## Remove an installation
 
-If this installation has been started, run `ltcook stop` and
-`ltcook services stop` before previewing removal. Confirm both succeed; stop
-and resolve failures before uninstalling. AppRC's runtime locks do not stop
-LTCook's detached Node process, which must release its database and deployment
-before those directories are removed. A never-started installation needs no
-service credentials for its uninstall cleanup.
-
 Preview with `ltcook app uninstall --dry-run`, then use
 `ltcook app uninstall --yes` to remove the program and its managed configuration,
 appdata, cache, and state. Interactive uninstall offers to keep configuration.
@@ -699,6 +699,20 @@ Shared Pi authentication and external workspaces are excluded from removal.
 Use `--remove-repository` to also select the editable checkout and any environment
 inside it. AppRC rejects checkout removal if it contains configuration selected
 for retention.
+
+Before confirming removal of a native installation, close any active LTCook
+commands that hold the installed program open. If a runtime is running in the
+foreground or managed by an idle restart worker, stop it with `ltcook stop`
+and let its launcher exit before confirming. AppRC checks for active commands
+before it runs cleanup.
+
+After you confirm removal, LTCook blocks new starts and restarts for the saved
+installation. Cleanup stops the recorded detached runtime, waits for its
+process to exit, then stops the owned local Compose project before AppRC removes files.
+If cleanup cannot confirm the runtime identity or exit, it preserves the data
+and reports the failure. For an older runtime without recorded ownership, use
+`ltcook stop`, confirm it exits, and use that installation's original launcher
+to uninstall it.
 
 > [!CAUTION]
 > Uninstall deletes deployment, sessions, runtime documents, and coordination
@@ -745,7 +759,7 @@ management commands rather than inventing another configuration editor.
 
 ## Choose a model alias
 
-Open **Model aliases** next to **Teams** in Paseo, or choose **Manage aliases**
+Open **Model aliases** in the Paseo sidebar, or choose **Manage aliases**
 from the LTCook new-conversation model picker. The screen shows the model each
 alias points to, its reasoning preset, and where the model setting came from.
 

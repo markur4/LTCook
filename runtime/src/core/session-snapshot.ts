@@ -8,6 +8,7 @@ import type {
 } from '../workflow-api/index.js';
 import type { PlanningWorkflow } from './planning.js';
 import { taskGateBlockers } from './task-gates.js';
+import type { SessionWorkflow } from './session-team.js';
 
 type SessionSnapshotStore = Pick<
   CoordinationStore,
@@ -24,7 +25,8 @@ type SessionSnapshotStore = Pick<
 
 type SessionSnapshotInput = {
   session: Session;
-  teamDefinition(): TeamDefinition;
+  teamDefinition?: TeamDefinition;
+  workflow: SessionWorkflow;
   store: SessionSnapshotStore;
   planning: Pick<PlanningWorkflow, 'documentsDirectory' | 'list' | 'decisions'>;
   nativeStatus(nativeAgentId: string): string | undefined;
@@ -33,6 +35,7 @@ type SessionSnapshotInput = {
 export function projectSessionSnapshot({
   session,
   teamDefinition,
+  workflow,
   store,
   planning,
   nativeStatus,
@@ -40,8 +43,7 @@ export function projectSessionSnapshot({
   const sessionId = session.id;
   const bindings = store.listBindings(sessionId);
   const bindingsByMember = new Map(bindings.map((binding) => [binding.memberKey, binding]));
-  const definition = teamDefinition();
-  const members: MemberSnapshot[] = definition.members.map((member) => {
+  const members: MemberSnapshot[] = workflow.members.map((member) => {
     const binding = bindingsByMember.get(member.key) ?? null;
     return {
       member,
@@ -107,7 +109,8 @@ export function projectSessionSnapshot({
   }
   return {
     session,
-    definition,
+    ...(teamDefinition && { definition: teamDefinition }),
+    ownerKey: workflow.leaderKey,
     members,
     passes: store.listPasses(sessionId),
     tasks,

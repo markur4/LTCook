@@ -215,10 +215,12 @@ The TypeScript host connects native agent operations to the
 resolution separate from scheduling and coordination.
 
 Starting the server without a project opens only Paseo and the local runtime
-API. A user explicitly opens a project from the terminal or submits the native
-**+ → LTCook → Team** composer. The Paseo-created agent is adopted as the
-Leader, and supporting Pi agents use its native parent relationship. Selecting
-a directory or viewing the Team panel alone does not create agents.
+API. Start a conversation in Paseo’s native composer. A managed Session binds
+the Paseo-created agent as its owner, with supporting Pi agents attached to the
+same native conversation. A Team contributes its declared roles, routing and
+guidance when selected. A Session with No Team has an original native owner
+and Core workflow authority without a TeamInstance. Plan approval pins each
+Pass’s review requirement independently of the current reviewer assignment.
 
 ### LTCook and Paseo ownership
 

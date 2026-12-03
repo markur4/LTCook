@@ -1310,6 +1310,17 @@ test('one runtime isolates multiple Teams and Sessions while adopting native Lea
       ),
     ).rejects.toThrow();
     expect(agents.creates).toBe(0);
+    for (const id of ['solo-one', 'solo-two']) {
+      await runtime.openSession({
+        id,
+        leaderAgentId: id,
+        workspaceRoot: '/workspace',
+        teamSelection: { kind: 'none' },
+      });
+    }
+    expect(runtime.memoryPeers('solo-one', '/workspace')).toEqual(['solo-one']);
+    expect(runtime.memoryPeers('solo-two', '/workspace')).toEqual(['solo-two']);
+    expect(runtime.memoryPeers('first', '/workspace').sort()).toEqual(['first', 'third']);
   } finally {
     await runtime.close();
   }

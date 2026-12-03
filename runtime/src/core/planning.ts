@@ -14,6 +14,7 @@ import type {
   DecisionPresentation,
   DocumentReference,
   PlanCoverage,
+  PassReviewRequirement,
   PlanPassSpec,
   PlanPresentation,
   PlanningRecord,
@@ -65,6 +66,7 @@ export interface PlanningDependencies {
   scheduleExecution(session: Session, record: PlanningRecord): Promise<void>;
   prepareCheckout?(session: Session, record: PlanningRecord): Promise<void>;
   preparationLeader?(session: Session): string;
+  reviewRequirement(session: Session, requested?: PassReviewRequirement): PassReviewRequirement;
   assertGoalAvailable?(session: Session, goalId: string, planId?: string): void;
   linkGoal?(session: Session, goalId: string, planId: string): void;
   goalDocument?(sessionId: string, planId: string): DocumentReference | undefined;
@@ -472,7 +474,10 @@ export class PlanningWorkflow {
           'Final Plan checkout conflicts with its first Pass scope',
         );
     }
-    return passSpecs;
+    return passSpecs.map((spec) => ({
+      ...spec,
+      reviewRequirement: this.dependencies.reviewRequirement(session, spec.reviewRequirement),
+    }));
   }
   async execute(
     session: Session,

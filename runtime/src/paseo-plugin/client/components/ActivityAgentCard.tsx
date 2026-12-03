@@ -218,6 +218,8 @@ export function ActivityAgentCard({
   theme,
   agent,
   selected = false,
+  roles,
+  currentTask,
   view,
   onChangeAgentView,
   historyWorkspaceId,
@@ -233,6 +235,8 @@ export function ActivityAgentCard({
   theme: Theme;
   agent: AgentActivity;
   selected?: boolean;
+  roles?: readonly string[];
+  currentTask?: string;
   view: ActivityAgentView;
   onChangeAgentView: (agentId: string, selected: boolean, update: ActivityAgentViewUpdate) => void;
   historyWorkspaceId?: string;
@@ -321,11 +325,25 @@ export function ActivityAgentCard({
             ? () => onOpenConversation(agent.id)
             : undefined
         }
-        summaryLabel={[worktree, ...toolCount, skillCount, lifetime, lifecycleStatus]
+        summaryLabel={[
+          ...(roles ?? []),
+          currentTask,
+          worktree,
+          ...toolCount,
+          skillCount,
+          lifetime,
+          lifecycleStatus,
+        ]
           .filter(Boolean)
           .join(', ')}
         summary={
           <>
+            {roles?.length ? (
+              <ActivityText theme={theme} tone="muted">
+                {roles.join(', ')}
+              </ActivityText>
+            ) : null}
+            {currentTask && <ActivityText theme={theme}>{currentTask}</ActivityText>}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               <Icon name="GitBranch" size={10} color={theme.colors.foregroundMuted} />
               <ActivityText theme={theme} tone="muted" size={10} lines={1}>

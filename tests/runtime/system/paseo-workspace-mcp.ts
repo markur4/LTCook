@@ -1,3 +1,4 @@
+import { ProjectTrustStore } from '@earendil-works/pi-coding-agent';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -266,6 +267,38 @@ const provider = createServer(async (request, response) => {
     let text = '';
     for await (const data of request) text += data;
     const input = JSON.parse(text);
+    if (marker === 'native_pi_no_team') {
+      assert.match(JSON.stringify(input.messages), /Managed Pi No Team fixture/);
+      const instructions = JSON.stringify(
+        input.messages.filter(({ role }: { role: string }) => role === 'system'),
+      );
+      assert.match(instructions, /Native Pi No Team project guidance/);
+      assert.match(instructions, /LTCook Session Mode: chat/);
+      assert(
+        input.tools?.some(
+          ({ function: tool }: { function?: { name: string } }) => tool?.name === 'ltcook_team',
+        ),
+      );
+      assert.match(instructions, /native-teamless-project-skill/);
+      assert.match(instructions, /Native Pi No Team personal guidance/);
+      assert.doesNotMatch(instructions, /Leader owns the user conversation, work scheduling/);
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const send = (delta: unknown, finish_reason: string | null = null) =>
+        response.write(
+          `data: ${JSON.stringify({
+            id: 'pi-no-team',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model,
+            choices: [{ index: 0, delta, finish_reason }],
+          })}\n\n`,
+        );
+      send({ role: 'assistant' });
+      send({ content: 'Managed Pi No Team verified.' });
+      send({}, 'stop');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     if (request.url === '/api/chat') {
       if (liveCalls.size) {
         response
@@ -618,6 +651,15 @@ async function start() {
     databasePath: ':memory:',
     stateDirectory: path.join(fixture, 'workspace-mcp-core'),
     agents: new (class extends FixtureDeliveryAgents {
+      override async inspect(id: string) {
+        const fixture = await super.inspect(id);
+        if (fixture || !host) return fixture;
+        const native = (await host.api.agents.ref(id).refresh())?.agent;
+        return native
+          ? { id, status: native.status, workspaceRoot: native.cwd ?? undefined }
+          : null;
+      }
+
       async inspectLifecycle(id: string): Promise<NativeLifecycleObservation> {
         assert(host);
         const native = (await host.api.agents.ref(id).refresh())?.agent;
@@ -635,13 +677,34 @@ async function start() {
     team,
   });
   const activation = new SessionActivation();
-  activation.setWorkspaceActivator(async ({ sessionId, workspaceRoot, teamSelection, codex }) => {
-    assert(deliveryRuntime);
-    return deliveryRuntime.openSession({ id: sessionId, workspaceRoot, teamSelection, codex });
-  });
+  activation.setWorkspaceActivator(
+    async ({ sessionId, workspaceRoot, teamSelection, codex, leaderAgentId }) => {
+      assert(deliveryRuntime);
+      return deliveryRuntime.openSession({
+        id: sessionId,
+        workspaceRoot,
+        teamSelection,
+        codex,
+        leaderAgentId,
+      });
+    },
+  );
   api = new RuntimeApi(deliveryRuntime, secret, authority, activation, {}, undefined, {
     worktrees,
   });
+  api.setPrepareSessionHandler(async (options, nativeAgentId) => ({
+    env: {
+      LTCOOK_NATIVE_AGENT_ID: nativeAgentId,
+      LTCOOK_SESSION_ID: options.sessionId,
+      LTCOOK_MEMBER_KEY: options.member.key,
+      LTCOOK_TEAM_INSTANCE_ID: options.teamInstanceId ?? '',
+      LTCOOK_TEAM_ID: options.teamId ?? '',
+      LTCOOK_TEAM: options.teamId ?? '',
+      LTCOOK_AGENT_API_TOKEN: agentBearer(secret, nativeAgentId),
+      LTCOOK_RUNTIME_API_URL: `http://${authority}`,
+      LTCOOK_GUIDANCE_DIR: path.join(fixture, 'guidance'),
+    },
+  }));
   let tools = createTools(
     new RiedService(path.join(fixture, 'cache'), undefined, () => ({ PATH: '' })),
     {
@@ -1478,6 +1541,49 @@ async function exerciseManagedDeliver(
 
 try {
   let active = await start();
+  marker = 'native_pi_no_team';
+  const soloRoot = path.join(fixture, 'native-managed-pi-no-team');
+  await mkdir(soloRoot);
+  await writeFile(path.join(soloRoot, 'AGENTS.md'), 'Native Pi No Team project guidance');
+  await writeFile(path.join(pi, 'AGENTS.md'), 'Native Pi No Team personal guidance');
+  const soloSkill = path.join(soloRoot, '.agents', 'skills', 'native-teamless-project-skill');
+  await mkdir(soloSkill, { recursive: true });
+  await writeFile(
+    path.join(soloSkill, 'SKILL.md'),
+    [
+      '---',
+      'name: native-teamless-project-skill',
+      'description: Verify project skill discovery in the native fixture.',
+      '---',
+      'Skill fixture.',
+    ].join('\n'),
+  );
+  new ProjectTrustStore(pi).set(soloRoot, true);
+  const soloPi = await active.api.agents.create({
+    cwd: soloRoot,
+    config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
+    metadata: { 'ltcook.piCreation': 'managed' },
+  });
+  const soloSession = deliveryRuntime?.snapshot(soloPi.id);
+  assert.equal(soloSession?.session.teamId, null);
+  assert.equal(soloSession?.session.teamInstanceId, null);
+  assert.equal(soloSession?.members[0]?.binding?.nativeAgentId, soloPi.id);
+  assert.equal((await soloPi.refresh())?.agent.metadata['ltcook.workflowAgentId'], soloPi.id);
+  const soloAnswer = await soloPi.run('Managed Pi No Team fixture', { timeoutMs: 20_000 });
+  if (providerError) throw providerError;
+  assert.equal(soloAnswer.status, 'idle', soloAnswer.error ?? 'Managed Pi did not finish');
+  const soloNativeId = (await soloPi.refresh())?.agent.runtimeInfo?.sessionId;
+  assert(soloNativeId);
+  assert.equal((await soloPi.reload())?.agent.id, soloPi.id);
+  assert.equal((await soloPi.refresh())?.agent.runtimeInfo?.sessionId, soloNativeId);
+  const ordinary = await active.api.agents.create({
+    cwd: soloRoot,
+    config: { provider: `pi/fixture/${model}` },
+    metadata: { 'ltcook.piCreation': 'unmanaged' },
+  });
+  assert.equal(deliveryRuntime?.managedSessionForAgent(ordinary.id), undefined);
+  verifiedRepositoryCases.push('native_pi_no_team');
+
   const ordinaryCodex = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },

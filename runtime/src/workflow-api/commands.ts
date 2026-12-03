@@ -117,11 +117,20 @@ const GoalStrategySchema = Type.Union([
 export type GoalEvidence = Static<typeof GoalEvidenceSchema>;
 export type GoalStrategy = Static<typeof GoalStrategySchema>;
 const goalContext = { goalId: MinimumString, expectedVersion: Type.Integer({ minimum: 1 }) };
+const PassReviewRequirementSchema = Type.Object(
+  {
+    mode: Type.Union([Type.Literal('independent'), Type.Literal('self')]),
+    required: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+export type PassReviewRequirement = Static<typeof PassReviewRequirementSchema>;
 const PlanPassSpecSchema = Type.Object(
   {
     key: MinimumString,
     title: MinimumString,
     dependsOn: Type.Optional(Type.Array(MinimumString)),
+    reviewRequirement: Type.Optional(PassReviewRequirementSchema),
     repositories: Type.Array(
       Type.Object(
         {

@@ -1,10 +1,6 @@
+import type { SessionWorkflow } from './session-team.js';
 import type { CoordinationStore } from '../storage/coordination.js';
-import type {
-  PlanningRecord,
-  PlanPassSpec,
-  RuntimeEvent,
-  TeamPackage,
-} from '../workflow-api/index.js';
+import type { PlanningRecord, PlanPassSpec, RuntimeEvent } from '../workflow-api/index.js';
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
 import { taskGateBlockers } from './task-gates.js';
 import { recordStoredCommand } from './command-outcome.js';
@@ -36,7 +32,7 @@ interface PassCommandsDependencies {
     binding: Pick<DeliverBinding, 'sessionId' | 'passId'> &
       Partial<Pick<DeliverBinding, 'repositoryRoot'>>,
   ): unknown;
-  teamFor(session: string): TeamPackage;
+  workflowFor(session: string): SessionWorkflow;
   emit(event: RuntimeEvent): void;
 }
 
@@ -162,16 +158,19 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
             .some((task) => task.passId === command.passId && task.scheduled)
         )
           throw new Error('Scheduled Pass completion is owned by the runtime');
-        if (
-          command.status === 'completed' &&
-          deps.teamFor(sessionId).definition.reviewPolicy.required
-        ) {
+        if (command.status === 'completed') {
           const pass = deps.store.getPass(sessionId, command.passId);
+          const requirement = pass.reviewRequirement ?? deps.workflowFor(sessionId).reviewPolicy;
           const latest = deps.store
             .listReviews(sessionId)
             .filter((review) => review.passId === pass.id)
             .at(-1);
-          if (latest?.outcome !== 'accepted' || latest.revision !== pass.revision) {
+          if (
+            requirement.required &&
+            (latest?.outcome !== 'accepted' ||
+              latest.kind !== requirement.mode ||
+              latest.revision !== pass.revision)
+          ) {
             throw new Error('Pass requires an accepted review of its current revision');
           }
         }

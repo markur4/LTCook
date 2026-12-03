@@ -37,6 +37,7 @@ import { catalogModelAliases, resolveModel } from './models/aliases.js';
 import { createModelAliasSettings } from './integrations/model-alias-settings.js';
 import { redactDiagnosticText, Telemetry } from './diagnostics/telemetry.js';
 import { cleanSourceRevision, startBugHunter } from './services/bugscan-integration.js';
+import { workflowAgentMetadataKey } from './paseo-plugin/shared/workflow.js';
 const EX_TEMPFAIL = 75;
 const restartResult = z.looseObject({ state: z.string(), message: z.string() });
 function isListenAddressInUse(error: unknown): boolean {
@@ -147,8 +148,6 @@ async function run(): Promise<void> {
   const databasePath = process.env.LTCOOK_DATABASE;
   const apiListen = process.env.LTCOOK_API_LISTEN;
   const paseoListen = process.env.LTCOOK_PASEO_LISTEN;
-  const teams = await TeamRegistry.load(appRoot);
-  const team = workspaceRoot ? teams.resolve(teamSelection) : undefined;
   const apiToken = process.env.LTCOOK_API_TOKEN;
   if (!apiToken) {
     throw new Error(
@@ -156,6 +155,34 @@ async function run(): Promise<void> {
         'service credentials, or set LTCOOK_API_TOKEN through AppRC.',
     );
   }
+  const lifecyclePython = process.env.LTCOOK_INTERNAL_LIFECYCLE_PYTHON;
+  if (!lifecyclePython || !path.isAbsolute(lifecyclePython)) {
+    throw new Error('LTCook runtime startup requires a verified AppRC launch.');
+  }
+  const sourceRuntime = process.versions.bun !== undefined;
+  const executingSource =
+    sourceRuntime &&
+    fileURLToPath(import.meta.url) === path.join(appRoot, 'runtime', 'src', 'main.ts');
+  const admission = childProcess.spawnSync(
+    lifecyclePython,
+    [
+      '-m',
+      'ltcook._runtime_lifecycle',
+      String(process.pid),
+      instanceId,
+      ...(executingSource ? ['--development'] : []),
+    ],
+    { timeout: 35_000, windowsHide: true },
+  );
+  if (admission.status === EX_TEMPFAIL) {
+    process.exitCode = EX_TEMPFAIL;
+    return;
+  }
+  if (admission.status !== 0) {
+    throw new Error('LTCook runtime ownership could not be established for startup.');
+  }
+  const teams = await TeamRegistry.load(appRoot);
+  const team = workspaceRoot ? teams.resolve(teamSelection) : undefined;
   await fs.mkdir(deploymentRoot, { recursive: true, mode: 0o700 });
   const canonicalDeploymentRoot = await fs.realpath(deploymentRoot);
   let canonicalDatabasePath = databasePath ?? '';
@@ -255,7 +282,6 @@ async function run(): Promise<void> {
         'AppRC did not resolve required native runtime paths; launch through `ltcook launch runtime`.',
       );
     }
-    const sourceRuntime = process.versions.bun !== undefined;
     const installedRuntime =
       !sourceRuntime && appRoot === path.join(canonicalDeploymentRoot, 'app');
     const receipt = z
@@ -286,9 +312,6 @@ async function run(): Promise<void> {
       : createHash('sha256')
           .update(await fs.readFile(fileURLToPath(import.meta.url)))
           .digest('hex');
-    const executingSource =
-      sourceRuntime &&
-      fileURLToPath(import.meta.url) === path.join(appRoot, 'runtime', 'src', 'main.ts');
     const sourceRevision = executingSource
       ? await cleanSourceRevision(await fs.realpath(appRoot))
       : deployedBuild?.sourceRevision;
@@ -758,8 +781,10 @@ async function run(): Promise<void> {
         return backend.resolveSelection(workspaceRoot, leaderFor(teamSelection), alias, reasoning);
       },
     });
-    api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel) => {
-      const prepared = await backend.prepare(options, leaderAgentId, savedModel);
+    api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel, useNativeModel) => {
+      const prepared = useNativeModel
+        ? await backend.prepareNative(options, leaderAgentId)
+        : await backend.prepare(options, leaderAgentId, savedModel);
       return {
         env: prepared.env,
         ...(prepared.mcpServers ? { mcpServers: prepared.mcpServers } : {}),
@@ -806,14 +831,22 @@ async function run(): Promise<void> {
       listProviderSubagents: host.listProviderSubagents,
       stateDirectory,
       isQueued(agents) {
-        const sessions = new Set(
-          agents.flatMap((agent) => {
-            const id = agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'];
-            return id ? [id] : [];
-          }),
-        );
-        for (const id of sessions) {
-          try {
+        try {
+          const sessions = new Set<string>();
+          for (const agent of agents) {
+            const id = runtimeController.managedSessionForAgent(agent.id);
+            if (id) {
+              if (!runtimeController.isAgentBound(id, agent.id)) return true;
+              sessions.add(id);
+            } else if (
+              agent.provider === 'ltcook' ||
+              agent.labels['ltcook.session'] ||
+              agent.metadata?.[workflowAgentMetadataKey] === agent.id
+            ) {
+              return true;
+            }
+          }
+          for (const id of sessions) {
             const snapshot = runtimeController.snapshot(id);
             if (
               snapshot.assignments.some(({ status }) => status !== 'reported') ||
@@ -825,10 +858,10 @@ async function run(): Promise<void> {
               snapshot.planning.some(({ stage }) => stage === 'awaiting-approval')
             )
               return true;
-          } catch {
-            // A missing managed binding is not evidence that its work has finished.
-            return true;
           }
+        } catch {
+          // > Keep the workspace available until Core can confirm its managed work.
+          return true;
         }
         return false;
       },

@@ -23,7 +23,8 @@ To open the UI before choosing a project:
 ltcook launch runtime
 ```
 
-Use **+ → LTCook → Team** and send a message to open the Leader chat.
+Start a new native Pi conversation, choose an installed **Team** in the
+composer, and send a message to open the Leader chat.
 Alternatively, choose the CLI creation default and open an existing directory:
 
 ```shell

@@ -86,6 +86,60 @@ test('adopts the actual Leader before obtaining scoped environment without creat
   expect(result?.title).toBe('Work title');
 });
 
+test.each([{ kind: 'none' }, { kind: 'team', teamId: 'default' }])(
+  'manages a native Pi draft with %o and keeps the selected native model',
+  async (selection) => {
+    const hook = hooks()('agent.open.before');
+    process.env.LTCOOK_RUNTIME_API_URL = 'http://runtime.invalid';
+    process.env.LTCOOK_RUNTIME_USER_TOKEN = 'server-secret';
+    const calls: Array<{ endpoint: string; input: unknown }> = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const endpoint = new URL(String(input)).pathname;
+      calls.push({ endpoint, input: JSON.parse(String(init?.body)) });
+      return endpoint.endsWith('/open')
+        ? Response.json({ sessionId: 'native-leader', leaderAgentId: 'native-leader' })
+        : Response.json({ env: { LTCOOK_NATIVE_AGENT_ID: 'native-leader' } });
+    }) as typeof fetch;
+    const result = await hook({
+      request: {
+        ...openRequest,
+        provider: 'pi',
+        metadata: {
+          'ltcook.piCreation': 'managed',
+          ...(selection.kind === 'team' && { 'ltcook.piTeam': selection }),
+        },
+      },
+    });
+    const identity = {
+      sessionId: 'native-leader',
+      leaderAgentId: 'native-leader',
+      workspaceRoot: '/workspace',
+    };
+    expect(calls).toEqual([
+      { endpoint: '/v1/session/open', input: { ...identity, teamSelection: selection } },
+      { endpoint: '/v1/session/prepare', input: { ...identity, useNativeModel: true } },
+    ]);
+    expect(result?.env).toMatchObject({
+      LTCOOK_NATIVE_AGENT_ID: 'native-leader',
+      LTCOOK_WORKFLOW_FRESH_PI: 'native-leader',
+      LTCOOK_RESOLVED_MODEL: '',
+    });
+
+    calls.splice(0);
+    await hook({
+      request: {
+        ...openRequest,
+        provider: 'pi',
+        reason: 'resume',
+        metadata: { 'ltcook.piCreation': 'managed', 'ltcook.workflowAgentId': 'native-leader' },
+      },
+    });
+    expect(calls).toEqual([
+      { endpoint: '/v1/session/prepare', input: { ...identity, useNativeModel: true } },
+    ]);
+  },
+);
+
 test.each(['ltcook', 'pi'])(
   'applies the retired @medium check only to interactive %s opens',
   async (provider) => {
@@ -276,6 +330,7 @@ test('binds a fresh regular managed Codex launch before requesting the workspace
         workspaceRoot: '/workspace',
         sessionId: 'native-leader',
         codex: { nativeAgentId: 'native-leader' },
+        teamSelection: { kind: 'none' },
       });
       return accept
         ? Response.json({ sessionId: 'native-leader', leaderAgentId: 'native-leader' })
