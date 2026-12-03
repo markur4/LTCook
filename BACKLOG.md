@@ -30,7 +30,6 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-   4. [Native Deliver and Run](#native-deliver-and-run)
 2. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
    1. [P3 / E3 \[Code smell\] - *Clarify model contract and documentation ownership*](#issue-100)
 3. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
@@ -60,17 +59,6 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 
 Production-profile Session Memory recovery coverage (CSC-03 and CSC-07)
 remains independent of the runtime composition work.
-
-## Native Deliver and Run
-
-<a id="issue-144"></a>
-
-### P2 / E1 [Feature] - *Add native Deliver and Run tools*
-- **Issue:** https://github.com/markur4/LTCook/issues/144
-- **Area:** Core, the shared runtime tool catalog, native Pi and Codex adapters, and RIED.
-- **Observed while:** Qualifying routine delivery and verification workflows.
-- **Evidence:** [PR #182](https://github.com/markur4/LTCook/pull/182) qualifies Deliver for eligible managed preparation and execution. It records PR publication, merge, and checkout cleanup using the existing Core authority and journal.
-- **Remaining work:** [Run PR #147](https://github.com/markur4/LTCook/pull/147), Run's trusted gating evidence, release asset verification, and the remaining matched Agent Evals.
 
 <br>
 
