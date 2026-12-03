@@ -5,7 +5,7 @@ import { openRepositoryWorkspace } from '../runtime/src/repository/workspace.js'
 import { prepareAuditModel } from '../runtime/src/services/instruction-audit/authorization.js';
 import { InstructionAuditService } from '../runtime/src/services/instruction-audit/service.js';
 import { InstructionAuditState } from '../runtime/src/services/instruction-audit/state.js';
-import type { AuditStatus } from '../runtime/src/paseo-plugin/shared/instruction-audit.js';
+import type { AuditStatus } from '@ltcook/inspection-contracts/instruction-audit';
 
 const limit = Number(process.argv[2] ?? 12);
 if (!Number.isSafeInteger(limit) || limit < 1 || limit > 12)

@@ -1,9 +1,9 @@
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { globalInstructionAuditRpc } from '../paseo-plugin/shared/instruction-audit.js';
 import {
   auditCommandSchema,
   auditScopeSchema,
+  globalInstructionAuditRequestSchema,
 } from '@ltcook/inspection-contracts/instruction-audit';
 import {
   auditScopeKey,
@@ -38,7 +38,7 @@ export async function handleAuditRoute(
       respond(response, await service.command(auditCommandSchema.parse(body)));
       return;
     case '/v1/instruction-audit/global':
-      globalInstructionAuditRpc.input.parse(body);
+      globalInstructionAuditRequestSchema.parse(body);
       respond(response, await service.checkGlobal());
       return;
     case '/v1/instruction-audit/report': {

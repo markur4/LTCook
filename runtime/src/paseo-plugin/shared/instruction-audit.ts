@@ -4,6 +4,7 @@ import {
   auditReportSchema,
   auditScopeSchema,
   auditStatusSchema,
+  globalInstructionAuditRequestSchema,
   globalInstructionAuditResultSchema,
 } from '@ltcook/inspection-contracts/instruction-audit';
 import { z } from 'zod';
@@ -20,7 +21,7 @@ export const instructionAuditSubscription = defineSubscription({
 });
 export const globalInstructionAuditRpc = defineRpc({
   name: 'ltcook.instruction-audit.global',
-  input: z.strictObject({}),
+  input: globalInstructionAuditRequestSchema,
   output: globalInstructionAuditResultSchema,
 });
 export const auditSourceRpc = defineRpc({

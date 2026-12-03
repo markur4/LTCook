@@ -67,6 +67,7 @@ const auditCoverageSchema = z.object({
   status: z.enum(['assessed', 'partial', 'not-assessed']),
   detail: z.string(),
 });
+export const globalInstructionAuditRequestSchema = z.strictObject({});
 export const globalInstructionAuditResultSchema = z.strictObject({
   status: z.enum(['complete', 'incomplete']),
   coverage: z.array(auditCoverageSchema),
