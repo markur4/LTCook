@@ -310,9 +310,10 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_CONTEXT7_ENABLED` | Enable optional hosted Context7 MCP integration; defaults to false. |
 
 The runtime's ready line prints `Paseo <listen>`. Open `http://<listen>/` in a
-browser to use Paseo's bundled web UI; no separate server, assets, or dependency
-are needed. Use **+ → LTCook → Team** and submit a message to open the
-Leader chat. Merely starting the UI or selecting a directory does not create agents.
+browser to use Paseo's bundled web UI. Open a new native conversation, choose
+its model and management option, and send a message to start it. A managed Pi
+draft offers **No Team** and eligible installed Teams. Merely starting the UI
+or selecting a directory does not create agents.
 
 AppRC setting paths for these secrets are `runtime.api_token`,
 `web.crawl4ai.api_token`, and `web.searxng.secret`; the typed bundle fields are

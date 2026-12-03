@@ -208,9 +208,10 @@ describe('Agent Evals run service', () => {
       activation,
     );
     api.setEval(service);
+    let workspaceTeamIds: Array<string | null> = ['team-a', 'team-b'];
     api.setRuntime({
       snapshot: () => ({ session: { workspaceRoot: root, teamId: 'team-b' } }),
-      listSessions: () => [{ teamId: 'team-a' }, { teamId: 'team-b' }],
+      listSessions: () => workspaceTeamIds.map((teamId) => ({ teamId })),
       teamCatalog: () => [{ teamId: 'team-b', selection: 'team-b-selection', status: 'installed' }],
     } as never);
     activation.register(root, 'leader-b');
@@ -250,6 +251,12 @@ describe('Agent Evals run service', () => {
         (await start({ sessionId: 'leader-b', workspaceRoot: path.dirname(root) })).status,
       ).not.toBe(200);
       expect((await start({ sessionId: 'leader-b', setup: 'synthetic' })).status).not.toBe(200);
+      workspaceTeamIds = ['team-b', null];
+      response = await start({});
+      expect(response.status).toBe(200);
+      await finish(service, ((await response.json()) as { runId: string }).runId);
+      expect(observed).toHaveLength(4);
+      expect(observed[3]?.limitations).toBeUndefined();
     } finally {
       await api.close();
     }

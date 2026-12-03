@@ -17,18 +17,17 @@ export function TeamComposerItem({ theme }: PluginComposerItemProps) {
   const provider = composer.agent.provider?.split('/')[0];
   const managementKey = provider === 'codex' ? codexCreationMetadataKey : piCreationMetadataKey;
   const profile = provider === 'ltcook';
-  const canChoose =
-    composer.context !== 'agent' &&
-    (profile || provider === 'pi' || provider === 'codex') &&
-    composer.agent.metadata[managementKey] !== 'unmanaged';
-  const catalog = useTeamCatalog(canChoose && provider !== 'codex');
+  const showTeam =
+    composer.context !== 'agent' && (profile || provider === 'pi' || provider === 'codex');
+  const unmanaged = !profile && composer.agent.metadata[managementKey] === 'unmanaged';
+  const catalog = useTeamCatalog(showTeam && !unmanaged && provider !== 'codex');
   const [error, setError] = useState<string>();
-  if (!canChoose) return null;
+  if (!showTeam) return null;
 
   const metadataKey =
     provider === 'pi' || provider === 'codex' ? nativeTeamMetadataKey[provider] : teamMetadataKey;
   const stored = TeamSelectionSchema.safeParse(composer.agent.metadata[metadataKey]);
-  const selected = stored.success && provider === 'pi' ? stored.data : noTeam;
+  const selected = stored.success && provider === 'pi' && !unmanaged ? stored.data : noTeam;
   const options = [
     ...(!profile
       ? [
@@ -39,7 +38,7 @@ export function TeamComposerItem({ theme }: PluginComposerItemProps) {
           },
         ]
       : []),
-    ...(provider !== 'codex'
+    ...(provider !== 'codex' && !unmanaged
       ? catalog.teams
           .filter((team) => team.status === 'installed')
           .map(({ teamId, selection, name, description }) => ({
@@ -62,6 +61,7 @@ export function TeamComposerItem({ theme }: PluginComposerItemProps) {
       <Select
         title="Team"
         icon="Users"
+        disabled={unmanaged}
         options={options}
         value={value}
         onValueChange={async ({ value: selectedValue }) => {
@@ -79,12 +79,12 @@ export function TeamComposerItem({ theme }: PluginComposerItemProps) {
           }
         }}
       />
-      {provider === 'codex' && (
+      {provider === 'codex' && !unmanaged && (
         <Text style={{ color: theme.colors.foreground }}>
           Stock Codex Team-resource support is unavailable for new conversations.
         </Text>
       )}
-      {catalog.status === 'error' && (
+      {!unmanaged && catalog.status === 'error' && (
         <Action title="Retry Teams" icon="RefreshCw" onPress={catalog.refresh} />
       )}
       {error && (

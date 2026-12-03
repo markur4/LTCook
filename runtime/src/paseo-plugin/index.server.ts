@@ -193,11 +193,23 @@ async function runtimeRequest(
   return { response, detail, payload };
 }
 
+function nativeWorkflowOwner(agent: Pick<PaseoAgent, 'provider' | 'metadata' | 'id'>): boolean {
+  return (
+    (agent.provider === 'pi' || agent.provider === 'codex') &&
+    agent.metadata?.[workflowAgentMetadataKey] === agent.id
+  );
+}
+
+function managedSessionHint(agent: PaseoAgent): string | undefined {
+  if (agent.provider === 'ltcook') return agent.id;
+  return agent.labels['ltcook.session'] ?? (nativeWorkflowOwner(agent) ? agent.id : undefined);
+}
+
 async function registeredSkills(
   agent: PaseoAgent,
   observerSignal: AbortSignal,
 ): Promise<RegisteredSkill[] | undefined> {
-  const sessionId = agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'];
+  const sessionId = managedSessionHint(agent);
   if (!sessionId) return undefined;
   const { value: reports } = z
     .object({
@@ -284,10 +296,7 @@ async function runtimeSessionRead(
     (native?.agent.provider === 'pi' || native?.agent.provider === 'codex') &&
     native.agent.labels['ltcook.member'] === 'leader' &&
     native.agent.labels['ltcook.session'] === sessionId;
-  const nativeOwner =
-    (native?.agent.provider === 'pi' || native?.agent.provider === 'codex') &&
-    native.agent.id === sessionId &&
-    native.agent.metadata?.[workflowAgentMetadataKey] === sessionId;
+  const nativeOwner = native?.agent.id === sessionId && nativeWorkflowOwner(native.agent);
   const teamSelection = profileLeader
     ? native.agent.metadata?.['ltcook.team']
     : managedLeader
@@ -317,13 +326,7 @@ function runtimeSnapshot(sessionId: string, paseo: PaseoApi, leaderAgentId?: str
 async function workflowIdentity(paseo: PaseoApi, agentId: string) {
   const native = (await paseo.agents.ref(agentId).refresh())?.agent;
   if (!native?.cwd || native.archivedAt || native.id !== agentId) return;
-  const freshlyManaged =
-    (native.provider === 'pi' || native.provider === 'codex') &&
-    native.metadata?.[workflowAgentMetadataKey] === agentId;
-  const sessionId =
-    native.provider === 'ltcook'
-      ? agentId
-      : (native.labels['ltcook.session'] ?? (freshlyManaged ? agentId : undefined));
+  const sessionId = managedSessionHint(native);
   if (!sessionId) return;
   return { sessionId, nativeAgentId: agentId, workspaceRoot: native.cwd };
 }
@@ -501,8 +504,9 @@ export default function contribute(server: PluginServerContext) {
     const parent = (await paseo.agents.ref(input.parentAgentId).refresh())?.agent;
     if (
       !parent ||
+      parent.id !== input.parentAgentId ||
       parent.archivedAt ||
-      (parent.provider !== 'ltcook' && !parent.labels['ltcook.session']) ||
+      !managedSessionHint(parent) ||
       parent.workspaceId !== input.workspaceId
     ) {
       throw new Error('Refresh Activity and select the managed Team Leader to archive subagents.');
@@ -588,7 +592,7 @@ export default function contribute(server: PluginServerContext) {
       const agent = (await paseo.agents.ref(input.agentId).refresh())?.agent;
       if (!agent?.cwd || agent.archivedAt) throw new Error('The conversation is unavailable.');
       binding = {
-        sessionId: agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'],
+        sessionId: managedSessionHint(agent),
         workspaceRoot: agent.cwd,
       };
     }
@@ -625,7 +629,7 @@ export default function contribute(server: PluginServerContext) {
           body: JSON.stringify({
             nativeAgentId: agentId,
             workspaceRoot: agent.cwd,
-            sessionId: agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'],
+            sessionId: managedSessionHint(agent),
             observe: true,
           }),
           signal: AbortSignal.any([signal, attempt.signal]) as NonNullable<
@@ -706,7 +710,7 @@ export default function contribute(server: PluginServerContext) {
       signal,
       push,
       async (agent, observerSignal, timelineEpoch) => {
-        const sessionId = agent.provider === 'ltcook' ? agent.id : agent.labels['ltcook.session'];
+        const sessionId = managedSessionHint(agent);
         const { endpoint, headers } = runtimeConfig();
         const [response, lifecycle] = await Promise.all([
           fetch(`${endpoint}/v1/activity/services`, {

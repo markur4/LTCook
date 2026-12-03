@@ -2504,7 +2504,7 @@ Task to register: ${input.description}`,
     if (this.closed) return [];
     const workspace = canonicalWorkspace(workspaceRoot);
     const memberships = this.store.listSessions().map((session) => ({
-      team: session.teamInstanceId,
+      scope: session.teamInstanceId ? `team:${session.teamInstanceId}` : `session:${session.id}`,
       agents: [
         ...this.store.listBindings(session.id),
         ...this.members.passAgents(session.id),
@@ -2514,11 +2514,13 @@ Task to register: ${input.description}`,
           : [],
       ),
     }));
-    const teams = new Set(
-      memberships.filter(({ agents }) => agents.includes(agentId)).map(({ team }) => team),
+    const scopes = new Set(
+      memberships.filter(({ agents }) => agents.includes(agentId)).map(({ scope }) => scope),
     );
     return [
-      ...new Set(memberships.filter(({ team }) => teams.has(team)).flatMap(({ agents }) => agents)),
+      ...new Set(
+        memberships.filter(({ scope }) => scopes.has(scope)).flatMap(({ agents }) => agents),
+      ),
     ];
   }
 

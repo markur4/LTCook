@@ -62,7 +62,10 @@ export const evaluationRoutes = {
       teamSelection = requestedTeam ?? team.selection;
     } else if (request.setup === 'current' && request.workspaceRoot && runtime) {
       const teamIds = new Set(
-        runtime.listSessions(request.workspaceRoot).map((session) => session.teamId),
+        runtime
+          .listSessions(request.workspaceRoot)
+          .map(({ teamId }) => teamId)
+          .filter((teamId) => teamId !== null),
       );
       if (teamIds.size > 1 && !requestedEntry)
         limitations.push(

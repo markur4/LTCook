@@ -3,7 +3,7 @@ import {
   type PluginClientContext,
   type PluginWorkspacePanelProps,
 } from '@getpaseo/plugin/client';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { SessionTeamContext } from '../../shared/activity';
 import { ScrollView } from 'react-native';
 import { useTeamPanel } from '../use-team-panel';
@@ -41,11 +41,8 @@ function Tasks({
   error,
 }: TeamStatusProps & { team?: SessionTeamContext | null; error?: string }) {
   const [taskId, setTaskId] = useState<string | null>(null);
-  const panel = useTeamPanel(
-    team?.sessionId,
-    taskId ? { kind: 'task', taskId } : null,
-    team?.ownerAgentId,
-  );
+  const task = useMemo(() => (taskId ? { kind: 'task' as const, taskId } : null), [taskId]);
+  const panel = useTeamPanel(team?.sessionId, task, team?.ownerAgentId);
   const snapshot = panel.state?.status === 'ready' ? panel.state.value : null;
   const detail = panel.detail?.status === 'ready' ? panel.detail.value : undefined;
   return (

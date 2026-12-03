@@ -258,10 +258,10 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   affected scope, evidence, next action, recovery status, and separate reasons
   why an investigation or repair is waiting. Source repairs require a registered
   editable LTCook checkout and the existing repair authorization.
-- **Team** shows the focused LTCook Session's Leader, persistent and temporary
-  members, available temporary roles, active Passes, progress, and blockers.
-  **Agent Focus** shows role settings, assignments, handoffs, and reports.
-  **Open conversation** opens the native chat for a connected member.
+- **Activity** shows the focused agent and, for a managed conversation, its
+  Session's Team and work. Expand **Team details** to inspect roles and
+  available members. Select a connected subagent's name to open its native
+  chat. Use the adjacent expander to inspect that agent in Activity.
 - **Tasks** opens the Task Board for that Session. An active workflow shows the
   current preparation or execution activity, pending approval, the Pass's
   position in the Plan, Task progress, and concrete blockers. Use **Design**,
@@ -272,7 +272,7 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   and report.
 
 The Command Center also offers **Open Activity panel**, **Open Workspace
-Services**, and **Open Tasks panel**. Explorer offers **Agent Evals**.
+Services**, and **Open Tasks panel**. Activity links to **Agent Evals**.
 
 In the bundled Paseo web app, **Changes** follows the focused agent's verified
 checkout. LTCook prepares and records the shared checkout for a managed Git Pass

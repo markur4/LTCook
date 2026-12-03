@@ -30,6 +30,7 @@ export type PrepareSession = (
   options: CreateAgentOptions,
   leaderAgentId: string,
   savedModel?: ResolvedModel,
+  useNativeModel?: boolean,
 ) => Promise<{ env: Record<string, string>; mcpServers?: Record<string, unknown> }>;
 
 type SessionRuntime = Pick<
@@ -225,6 +226,7 @@ const sessionRoutes = {
         },
         leaderAgentId,
         savedModel,
+        input.useNativeModel === true,
       );
       const { LTCOOK_RESOLVED_MODEL: _model, ...nativeEnv } = prepared.env;
       response

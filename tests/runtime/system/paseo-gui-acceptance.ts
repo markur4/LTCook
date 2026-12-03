@@ -817,8 +817,10 @@ acceptance: try {
       );
     },
   });
-  api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel) => {
-    const prepared = await backend.prepare(options, leaderAgentId, savedModel);
+  api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel, useNativeModel) => {
+    const prepared = useNativeModel
+      ? await backend.prepareNative(options, leaderAgentId)
+      : await backend.prepare(options, leaderAgentId, savedModel);
     return {
       env: prepared.env,
       ...(prepared.mcpServers ? { mcpServers: prepared.mcpServers } : {}),
@@ -1625,16 +1627,21 @@ acceptance: try {
 
   stage = 'native-team-temporary-archive';
   const desktopLeaderUrl = (await browser('get', 'url')).trim();
-  const cleanupDraft = await createFixtureProfile('default');
+  const cleanupTeamId = teams.resolve('default').definition.id;
+  const cleanupDraft = await host.api.agents.create({
+    cwd: workspace,
+    title: 'Default Team native Pi Leader',
+    config: { provider: 'pi/fixture/upgraded', thinkingOptionId: 'off' },
+    metadata: {
+      'ltcook.piCreation': 'managed',
+      'ltcook.piTeam': { kind: 'team', teamId: cleanupTeamId },
+    },
+  });
   await openFixtureChat(cleanupDraft.id);
   const cleanupDeadline = Date.now() + 20_000;
-  let cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
-  while (!cleanupSession) {
-    if (Date.now() >= cleanupDeadline) throw new Error('The cleanup Team Session did not open');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
-  }
-  const cleanupLeaderRef = host.api.agents.ref(cleanupSession.id);
+  const cleanupSession = runtime.snapshot(cleanupDraft.id).session;
+  assert.equal(cleanupSession.teamId, cleanupTeamId);
+  const cleanupLeaderRef = host.api.agents.ref(cleanupDraft.id);
   let cleanupLeader = (await cleanupLeaderRef.refresh())?.agent;
   while (!cleanupLeader?.title || cleanupLeader.status === 'initializing') {
     if (Date.now() >= cleanupDeadline)
@@ -1642,6 +1649,11 @@ acceptance: try {
     await new Promise((resolve) => setTimeout(resolve, 50));
     cleanupLeader = (await cleanupLeaderRef.refresh())?.agent;
   }
+  assert.equal(cleanupLeader.provider, 'pi');
+  assert.equal(cleanupLeader.labels['ltcook.session'], undefined);
+  assert.equal(cleanupLeader.metadata['ltcook.workflowAgentId'], cleanupDraft.id);
+  assert.equal(cleanupLeader.runtimeInfo?.model, 'fixture/upgraded');
+  assert.equal(cleanupLeader.runtimeInfo?.thinkingOptionId, 'off');
   await waitForComposer(cleanupLeader.title);
   const spawn = await runtime.execute(
     cleanupSession.id,
