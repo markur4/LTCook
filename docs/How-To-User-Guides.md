@@ -241,6 +241,7 @@ Use the Explorer **+** menu to open **Activity**, **Workspace Services**,
   For Codex, Activity recognizes successful direct reads of `SKILL.md` with
   `cat`, `head`, or `sed -n` when the returned front matter names a
   skill in the provider's catalog.
+
 - **Services → BugHunter** in the left sidebar opens the installation’s hunts,
   findings, scan controls, and repair progress. Select a hunt and an agent to
   follow its read-only conversation. **Open native chat** opens the matching
@@ -763,18 +764,18 @@ default. The three Ollama mappings use global AppRC settings. The
 which picks up the new model when LTCook restarts. Workspace Organizer and
 Renamer pick up changes to the `@smol` / `@tiny` mapping on restart as well.
 
-| Alias | Model | Preset reasoning |
-| --- | --- | --- |
-| `@smol` | GPT-6 Luna | Provider default |
-| `@mid` | GPT-6.1 Terra | High |
-| `@tiny` | GPT-6 Luna | Low |
-| `@local-CPU` | LFM3 1.7B QAD Q4_0 on Ollama | Off |
-| `@local-tiny` | Spark X2.6 4B Q8_0 on Ollama | Off |
-| `@local-evals` | Bonsai 2 27B on Ollama | Provider default |
-| `@smart` | GPT-6.2 Sol | Provider default |
-| `@plan` | GPT-6.2 Sol | Xhigh |
-| `@expensive` | GPT-6 Astra | Provider default |
-| `@review-art` | GPT-6 Astra | Medium |
+| Alias          | Model                        | Preset reasoning |
+| -------------- | ---------------------------- | ---------------- |
+| `@smol`        | GPT-6 Luna                   | Provider default |
+| `@mid`         | GPT-6.1 Terra                | High             |
+| `@tiny`        | GPT-6 Luna                   | Low              |
+| `@local-CPU`   | LFM3 1.7B QAD Q4_0 on Ollama | Off              |
+| `@local-tiny`  | Spark X2.6 4B Q8_0 on Ollama | Off              |
+| `@local-evals` | Bonsai 2 27B on Ollama       | Provider default |
+| `@smart`       | GPT-6.2 Sol                  | Provider default |
+| `@plan`        | GPT-6.2 Sol                  | Xhigh            |
+| `@expensive`   | GPT-6 Astra                  | Provider default |
+| `@review-art`  | GPT-6 Astra                  | Medium           |
 
 In a new Paseo LTCook conversation, choose a Team, then choose a Model for its
 Leader. **Team assignment** uses the Leader's declared alias. An explicit
@@ -847,7 +848,6 @@ conversations stay in their respective Pi homes.
 > `ltcook auth logout openai-codex` signs Codex out for all its consumers.
 > Other provider logout commands affect the Pi instances sharing that provider's
 > credential home.
-
 
 ## Choose application paths
 
@@ -1042,11 +1042,20 @@ a cross-repository Goal requires a verified private anchor. The exact approved
 documents also remain readable through the managed Session after checkout
 retirement. Recover an interrupted document publication before cleanup.
 
-To open a Session with a managed Codex Leader, use
+In the bundled Paseo app, new Codex conversations start in managed Chat on a
+supported LTCook host. You can read, edit and run local tests inside the verified
+checkout with **Workspace write**, or select **Read-only**. Active workflow
+ownership and protected documents can restrict access further. Select
+**Unmanaged Codex** in the new conversation composer for native Codex controls
+and permissions such as Full Access. Existing conversations keep their
+management status.
+
+The CLI can also open a managed Codex Leader with
 `ltcook planning open-codex --session SESSION --workspace ROOT`. Managed Pi and
-Codex use the same Core state. Native permission enforcement in this increment
-requires Linux. The CLI remains available for approval when a native dialog is
-interrupted.
+Codex use the same Core workflow state. Managed native permissions require
+Linux and a compatible Codex binary and configuration. If managed startup is
+unavailable, the creation error explains the prerequisite. The CLI remains
+available for approval when a native dialog is interrupted.
 
 In a managed Paseo conversation, choose **LTCook Mode** in the message
 composer. Open **Tasks** to start a Design or Plan, register a Goal, and see
@@ -1277,19 +1286,19 @@ team setting without replacing application modules.
 
 Use `ltcook app paths` and `ltcook app doctor --json` for passive inspection.
 
-| Symptom | Action |
-| --- | --- |
-| Command unavailable | Use the installed environment's executable or `python -m ltcook`. |
-| Saved team is ignored | Compare `LTCOOK_TEAM` shell exports and registered workspace overrides. |
-| Runtime deployment is missing | Run `just sync`, then repeat editable registration to initialize the staged payload. |
-| Model alias is empty | Configure the matching `runtime.*_model` or smart fallback and provider credentials. |
-| OpenAI account authentication is unavailable | Check `codex login status` and `ltcook auth check --provider openai-codex --json` on the host running LTCook. |
+| Symptom                                        | Action                                                                                                                                                                             |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command unavailable                            | Use the installed environment's executable or `python -m ltcook`.                                                                                                                  |
+| Saved team is ignored                          | Compare `LTCOOK_TEAM` shell exports and registered workspace overrides.                                                                                                            |
+| Runtime deployment is missing                  | Run `just sync`, then repeat editable registration to initialize the staged payload.                                                                                               |
+| Model alias is empty                           | Configure the matching `runtime.*_model` or smart fallback and provider credentials.                                                                                               |
+| OpenAI account authentication is unavailable   | Check `codex login status` and `ltcook auth check --provider openai-codex --json` on the host running LTCook.                                                                      |
 | Ollama uses the CPU on an Intel iGPU under WSL | Check the Ollama service's Vulkan configuration and verify offload while a model is loaded. See [Enable an Intel iGPU for Ollama on WSL](#enable-an-intel-igpu-for-ollama-on-wsl). |
-| Session reports a different team/workspace | Restore the original selection or choose a new session identifier. |
-| Database already has an owner | Stop that runtime; do not delete its lock or run another recovery owner. |
-| Browser unavailable | Inspect the installation receipt and browser prerequisites; do not confuse it with core chat/search availability. |
-| Web tools cannot connect | Check configured URLs, actual Compose ports, credentials, network access, and narrow SSRF allowances. |
-| Saved installation is incomplete | Inspect `ltcook app doctor --json` and repeat the installation procedure for your installation. |
+| Session reports a different team/workspace     | Restore the original selection or choose a new session identifier.                                                                                                                 |
+| Database already has an owner                  | Stop that runtime; do not delete its lock or run another recovery owner.                                                                                                           |
+| Browser unavailable                            | Inspect the installation receipt and browser prerequisites; do not confuse it with core chat/search availability.                                                                  |
+| Web tools cannot connect                       | Check configured URLs, actual Compose ports, credentials, network access, and narrow SSRF allowances.                                                                              |
+| Saved installation is incomplete               | Inspect `ltcook app doctor --json` and repeat the installation procedure for your installation.                                                                                    |
 
 The internal `python -m ltcook.launch environment --workspace ROOT` command emits
 raw child-process environment values, including secrets. It is not a redacted

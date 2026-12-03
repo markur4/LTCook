@@ -362,6 +362,32 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     () => runtime.snapshot(managed.session.id).sessionMode?.mode === 'design',
   );
   await browser('wait', '[aria-label="LTCook Mode: Design"]');
+
+  setStage('native-workflow-regular-codex-creation');
+  await browser('find', 'role', 'button', 'click', '--name', 'New workspace', '--exact');
+  await waitForComposer();
+  await browser('find', 'role', 'button', 'click', '--name', 'Select model');
+  await browser('click', '[role="dialog"] [aria-label="Back"]');
+  await browser('find', 'role', 'button', 'click', '--name', 'Codex');
+  await browser('find', 'text', 'GPT-5.4', 'click', '--exact');
+  await waitForComposer();
+  await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
+  await clickButton('Create');
+  await browser('wait', '--text', codex.reply);
+  await browser('wait', '[aria-label="LTCook Mode: Chat"]');
+  const regular = (await host.api.agents.list()).entries.find(
+    (entry) => entry.agent.metadata?.['ltcook.codexCreation'] === 'managed',
+  )?.agent;
+  assert(regular?.runtimeInfo?.sessionId, 'Regular creation returns a managed native thread');
+  assert.equal(runtime.managedSessionForAgent(regular.id), regular.id);
+  await clickButton('LTCook Mode: Chat');
+  await browser('find', 'text', 'Plan', 'click', '--exact');
+  await browser('wait', '[aria-label="LTCook Mode: Plan"]');
+  assert.equal(
+    (await host.api.agents.ref(regular.id).refresh())?.agent.runtimeInfo?.sessionId,
+    regular.runtimeInfo.sessionId,
+  );
+  assert.equal(codex.calls(), 3);
   console.log(
     JSON.stringify({
       result: 'passed',

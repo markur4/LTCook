@@ -262,3 +262,70 @@ index 6689018..0aa89bd 100644
        </PluginComposerProvider>
      </PluginEnvironmentProvider>
    );
+diff --git a/packages/app/src/composer/draft/workspace-tab.tsx b/packages/app/src/composer/draft/workspace-tab.tsx
+--- a/packages/app/src/composer/draft/workspace-tab.tsx
++++ b/packages/app/src/composer/draft/workspace-tab.tsx
+@@ -170,7 +170,15 @@
+     workspaceId,
+     initialPrompt: text,
+     clientMessageId: attempt.clientMessageId,
+-    ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
++    ...((provider.split("/")[0] === "codex" || Object.keys(composerState.metadata).length > 0) && {
++      metadata: {
++        ...composerState.metadata,
++        ...(provider.split("/")[0] === "codex" && {
++          "ltcook.codexCreation":
++            composerState.metadata["ltcook.codexCreation"] === "unmanaged" ? "unmanaged" : "managed",
++        }),
++      },
++    }),
+     ...(imagesData && imagesData.length > 0 ? { images: imagesData } : {}),
+     ...(attachmentsArray && attachmentsArray.length > 0 ? { attachments: attachmentsArray } : {}),
+   };
+diff --git a/packages/app/src/screens/new-workspace-screen.tsx b/packages/app/src/screens/new-workspace-screen.tsx
+--- a/packages/app/src/screens/new-workspace-screen.tsx
++++ b/packages/app/src/screens/new-workspace-screen.tsx
+@@ -465,7 +465,15 @@
+       thinkingOptionId: composerState.effectiveThinkingOptionId || undefined,
+       providerOptions: composerState.providerOptions,
+     },
+-    ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
++    ...((provider.split("/")[0] === "codex" || Object.keys(composerState.metadata).length > 0) && {
++      metadata: {
++        ...composerState.metadata,
++        ...(provider.split("/")[0] === "codex" && {
++          "ltcook.codexCreation":
++            composerState.metadata["ltcook.codexCreation"] === "unmanaged" ? "unmanaged" : "managed",
++        }),
++      },
++    }),
+     initialPrompt: text,
+     clientMessageId: `${input.draftId}:initial-message`,
+     images: images?.length ? images : undefined,
+diff --git a/packages/app/src/components/workspace-setup-dialog.tsx b/packages/app/src/components/workspace-setup-dialog.tsx
+--- a/packages/app/src/components/workspace-setup-dialog.tsx
++++ b/packages/app/src/components/workspace-setup-dialog.tsx
+@@ -128,6 +128,7 @@
+     effectiveModeId: string;
+     effectiveModelId: string | null;
+     effectiveThinkingOptionId: string | null;
++    metadata: NonNullable<CreateAgentRequestOptions["metadata"]>;
+   };
+   text: string;
+   attachments: NonNullable<CreateAgentRequestOptions["attachments"]>;
+@@ -145,6 +146,15 @@
+     ...(composerState.effectiveThinkingOptionId
+       ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
+       : {}),
++    ...((provider.split("/")[0] === "codex" || Object.keys(composerState.metadata).length > 0) && {
++      metadata: {
++        ...composerState.metadata,
++        ...(provider.split("/")[0] === "codex" && {
++          "ltcook.codexCreation":
++            composerState.metadata["ltcook.codexCreation"] === "unmanaged" ? "unmanaged" : "managed",
++        }),
++      },
++    }),
+     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
+     ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
+     ...(attachments.length > 0 ? { attachments } : {}),

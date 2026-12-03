@@ -819,6 +819,7 @@ acceptance: try {
       workspaceRoot: request.workspaceRoot,
       teamSelection: request.teamSelection,
       ...(request.leaderAgentId ? { leaderAgentId: request.leaderAgentId } : {}),
+      ...(request.codex ? { codex: request.codex } : {}),
     }),
   );
   const leaderFor = (selection: string) => {

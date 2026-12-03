@@ -41,7 +41,7 @@ import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-lo
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
-import type { Task } from '../../../runtime/src/workflow-api/index.js';
+import type { NativeLifecycleObservation, Task } from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture } from '../integration/runtime-fixtures.js';
 import {
   exerciseManagedCodex,
@@ -97,7 +97,7 @@ let concurrentBash = false;
 let verifyPiProjectedHistory: { callId: string; text: string } | undefined;
 const liveModel = process.env.LTCOOK_NATIVE_PI_MODEL;
 const verifyColgrep = Boolean(process.env.LTCOOK_COLGREP_DEPLOYMENT);
-let expectedCodexMode: 'design' | 'plan' | 'goal' | undefined;
+let expectedCodexMode: 'chat' | 'design' | 'plan' | 'goal' | undefined;
 if (verifyColgrep) {
   process.env.LTCOOK_COLGREP_CACHE_DIR = path.join(fixture, 'colgrep-cache');
 }
@@ -678,7 +678,21 @@ async function start() {
   deliveryRuntime = createRuntime({
     databasePath: ':memory:',
     stateDirectory: path.join(fixture, 'workspace-mcp-core'),
-    agents: new FixtureDeliveryAgents(),
+    agents: new (class extends FixtureDeliveryAgents {
+      async inspectLifecycle(id: string): Promise<NativeLifecycleObservation> {
+        assert(host);
+        const native = (await host.api.agents.ref(id).refresh())?.agent;
+        if (!native) return { state: 'missing', id };
+        return {
+          state: 'present',
+          id,
+          workspaceRoot: native.cwd ?? '',
+          parentAgentId: null,
+          pendingWork: native.status !== 'idle',
+          descendants: 'clear',
+        };
+      }
+    })(),
     team,
   });
   const activation = new SessionActivation();
@@ -1744,6 +1758,61 @@ try {
   await exerciseLive(active, 'adjacent-lines');
   await exerciseLive(active, 'empty');
   assert(api);
+  const chatRoot = path.join(fixture, 'regular-codex-chat');
+  const chatDocuments = path.join(chatRoot, 'agents', 'draft-pr');
+  await mkdir(chatDocuments, { recursive: true });
+  await writeFile(path.join(chatDocuments, 'PLAN.md'), 'Protected document');
+  const regularChat = await active.api.agents.create({
+    cwd: chatRoot,
+    config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
+    metadata: { 'ltcook.codexCreation': 'managed' },
+  });
+  assert.equal(deliveryRuntime?.managedSessionForAgent(regularChat.id), regularChat.id);
+  expectedCodexMode = 'chat';
+  try {
+    await exercise(
+      regularChat,
+      'codex_regular_chat_edit',
+      {
+        nativeTool: 'exec_command',
+        input: {
+          cmd: 'printf "regular chat" > example.txt && test "$(/bin/cat example.txt)" = "regular chat"',
+        },
+      },
+      (text) => assert.match(text, /exited with code 0/),
+      false,
+    );
+    assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+    await exercise(
+      regularChat,
+      'codex_regular_chat_protected_scope',
+      {
+        nativeTool: 'exec_command',
+        input: {
+          cmd: "/bin/sh -c 'if (printf changed > agents/draft-pr/PLAN.md); then exit 1; fi; if (printf outside > ../outside.txt); then exit 1; fi'",
+        },
+      },
+      (text) => assert.match(text, /exited with code 0/),
+      false,
+    );
+    assert.equal(await readFile(path.join(chatDocuments, 'PLAN.md'), 'utf8'), 'Protected document');
+    await assert.rejects(readFile(path.join(fixture, 'outside.txt')), { code: 'ENOENT' });
+    await regularChat.setMode('read-only');
+    await exercise(
+      regularChat,
+      'codex_regular_chat_read_only',
+      {
+        nativeTool: 'exec_command',
+        input: { cmd: "/bin/sh -c 'if (printf changed > example.txt); then exit 1; fi'" },
+      },
+      (text) => assert.match(text, /exited with code 0/),
+      false,
+    );
+    assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+  } finally {
+    expectedCodexMode = undefined;
+    await regularChat.archive();
+  }
   await exerciseManagedCodex(active, {
     apiOwner: api,
     fixture,

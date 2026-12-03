@@ -100,6 +100,7 @@ function patchCodex(source, options) {
                 ? launchContext.mcpServers?.ltcook_workspace : undefined;
             if (mcp?.type === "http") session.ltcookWorkspaceMcp = toCodexMcpConfig(mcp);
             session.setPlanMode(false);
+            if (session.currentMode !== "read-only") session.currentMode = "auto";
         }
         await session.connect();`,
     );
@@ -110,7 +111,7 @@ function patchCodex(source, options) {
     '        const args = [...launchPrefix.args, "app-server"];',
     `        const args = [...launchPrefix.args, "app-server"];
         const ltcookLaunch = options.ltcookPolicy ? managedCodexLaunch(launchPrefix, options.ltcookPolicy) : null;
-        if (ltcookLaunch) args.push(...ltcookLaunch.args);`,
+`,
   );
   source = replaceOnce(
     source,
@@ -119,9 +120,15 @@ function patchCodex(source, options) {
                 agentId: options.agentId,
                 provider: CODEX_PROVIDER,`,
     `        const spawn = () => {
+            const ltcookConfig = ltcookLaunch?.config();
             this.logger.trace({
                 agentId: options.agentId,
                 provider: CODEX_PROVIDER,`,
+  );
+  source = replaceOnce(
+    source,
+    '                command: launchPrefix.command,\n                args,',
+    '                command: launchPrefix.command,\n                args: ltcookConfig ? [...args, ...ltcookConfig.args] : args,',
   );
   source = replaceOnce(
     source,
@@ -131,6 +138,7 @@ function patchCodex(source, options) {
     }
     async startAppServer`,
     `            assertChildWithPipes(child);
+            if (ltcookConfig) child.ltcookChatDocuments = ltcookConfig.documents;
             return child;
         };
         spawn.ltcookPermissionProfiles = ltcookLaunch?.profile;
@@ -162,9 +170,25 @@ function patchCodex(source, options) {
   source = addAtOpening(
     source,
     '    async setMode(modeId)',
-    `        if (await codexSessionPolicy(this, "turn")) {
-            throw new Error("LTCook controls managed Codex permissions.");
+    `        if (this.ltcookLaunchPolicy && modeId !== "read-only" && modeId !== "auto") {
+            throw new Error("Managed Codex supports read-only and checkout-scoped workspace writes.");
         }`,
+  );
+  source = addAtOpening(
+    source,
+    '    async getAvailableModes()',
+    `        if (this.ltcookLaunchPolicy) {
+            const readOnly = { id: "read-only", label: "Read-only", description: "Read the verified checkout." };
+            return codexReadOnlyConfigured(this) ? [readOnly] : [
+                readOnly,
+                { id: "auto", label: "Workspace write", description: "Write inside the verified checkout when LTCook authorizes it." },
+            ];
+        }`,
+  );
+  source = addAtOpening(
+    source,
+    '    async getCurrentMode()',
+    `        if (this.ltcookLaunchPolicy && codexReadOnlyConfigured(this)) return "read-only";`,
   );
   source = addAtOpening(
     source,
@@ -205,11 +229,31 @@ function patchCodex(source, options) {
   );
   const workflowPolicyUrl =
     options.workflowPolicyUrl ?? new URL('./workflow-policy.mjs', options.gateUrl).href;
-  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, managedCodexLaunch, managedCodexConfig, guardCodexRequests } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
+  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, managedCodexLaunch, managedCodexConfig, codexReadOnlyConfigured, guardCodexRequests } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
 }
 
 function patchAgentManager(source, options) {
   const { gateUrl } = options;
+  source = addAtOpening(
+    source,
+    '    async createAgentInternal(config, resolvedAgentId, options)',
+    `        if (options.metadata?.["ltcook.codexCreation"] === "managed" &&
+            await this.requireRegistry().get(resolvedAgentId)) {
+            const { "ltcook.codexCreation": _intent, ...metadata } = options.metadata;
+            options = { ...options, metadata };
+        }`,
+  );
+  source = replaceOnce(
+    source,
+    '        const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);\n        const createOptions = this.buildCreateSessionOptions(options);',
+    `        if (launchContext.mcpServerOwners?.ltcook_workspace === "ltcook" &&
+            launchContext.env.LTCOOK_WORKFLOW_FRESH_CODEX === resolvedAgentId) {
+            options = { ...options, metadata: { ...options.metadata, "ltcook.workflowAgentId": resolvedAgentId } };
+        }
+        delete launchContext.env.LTCOOK_WORKFLOW_FRESH_CODEX;
+        const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+        const createOptions = this.buildCreateSessionOptions(options);`,
+  );
   source = addAtOpening(
     source,
     '    resolveProviderLaunchConfig(launchConfig, launchContext)',
@@ -732,8 +776,16 @@ ${workspaceNamingAnchor}`,
     sha256: 'd5e929b72caf0dfdbd56e8fa76c14fe73c7e4aa3e1d52c900f62b8fafdd7c52a',
     apply(source) {
       for (const [anchor, environment, extension] of [
-        ['        env: input.launchContext?.env,\n        session:', 'input.launchContext?.env', 'input.paseoExtension'],
-        ['                env: launchContext?.env,\n                mcpConfigPath:', 'launchContext?.env', 'paseoExtension'],
+        [
+          '        env: input.launchContext?.env,\n        session:',
+          'input.launchContext?.env',
+          'input.paseoExtension',
+        ],
+        [
+          '                env: launchContext?.env,\n                mcpConfigPath:',
+          'launchContext?.env',
+          'paseoExtension',
+        ],
       ]) {
         source = replaceOnce(
           source,
@@ -744,7 +796,8 @@ ${workspaceNamingAnchor}`,
           ),
         );
       }
-      const mcpServers = '            mcpServers: mcp?.kind === "builtin" ? mcp.servers : undefined,';
+      const mcpServers =
+        '            mcpServers: mcp?.kind === "builtin" ? mcp.servers : undefined,';
       for (const systemPrompt of [
         'composeSystemPromptParts(config.systemPrompt, config.daemonAppendSystemPrompt)',
         'composeSystemPromptParts(resumeConfig.config.systemPrompt, resumeConfig.config.daemonAppendSystemPrompt)',
