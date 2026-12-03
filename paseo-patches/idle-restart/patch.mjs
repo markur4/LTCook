@@ -255,6 +255,11 @@ function patchAgentManager(source, options) {
             launchContext.env.LTCOOK_WORKFLOW_FRESH_CODEX === resolvedAgentId) {
             options = { ...options, metadata: { ...options.metadata, "ltcook.workflowAgentId": resolvedAgentId } };
         }
+        if (launchContext.env.LTCOOK_WORKFLOW_FRESH_PI === resolvedAgentId &&
+            launchContext.env.LTCOOK_NATIVE_AGENT_ID === resolvedAgentId) {
+            options = { ...options, metadata: { ...options.metadata, "ltcook.workflowAgentId": resolvedAgentId } };
+        }
+        delete launchContext.env.LTCOOK_WORKFLOW_FRESH_PI;
         delete launchContext.env.LTCOOK_WORKFLOW_FRESH_CODEX;
         const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
         const createOptions = this.buildCreateSessionOptions(options);`,

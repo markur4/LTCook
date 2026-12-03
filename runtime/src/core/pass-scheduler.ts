@@ -1,3 +1,4 @@
+import type { SessionWorkflow } from './session-team.js';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type {
   Assignment,
@@ -7,7 +8,6 @@ import type {
   RuntimeEvent,
   Session,
   Task,
-  TeamPackage,
 } from '../workflow-api/index.js';
 import { taskGateBlockers } from './task-gates.js';
 
@@ -33,7 +33,7 @@ type SchedulingStore = Pick<
 type SchedulerDependencies = {
   isClosed(): boolean;
   executionAllowed(sessionId: string, passId: string): boolean;
-  teamFor(session: Session): TeamPackage;
+  workflowFor(session: Session): SessionWorkflow;
   deliverAssignment(assignment: Assignment): Promise<void>;
   emit(event: RuntimeEvent): void;
   canDispatch?(session: Session, task: Task): boolean;
@@ -147,7 +147,7 @@ export class PassScheduler {
           continue;
         }
         const policy =
-          pass.reviewRequirement ?? this.dependencies.teamFor(session).definition.reviewPolicy;
+          pass.reviewRequirement ?? this.dependencies.workflowFor(session).reviewPolicy;
         if (!gate && policy.required) {
           const evidence = this.dependencies.reviewEvidence?.(session, pass);
           if (
@@ -240,7 +240,7 @@ export class PassScheduler {
       );
     const pass = this.store.getPass(session.id, task.passId);
     const requirement =
-      pass.reviewRequirement ?? this.dependencies.teamFor(session).definition.reviewPolicy;
+      pass.reviewRequirement ?? this.dependencies.workflowFor(session).reviewPolicy;
     if (latest?.outcome !== 'accepted' || latest.kind !== requirement.mode) return false;
     const repositories = this.dependencies.reviewRepositories?.(session, pass) ?? [];
     if (repositories.length <= 1 && latest.revision !== pass.revision) return false;
@@ -262,7 +262,7 @@ export class PassScheduler {
         (!multiple || item.repositoryRoot === task.repositoryRoot),
     );
     const requirement =
-      pass.reviewRequirement ?? this.dependencies.teamFor(session).definition.reviewPolicy;
+      pass.reviewRequirement ?? this.dependencies.workflowFor(session).reviewPolicy;
     if (!gate) return !requirement.required;
     return (
       gate.status === 'completed' &&
@@ -355,13 +355,13 @@ export class PassScheduler {
       .filter((item) => item.taskId === task.id && (item.attempt ?? 1) === (task.attempt ?? 1))
       .at(-1);
     if (previous && previous.status !== 'pending') return;
-    const team = this.dependencies.teamFor(session);
-    const { leaderKey, reviewPolicy } = team.definition;
+    const team = this.dependencies.workflowFor(session);
+    const { leaderKey, reviewPolicy } = team;
     const pass = this.store.getPass(session.id, task.passId);
     const requirement = pass.reviewRequirement ?? reviewPolicy;
     const review = task.phase === 'review';
     const preservePassRevision = this.preservesPassRevision(session, task);
-    const eligible = team.definition.members.filter((member) => {
+    const eligible = team.members.filter((member) => {
       if (!member.workTypes.includes('task.execute')) return false;
       if (!review) return true;
       if (requirement.mode === 'self') return member.key === leaderKey;
@@ -388,7 +388,7 @@ export class PassScheduler {
               workspaceRoot: session.workspaceRoot,
             }),
             Object.freeze(eligible.map((member) => Object.freeze({ ...member }))),
-          )) ?? team.definition.routing['task.execute']);
+          )) ?? team.routing['task.execute']);
       if (!selected) return;
       if (!eligible.some((member) => member.key === selected))
         throw new Error(

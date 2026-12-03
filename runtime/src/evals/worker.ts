@@ -211,7 +211,7 @@ async function qualifyComparison(input: {
   const { host, runtime, initial, memberKey, workspace, environment, fixture, observations, arm } =
     input;
   const sessionId = initial.session.id;
-  const leaderId = managedMember(initial, initial.definition.leaderKey);
+  const leaderId = managedMember(initial, initial.ownerKey);
   const leader = host.api.agents.ref(leaderId);
   const leaderActor: RuntimeActor = { kind: 'agent', nativeAgentId: leaderId };
   const member = initial.members.find((entry) => entry.member.key === memberKey)?.member;

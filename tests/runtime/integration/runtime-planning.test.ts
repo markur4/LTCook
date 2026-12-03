@@ -32,6 +32,51 @@ afterEach(() => {
 });
 
 describe('authoritative planning workflow', () => {
+  test('keeps No Team bound to its native owner and dispatches Plan preparation there', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ltcook-no-team-'));
+    temporaryDirectories.push(directory);
+    const agents = new FakeAgents();
+    const id = 'standalone-owner';
+    agents.agents.set(id, { id, status: 'ready', workspaceRoot: directory });
+    const options = {
+      databasePath: join(directory, 'coordination.sqlite'),
+      stateDirectory: join(directory, 'state'),
+      team: defaultTeam,
+      agents,
+    };
+    const runtime = createRuntime(options);
+    try {
+      const session = await runtime.openSession({
+        id,
+        leaderAgentId: id,
+        workspaceRoot: directory,
+        teamSelection: { kind: 'none' },
+      });
+      expect(session.session.teamId).toBeNull();
+      expect(session.session.teamInstanceId).toBeNull();
+      expect(session.definition).toBeUndefined();
+      expect(session.members.map(({ binding }) => binding?.nativeAgentId)).toEqual([id]);
+      await runtime.openSession({ id, workspaceRoot: directory });
+      await runtime.execute(id, { kind: 'user' }, { type: 'planning.start', title: 'Solo Plan' });
+      const { assignments, sessionMode, members } = runtime.snapshot(id);
+      expect(assignments.map(({ nativeAgentId }) => nativeAgentId)).toEqual([id]);
+      expect(members).toHaveLength(1);
+      expect(sessionMode?.mode).toBe('plan');
+    } finally {
+      await runtime.close();
+    }
+
+    const recovered = createRuntime(options);
+    try {
+      const session = await recovered.openSession({ id, workspaceRoot: directory });
+      expect(session.session.teamId).toBeNull();
+      expect(session.members[0]?.binding?.nativeAgentId).toBe(id);
+      expect(recovered.managedSessionForAgent(id)).toBe(id);
+    } finally {
+      await recovered.close();
+    }
+  });
+
   test('presents and pins review requirements for every approved Pass across reopen', async () => {
     const f = await fixture(defaultTeam);
     const id = f.snapshot.session.id;

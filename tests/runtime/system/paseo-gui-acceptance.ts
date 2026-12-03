@@ -443,22 +443,10 @@ async function selectLtcook(inheritedMobileProfile = false): Promise<void> {
   }
   await browser('wait', '--text', 'Team');
   await inspectStage('team-selector');
-  if (inheritedMobileProfile) {
-    await inspectStage('mobile-native-team-options');
-    await tapNativeChoice('Default Minimal');
-    await browser(
-      'wait',
-      '--fn',
-      ` [...document.querySelectorAll('div,span,p')].some(node => node.textContent?.trim() === 'Selected Team: Default Minimal' && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().bottom > 0 && node.getBoundingClientRect().top < innerHeight)`,
-    );
-    await inspectStage('mobile-selected-team-controls');
-    await tapNativeChoice('Close');
-    await waitForComposer();
-  } else {
-    await clickButton('Team');
-    await browser('wait', '--text', 'Default Minimal');
-    await browser('find', 'text', 'Default Minimal', 'click', '--exact');
-  }
+  await clickButton('Team');
+  await browser('wait', '--text', 'Default Minimal');
+  await browser('find', 'text', 'Default Minimal', 'click', '--exact');
+  await waitForComposer();
 }
 async function waitForComposer(title?: string): Promise<void> {
   const script = `(() => {
@@ -491,25 +479,7 @@ async function sendPrompt(prompt: string, action = 'Send message'): Promise<void
   );
   if (providerError) throw providerError;
 }
-async function clickTeamAction(teamName: string, action: string): Promise<void> {
-  const target = `team-action-${randomUUID()}`;
-  const script = `(() => {
-    const headings = '[role=heading],h1,h2,h3';
-    const heading = [...document.querySelectorAll(headings)].find(node => node.textContent?.trim() === ${JSON.stringify(teamName)});
-    if (!heading) throw new Error('Selected Team heading is not visible');
-    for (let card = heading.parentElement; card; card = card.parentElement) {
-      // A shared ancestor containing other Team cards must never select its first action.
-      if (card.querySelectorAll(headings).length !== 1) continue;
-      const buttons = [...card.querySelectorAll('button,[role=button]')].filter(node => node.getAttribute('aria-label') === ${JSON.stringify(action)} || node.textContent?.trim() === ${JSON.stringify(action)});
-      if (buttons.length !== 1) continue;
-      buttons[0].setAttribute('data-ltcook-acceptance-action', ${JSON.stringify(target)});
-      return 'located';
-    }
-    throw new Error('Selected Team card has no unique matching action');
-  })()`;
-  await browser('eval', script);
-  await browser('click', `[data-ltcook-acceptance-action="${target}"]`);
-}
+
 await writeFile(
   path.join(piHome, 'models.json'),
   JSON.stringify({
@@ -1439,18 +1409,23 @@ acceptance: try {
   await browser('click', `${explorer} [data-testid^="workspace-plugin-close-"]`);
   assert.equal((await browser('get', 'count', activityTab)).trim(), '0', 'Activity tab closes');
 
-  const openTeamsForFixtureWorkspace = async () => {
-    await clickButton('Teams');
-    await browser('wait', '--text', 'Default Minimal');
-    const workspaceChoice = `[aria-label=${JSON.stringify(`Manual fixture name · ${workspace}`)}]`;
-    if (Number((await browser('get', 'count', workspaceChoice)).trim()) > 0) {
-      await browser('click', workspaceChoice);
-    }
+  const { serverId: fixtureServerId } = (await (
+    await fetch(`http://${host.listen}/api/status`)
+  ).json()) as { serverId: string };
+  const openFixtureChat = async (agentId: string) => {
+    await browser(
+      'open',
+      `http://${host.listen}${buildAgentDeepLinkRoute({ serverId: fixtureServerId, agentId })}`,
+    );
+    await waitForComposer();
   };
-  await openTeamsForFixtureWorkspace();
-  await browser('wait', '[aria-label="Open Leader chat"]');
-  await inspectStage('teams-browser');
-  await clickTeamAction('Default Minimal', 'Open Leader chat');
+  const createFixtureProfile = (selection: string) =>
+    host.api.agents.create({
+      cwd: workspace,
+      config: { provider: 'ltcook', model: 'fixture/test' },
+      metadata: { 'ltcook.team': selection },
+    });
+  await openFixtureChat(leaderId);
   await browser('wait', '--text', 'GUI native Leader response.');
   await browser('reload');
   await waitForComposer(leader.agent.title ?? undefined);
@@ -1518,8 +1493,7 @@ acceptance: try {
     1,
     'Open Leader reuses the existing Session',
   );
-  await openTeamsForFixtureWorkspace();
-  await clickTeamAction('Default Minimal', 'Open Leader chat');
+  await openFixtureChat(leaderId);
   await waitForComposer(leader.agent.title ?? undefined);
   stage = 'model-alias-settings';
   const workspaceDotenvFilename = (
@@ -1541,7 +1515,7 @@ acceptance: try {
   failNextWorkspaceAliasRead = true;
   await clickButton('Settings view');
   await clickButton(workspace);
-  await browser('wait', '--text', 'Workspace alias settings temporarily unavailable.');
+  await browser('wait', '--text', 'LTCook could not complete the request.');
   assert(
     !(await browser('snapshot')).includes('@smart · @plan'),
     'A failed workspace read does not show the previous scope’s mapping',
@@ -1567,8 +1541,7 @@ acceptance: try {
   await browser('fill', '[aria-label="Model ID for @smart and @plan"]', 'fixture/upgraded');
   await clickButton('Save @smart and @plan');
   await browser('wait', '--text', 'Model mapping saved for new Sessions.');
-  await openTeamsForFixtureWorkspace();
-  await clickTeamAction('Default Minimal', 'Open Leader chat');
+  await openFixtureChat(leaderId);
   await waitForComposer(leader.agent.title ?? undefined);
   const unchangedLeader = await host.api.agents.ref(leaderId).refresh();
   assert.deepEqual(
@@ -1576,8 +1549,8 @@ acceptance: try {
     savedLeaderModel,
     'Updating an alias preserves the model saved with an existing Session',
   );
-  await openTeamsForFixtureWorkspace();
-  await clickTeamAction('Default Minimal', 'New Session');
+  const separateDraft = await createFixtureProfile('default-minimal');
+  await openFixtureChat(separateDraft.id);
   const newSessionDeadline = Date.now() + 30_000;
   while (runtime.listSessions(workspace, 'default-minimal').length !== 2) {
     if (Date.now() > newSessionDeadline)
@@ -1645,8 +1618,8 @@ acceptance: try {
 
   stage = 'native-team-temporary-archive';
   const desktopLeaderUrl = (await browser('get', 'url')).trim();
-  await openTeamsForFixtureWorkspace();
-  await clickTeamAction('Default', 'New Session');
+  const cleanupDraft = await createFixtureProfile('default');
+  await openFixtureChat(cleanupDraft.id);
   const cleanupDeadline = Date.now() + 20_000;
   let cleanupSession = runtime.listSessions(workspace, 'default').at(-1);
   while (!cleanupSession) {
@@ -1677,7 +1650,7 @@ acceptance: try {
   );
   const temporaryId = spawn.nativeAgentId;
   await openExplorerPanel('Activity');
-  const explorerCard = '[aria-label^="Explorer (temporary),"][aria-label*="Reusable"]';
+  const explorerCard = '[aria-label="Expand Explorer (temporary) details"]';
   await browser('wait', explorerCard);
   await browser('click', explorerCard);
   await browser('wait', '[aria-label="Archive Explorer (temporary)"]');
@@ -1807,20 +1780,15 @@ acceptance: try {
     'Activity opens in Explorer',
   );
   await inspectStage('native-activity-explorer');
-  await browser(
-    'wait',
-    '--fn',
-    `[...document.querySelectorAll('[aria-label^="Adjutant,"]')].some(
-      (button) => button.getAttribute('aria-label').includes('Persistent')
-    )`,
-  );
-  await clickActivity('[aria-label^="Adjutant,"][aria-label*="Persistent"]');
+  await browser('wait', '--text', 'Persistent');
+  await browser('wait', '[aria-label="Expand Adjutant details"]');
+  await clickActivity('[aria-label="Expand Adjutant details"]');
   assert.equal(
     (await browser('get', 'count', '[aria-label="Archive Adjutant"]')).trim(),
     '0',
     'Activity cannot archive the managed persistent Adjutant',
   );
-  await clickActivity('[aria-label^="Adjutant,"][aria-label*="Persistent"]');
+  await clickActivity('[aria-label="Collapse Adjutant details"]');
   assert.equal(
     (await browser('get', 'count', '[aria-label="Archive eligible subagents"]')).trim(),
     '0',
@@ -1976,18 +1944,11 @@ acceptance: try {
   await browser('set', 'media', 'light');
   await inspectStage('native-activity-tools-and-skills');
 
-  await browser(
-    'wait',
-    '--fn',
-    `(() => {
-      const row = document.querySelector('[aria-label^="Adjutant,"]');
-      return row && row.getAttribute('aria-expanded') !== 'true';
-    })()`,
-  );
+  await browser('wait', '[aria-label="Expand Adjutant details"]');
   await browser('wait', '[aria-label="Open Adjutant conversation"]');
-  assert.equal(
-    (await browser('get', 'text', '[aria-label="Open Adjutant conversation"]')).trim(),
-    'Open',
+  assert.match(
+    await browser('get', 'text', '[aria-label="Open Adjutant conversation"]'),
+    /Adjutant/,
   );
   await clickActivity('[aria-label="Open Adjutant conversation"]');
   await waitForComposer('Adjutant');
@@ -2150,7 +2111,7 @@ acceptance: try {
   const detailsPanel = '[data-testid="ltcook-tool-call-details"]';
   const crossCard = `[data-testid="ltcook-activity-agent-${crossAgent.id}"]`;
   const crossSearch = `${crossCard} [data-testid="ltcook-activity-search"]`;
-  await clickActivity(`${crossCard} [aria-label*=" recent,"]`);
+  await clickActivity(`${crossCard} [aria-label="Expand Activity cross-worktree worker details"]`);
   await browser('fill', crossSearch, 'sleep');
   await clickActivity(`${crossCard} [aria-label="sleep, 2 calls"]`);
   const crossDetailsAction = `${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`;
@@ -2209,7 +2170,7 @@ acceptance: try {
   );
   assert.equal(workerCalls.length, 2);
   const workerCard = `[data-testid="ltcook-activity-agent-${fixtureWorker.id}"]`;
-  await clickActivity(`${workerCard} [aria-label*=" recent,"]`);
+  await clickActivity(`${workerCard} [aria-label^="Expand "][aria-label$=" details"]`);
   const workerSearch = `${workerCard} [data-testid="ltcook-activity-search"]`;
   await browser('fill', workerSearch, 'awk');
   await clickActivity(`${workerCard} [aria-label="awk, 2 calls, 1 failed"]`);
@@ -2457,23 +2418,16 @@ acceptance: try {
 
   const panelNavigation = telemetry.begin('panel.navigation');
   try {
-    await openExplorerPanel('Team');
-    await browser('wait', '--text', 'Persistent members');
+    await openExplorerPanel('Activity');
+    await browser('wait', '[data-testid="ltcook-activity-team"]');
+    await browser('wait', '--text', 'Default Minimal');
   } finally {
     panelNavigation.end();
   }
-  const panel = await browser('snapshot');
-  for (const heading of [
-    'Leader',
-    'Persistent members',
-    'Temporary members',
-    'Available temporary roles',
-  ]) {
-    assert(panel.includes(heading), `Contextual Team panel renders ${heading}`);
-  }
-  assert(panel.includes('Adjutant'), 'Contextual panel includes the connected persistent member');
-  await inspectStage('contextual-team-panel');
-  await clickButton('Diagnostics');
+  await clickActivity('[aria-label="Team details"]');
+  await browser('wait', '--text', 'Self-review available');
+  await inspectStage('contextual-team-in-activity');
+  await clickActivity('[aria-label="Open Agent Evals"]');
   await browser('wait', '--text', 'Agent Evals');
   await clickButton('Synthetic Setup');
   await clickButton('Summarization only');
@@ -2484,9 +2438,8 @@ acceptance: try {
   await browser('wait', '--text', 'Fixture Codex instruction coverage is unavailable.');
   await browser('wait', '[aria-label="Run hosted A/B/C"]');
   await inspectStage('contextual-diagnostics');
-  await clickButton('Team Overview');
-  await browser('wait', '--text', 'Persistent members');
-  await clickButton('Open conversation');
+  await clickButton('Activity');
+  await clickActivity('[aria-label="Open Adjutant conversation"]');
   await waitForComposer('Adjutant');
   await inspectStage('panel-direct-child-conversation');
   stage = 'native-activity-delegation-handoff';

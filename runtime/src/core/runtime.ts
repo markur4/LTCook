@@ -1,3 +1,4 @@
+import { sessionOwnerKey, sessionWorkflow } from './session-team.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -56,6 +57,7 @@ import type {
   WorkflowDocumentSelection,
   Task,
   TeamPackage,
+  TeamSelection,
   PlanningRecord,
   NativeTurnObservation,
   PassWorktreeResolution,
@@ -181,7 +183,7 @@ export class RuntimeController implements RuntimeControllerContract {
       stateDirectory: options.stateDirectory,
       evaluationSessionId: this.evaluationSessionId,
       session: (id) => this.session(id),
-      leaderKey: (session) => this.teamFor(session).definition.leaderKey,
+      leaderKey: (session) => this.workflowFor(session).leaderKey,
       isReadOnly: (session, memberKey) => this.members.member(session, memberKey).readOnly,
       checkout: (id, passId, repositoryRoot) =>
         this.checkouts.checkoutRecord(id, passId, repositoryRoot),
@@ -194,7 +196,7 @@ export class RuntimeController implements RuntimeControllerContract {
       onNativeChange: (agentId, turn) => this.observeSubagent(agentId, turn),
       assertOpen: () => this.assertOpen(),
       closed: () => this.closed,
-      teamFor: (session) => this.teamFor(session),
+      workflowFor: (session) => this.workflowFor(session),
       teamInstalled: (teamId) =>
         this.teams
           .catalog()
@@ -228,9 +230,9 @@ export class RuntimeController implements RuntimeControllerContract {
       executionAllowed: (sessionId, passId) => this.executionAllowed(sessionId, passId),
       dispatch: (session, record, stage) => this.dispatchPlanning(session, record, stage),
       scheduleExecution: (session) => this.scheduler.schedule(session),
-      preparationLeader: (session) => this.teamFor(session).definition.leaderKey,
+      preparationLeader: (session) => this.workflowFor(session).leaderKey,
       reviewRequirement: (session, requested) => {
-        const { reviewPolicy, leaderKey, members } = this.teamFor(session).definition;
+        const { reviewPolicy, leaderKey, members } = this.workflowFor(session);
         const { mode, required } = requested ?? reviewPolicy;
         if (
           mode === 'independent' &&
@@ -329,7 +331,7 @@ export class RuntimeController implements RuntimeControllerContract {
     this.scheduler = new PassScheduler(this.store, {
       isClosed: () => this.closed,
       executionAllowed: (sessionId, passId) => this.executionAllowed(sessionId, passId),
-      teamFor: (session) => this.teamFor(session),
+      workflowFor: (session) => this.workflowFor(session),
       deliverAssignment: (assignment) => this.deliverAssignment(assignment),
       emit: (event) => this.emit(event),
       canDispatch: (session, task) =>
@@ -385,7 +387,7 @@ export class RuntimeController implements RuntimeControllerContract {
     this.delivery = new ManagedDelivery(this.store, this.checkouts, this.planning, this.goals, {
       evaluationSessionId: this.evaluationSessionId,
       session: (sessionId) => this.session(sessionId),
-      teamFor: (session) => this.teamFor(session),
+      workflowFor: (session) => this.workflowFor(session),
       initialized: (sessionId) => this.initializedSessions.has(sessionId),
       boundAgent: (sessionId, agentId) => this.nativeAuthority.boundAgent(sessionId, agentId),
       isActiveExecutionPass: (sessionId, passId) =>
@@ -424,7 +426,7 @@ export class RuntimeController implements RuntimeControllerContract {
       passSpec: (sessionId: string, passId: string) => this.checkouts.passSpec(sessionId, passId),
       checkoutRecord: (sessionId: string, passId: string, root?: string) =>
         this.checkouts.checkoutRecord(sessionId, passId, root),
-      teamFor: (sessionId: string) => this.teamFor(sessionId),
+      workflowFor: (sessionId: string) => this.workflowFor(sessionId),
       emit: (event: RuntimeEvent) => this.emit(event),
     };
     this.commands = new CommandDispatcher(
@@ -1488,7 +1490,7 @@ ${redactDiagnosticText(changes)}`;
     )
       throw new Error('Evaluation authority is unavailable for this Session');
     await this.openSession({ id: input.sessionId, workspaceRoot: input.workspaceRoot });
-    const definition = this.teamFor(input.sessionId).definition;
+    const definition = this.workflowFor(input.sessionId);
     const eligibleMembers = definition.members.filter(
       (member) =>
         member.workTypes.includes('task.execute') &&
@@ -1512,7 +1514,7 @@ ${redactDiagnosticText(changes)}`;
     });
     const leader = this.store
       .listBindings(input.sessionId)
-      .find((binding) => binding.memberKey === this.teamFor(input.sessionId).definition.leaderKey);
+      .find((binding) => binding.memberKey === this.workflowFor(input.sessionId).leaderKey);
     if (leader?.state !== 'bound' || !leader.nativeAgentId)
       throw new Error(`Evaluation leader is unavailable: ${leader?.blocker ?? leader?.state}`);
     const assignment = this.store.createAssignment(input.sessionId, {
@@ -1861,7 +1863,7 @@ Task to register: ${input.description}`,
   async openSession(input: {
     id?: string;
     workspaceRoot: string;
-    teamSelection?: string;
+    teamSelection?: string | TeamSelection;
     leaderAgentId?: string;
     codex?: ManagedCodexLaunch;
   }): Promise<SessionSnapshot> {
@@ -1875,19 +1877,28 @@ Task to register: ${input.description}`,
       throw new Error('Evaluation controllers accept only their disposable Session');
     if (input.leaderAgentId && input.id !== input.leaderAgentId)
       throw new Error('Session ID must equal its adopted Leader ID');
-    const selected = this.teams.resolve(
-      input.teamSelection ?? this.defaultTeam?.definition.id ?? '',
-    );
     const getExisting = () => this.store.listSessions().find(({ id }) => id === input.id);
     let existing = input.id === undefined ? undefined : getExisting();
+    const requested = input.teamSelection;
+    const selection =
+      typeof requested === 'string'
+        ? requested
+        : requested?.kind === 'team'
+          ? requested.teamId
+          : requested?.kind === 'none'
+            ? null
+            : existing
+              ? existing.teamId
+              : (this.defaultTeam?.definition.id ?? '');
+    const selected = selection === null ? undefined : this.teams.resolve(selection);
+    const teamId = selected?.definition.id ?? null;
+    const ownerKey = selected?.definition.leaderKey ?? sessionOwnerKey;
+    if (!selected && !existing && !input.leaderAgentId && !input.codex?.nativeAgentId)
+      throw new Error('No Team requires a native conversation owner');
     const { nativeAgentId, model } = input.codex ?? {};
     if (input.codex) {
       this.nativeAuthority.assertWorkspace(canonicalWorkspace(input.workspaceRoot));
-      if (
-        input.leaderAgentId ||
-        selected.definition.id === bugHunterTeamId ||
-        this.evaluationSessionId
-      )
+      if (input.leaderAgentId || teamId === bugHunterTeamId || this.evaluationSessionId)
         throw new Error('The requested Session cannot use a managed Codex Leader');
       if (nativeAgentId && !existing) {
         const native = await this.agents.inspectLifecycle?.(nativeAgentId);
@@ -1905,22 +1916,21 @@ Task to register: ${input.description}`,
       existing ??
       this.store.createSession({
         id: input.id,
-        teamId: selected.definition.id,
+        teamId,
         workspaceRoot: input.workspaceRoot,
         ...(nativeAgentId && {
-          codexLeader: { nativeAgentId, model, memberKey: selected.definition.leaderKey },
+          codexLeader: { nativeAgentId, model, memberKey: ownerKey },
         }),
       });
     this.assertSessionSelection(session, input.workspaceRoot);
-    if (session.teamId !== selected.definition.id) throw new Error('Session Team is immutable');
+    if (session.teamId !== teamId) throw new Error('Session Team is immutable');
     if (input.codex) {
       const saved = this.store.record<ManagedCodexLaunch>(session.id, 'native-provider', 'codex');
       if (existing && (!saved || saved.model !== model || saved.nativeAgentId !== nativeAgentId))
         throw new Error('The Session Leader provider is already fixed');
       if (
         nativeAgentId &&
-        this.nativeAuthority.boundAgent(session.id, nativeAgentId)?.memberKey !==
-          selected.definition.leaderKey
+        this.nativeAuthority.boundAgent(session.id, nativeAgentId)?.memberKey !== ownerKey
       )
         throw new Error('The managed Codex launch no longer owns its native binding');
       if (!saved)
@@ -1931,7 +1941,7 @@ Task to register: ${input.description}`,
     if (input.leaderAgentId) {
       const existing = this.store
         .listBindings(session.id)
-        .find((binding) => binding.memberKey === selected.definition.leaderKey);
+        .find((binding) => binding.memberKey === ownerKey);
       if (
         session.id !== input.leaderAgentId ||
         (existing && existing.nativeAgentId !== input.leaderAgentId)
@@ -1940,7 +1950,7 @@ Task to register: ${input.description}`,
       this.store.putBinding({
         sessionId: session.id,
         teamId: session.teamId,
-        memberKey: selected.definition.leaderKey,
+        memberKey: ownerKey,
         nativeAgentId: input.leaderAgentId,
         workspaceRoot: session.workspaceRoot,
         state: 'bound',
@@ -2063,7 +2073,7 @@ Task to register: ${input.description}`,
     const leaderAgentIds = this.members
       .passAgents(sessionId)
       .flatMap((binding) =>
-        binding.memberKey === snapshot.definition.leaderKey &&
+        binding.memberKey === snapshot.ownerKey &&
         binding.state === 'bound' &&
         binding.nativeAgentId
           ? [binding.nativeAgentId]
@@ -2102,7 +2112,8 @@ Task to register: ${input.description}`,
     return {
       ...projectSessionSnapshot({
         session,
-        teamDefinition: () => this.teamFor(session).definition,
+        teamDefinition: this.teamFor(session)?.definition,
+        workflow: this.workflowFor(session),
         store: this.store,
         planning: this.planning,
         nativeStatus: (id) => this.members.observedAgent(id)?.status,
@@ -2148,7 +2159,7 @@ Task to register: ${input.description}`,
     const leader =
       identity !== undefined &&
       !('passId' in identity) &&
-      identity.memberKey === this.teamFor(session).definition.leaderKey;
+      identity.memberKey === this.workflowFor(session).leaderKey;
     if (
       this.evaluationSessionId === sessionId &&
       (command.type.startsWith('planning.') ||
@@ -2565,8 +2576,7 @@ Task to register: ${input.description}`,
       .listBindings(session.id)
       .find(
         (binding) =>
-          binding.state === 'bound' &&
-          binding.memberKey === this.teamFor(session).definition.leaderKey,
+          binding.state === 'bound' && binding.memberKey === this.workflowFor(session).leaderKey,
       );
     if (memory && leader?.nativeAgentId && leader.nativeAgentId !== assignment.nativeAgentId) {
       const unavailable = {
@@ -2797,7 +2807,7 @@ Task to register: ${input.description}`,
       .listBindings(session.id)
       .find(
         (binding) =>
-          binding.memberKey === this.teamFor(session).definition.leaderKey &&
+          binding.memberKey === this.workflowFor(session).leaderKey &&
           binding.state === 'bound' &&
           binding.nativeAgentId !== null,
       );
@@ -2824,7 +2834,7 @@ Task to register: ${input.description}`,
     stage: 'prefill' | 'finalize',
   ): Promise<Assignment> {
     const workType: WorkType = stage === 'prefill' ? 'plan.prefill' : 'plan.finalize';
-    const eligible = this.teamFor(session).definition.members.filter((member) =>
+    const eligible = this.workflowFor(session).members.filter((member) =>
       member.workTypes.includes(workType),
     );
     const context = {
@@ -2833,10 +2843,10 @@ Task to register: ${input.description}`,
       workspaceRoot: session.workspaceRoot,
     };
     const selected =
-      (await this.teamFor(session).selectAssignee?.(
+      (await this.workflowFor(session).selectAssignee?.(
         Object.freeze(context),
         Object.freeze(eligible.map((member) => Object.freeze({ ...member }))),
-      )) ?? this.teamFor(session).definition.routing[workType];
+      )) ?? this.workflowFor(session).routing[workType];
     if (!eligible.some((member) => member.key === selected))
       throw new Error(`Assignee hook selected ineligible member ${selected} for ${workType}`);
     const binding = await this.members.ensureMember(session, selected);
@@ -3078,7 +3088,7 @@ Task to register: ${input.description}`,
       }
     }
     const session = this.session(sessionId);
-    const { members, leaderKey, reviewPolicy } = this.teamFor(session).definition;
+    const { members, leaderKey, reviewPolicy } = this.workflowFor(session);
     const member = binding && members.find(({ key }) => key === binding.memberKey);
     if (!this.initializedSessions.has(sessionId))
       return {
@@ -3406,9 +3416,13 @@ Task to register: ${input.description}`,
     this.sessions.set(sessionId, persisted);
     return persisted;
   }
-  private teamFor(session: Session | string): TeamPackage {
+  private teamFor(session: Session | string): TeamPackage | undefined {
     const id = typeof session === 'string' ? this.session(session).teamId : session.teamId;
+    if (id === null) return;
     return id === bugHunterTeamId ? bugHunterTeam : this.teams.resolve(id);
+  }
+  private workflowFor(session: Session | string) {
+    return sessionWorkflow(this.teamFor(session));
   }
   teamCatalog() {
     return this.teams.catalog();

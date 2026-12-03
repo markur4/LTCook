@@ -72,7 +72,8 @@ export async function startPaseoInstructionAudit(
         appRoot,
         environment,
         teams,
-        listTeamIds: (root) => new Set(runtime.listSessions(root).map(({ teamId }) => teamId)),
+        listTeamIds: (root) =>
+          new Set(runtime.listSessions(root).flatMap(({ teamId }) => (teamId ? [teamId] : []))),
         teamSelection,
       });
     },

@@ -1,6 +1,9 @@
 import { defineRpc } from '@getpaseo/plugin';
 import {
+  useAgent,
   useRpc,
+  type PluginClientContext,
+  type PluginWorkspacePanelProps,
   type PluginHostProps,
   type PluginOpenScreenInput,
   type PluginScreenProps,
@@ -13,6 +16,7 @@ import { type AuditReport } from '@ltcook/inspection-contracts/instruction-audit
 import { auditSourceNavigation } from '../audit-source-navigation';
 import { AuditCatalogButton, AuditFindings } from '../components/InstructionAudit';
 import { Action, Card, Label } from '../components/PanelChrome';
+import { useFocusedAgent, useSessionTeam } from '../explorer-panels';
 
 const evalsRpc = defineRpc({
   name: 'ltcook.evals.diagnostics',
@@ -57,14 +61,38 @@ function resultSummary(report: any): string[] {
   });
 }
 
-export function Diagnostics({
+export function AgentEvalsPanel({
+  client,
+  theme,
+  host,
+  workspaceId,
+}: PluginWorkspacePanelProps & { client: Pick<PluginClientContext, 'composers'> }) {
+  const focused = useFocusedAgent(client, host.id);
+  const native = useAgent(focused ?? '', ({ workspaceId, status }) => ({ workspaceId, status }));
+  const agentId = native?.workspaceId === workspaceId ? focused?.id : undefined;
+  const team = useSessionTeam(agentId, native?.status)?.context;
+  return (
+    <ScrollView contentContainerStyle={{ padding: 16 }}>
+      <Diagnostics
+        theme={theme}
+        workspaceRoot={team?.workspaceRoot}
+        sessionId={team?.sessionId}
+        teamId={team?.teamId}
+      />
+    </ScrollView>
+  );
+}
+
+function Diagnostics({
   theme,
   workspaceRoot,
   sessionId,
+  teamId,
 }: {
   theme: PluginHostProps['theme'];
   workspaceRoot?: string;
   sessionId?: string;
+  teamId?: string | null;
 }) {
   const [setup, setSetup] = useState<'current' | 'synthetic'>('current');
   const [repetitions, setRepetitions] = useState('1');
@@ -80,7 +108,13 @@ export function Diagnostics({
   const [compareReport, setCompareReport] = useState<any>();
   const [showDetails, setShowDetails] = useState(false);
   const [error, setError] = useState<string>();
-  const currentUnavailable = setup === 'current' && (!workspaceRoot || !sessionId);
+  const currentLimit =
+    teamId === null
+      ? 'Current Setup requires a Team. Synthetic Setup is available with No Team.'
+      : !workspaceRoot || !sessionId
+        ? 'Open a managed conversation with a Team to run Current Setup.'
+        : undefined;
+  const currentUnavailable = setup === 'current' && currentLimit !== undefined;
   const refresh = useCallback(async () => {
     try {
       const result = (await call({ action: 'list' })) as { runs: any[] };
@@ -106,8 +140,7 @@ export function Diagnostics({
     hosted = false,
   ) => {
     try {
-      if (currentUnavailable)
-        throw new Error('Open an LTCook Leader with a workspace to run Current Setup.');
+      if (currentUnavailable) throw new Error(currentLimit);
       const fixedCases = preset === 'audit' || preset === 'paseo-comparison';
       const count = fixedCases ? 1 : Number(repetitions);
       if (!Number.isSafeInteger(count) || count < 1)
@@ -198,7 +231,7 @@ export function Diagnostics({
       </Card>
       {currentUnavailable && (
         <Label theme={theme} muted>
-          Open an LTCook Leader with a workspace to run Current Setup.
+          {currentLimit}
         </Label>
       )}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>

@@ -1,123 +1,95 @@
-import { useEffect, useState } from 'react';
-import { useComposer } from '@getpaseo/plugin/client';
+import { useState } from 'react';
+import { useComposer, type PluginComposerItemProps } from '@getpaseo/plugin/client';
 import { Action, Select } from '@getpaseo/plugin/client/ui';
 import { Text, View } from 'react-native';
-import type { PluginComposerItemProps } from '@getpaseo/plugin/client';
+import { codexCreationMetadataKey, piCreationMetadataKey } from '../../shared/workflow';
+import {
+  TeamSelectionSchema,
+  nativeTeamMetadataKey,
+  teamMetadataKey,
+} from '../../shared/team-catalog';
 import { useTeamCatalog } from '../use-team-catalog';
 
-const teamMetadataKey = 'ltcook.team';
+const noTeam = { kind: 'none' } as const;
 
-function selectedTeam(metadata: Readonly<Record<string, unknown>>): string | undefined {
-  const selection = metadata[teamMetadataKey];
-  return typeof selection === 'string' ? selection : undefined;
-}
-
-export function TeamComposerItem({ theme, layout }: PluginComposerItemProps) {
+export function TeamComposerItem({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
-  const isLtcook = composer.agent.provider === 'ltcook';
-  const canChooseTeam = isLtcook && composer.context !== 'agent';
-  const isRunningLtcook = isLtcook && composer.context === 'agent';
-  const catalog = useTeamCatalog(canChooseTeam || isRunningLtcook);
+  const provider = composer.agent.provider?.split('/')[0];
+  const managementKey = provider === 'codex' ? codexCreationMetadataKey : piCreationMetadataKey;
+  const profile = provider === 'ltcook';
+  const canChoose =
+    composer.context !== 'agent' &&
+    (profile || provider === 'pi' || provider === 'codex') &&
+    composer.agent.metadata[managementKey] !== 'unmanaged';
+  const catalog = useTeamCatalog(canChoose && provider !== 'codex');
   const [error, setError] = useState<string>();
+  if (!canChoose) return null;
 
-  const installed = catalog.teams
-    .filter((team) => team.status === 'installed')
-    .sort((left, right) => left.name.localeCompare(right.name));
-  const stored = selectedTeam(composer.agent.metadata);
-  const knownTeam = catalog.teams.find((team) => team.selection === stored);
-  const selected = installed.some((team) => team.selection === stored)
-    ? stored!
-    : installed.some((team) => team.selection === 'default')
-      ? 'default'
-      : installed.length === 1
-        ? installed[0]!.selection
-        : '';
-  const saveSelection = (value: string) =>
-    composer.setMetadata({ [teamMetadataKey]: value }).then(
-      () => setError(undefined),
-      (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)),
-    );
-  useEffect(() => {
-    if (!canChooseTeam || catalog.status !== 'ready' || !selected || stored === selected) return;
-    void composer.setMetadata({ [teamMetadataKey]: selected }).then(
-      () => setError(undefined),
-      (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)),
-    );
-  }, [canChooseTeam, catalog.status, composer.setMetadata, selected, stored]);
-  if (isRunningLtcook) {
-    const label = knownTeam
-      ? `${knownTeam.name} · ${knownTeam.status}`
-      : stored
-        ? `${stored} · ${catalog.status === 'loading' ? 'loading details' : 'unavailable'}`
-        : 'not set';
-    return (
-      <View
-        accessibilityRole="text"
-        accessibilityLabel={`Team ${label}; read only for a running conversation`}
-        style={{
-          alignSelf: 'flex-start',
-          backgroundColor: theme.colors.surface2,
-          borderColor: theme.colors.border,
-          borderRadius: 12,
-          borderWidth: 1,
-          paddingHorizontal: 10,
-          paddingVertical: 5,
-        }}
-      >
-        <Text style={{ color: theme.colors.foreground }}>Team · {label}</Text>
-      </View>
-    );
-  }
-  if (!canChooseTeam) return null;
-
-  const options = installed.map((team) => ({
-    value: team.selection,
-    label: team.name,
-    description: team.description,
-  }));
-  if (options.length === 0)
-    options.push({ value: '', label: 'No installed Teams', description: '' });
+  const metadataKey =
+    provider === 'pi' || provider === 'codex' ? nativeTeamMetadataKey[provider] : teamMetadataKey;
+  const stored = TeamSelectionSchema.safeParse(composer.agent.metadata[metadataKey]);
+  const selected = stored.success && provider === 'pi' ? stored.data : noTeam;
+  const options = [
+    ...(!profile
+      ? [
+          {
+            value: 'none',
+            label: 'No Team',
+            description: 'No Team instructions, roles or automation',
+          },
+        ]
+      : []),
+    ...(provider !== 'codex'
+      ? catalog.teams
+          .filter((team) => team.status === 'installed')
+          .map(({ teamId, selection, name, description }) => ({
+            value: profile ? selection : teamId,
+            label: name,
+            description,
+          }))
+      : []),
+  ];
+  const profileSelection = composer.agent.metadata[teamMetadataKey];
+  const value =
+    profile && typeof profileSelection === 'string'
+      ? profileSelection
+      : selected.kind === 'none'
+        ? 'none'
+        : selected.teamId;
 
   return (
     <View style={{ gap: 4 }}>
-      <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>Team</Text>
-      <Text style={{ color: theme.colors.foreground }}>
-        Selected Team:{' '}
-        {installed.find((team) => team.selection === selected)?.name ?? 'Choose a Team'}
-      </Text>
-      {layout.compact ? (
-        <View style={{ gap: 4 }}>
-          {installed.map((team) => (
-            <Action
-              key={team.selection}
-              title={team.name}
-              icon={selected === team.selection ? 'Check' : 'Users'}
-              disabled={catalog.status !== 'ready'}
-              onPress={() => saveSelection(team.selection)}
-            />
-          ))}
-        </View>
-      ) : (
-        <Select
-          title={catalog.status === 'loading' ? 'Loading Teams' : 'Team'}
-          icon="Users"
-          value={selected}
-          options={options}
-          disabled={catalog.status !== 'ready' || installed.length === 0}
-          onValueChange={({ value }) => saveSelection(value)}
-        />
-      )}
-      {catalog.status === 'error' && (
-        <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>
-          Could not load Teams: {catalog.message}
+      <Select
+        title="Team"
+        icon="Users"
+        options={options}
+        value={value}
+        onValueChange={async ({ value: selectedValue }) => {
+          try {
+            await composer.setMetadata({
+              [metadataKey]: profile
+                ? selectedValue
+                : selectedValue === 'none'
+                  ? noTeam
+                  : { kind: 'team', teamId: selectedValue },
+            });
+            setError(undefined);
+          } catch (failure) {
+            setError(failure instanceof Error ? failure.message : String(failure));
+          }
+        }}
+      />
+      {provider === 'codex' && (
+        <Text style={{ color: theme.colors.foreground }}>
+          Stock Codex Team-resource support is unavailable for new conversations.
         </Text>
       )}
       {catalog.status === 'error' && (
-        <Action icon="RefreshCw" title="Retry Teams" onPress={catalog.refresh} />
+        <Action title="Retry Teams" icon="RefreshCw" onPress={catalog.refresh} />
       )}
       {error && (
         <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>
-          Could not save Team selection: {error}
+          Could not save Team selection. {error}
         </Text>
       )}
     </View>

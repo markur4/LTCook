@@ -1,3 +1,4 @@
+import type { SessionWorkflow } from './session-team.js';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -37,14 +38,13 @@ import type {
   RuntimeEvent,
   Session,
   Task,
-  TeamPackage,
 } from '../workflow-api/index.js';
 import type { CoordinationStore, PassAgentBinding } from '../storage/coordination.js';
 
 interface ManagedDeliveryDependencies {
   evaluationSessionId?: string;
   session(sessionId: string): Session;
-  teamFor(session: Session | string): TeamPackage;
+  workflowFor(session: Session | string): SessionWorkflow;
   initialized(sessionId: string): boolean;
   boundAgent(sessionId: string, agentId: string): NativeBinding | PassAgentBinding | undefined;
   isActiveExecutionPass(sessionId: string, passId: string): boolean;
@@ -104,7 +104,7 @@ export class ManagedDelivery {
       session.id === this.dependencies.evaluationSessionId
     )
       throw new Error('Deliver requires a reconciled LTCook Session.');
-    const team = this.dependencies.teamFor(session).definition;
+    const team = this.dependencies.workflowFor(session);
     const member = team.members.find(({ key }) => key === native.memberKey);
     if (!member || member.readOnly)
       throw new Error('This Team member is not authorized to use Deliver.');
@@ -542,8 +542,7 @@ export class ManagedDelivery {
     const task = this.store.getTask(binding.sessionId, binding.taskId);
     const incompleteTasks = taskGateBlockers(this.store, binding.sessionId, task).length;
     const requirement =
-      pass.reviewRequirement ??
-      this.dependencies.teamFor(binding.sessionId).definition.reviewPolicy;
+      pass.reviewRequirement ?? this.dependencies.workflowFor(binding.sessionId).reviewPolicy;
     const gate = this.deliveryReviewTask(binding.sessionId, pass.id, binding.repositoryRoot);
     const multiple =
       (this.checkouts.passSpec(binding.sessionId, pass.id)?.repositories.length ?? 0) > 1;

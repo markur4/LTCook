@@ -21,6 +21,7 @@ import { createColgrepProvider } from '../repository/providers/colgrep.js';
 import { redactDiagnosticText, Telemetry } from '../diagnostics/telemetry.js';
 import { repositoryIndexDiagnosticEvent } from '../services/repository-index.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
+import { sessionWorkflow } from '../core/session-team.js';
 import { collectPiCatalogObservation, declaredMcpServer } from '../services/catalog/harnesses.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../repository/workspace.js';
 import type { RiedRequest } from '../repository/requests.js';
@@ -180,23 +181,16 @@ export default async function activate(
   const endpoint = process.env.LTCOOK_RUNTIME_API_URL;
   const token = process.env.LTCOOK_AGENT_API_TOKEN;
   const teamSelection = process.env.LTCOOK_TEAM;
-  if (
-    !nativeAgentId ||
-    !sessionId ||
-    !teamInstanceId ||
-    !teamId ||
-    !memberKey ||
-    !endpoint ||
-    !token ||
-    !teamSelection
-  ) {
+  if (!nativeAgentId || !sessionId || !memberKey || !endpoint || !token) {
     if (nativeAgentId)
       throw new Error('Managed native identity and authenticated runtime context are incomplete.');
     return;
   }
 
-  const team = await loadTeam(teamSelection);
-  if (team.definition.id !== teamId)
+  if (Boolean(teamSelection) !== Boolean(teamId) || Boolean(teamId) !== Boolean(teamInstanceId))
+    throw new Error('Managed native Team identity is incomplete.');
+  const team = teamSelection ? await loadTeam(teamSelection) : undefined;
+  if (team?.definition.id !== (teamId || undefined))
     throw new Error('Selected native team does not match the active session');
   const bugScan = teamId === bugHunterTeamId;
   const rpc = async (
@@ -495,7 +489,7 @@ export default async function activate(
       });
     });
   }
-  const member = team.definition.members.find((candidate) => candidate.key === memberKey);
+  const member = sessionWorkflow(team).members.find((candidate) => candidate.key === memberKey);
   if (!member) throw new Error('Native agent identity is not a member of the selected team');
   const publishGuidance = async (waitUntilReady = false) => {
     if (!inspection) throw new Error('Managed native guidance inspection is unavailable.');
@@ -542,7 +536,7 @@ export default async function activate(
     } catch {
       // > Pi reports before_agent_start exceptions and continues; handled input stops this prompt.
       context.ui.notify(
-        'LTCook Session initialization is unavailable. Check the Team status and retry your message.',
+        'LTCook Session initialization is unavailable. Check Activity and retry your message.',
         'error',
       );
       return { action: 'handled' };

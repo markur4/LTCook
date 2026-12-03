@@ -6,9 +6,10 @@ const work = z.object({ id: z.string(), title: z.string(), status: z.string() })
 export const PanelSnapshotSourceSchema = z.object({
   session: z.object({
     id: z.string().min(1),
-    teamId: z.string().min(1),
+    teamId: z.string().min(1).nullable(),
   }),
-  definition: z.object({ name: z.string(), leaderKey: z.string().min(1) }),
+  definition: z.object({ name: z.string(), leaderKey: z.string().min(1) }).optional(),
+  ownerKey: z.string().min(1),
   members: z.array(
     z.object({
       member: z.object({
@@ -64,7 +65,7 @@ const memberStatus = z.enum(memberStatuses);
 export const TeamStatusSnapshotSchema = z.object({
   sessionId: z.string().min(1),
   leaderKey: z.string().min(1),
-  teamId: z.string(),
+  teamId: z.string().nullable(),
   teamName: z.string(),
   members: z.array(
     z.object({
@@ -163,9 +164,9 @@ export function panelSnapshot(snapshot: PanelSnapshotSource): TeamStatusSnapshot
   }
   return {
     sessionId: snapshot.session.id,
-    leaderKey: snapshot.definition.leaderKey,
+    leaderKey: snapshot.ownerKey,
     teamId: snapshot.session.teamId,
-    teamName: snapshot.definition.name,
+    teamName: snapshot.definition?.name ?? 'No Team',
     members: snapshot.members.map(({ member, binding, nativeStatus }) => {
       const nativeAgentId = currentNativeAgentId({ member, binding, nativeStatus });
       const status =

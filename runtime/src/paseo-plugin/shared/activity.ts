@@ -210,6 +210,35 @@ export const activityArchiveSubagentsRpc = defineRpc({
   output: subagentLifecycleResponse,
 });
 
+export const SessionTeamContextSchema = z.object({
+  sessionId: id,
+  workspaceRoot: z.string(),
+  ownerAgentId: id,
+  teamId: id.nullable(),
+  teamName: id.nullable(),
+  work: z.array(z.object({ agentId: id, title: z.string() })),
+  members: z.array(
+    z.object({
+      key: id,
+      name: id,
+      agentId: id.nullable(),
+      roles: z.array(z.string()),
+      readOnly: z.boolean(),
+      lifetime: z.enum(['persistent', 'temporary']),
+    }),
+  ),
+  review: z.object({ mode: z.enum(['self', 'independent']), required: z.boolean() }).optional(),
+  routing: z.record(z.string(), z.string()).optional(),
+  rules: z.array(z.string()),
+  blockers: z.array(z.string()),
+});
+export const activityTeamRpc = defineRpc({
+  name: 'ltcook.activity.team',
+  input: z.strictObject({ agentId: id }),
+  output: SessionTeamContextSchema.nullable(),
+});
+export type SessionTeamContext = z.infer<typeof SessionTeamContextSchema>;
+
 export const ActivitySnapshotSchema = z.object({
   selectedAgentId: id,
   revision: count,

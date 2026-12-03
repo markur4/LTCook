@@ -297,6 +297,7 @@ export function createPaseoCatalog({
       | 'agentLive'
     > = {};
     let navigationWorkspaceId: string | undefined;
+    let teamlessAgent = false;
     let scopeOptions: CatalogContext['scopeOptions'];
     if (scope.kind === 'global') {
       const { entries, complete } = await catalogWorkspaces();
@@ -331,7 +332,8 @@ export function createPaseoCatalog({
       fields.model = agent.model;
       if (sessionId && bound) {
         const session = runtime.snapshot(sessionId);
-        fields.teamId = session.session.teamId;
+        teamlessAgent = session.session.teamId === null;
+        fields.teamId = session.session.teamId ?? undefined;
         fields.role =
           session.members.find(({ binding }) => binding?.nativeAgentId === agent.id)?.member.key ??
           session.assignments.find(({ nativeAgentId }) => nativeAgentId === agent.id)?.memberKey;
@@ -368,6 +370,7 @@ export function createPaseoCatalog({
       roots,
       includeCatalogSources,
       selectTeam: (entry) => {
+        if (teamlessAgent) return false;
         if (fields.teamId) return entry.teamId === fields.teamId;
         if (scope.kind === 'workspace' && roots[0]) {
           const ids = runtime.listSessions(roots[0].workspace.root).map(({ teamId }) => teamId);
@@ -1308,9 +1311,9 @@ export async function createPaseoAgentBackend(input: {
       LTCOOK_RESOLVED_MODEL: JSON.stringify(model),
       LTCOOK_SESSION: options.sessionId,
       LTCOOK_SESSION_ID: options.sessionId,
-      LTCOOK_TEAM_INSTANCE_ID: options.teamInstanceId,
-      LTCOOK_TEAM_ID: options.teamId,
-      LTCOOK_TEAM: options.teamId,
+      LTCOOK_TEAM_INSTANCE_ID: options.teamInstanceId ?? '',
+      LTCOOK_TEAM_ID: options.teamId ?? '',
+      LTCOOK_TEAM: options.teamId ?? '',
       LTCOOK_MEMBER_KEY: options.member.key,
       ...(options.passId ? { LTCOOK_PASS_WORKTREE: options.workspaceRoot } : {}),
       LTCOOK_READONLY: options.member.readOnly ? '1' : '0',
@@ -1385,8 +1388,8 @@ export async function createPaseoAgentBackend(input: {
           ...(parent ? { parent } : {}),
           labels: {
             'ltcook.session': options.sessionId,
-            'ltcook.team-instance': options.teamInstanceId,
-            'ltcook.team': options.teamId,
+            ...(options.teamInstanceId && { 'ltcook.team-instance': options.teamInstanceId }),
+            ...(options.teamId && { 'ltcook.team': options.teamId }),
             'ltcook.member': options.member.key,
           },
         };

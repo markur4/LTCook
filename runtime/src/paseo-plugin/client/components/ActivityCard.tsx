@@ -276,16 +276,22 @@ export function ActivityCard({
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingRight: 5 }}>
         <ActivityButton
           theme={theme}
-          label={`${title}, ${summaryLabel}, ${status}${contextAccessibility}`}
-          onPress={onToggle}
-          expanded={open}
+          label={
+            onOpenConversation
+              ? `Open ${title} conversation`
+              : `${title}, ${summaryLabel}, ${status}${contextAccessibility}`
+          }
+          onPress={onOpenConversation ?? onToggle}
+          expanded={onOpenConversation ? undefined : open}
           header
         >
-          <Icon
-            name={open ? 'ChevronDown' : 'ChevronRight'}
-            size={11}
-            color={colors.foregroundMuted}
-          />
+          {!onOpenConversation && (
+            <Icon
+              name={open ? 'ChevronDown' : 'ChevronRight'}
+              size={11}
+              color={colors.foregroundMuted}
+            />
+          )}
           <View
             style={{
               width: 23,
@@ -312,12 +318,15 @@ export function ActivityCard({
         {onOpenConversation && (
           <ActivityButton
             theme={theme}
-            label={`Open ${title} conversation`}
-            onPress={onOpenConversation}
+            label={`${open ? 'Collapse' : 'Expand'} ${title} details`}
+            onPress={onToggle}
+            expanded={open}
           >
-            <ActivityText theme={theme} tone="running" strong>
-              Open
-            </ActivityText>
+            <Icon
+              name={open ? 'ChevronDown' : 'ChevronRight'}
+              size={13}
+              color={colors.foregroundMuted}
+            />
           </ActivityButton>
         )}
       </View>

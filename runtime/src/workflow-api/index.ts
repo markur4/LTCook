@@ -59,10 +59,11 @@ export interface TeamInstance {
   workspaceRoot: string;
   createdAt: string;
 }
+export type TeamSelection = { kind: 'none' } | { kind: 'team'; teamId: string };
 export interface Session {
   id: string;
-  teamId: string;
-  teamInstanceId: string;
+  teamId: string | null;
+  teamInstanceId: string | null;
   workspaceRoot: string;
   createdAt: string;
 }
@@ -192,7 +193,7 @@ export interface Approval {
 }
 export interface NativeBinding {
   sessionId: string;
-  teamId: string;
+  teamId: string | null;
   memberKey: string;
   nativeAgentId: string | null;
   workspaceRoot: string;
@@ -226,8 +227,8 @@ export interface CreateAgentOptions {
   leaderAgentId?: string;
   member: TeamMember;
   sessionId: string;
-  teamInstanceId: string;
-  teamId: string;
+  teamInstanceId: string | null;
+  teamId: string | null;
   workspaceRoot: string;
   codex?: { model?: string };
 }
@@ -302,7 +303,8 @@ export type NativeWorkflowDocumentLink =
 export interface SessionSnapshot {
   documentsDirectory: string;
   session: Session;
-  definition: TeamDefinition;
+  definition?: TeamDefinition;
+  ownerKey: string;
   members: MemberSnapshot[];
   passes: Pass[];
   tasks: Task[];
@@ -354,7 +356,7 @@ export interface RuntimeController {
   openSession(options: {
     id?: string;
     workspaceRoot: string;
-    teamSelection?: string;
+    teamSelection?: string | TeamSelection;
     leaderAgentId?: string;
     codex?: ManagedCodexLaunch;
   }): Promise<SessionSnapshot>;
@@ -397,7 +399,7 @@ export interface RuntimeController {
 }
 /** Storage operations are synchronous and owned by the single runtime, never agent processes. */
 export interface CoordinationApi {
-  createSession(input: { id?: string; teamId: string; workspaceRoot: string }): Session;
+  createSession(input: { id?: string; teamId: string | null; workspaceRoot: string }): Session;
   getSession(sessionId: string): Session;
   listSessions(): Session[];
   createPass(sessionId: string, input: CreatePassInput): Pass;

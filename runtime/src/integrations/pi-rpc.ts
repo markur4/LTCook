@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { sessionWorkflow } from '../core/session-team.js';
 import {
   NativeGuidance,
   NativeGuidanceError,
   capturePaseoInstructions,
   coreGuidanceDirectory,
   managedProjectContext,
+  managedProjectSkillPaths,
   readInspectGuidance,
   readPaseoInstructionEvaluation,
 } from './native-guidance.js';
@@ -317,9 +319,12 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
   }) => {
     if (launchWorkspace && (await realpath(cwd)) !== launchWorkspace)
       throw new Error('The managed native Session cannot switch its bound workspace.');
-    const projectContext = managedWorkflow ? await managedProjectContext(cwd) : undefined;
-    const team = managed ? await loadTeam(process.env.LTCOOK_TEAM ?? '') : undefined;
-    const guidance = team
+    const [personalContext, projectContext] = managedWorkflow
+      ? await Promise.all([managedProjectContext(agentDir), managedProjectContext(cwd)])
+      : [undefined, undefined];
+    const teamSelection = process.env.LTCOOK_TEAM;
+    const team = managed && teamSelection ? await loadTeam(teamSelection) : undefined;
+    const guidance = managed
       ? new NativeGuidance(
           team,
           process.env.LTCOOK_MEMBER_KEY ?? '',
@@ -349,9 +354,15 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         ? await openRepositoryWorkspace(cwd).catch(() => undefined)
         : undefined;
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
-    const writableMember = team?.definition.members.some(
-      (member) => member.key === process.env.LTCOOK_MEMBER_KEY && !member.readOnly,
-    );
+    const projectSkills =
+      managedWorkflow && (parsed.projectTrustOverride ?? trustStore.get(cwd)) === true
+        ? managedProjectSkillPaths(cwd)
+        : [];
+    const writableMember =
+      managed &&
+      sessionWorkflow(team).members.some(
+        (member) => member.key === process.env.LTCOOK_MEMBER_KEY && !member.readOnly,
+      );
     const compressionEnabled =
       writableMember &&
       !bugScan &&
@@ -455,12 +466,17 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
               : extensionPaths,
         additionalSkillPaths: [
           ...(managedWorkflow ? [] : (skillPaths ?? [])),
+          ...projectSkills,
           ...(guidance?.skillPaths ?? []),
         ],
         skillsOverride: guidance?.skillsOverride,
         agentsFilesOverride:
-          projectContext && guidance
-            ? () => guidance.agentsFilesOverride({ agentsFiles: projectContext })
+          personalContext && projectContext && guidance
+            ? (base) =>
+                guidance.agentsFilesOverride(
+                  { agentsFiles: [...base.agentsFiles, ...personalContext, ...projectContext] },
+                  new Set(personalContext.map(({ path }) => path)),
+                )
             : guidance?.agentsFilesOverride,
         additionalPromptTemplatePaths: promptTemplatePaths,
         additionalThemePaths: themePaths,

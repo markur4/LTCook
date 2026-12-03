@@ -26,15 +26,17 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
+2. [Planned Pass — Native conversation Team transitions](#planned-pass--native-conversation-team-transitions)
+   1. [P2 / E1 \[Feature\] - _Verify native conversation Team changes_](#issue-215)
+3. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - _Quiesce the detached runtime during uninstall_](#issue-105)
-3. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
+4. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
    1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
-4. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
+5. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
    1. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
-5. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+6. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - _Investigate intermittent Agent Evals retries_](#issue-106)
-6. [Deferred](#deferred)
+7. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -106,6 +108,25 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 <a id="planned-pass--csc-follow-up-4-domain-contract-ownership"></a>
 
 [PR #214](https://github.com/markur4/LTCook/pull/214) owns CSC-22 and closes [#207](https://github.com/markur4/LTCook/issues/207) when integrated.
+
+<br>
+
+---
+
+<br>
+
+# Planned Pass — Native conversation Team transitions
+
+<a id="issue-215"></a>
+
+## P2 / E1 [Feature] - _Verify native conversation Team changes_
+
+- **Issue:** https://github.com/markur4/LTCook/issues/215
+- **Area:** Core Session Team binding and native Paseo provider integration.
+- **Observed while:** Integrating native creation and Activity in [Pass 1](https://github.com/markur4/LTCook/pull/216).
+- **Why not fixed now:** Same-conversation switching needs shared native turn admission and verified provider resource replacement.
+- **Evidence:** Stock Codex retained outgoing developer guidance in an effective request after resume. Pi can resume the same identity and needs a guarded reload to avoid interrupting admitted work.
+- **Suggested next step:** Complete the approved Pi switching Pass, then qualify and expose supported stock Codex operations.
 
 <br>
 

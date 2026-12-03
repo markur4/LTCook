@@ -100,7 +100,8 @@ export class CoordinationStore implements CoordinationApi {
     if (version === 0)
       this.database.exec(`BEGIN IMMEDIATE;
         CREATE TABLE team_instances (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, workspace_root TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(team_id, workspace_root));
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, workspace_root TEXT NOT NULL, created_at TEXT NOT NULL, team_instance_id TEXT REFERENCES team_instances(id));
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, team_id TEXT, workspace_root TEXT NOT NULL, created_at TEXT NOT NULL, team_instance_id TEXT REFERENCES team_instances(id),
+          CHECK ((team_id IS NULL) = (team_instance_id IS NULL)));
         CREATE TABLE passes (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), title TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', revision INTEGER NOT NULL DEFAULT 1, plan_ref TEXT, review_mode TEXT, review_required INTEGER,
           CHECK ((review_mode IS NULL AND review_required IS NULL) OR
             (review_mode IS NOT NULL AND review_mode IN ('self', 'independent') AND
@@ -111,7 +112,7 @@ export class CoordinationStore implements CoordinationApi {
         CREATE TABLE reviews (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), pass_id TEXT NOT NULL REFERENCES passes(id), native_agent_id TEXT NOT NULL, kind TEXT NOT NULL, outcome TEXT NOT NULL, summary TEXT NOT NULL, revision INTEGER NOT NULL, assignment_id TEXT);
         CREATE TABLE steps (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), task_id TEXT NOT NULL REFERENCES tasks(id), title TEXT NOT NULL, position INTEGER NOT NULL, status TEXT NOT NULL, UNIQUE(task_id, position));
         CREATE TABLE approvals (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), action TEXT NOT NULL, resource_id TEXT NOT NULL, revision TEXT NOT NULL, decision TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL);
-        CREATE TABLE bindings (session_id TEXT NOT NULL REFERENCES sessions(id), team_id TEXT NOT NULL, member_key TEXT NOT NULL, native_agent_id TEXT, workspace_root TEXT NOT NULL, state TEXT NOT NULL, blocker TEXT, PRIMARY KEY(session_id, member_key));
+        CREATE TABLE bindings (session_id TEXT NOT NULL REFERENCES sessions(id), team_id TEXT, member_key TEXT NOT NULL, native_agent_id TEXT, workspace_root TEXT NOT NULL, state TEXT NOT NULL, blocker TEXT, PRIMARY KEY(session_id, member_key));
       CREATE TABLE owner (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), pid INTEGER NOT NULL, token TEXT NOT NULL);
       CREATE TABLE workflow_records (session_id TEXT NOT NULL REFERENCES sessions(id), kind TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(session_id,kind,id));
       CREATE UNIQUE INDEX task_request ON tasks(session_id,request_id) WHERE request_id IS NOT NULL;
@@ -262,7 +263,7 @@ export class CoordinationStore implements CoordinationApi {
   }
   createSession(input: {
     id?: string;
-    teamId: string;
+    teamId: string | null;
     workspaceRoot: string;
     codexLeader?: { nativeAgentId: string; memberKey: string; model?: string };
   }): Session {
@@ -271,20 +272,20 @@ export class CoordinationStore implements CoordinationApi {
       id: input.id ?? randomUUID(),
       teamId: input.teamId,
       workspaceRoot,
-      teamInstanceId: '',
+      teamInstanceId: null,
       createdAt: new Date().toISOString(),
     };
     return this.transaction(() => {
-      let instance = this.database
-        .prepare('SELECT id FROM team_instances WHERE team_id = ? AND workspace_root = ?')
-        .get(session.teamId, workspaceRoot) as { id: string } | undefined;
-      if (instance === undefined) {
-        instance = { id: randomUUID() };
-        this.database
-          .prepare('INSERT INTO team_instances VALUES (?, ?, ?, ?)')
-          .run(instance.id, session.teamId, workspaceRoot, session.createdAt);
+      if (session.teamId !== null) {
+        const instance = this.database
+          .prepare('SELECT id FROM team_instances WHERE team_id = ? AND workspace_root = ?')
+          .get(session.teamId, workspaceRoot) as { id: string } | null;
+        session.teamInstanceId = instance?.id ?? randomUUID();
+        if (!instance)
+          this.database
+            .prepare('INSERT INTO team_instances VALUES (?, ?, ?, ?)')
+            .run(session.teamInstanceId, session.teamId, workspaceRoot, session.createdAt);
       }
-      session.teamInstanceId = instance.id;
       this.database
         .prepare(
           'INSERT INTO sessions (id,team_id,workspace_root,created_at,team_instance_id) VALUES (?,?,?,?,?)',

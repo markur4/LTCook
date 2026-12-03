@@ -486,6 +486,11 @@ document references, decisions, approvals and work results.
 [`commands.ts`](../runtime/src/workflow-api/commands.ts) is the single authoritative
 TypeBox schema; public command types and agent-facing input schemas derive from it.
 The `ltcook_team` native tool uses that schema and Core enforces actor permissions.
+A managed Session can bind a native conversation with No Team. Its Team identity
+and TeamInstance reference are absent while the native owner retains Core
+workflow authority. A Plan presentation includes the resolved review mode and
+requirement for each Pass. Approval stores those obligations independently of
+the agent later assigned to review the candidate.
 
 `pass.create` records a Pass. See [domain terminology](Explanations.md#domain-terminology)
 for the definitions of Pass and Task. Task acceptance and workflow delivery

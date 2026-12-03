@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { useWindowDimensions } from 'react-native';
 import { Icon, ScrollView, SidebarRow } from '@getpaseo/plugin/client/ui';
 import { type PluginClientContext, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
-import { TeamsBrowser } from './client/screens/TeamsBrowser';
 import { ModelAliases } from './client/screens/ModelAliases';
 import { Catalog, CATALOG_SCREEN } from './client/screens/Catalog';
 import { TeamStatus } from './client/screens/TeamStatus';
@@ -28,7 +27,7 @@ import {
   INSTRUCTION_AUDIT_REPORT_SCREEN,
   GlobalInstructionAudit,
 } from './client/components/InstructionAudit';
-import { InstructionAuditReportScreen } from './client/screens/Diagnostics';
+import { AgentEvalsPanel, InstructionAuditReportScreen } from './client/screens/Diagnostics';
 import {
   clearPendingSkillDocuments,
   SKILL_DOCUMENT_PANEL_ID,
@@ -42,7 +41,7 @@ import {
 import {
   ACTIVITY_PANEL_ID,
   TASKS_PANEL_ID,
-  TEAM_PANEL_ID,
+  AGENT_EVALS_PANEL_ID,
   createActivityDefault,
 } from './client/explorer-panels';
 import { ModeComposerItem } from './client/components/ModeComposerItem';
@@ -123,7 +122,6 @@ export default function contribute(client: PluginClientContext) {
         />
       ),
     }),
-    client.addScreen({ id: 'teams-browser', title: 'Teams', Component: TeamsBrowser }),
     client.addScreen({ id: MODEL_ALIASES_SCREEN, title: 'Model aliases', Component: ModelAliases }),
     client.addSidebarHeaderItem({
       id: MODEL_ALIASES_SCREEN,
@@ -133,17 +131,6 @@ export default function contribute(client: PluginClientContext) {
           icon="Cpu"
           active={currentScreen?.screenId === MODEL_ALIASES_SCREEN}
           onPress={() => openScreen({ screenId: MODEL_ALIASES_SCREEN })}
-        />
-      ),
-    }),
-    client.addSidebarHeaderItem({
-      id: 'teams-browser',
-      title: 'Teams',
-      Component: ({ currentScreen, openScreen }) => (
-        <SidebarRow
-          icon="Users"
-          active={currentScreen?.screenId === 'teams-browser'}
-          onPress={() => openScreen({ screenId: 'teams-browser' })}
         />
       ),
     }),
@@ -162,28 +149,19 @@ export default function contribute(client: PluginClientContext) {
       title: 'Services',
       Component: ServicesSidebar,
     }),
-    client.addCommandCenterItem({
-      id: 'browse-workspace-teams',
-      title: 'Browse Teams',
-      icon: 'Users',
-      context: 'workspace',
-      onSelect({ workspace, openScreen }) {
-        openScreen({ screenId: 'teams-browser', params: { workspaceId: workspace.id } });
-      },
-    }),
-    client.addWorkspacePanel({
-      id: TEAM_PANEL_ID,
-      title: 'Team',
-      icon: 'Users',
-      locations: ['explorer'],
-      Component: (props) => <TeamStatus {...props} client={client} mode="team" />,
-    }),
     client.addWorkspacePanel({
       id: TASKS_PANEL_ID,
       title: 'Tasks',
       icon: 'ListChecks',
       locations: ['explorer'],
-      Component: (props) => <TeamStatus {...props} client={client} mode="tasks" />,
+      Component: (props) => <TeamStatus {...props} client={client} />,
+    }),
+    client.addWorkspacePanel({
+      id: AGENT_EVALS_PANEL_ID,
+      title: 'Agent Evals',
+      icon: 'FlaskConical',
+      locations: ['explorer'],
+      Component: (props) => <AgentEvalsPanel {...props} client={client} />,
     }),
     client.addWorkspacePanel({
       id: ACTIVITY_PANEL_ID,
@@ -295,15 +273,6 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addAttachmentSource(pastedTextSource),
     client.addComposerItem({ id: 'paste-text', Component: PastedTextComposerItem }),
-    client.addCommandCenterItem({
-      id: 'open-team-panel',
-      title: 'Open Team panel',
-      icon: 'Users',
-      context: 'workspace',
-      onSelect({ openPanel }) {
-        openPanel(TEAM_PANEL_ID, { location: 'explorer' });
-      },
-    }),
     client.addCommandCenterItem({
       id: 'open-tasks-panel',
       title: 'Open Tasks panel',

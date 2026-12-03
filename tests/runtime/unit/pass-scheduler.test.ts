@@ -42,7 +42,7 @@ function fixture(reviewBeforeIntegration: boolean, completed: string[] = []) {
   const scheduler = new PassScheduler(store, {
     isClosed: () => false,
     executionAllowed: () => true,
-    teamFor: () => defaultTeam,
+    workflowFor: () => defaultTeam.definition,
     async deliverAssignment(assignment) {
       store.updateAssignment(session.id, assignment.id, 'sent');
     },

@@ -1,12 +1,7 @@
+import type { SessionWorkflow } from './session-team.js';
 import { ReviewStateConflictError } from '../storage/coordination.js';
 import type { CoordinationStore } from '../storage/coordination.js';
-import type {
-  PlanningRecord,
-  PlanPassSpec,
-  RuntimeEvent,
-  Session,
-  TeamPackage,
-} from '../workflow-api/index.js';
+import type { PlanningRecord, PlanPassSpec, RuntimeEvent, Session } from '../workflow-api/index.js';
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
 import {
   CommandRejectedError,
@@ -79,8 +74,8 @@ interface TaskCommandsDependencies {
     signal?: AbortSignal,
     repositoryRoot?: string,
   ): Promise<PassWorktreeResolution>;
-  teamFor(session: string): TeamPackage;
-  member(session: Session, memberKey: string): TeamPackage['definition']['members'][number];
+  workflowFor(session: string): SessionWorkflow;
+  member(session: Session, memberKey: string): SessionWorkflow['members'][number];
   goalForPass(sessionId: string, passId: string): GoalRecord | undefined;
   activeBugHunterTask(sessionId: string, agentId: string): Task | undefined;
   bugFixReportAllowed(sessionId: string, task: Task): boolean;
@@ -107,11 +102,11 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
     if (task.scheduled) throw new Error('Scheduled Tasks are assigned by the runtime');
     const workType = task.workType === 'design' ? 'design' : 'task.execute';
     const eligible = deps
-      .teamFor(sessionId)
-      .definition.members.filter((member) => member.workTypes.includes(workType));
+      .workflowFor(sessionId)
+      .members.filter((member) => member.workTypes.includes(workType));
     const selected =
       command.memberKey ??
-      (await deps.teamFor(sessionId).selectAssignee?.(
+      (await deps.workflowFor(sessionId).selectAssignee?.(
         Object.freeze({
           workType,
           sessionId,
@@ -119,7 +114,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
         }),
         Object.freeze(eligible.map((member) => Object.freeze({ ...member }))),
       )) ??
-      deps.teamFor(sessionId).definition.routing[workType];
+      deps.workflowFor(sessionId).routing[workType];
     if (!eligible.some((member) => member.key === selected))
       throw new Error(`Selected member is not eligible for ${workType}`);
     const member = deps.member(session, selected);
@@ -164,7 +159,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
     const sessionId = session.id;
     if (actor.kind !== 'agent' || identity === undefined)
       throw new CommandRejectedError('forbidden', 'Review requires a bound agent');
-    const { leaderKey, reviewPolicy } = deps.teamFor(sessionId).definition;
+    const { leaderKey, reviewPolicy } = deps.workflowFor(sessionId);
     const requirement =
       deps.store.getPass(sessionId, command.passId).reviewRequirement ?? reviewPolicy;
     const selfReview = requirement.mode === 'self' && identity.memberKey === leaderKey;
@@ -285,18 +280,18 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
               throw new Error('Cleanup must depend on integration for its repository');
             return create({
               ...command,
-              assigneeKey: deps.teamFor(sessionId).definition.leaderKey,
+              assigneeKey: deps.workflowFor(sessionId).leaderKey,
             });
           }
           if (command.phase === 'integration' || command.phase === 'integration-fix')
             return create({
               ...command,
-              assigneeKey: deps.teamFor(sessionId).definition.leaderKey,
+              assigneeKey: deps.workflowFor(sessionId).leaderKey,
             });
           if (command.phase === 'review' && !command.reviewBatch) {
             const policy =
               deps.store.getPass(sessionId, command.passId).reviewRequirement ??
-              deps.teamFor(sessionId).definition.reviewPolicy;
+              deps.workflowFor(sessionId).reviewPolicy;
             if (policy.mode !== 'self')
               throw new Error('Core registers the independent Pass-wide review gate');
             const tasks = deps.store
@@ -310,7 +305,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
             return create({
               ...command,
               requestId: `${command.passId}:review`,
-              assigneeKey: deps.teamFor(sessionId).definition.leaderKey,
+              assigneeKey: deps.workflowFor(sessionId).leaderKey,
             });
           }
         }

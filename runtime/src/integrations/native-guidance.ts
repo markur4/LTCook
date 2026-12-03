@@ -73,6 +73,32 @@ export async function managedProjectContext(workspace: string) {
   return [];
 }
 
+/** Load readable skill documents without enabling trusted project extensions or settings. */
+export function managedProjectSkillPaths(workspace: string): string[] {
+  const root = realpathSync(workspace);
+  const paths = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (directory: string, topLevel: boolean, allowLoose: boolean) => {
+    if (!existsSync(directory)) return;
+    const physical = realpathSync(directory);
+    if (!isWithin(root, physical, true) || visited.has(physical)) return;
+    visited.add(physical);
+    for (const entry of readdirSync(physical, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const file = path.join(physical, entry.name);
+      if (entry.isDirectory()) visit(file, false, allowLoose);
+      else if (
+        entry.isFile() &&
+        (entry.name === 'SKILL.md' || (topLevel && allowLoose && entry.name.endsWith('.md')))
+      )
+        paths.add(file);
+    }
+  };
+  visit(path.join(workspace, '.pi', 'skills'), true, true);
+  visit(path.join(workspace, '.agents', 'skills'), true, false);
+  return [...paths];
+}
+
 /** Managed Pi lacks the workspace file-read grant for Inspect. */
 export function nativePiIncludesCoreGuidance(resourcePath: string): boolean {
   return resourcePath !== INSPECT_GUIDANCE;
@@ -91,7 +117,7 @@ export class NativeGuidance {
   private readonly resourceDiagnostics: GuidanceInspection['diagnostics'] = [];
 
   constructor(
-    team: TeamPackage,
+    team: TeamPackage | undefined,
     memberKey: string,
     userDirectory: string,
     coreDirectory: string,
@@ -103,8 +129,8 @@ export class NativeGuidance {
     if (sharedSkillsDirectory && !path.isAbsolute(sharedSkillsDirectory))
       throw new NativeGuidanceError('Shared skills directory must be an absolute user path');
     this.userDirectory = userDirectory;
-    const member = team.definition.members.find((item) => item.key === memberKey);
-    if (!member)
+    const member = team?.definition.members.find((item) => item.key === memberKey);
+    if (team && !member)
       throw new NativeGuidanceError('Native guidance member is not declared by the selected Team');
     const catalog: unknown = JSON.parse(
       readFileSync(path.join(coreDirectory, 'catalog.json'), 'utf8'),
@@ -119,7 +145,7 @@ export class NativeGuidance {
       }),
     );
     resources.push(
-      ...team.definition.resources.map((item) => ({ ...item, scope: 'team' as const })),
+      ...(team?.definition.resources ?? []).map((item) => ({ ...item, scope: 'team' as const })),
     );
     const userRules = path.join(userDirectory, 'rules');
     if (existsSync(userRules))
@@ -142,13 +168,13 @@ export class NativeGuidance {
         resource.scope === 'core'
           ? nativePiIncludesCoreGuidance(resource.path)
           : resource.scope !== 'team' ||
-            [...member.rules, ...member.skills].includes(resource.path);
+            (member && [...member.rules, ...member.skills].includes(resource.path));
       const row = {
         name: resource.path,
         path: file,
         scope: resource.scope ?? ('team' as GuidanceScope),
         kind: resource.kind,
-        applicable,
+        applicable: Boolean(applicable),
         loaded: false,
       };
       this.inspection.resources.push(row);
@@ -256,7 +282,10 @@ export class NativeGuidance {
     return { skills, diagnostics: base.diagnostics.filter((item) => item.type !== 'collision') };
   };
 
-  agentsFilesOverride = (base: { agentsFiles: Array<{ path: string; content: string }> }) => {
+  agentsFilesOverride = (
+    base: { agentsFiles: Array<{ path: string; content: string }> },
+    personalPaths?: ReadonlySet<string>,
+  ) => {
     const files = new Map<string, { path: string; content: string }>();
     for (const row of this.inspection.resources) if (row.kind === 'rule') row.loaded = false;
     const rules: Array<{ path: string; content: string }> = [];
@@ -281,7 +310,7 @@ export class NativeGuidance {
         this.inspection.resources.push({
           name: path.basename(file),
           path: file,
-          scope: 'project',
+          scope: personalPaths?.has(item.path) ? 'user' : 'project',
           kind: 'rule',
           applicable: true,
           loaded: true,

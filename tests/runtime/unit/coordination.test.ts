@@ -206,8 +206,9 @@ describe('CoordinationStore', () => {
   }
   test('rejects an incomplete current schema before creating an owner', () => {
     const path = databasePath();
+    new CoordinationStore(path).close();
     const invalid = new Database(path);
-    invalid.exec('PRAGMA user_version=4');
+    invalid.exec('DROP TABLE owner');
     invalid.close();
     const original = readFileSync(path);
     expect(() => new CoordinationStore(path)).toThrow(/missing required tables/);

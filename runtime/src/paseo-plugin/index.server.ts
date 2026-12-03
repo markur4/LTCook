@@ -1,3 +1,4 @@
+import { TeamSelectionSchema, nativeTeamMetadataKey } from './shared/team-catalog';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { PaseoAgent, PaseoApi } from '@getpaseo/client';
@@ -15,6 +16,7 @@ import { EvalRequestSchema, EvalResponseSchema } from './shared/evals';
 import {
   RagIndexActivitySchema,
   activityArchiveSubagentsRpc,
+  activityTeamRpc,
   activityHistoryPageRpc,
   activityHistorySearch,
   activitySkillDocumentRpc,
@@ -45,6 +47,7 @@ import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/pa
 import { readSkillDocument } from './server/skill-documents';
 import {
   codexCreationMetadataKey,
+  piCreationMetadataKey,
   workflowAgentMetadataKey,
   WorkflowGoalPursuitSchema,
   workflowControlRpc,
@@ -281,8 +284,8 @@ async function runtimeSessionRead(
     (native?.agent.provider === 'pi' || native?.agent.provider === 'codex') &&
     native.agent.labels['ltcook.member'] === 'leader' &&
     native.agent.labels['ltcook.session'] === sessionId;
-  const newCodexLeader =
-    native?.agent.provider === 'codex' &&
+  const nativeOwner =
+    (native?.agent.provider === 'pi' || native?.agent.provider === 'codex') &&
     native.agent.id === sessionId &&
     native.agent.metadata?.[workflowAgentMetadataKey] === sessionId;
   const teamSelection = profileLeader
@@ -294,7 +297,7 @@ async function runtimeSessionRead(
     !native ||
     native.agent.id !== leaderAgentId ||
     !native.agent.cwd ||
-    (!newCodexLeader && (typeof teamSelection !== 'string' || !teamSelection))
+    (!nativeOwner && (typeof teamSelection !== 'string' || !teamSelection))
   )
     throw new Error(
       'Saved LTCook Leader identity is unavailable. Open a supported Leader conversation.',
@@ -315,7 +318,8 @@ async function workflowIdentity(paseo: PaseoApi, agentId: string) {
   const native = (await paseo.agents.ref(agentId).refresh())?.agent;
   if (!native?.cwd || native.archivedAt || native.id !== agentId) return;
   const freshlyManaged =
-    native.provider === 'codex' && native.metadata?.[workflowAgentMetadataKey] === agentId;
+    (native.provider === 'pi' || native.provider === 'codex') &&
+    native.metadata?.[workflowAgentMetadataKey] === agentId;
   const sessionId =
     native.provider === 'ltcook'
       ? agentId
@@ -922,6 +926,44 @@ export default function contribute(server: PluginServerContext) {
           : undefined;
       if (savedModel?.success && savedModel.data.alias === 'medium')
         throw new Error('The saved @medium model alias is now @mid. Start a new Session.');
+      const freshPi =
+        request.provider === 'pi' &&
+        request.reason === 'create' &&
+        !request.background &&
+        !request.labels['ltcook.session'] &&
+        request.metadata[piCreationMetadataKey] === 'managed';
+      const nativePiOwner =
+        request.provider === 'pi' && request.metadata[workflowAgentMetadataKey] === request.agentId;
+      if (freshPi || nativePiOwner) {
+        const identity = {
+          sessionId: request.agentId,
+          leaderAgentId: request.agentId,
+          workspaceRoot: request.cwd,
+        };
+        if (freshPi) {
+          const team = TeamSelectionSchema.parse(
+            request.metadata[nativeTeamMetadataKey.pi] ?? { kind: 'none' },
+          );
+          const opened = z
+            .object({ sessionId: z.string(), leaderAgentId: z.string() })
+            .parse(await runtimeJson('/v1/session/open', { ...identity, teamSelection: team }));
+          if (opened.sessionId !== request.agentId || opened.leaderAgentId !== request.agentId)
+            throw new Error('LTCook did not confirm the managed Pi binding.');
+        }
+        const prepared = preparedSession.parse(
+          await runtimeJson('/v1/session/prepare', { ...identity, useNativeModel: true }),
+        );
+        return {
+          ...request,
+          env: {
+            ...request.env,
+            ...prepared.env,
+            LTCOOK_RESOLVED_MODEL: '',
+            LTCOOK_WORKFLOW_FRESH_PI: freshPi ? request.agentId : '',
+          },
+          mcpServers: { ...request.mcpServers, ...prepared.mcpServers },
+        };
+      }
       if (!isLtcook) {
         let freshCodex = false;
         if (
@@ -931,10 +973,16 @@ export default function contribute(server: PluginServerContext) {
           !request.labels['ltcook.session'] &&
           request.metadata[codexCreationMetadataKey] === 'managed'
         ) {
+          const team = TeamSelectionSchema.parse(
+            request.metadata[nativeTeamMetadataKey.codex] ?? { kind: 'none' },
+          );
+          if (team.kind === 'team')
+            throw new Error('Stock Codex cannot yet apply this Team’s required resources.');
           const opened = z.object({ sessionId: z.string(), leaderAgentId: z.string() }).parse(
             await runtimeJson('/v1/session/open', {
               workspaceRoot: request.cwd,
               sessionId: request.agentId,
+              teamSelection: team,
               codex: { nativeAgentId: request.agentId },
             }),
           );
@@ -1015,6 +1063,13 @@ export default function contribute(server: PluginServerContext) {
       await runtimeJson('/v1/mcp/revoke', { nativeAgentId: agent.id });
     }),
   ];
+  server.handle(activityTeamRpc, async ({ agentId }, { paseo }) => {
+    const current = (await paseo.agents.ref(agentId).refresh())?.agent;
+    if (!current || current.id !== agentId) return null;
+    return activityTeamRpc.output.parse(
+      await runtimeJson('/v1/session/team-context', { nativeAgentId: agentId }),
+    );
+  });
   server.handle(teamCatalog, async () =>
     TeamCatalogResponseSchema.parse(await runtimeJson('/v1/team/catalog', {})),
   );
