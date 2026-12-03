@@ -997,7 +997,14 @@ async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseo
   const opened = await response.text();
   assert.equal(response.status, 200, opened);
   const { sessionId, leaderAgentId } = JSON.parse(opened);
-  assert.equal(typeof leaderAgentId, 'string', opened);
+  assert.equal(
+    typeof leaderAgentId,
+    'string',
+    runtime
+      .snapshot(sessionId)
+      .members.find(({ member }) => member.key === team.definition.leaderKey)?.binding?.blocker ??
+      opened,
+  );
   const agent = active.api.agents.ref(leaderAgentId);
   try {
     await runtime.execute(

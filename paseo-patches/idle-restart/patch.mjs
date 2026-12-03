@@ -153,8 +153,9 @@ function patchCodex(source, options) {
     '            this.threadRollbackAvailable = codexServerHasThreadRollback(toObjectRecord(initialized)?.userAgent);',
     `            guardCodexRequests(this, client);
             if (this.ltcookLaunchPolicy) {
-                this.ltcookHostConfig = (await client.request("config/read", { cwd: this.config.cwd })).config;
-                assertManagedCodexConfig(initialized, this.ltcookHostConfig);
+                this.ltcookHostConfig = managedCodexConfig(initialized, await client.request("config/read", {
+                    cwd: this.config.cwd, includeLayers: true,
+                }));
             }
             this.threadRollbackAvailable = codexServerHasThreadRollback(toObjectRecord(initialized)?.userAgent);`,
   );
@@ -204,7 +205,7 @@ function patchCodex(source, options) {
   );
   const workflowPolicyUrl =
     options.workflowPolicyUrl ?? new URL('./workflow-policy.mjs', options.gateUrl).href;
-  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, managedCodexLaunch, assertManagedCodexConfig, guardCodexRequests } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
+  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, managedCodexLaunch, managedCodexConfig, guardCodexRequests } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
 }
 
 function patchAgentManager(source, options) {

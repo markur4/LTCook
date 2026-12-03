@@ -287,7 +287,11 @@ def approve(
     ] = None,
 ) -> None:
     """Approve execution of the displayed Plan revision."""
-    command = {"type": "planning.approve", "planId": plan, "revision": revision}
+    command: dict[str, object] = {
+        "type": "planning.approve",
+        "planId": plan,
+        "revision": revision,
+    }
     if presentation_id is not None:
         command["presentationId"] = presentation_id
     _command(session, command)

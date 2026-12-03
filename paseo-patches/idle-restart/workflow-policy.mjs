@@ -92,6 +92,8 @@ export function managedCodexLaunch(launchPrefix, policy) {
     'allow_login_shell=false',
     '-c',
     'shell_environment_policy.inherit="none"',
+    '-c',
+    'default_permissions=":read-only"',
   ];
   for (const [access, name] of Object.entries(profile)) {
     args.push(
@@ -104,7 +106,7 @@ export function managedCodexLaunch(launchPrefix, policy) {
   return { args, profile };
 }
 
-export function assertManagedCodexConfig(initialized, config) {
+export function managedCodexConfig(initialized, { config, layers }) {
   const version =
     typeof initialized?.userAgent === 'string'
       ? initialized.userAgent.match(/^[^/]+\/(\d+)\.(\d+)\.(\d+)\b/)
@@ -113,6 +115,7 @@ export function assertManagedCodexConfig(initialized, config) {
     !version ||
     (Number(version[1]) === 0 && Number(version[2]) < 171) ||
     !config ||
+    !Array.isArray(layers) ||
     disabledFeatures.some((name) => config.features?.[name] === true) ||
     Object.keys(config.mcp_servers ?? {}).length ||
     (config.default_permissions &&
@@ -122,6 +125,16 @@ export function assertManagedCodexConfig(initialized, config) {
       'Managed Codex requires named permissions and a host configuration without unmanaged MCP servers or custom default permissions.',
     );
   }
+  const configuredDefaults = layers
+    .filter(({ name, disabledReason }) => name?.type !== 'sessionFlags' && !disabledReason)
+    .map(({ config }) => config?.default_permissions)
+    .filter(Boolean);
+  if (configuredDefaults.some((value) => ![':workspace', ':read-only'].includes(value)))
+    throw new Error('Managed Codex requires a supported host permission profile.');
+  return {
+    sandbox_mode: config.sandbox_mode,
+    forceReadOnly: configuredDefaults.includes(':read-only'),
+  };
 }
 
 function sameBinding(open, current) {
@@ -156,7 +169,7 @@ function managedTurnParams(session, policy, params, profile, method) {
     (session.currentMode === 'read-only' ||
       session.providerOptions.sandbox_mode === 'read-only' ||
       setup?.sandbox_mode === 'read-only' ||
-      setup?.default_permissions === ':read-only')
+      setup?.forceReadOnly)
   ) {
     throw new Error('The active Codex permissions do not authorize workspace writes.');
   }
@@ -237,7 +250,7 @@ export function guardCodexRequests(session, client) {
     if (!turnRequests.has(method) && !alternative) return request(method, params, timeout);
     const policy = await codexSessionPolicy(
       session,
-      method === 'thread/resume' ? 'resume' : 'turn',
+      method === 'thread/start' ? 'create' : method === 'thread/resume' ? 'resume' : 'turn',
     );
     if (!policy) return request(method, params, timeout);
     if (alternative || forbiddenManagedRequests.has(method))
