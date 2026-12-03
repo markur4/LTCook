@@ -28,7 +28,7 @@ integrations.
 
 | Feature | Ordinary Pi | Managed Pi | Ordinary Codex | Managed Codex |
 | --- | --- | --- | --- | --- |
-| Inspect | Supported · Requires the workspace grant. | Limited · Available when the service and tool grant permit it. | Supported · Requires the workspace MCP grant. | Unsupported · Absent from the managed workflow MCP grant. |
+| Inspect | Supported · Requires the workspace grant. | Unsupported · Managed Pi has no file explorer read grant. | Supported · Requires the workspace MCP grant. | Unsupported · Absent from the managed workflow MCP grant. |
 | Activity | Supported | Supported | Supported | Supported |
 | [Catalog](How-To-User-Guides.md#browse-catalog-in-paseo) | Limited · Coverage follows available source and native evidence. | Supported · Shows observed registration and active tools with evidence limits. | Limited · Passive discovery omits effective prompt and native exposure. | Limited · The same Codex evidence limits apply. |
 | [Instruction Audit](How-To-User-Guides.md#audit-written-instructions-in-paseo) | Supported | Supported | Supported | Supported |
