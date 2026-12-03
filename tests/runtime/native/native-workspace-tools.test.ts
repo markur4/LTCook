@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import type { RuntimeController } from '../../../runtime/src/workflow-api/index.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
@@ -7,6 +10,7 @@ import { createColgrepProvider } from '../../../runtime/src/repository/providers
 import { createRepoSearchTool } from '../../../runtime/src/tools/repo-search.js';
 import { createRepoLocateTool } from '../../../runtime/src/tools/repo-locate.js';
 import { createWebTools, type WebToolService } from '../../../runtime/src/tools/web.js';
+import { RiedService } from '../../../runtime/src/repository/discovery.js';
 import { RiedAccessError, type RiedRequest } from '../../../runtime/src/repository/requests.js';
 import { freePort, snapshotFor } from './native-boundary-fixtures.js';
 
@@ -121,7 +125,10 @@ describe('native workspace tools', () => {
   test('Session RIED requires a current agent binding or a registered user Session', async () => {
     const master = 'ried-user-secret';
     const nativeAgentId = 'ried-native-agent';
-    const snapshot = snapshotFor(nativeAgentId);
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'ltcook-ried-http-'));
+    await writeFile(join(workspaceRoot, 'source.ts'), 'export const value = true;');
+    const snapshot = snapshotFor(nativeAgentId, true, 'session-1', workspaceRoot);
+    const ried = new RiedService(join(workspaceRoot, 'cache'), undefined, () => undefined);
     const scopedAgentId = 'ried-pass-agent';
     const calls: Array<{ sessionId: string; request: RiedRequest; agentId?: string }> = [];
     const inventory = { provider: 'ried' };
@@ -134,7 +141,9 @@ describe('native workspace tools', () => {
       async ried(sessionId: string, request: RiedRequest, agentId?: string) {
         calls.push({ sessionId, request, agentId });
         if (failure) throw failure;
-        return inventory;
+        return request.operation === 'summary'
+          ? inventory
+          : ried.get({ id: sessionId, workspaceRoot, boundWorkspace: true }, request);
       },
     } as RuntimeController;
     const activation = new SessionActivation();
@@ -184,6 +193,22 @@ describe('native workspace tools', () => {
         },
         { sessionId: snapshot.session.id, request: { operation: 'summary' }, agentId: undefined },
       ]);
+      for (const [request, reason] of [
+        [{ operation: 'map', target: 'missing' }, /Repository target does not exist/],
+        [{ operation: 'map', target: '../outside' }, /workspace-relative path/],
+        [
+          { operation: 'outline', target: 'source.ts', filter: { includePaths: ['*.ts'] } },
+          /outline filters require a directory/,
+        ],
+        [
+          { operation: 'section', section: 'workflows', filter: { includeRegex: ['['] } },
+          /filter\.includeRegex/,
+        ],
+      ] as const) {
+        const result = await call(bearer, nativeAgentId, request);
+        expect(result.status).toBe(400);
+        expect(await result.json()).toMatchObject({ error: expect.stringMatching(reason) });
+      }
       for (const [kind, status] of [
         ['forbidden', 403],
         ['checkout-changed', 409],
@@ -200,6 +225,7 @@ describe('native workspace tools', () => {
       expect(await unexpected.json()).toEqual({ error: 'RIED could not read the workspace' });
     } finally {
       await api.close();
+      await rm(workspaceRoot, { recursive: true, force: true });
     }
   });
 });

@@ -52,6 +52,8 @@ async function directoryIdentity(directory: string) {
 }
 
 /** Open a root supplied by an already authenticated workspace/session binding. */
+export class RepositoryTargetError extends Error {}
+
 export async function openRepositoryWorkspace(root: string): Promise<RepositoryWorkspace> {
   const canonical = await realpath(root);
   const identity = await directoryIdentity(canonical);
@@ -80,22 +82,26 @@ export async function openRepositoryWorkspace(root: string): Promise<RepositoryW
         /^[a-z]:/i.test(input) ||
         input.split(path.sep === '\\' ? /[\\/]/ : '/').includes('..')
       ) {
-        throw new Error('Repository target must be a workspace-relative path without traversal');
+        throw new RepositoryTargetError(
+          'Repository target must be a workspace-relative path without traversal',
+        );
       }
       const absolute = path.resolve(canonical, input);
       if (!isWithin(canonical, absolute, allowRoot))
-        throw new Error('Repository target is outside the authorized workspace');
+        throw new RepositoryTargetError('Repository target is outside the authorized workspace');
 
       const actual = await realpath(absolute).catch((cause: unknown) => {
-        throw new Error('Repository target does not exist', { cause });
+        throw new RepositoryTargetError('Repository target does not exist', { cause });
       });
       if (path.relative(absolute, actual) !== '' || !isWithin(canonical, actual, allowRoot))
-        throw new Error('Repository targets cannot traverse symbolic links or junctions');
+        throw new RepositoryTargetError(
+          'Repository targets cannot traverse symbolic links or junctions',
+        );
 
       const info = await lstat(absolute);
       const actualKind = info.isFile() ? 'file' : info.isDirectory() ? 'directory' : undefined;
       if (!actualKind || (kind && kind !== actualKind))
-        throw new Error('Repository target is not a supported file or directory');
+        throw new RepositoryTargetError('Repository target is not a supported file or directory');
       const relative = path.relative(canonical, actual).split(path.sep).join('/') || '.';
       return { absolute: actual, relative, kind: actualKind };
     },

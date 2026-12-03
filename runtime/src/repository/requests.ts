@@ -33,7 +33,7 @@ export type RiedRequest = Static<typeof riedInputSchema>;
 
 export class RiedAccessError extends Error {
   constructor(
-    readonly kind: 'forbidden' | 'unavailable' | 'checkout-changed',
+    readonly kind: 'forbidden' | 'unavailable' | 'checkout-changed' | 'invalid-request',
     message: string,
   ) {
     super(message);

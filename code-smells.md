@@ -206,11 +206,9 @@ scenarios. Treat changes to transport and error mapping as separately reviewable
 **Observed ownership problem with packaging constraints.** Core and multiple
 integrations import
 [workspace tool metadata](runtime/src/paseo-plugin/shared/workspace-tools.ts)
-from the plugin. The plugin server itself currently needs the MCP server name
-from that module. [Memory units](runtime/src/session-memory/units.ts) refer to a
-type under the plugin's [timeline decoder](runtime/src/paseo-plugin/server/memory-source.ts),
-which the [Paseo integration](runtime/src/integrations/paseo-memory.ts) also uses.
-The build copies the plugin source subtree to the deployment. The sidebar
+from the plugin at the scan baseline. The plugin server needed the MCP server
+name from that module. Session Memory also depended on a plugin-owned timeline
+decoder. The build copies the plugin source subtree to the deployment. The sidebar
 loading correction in `120da91` moved a helper into that subtree so installed
 Paseo could load it. Source tests alone miss that boundary.
 
@@ -221,8 +219,10 @@ resolution before removing the current import path. Keep shared MCP transport
 metadata accessible to the deployed plugin.
 
 The authorization pass moves [workspace tool metadata](runtime/src/tools/workspace-tools.ts)
-to runtime tools. The plugin retains its MCP registration name. The timeline
-decoder and neutral Memory data contract belong to the later Memory pass.
+to runtime tools. The plugin retains its MCP registration name. The runtime
+ownership Pass gives [timeline decoding](runtime/src/integrations/paseo-memory-source.ts)
+to the Paseo integration and the [message contract](runtime/src/session-memory/message.ts)
+to Session Memory.
 
 ### CSC-06A — Managed authorization repeats broad reads
 
