@@ -37,8 +37,7 @@ entry to its issue.
 3. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
    1. [P3 / E1 \[Code smell\] - *Separate runtime composition, transport and coordination*](#issue-97)
    2. [P3 / E2 \[Code smell\] - *Give LTCook Services and container deployment distinct homes*](#issue-95)
-4. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
-   1. [P3 / E3 \[Code smell\] - *Clarify model contract and documentation ownership*](#issue-100)
+4. [Former Pass 3 disposition](#planned-pass-3--session-memory-and-model-contracts)
 5. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
 6. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
@@ -50,6 +49,8 @@ entry to its issue.
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
 9. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
+   2. [P2 / E1 \[Code smell\] - *Give approved Pass progression and recovery one Core owner*](#issue-194)
+   3. [P2 / E1 \[Code smell\] - *Reuse managed Pass and Deliver operations for BugFix*](#issue-195)
 
 <br>
 
@@ -63,6 +64,11 @@ entry to its issue.
 ## Architecture follow-ups
 
 The [CSC report](code-smells.md) has the findings and verification evidence. The Explorer prerequisite shipped in [PR #62](https://github.com/markur4/LTCook/pull/62), and async workspace preparation shipped in [PR #75](https://github.com/markur4/LTCook/pull/75), recorded in [issue #99](https://github.com/markur4/LTCook/issues/99).
+
+The December 3 reconciliation retains the relative order of the remaining
+planned Passes. The new architectural follow-ups are listed under
+[Deferred](#deferred). The [Paseo pin qualification](https://github.com/markur4/LTCook/issues/128)
+retains its separate candidate and platform decision.
 
 ## Native Deliver and Run
 
@@ -94,18 +100,20 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 
 # Planned Pass 1 — Managed tool authorization
 
-Independent production-profile Session Memory recovery coverage (CSC-03 and CSC-07) can proceed alongside this Pass. Preserve the existing recovery baseline.
-
 <a id="issue-96"></a>
 
 ## P2 / E1 [Code smell] - *Give managed tool classification and bound-member lookup explicit owners*
 - **Issue:** https://github.com/markur4/LTCook/issues/96
 - **Area:** `runtime/src/tools`, `runtime/src/core`, `runtime/src/integrations/native-policy.ts`, and `runtime/src/integrations/runtime-api.ts`.
 - **Observed while:** Reviewing managed authorization across native tool invocation.
-- **Why not fixed now:** Explorer delivery and subsequent Memory work have separate scope.
-- **Evidence:** Tool classification and bound-member lookup have an explicit targeted path. The native precheck still handles identities absent from the Pi call hook.
+- **Evidence:** [PR #66](https://github.com/markur4/LTCook/pull/66) consolidated
+  managed HTTP classification and binding lookup. Core, MCP, Pi, and Codex
+  still make related policy decisions. Native agent-to-Session discovery scans
+  Session bindings.
 - **Context:** Keep role, Pass approval, workspace grants and Memory peer scope separate. CSC-01/05/06A.
-- **Suggested next step:** Verify the scoped authority boundary before [runtime decomposition](https://github.com/markur4/LTCook/issues/97) and Memory extraction.
+- **Suggested next step:** Establish shared policy decisions with each adapter's
+  native enforcement. Verify scoped authority before
+  [runtime decomposition](https://github.com/markur4/LTCook/issues/97).
 
 <br>
 
@@ -122,9 +130,16 @@ Independent production-profile Session Memory recovery coverage (CSC-03 and CSC-
 - **Area:** `runtime/src/main.ts`, `runtime/src/integrations/runtime-api.ts`, `runtime/src/integrations/mcp.ts`, and `runtime/src/core/runtime.ts`.
 - **Observed while:** Tracing shared runtime construction and HTTP/MCP dispatch.
 - **Why not fixed now:** The remaining Core boundaries and error propagation need focused work.
-- **Evidence:** The controller still combines policy, lifecycle, delivery and projection. Some adapters lose failure details.
-- **Context:** Preserve startup, approval, review and uncertain-send boundaries. CSC-02/04/09.
-- **Suggested next step:** Continue Core and transport extraction after [tool authorization](https://github.com/markur4/LTCook/issues/96), then preserve actionable adapter failures.
+- **Evidence:** Shared construction and several route families shipped.
+  RuntimeController still combines command policy, workflow and native lifecycle,
+  delivery, authorization, and projection. Some backend contracts still live
+  under the Paseo plugin, and some adapters lose actionable failure details.
+- **Context:** Preserve startup, approval, review and uncertain-send boundaries.
+  CSC-02/04/05/09/14.
+- **Suggested next step:** Continue Core and transport extraction after
+  [tool authorization](https://github.com/markur4/LTCook/issues/96). Coordinate
+  boundaries with [progression](https://github.com/markur4/LTCook/issues/194)
+  and [BugFix delivery](https://github.com/markur4/LTCook/issues/195).
 
 <a id="issue-95"></a>
 
@@ -143,19 +158,19 @@ Independent production-profile Session Memory recovery coverage (CSC-03 and CSC-
 
 <br>
 
-# Planned Pass 3 — Session Memory and model contracts
-
-Start Session Memory extraction (CSC-03 and CSC-07) after production-profile recovery coverage. Preserve historical qualification variants and verify packaged plugin loading where dependencies change. Coordinate CSC-08 with those boundary changes when the evidence supports it.
+<a id="planned-pass-3--session-memory-and-model-contracts"></a>
+<a id="p3--e3-code-smell---clarify-model-contract-and-documentation-ownership"></a>
 
 <a id="issue-100"></a>
 
-## P3 / E3 [Code smell] - *Clarify model contract and documentation ownership*
-- **Issue:** https://github.com/markur4/LTCook/issues/100
-- **Area:** `runtime/src/models/aliases.ts`, `runtime/src/paseo-plugin/shared/models.ts`, and `docs/Development.md`.
-- **Observed while:** Reviewing package and model documentation ownership.
-- **Why not fixed now:** Coordinate ownership changes with the relevant boundary work.
-- **Evidence:** The architecture review identified split model and documentation contract ownership.
-- **Suggested next step:** Carry forward CSC-08 where [runtime decomposition](https://github.com/markur4/LTCook/issues/97) produces a concrete boundary change.
+# Former Pass 3 disposition
+
+[Tracker retirement PR #132](https://github.com/markur4/LTCook/pull/132)
+superseded the old production Session Memory decomposition (CSC-03/07).
+[Model contracts PR #76](https://github.com/markur4/LTCook/pull/76) and
+[Paseo settings PR #178](https://github.com/markur4/LTCook/pull/178)
+delivered the [model ownership work](https://github.com/markur4/LTCook/issues/100)
+(CSC-08). The remaining planned Passes keep their existing numbers.
 
 <br>
 
@@ -264,3 +279,24 @@ proposals that are waiting for scheduling decisions.
 - **Why not fixed now:** The current implementation met the measured deadlines and recall checks.
 - **Evidence:** Exact lookup remained bounded while targeted broad search traversed more history.
 - **Suggested next step:** Reassess indexing only when representative loads show missed deadlines or recall loss. CSC-06B.
+
+<a id="issue-194"></a>
+
+## P2 / E1 [Code smell] - *Give approved Pass progression and recovery one Core owner*
+- **Issue:** https://github.com/markur4/LTCook/issues/194
+- **Area:** Core workflow progression, Session projection, and approved Plan handoff.
+- **Evidence:** Pass eligibility and Goal reconciliation are distributed, and
+  the Leader translates approved scope into routine lifecycle dependencies.
+- **Suggested next step:** Settle Task ownership and scoped recovery guidance
+  with [runtime decomposition](https://github.com/markur4/LTCook/issues/97).
+  CSC-11/13/17 and the scheduler part of CSC-06A.
+
+<a id="issue-195"></a>
+
+## P2 / E1 [Code smell] - *Reuse managed Pass and Deliver operations for BugFix*
+- **Issue:** https://github.com/markur4/LTCook/issues/195
+- **Area:** BugFix, managed Passes, and Deliver.
+- **Evidence:** BugFix separately verifies checkouts and handles Git, GitHub,
+  and recovery operations also owned by Deliver.
+- **Suggested next step:** Compare both delivery contracts and share equivalent
+  operations while preserving BugFix's narrow repair grant. CSC-12.

@@ -1,16 +1,12 @@
 # LTCook architectural code smell cleanup
 
-**Goal.** Clarify ownership of tool policy, runtime composition, coordination,
-and Session Memory while preserving supported workflows and their authorization
-and recovery guarantees.
-
-**Specifics.** The architectural scan examined `36f7702` on November 25, 2026.
-The follow-up checked the affected paths against `58e951c` on November 26.
-The scan covered the repository tree and selected implementation paths, tests,
-documentation, and backlog entries. The optional deep edge-case scan was
-declined. Evidence below distinguishes source observations, verified fixes, and
-performance hypotheses. [BACKLOG.md](BACKLOG.md#architecture-follow-ups) tracks outstanding
-work. The following checklist is an index.
+**Scope.** The original architectural review covered `36f7702` and checked
+affected paths on `58e951c`. This update records the December 3, 2026 scan
+of [`main` at `5e414b8`](https://github.com/markur4/LTCook/commit/5e414b83da08f32389ad69c2cdc08d24f4fae91d),
+including [Native Modes / Deliver PR #191](https://github.com/markur4/LTCook/pull/191).
+The review covers major ownership, traversal, and primary workflows. The
+optional deep edge-case scan was declined. GitHub Issues own actionable scope
+and [BACKLOG.md](BACKLOG.md#architecture-follow-ups) owns Pass order.
 
 - [Decisions and acceptance](#decisions-and-acceptance)
 - [Original CSC sequencing decisions](#original-csc-sequencing-decisions)
@@ -20,377 +16,269 @@ work. The following checklist is an index.
 
 ## Decisions and acceptance
 
-- **Architecture.** AppRC/Python owns configuration and installation. One
-  TypeScript runtime owns coordination and the coordination database. Core owns
-  dispatch and consent. Teams declare routing. Pi/Paseo own native history.
-  Session Memory owns derived records. Paseo panels project runtime and native
-  state. Ordinary Pi and Codex receive workspace tools through MCP. Managed
-  Team execution uses Pi.
-- **Compatibility.** Internal APIs, the public Team API, module boundaries,
-  names, wiring and persisted formats may change where that improves ownership.
-  Preserve intended user workflows and GUI layout, controls, and navigation.
-  Update affected callers, tests, and documentation together. Remove superseded
-  production paths once supported callers use the replacement.
-- **State.** Keep existing formats where they fit. Cross-version Session
-  recovery is optional. Follow the prototype's fresh-store policy for
-  incompatible state. Reject that state unchanged and give a clear diagnostic
-  and reset instructions. Skip migrations, legacy readers, and compatibility
-  layers for historical prototype state. Verify resets with disposable data.
-  Resetting an actual installation requires separate authorization.
-- **Public Team packages.** If the Team API changes, version it explicitly,
-  update bundled Teams, document adaptation and rebuild for managed local
-  packages, and verify a representative local package in a newly created
-  Session. Its previous Sessions may need replacement. Remove superseded Team
-  API implementations and adapters after the cutover.
-- **Authorization.** Test successful calls and rejection for all three scopes.
-  Managed tools require a current binding to the requested Session and reject
-  stale or mismatched bindings. Ordinary MCP requires a valid workspace grant
-  and rejects revoked or out-of-scope access. Memory peer access can span
-  Sessions within the same TeamInstance and workspace, and must reject access
-  outside either boundary. Keep approval, role restrictions, tool
-  classification, and transport identity explicit.
-- **Recovery.** Establish production-profile Session Memory tests before
-  restructuring. Re-run the behavioral cases against the final supported
-  implementation and format. Cover same-version restart, resume, incomplete
-  history, rewind/invalidation and interrupted generation. Preserve citations,
-  current user authority, uncertain-send protection, persisted consent, and
-  revision-sensitive Pass reviews.
-- **Historical evaluations.** Keep the documented comparison arms runnable and
-  retain their semantics and baselines. Isolate historical policy and fixtures
-  in checkout-only evaluation code when extracting them from production.
-  Use existing Traditional Tests and Pi verification where relevant.
-  Model-backed Agent Evals or live cross-harness comparisons follow the
-  repository's authorization and verification policy.
+- One TypeScript runtime owns coordination and SQLite. Core owns dispatch and
+  consent. Teams declare routing and assignee selection. AppRC owns
+  configuration and installation. Pi and Paseo own native history. Session
+  Memory records derived conversation evidence. Paseo projects confirmed state.
+- Preserve intended workflows, GUI navigation, approval and review boundaries,
+  same-version recovery, and uncertain-send handling. Internal APIs and
+  persistence can change with the repository's prototype reset policy. Public
+  API changes require versioning, caller updates, and representative package
+  verification. Actual installation resets require separate authorization.
+- Preserve the managed Session binding, ordinary MCP workspace grant, and
+  Session Memory peer scope as distinct authority checks. Keep policy ownership
+  explicit while retaining provider-specific enforcement.
+- Keep supported historical evaluation baselines identifiable. Verify behavior
+  changes through Traditional Tests and the applicable Pi Agent Evals. See the
+  [original decisions](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/code-smells.md#decisions-and-acceptance).
 
 <a id="execution-order"></a>
 
 ## Original CSC sequencing decisions
 
-The decisions below record the sequencing rationale in this report. The current
-planned Pass order is maintained in [BACKLOG.md](BACKLOG.md), which is the
-repository's scheduling source.
-
-1. **Explorer fix (CSC-01).** Independent change `176b072` is reviewed in
-   [draft PR #62](https://github.com/markur4/LTCook/pull/62). The two role
-   variants passed the focused native guard regression, and the reviewer
-   approved the three-file patch. The fix is merged into local `main` as
-   `4698a1`, and the report was integrated locally as `bfb823`. Check the
-   published target and PR state before picking up either change.
-2. **Next milestone (CSC-01, CSC-05, CSC-06A).** Establish ownership of tool
-   classification and a targeted bound-member lookup. This removes the
-   dependency on the full Session projection and gives runtime composition
-   an explicit authorization boundary. Production-profile Memory recovery
-   coverage (CSC-03 and CSC-07) may land in parallel when its scope is independent.
-3. **Runtime composition and coordination (CSC-02, CSC-04, CSC-09).** Move
-   shared service construction out of HTTP and extract Core responsibilities
-   in focused passes. Preserve supported startup and native client behavior
-   by updating affected callers whenever their contracts change. Fix lost
-   error details where callers can use them.
-4. **Session Memory (CSC-03, CSC-07).** Once production recovery is covered,
-   extract responsibilities incrementally and isolate qualification variants
-   while preserving their runnable baselines. Verify packaged plugin loading
-   when changing its dependency graph.
-5. **Evidence-led follow-ups (CSC-06B, CSC-06C, CSC-08).** Measure the live
-   retrieval and workspace preparation paths before selecting optimizations.
-   Fold model contract and documentation ownership into the corresponding
-   boundary changes when the benefit is concrete.
-
-Each implementation pass follows the repository's expected-file-tree and plan
-checkpoints where applicable, one pass worktree, draft PR, verification, and
-pass-wide review. Use the published target and PR state to establish the starting
-revision. Link completed findings to their evidence, and leave deferred findings
-in the backlog. Releases and deployment have separate authorization.
+The original order established the Explorer fix, tool authorization, then
+runtime composition and coordination. It allowed independent Session Memory
+recovery coverage and put measurement before optimization. The merged and
+superseded outcomes below replace the old prerequisites. See the
+[original sequence](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/code-smells.md#original-csc-sequencing-decisions)
+and the [current backlog](BACKLOG.md).
 
 ## Findings
 
 ### CSC-01 — Tool classification and authorization disagree
 
-**Observed defect, then structural cleanup.** The managed Pi
-[native guard](runtime/src/integrations/native-policy.ts) omitted
-`session-memory`; [Core](runtime/src/core/runtime.ts) and
-[Planning](runtime/src/core/planning.ts) permit it. The
-[Pi extension](runtime/src/integrations/pi-extension.ts) rejected both read-only
-Explorer lifetimes before consulting Core. The independent fix adds the
-existing tool identity to the native guard and exercises both real member
-declarations, runtime denial, and local write denial.
-
-The broader cleanup should share capability classification and retain separate
-decisions about roles, approval, grants, and transport identity. Guarded
-coordination through `ltcook_team` still uses command-level authority.
-Native unknown-tool handling differs between read-only and writable members.
-Verify the supported behavior for both roles, disabled Memory, and the three
-authorization scopes above. The authorization pass gives
-[tool capabilities](runtime/src/tools/capabilities.ts) one owner, separate from
-the authenticated Session lookup and ordinary MCP grants.
+**Partially delivered.** The read-only Pi Explorer denial was fixed in
+[PR #62](https://github.com/markur4/LTCook/pull/62). [PR #66](https://github.com/markur4/LTCook/pull/66) consolidated managed HTTP
+classification and binding lookup. The cross-harness path still spans
+[tool capabilities](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/tools/capabilities.ts),
+[MCP](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/integrations/mcp.ts#L369-L453),
+[Core](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L5489-L5797),
+[Pi native policy](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/integrations/native-policy.ts), and
+[Codex native workflow policy](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/paseo-patches/idle-restart/workflow-policy.mjs).
+[#96](https://github.com/markur4/LTCook/issues/96) owns the remaining policy and bound-member work. Verify
+shared decisions at each enforcement boundary and retain current authenticated
+authority throughout.
 
 ### CSC-02 — HTTP constructs services also used by the tool catalog
 
-**Observed coupling at baseline.** [RuntimeApi](runtime/src/integrations/runtime-api.ts)
-created the ColGREP provider and worktree tool used by
-[main](runtime/src/main.ts) for the shared catalog. It also owned Activity
-preferences, routing, identity, body limits, and several readiness checks.
-The listener starts before the host and controller are ready. At baseline,
-HTTP invoked the catalog via [WorkspaceMcp](runtime/src/integrations/mcp.ts).
-Managed RIED used a dedicated Session route.
-
-Move shared service construction to composition or the relevant domain owner
-first. Then extract route families where they improve traversal. Preserve
-pre-ready, ready, and shutdown behavior, grant lifetime, and the native and MCP
-trust models. For any wire break, update the Python client, Pi, the Paseo plugin,
-and relevant tests together.
-
-The composition pass moves ColGREP, Activity preferences, and the Session
-worktree store and tool to [runtime startup](runtime/src/main.ts). The HTTP API
-uses the injected services. Worktree reads and reports share the
-[worktree scope resolver](runtime/src/integrations/session-worktrees.ts).
-The [Activity route module](runtime/src/integrations/runtime-activity.ts)
-owns its six existing operations and declares their paths once. RuntimeApi
-retains authentication, body limits, and response error handling. The
-[tool route module](runtime/src/integrations/runtime-tool-routes.ts) owns native
-authorization, managed tool calls, and the dedicated RIED operation.
-[The catalog](runtime/src/tools/catalog.ts) supplies definitions and invocation
-to both transports. Core still authorizes managed calls, and MCP still validates
-ordinary workspace grants. The dedicated RIED operation retains its Session
-binding and registration checks. The native boundary tests exercise managed
-invocation without MCP, readiness before Core or the catalog is attached,
-and RIED access from bound agents and registered user Sessions.
-
-[Session activation](runtime/src/integrations/session-activation.ts) owns
-canonical workspace registration and in-flight Open requests. Runtime startup
-and the evaluation worker supply this owner to HTTP. Core still owns durable
-Sessions and native reconciliation. The
-[Session HTTP routes](runtime/src/integrations/runtime-session-routes.ts)
-use the registered workspace where required and keep saved-history reads
-independent of activation. Preparation passes the validated Session and Leader
-context to the backend from one snapshot. The boundary tests check concurrent
-Open requests, retry, and startup and shutdown authorization. The recovery
-test checks that a mismatched workspace never reaches native preparation.
-Model, lifecycle, grant, and evaluation routes, Core extraction, and failure
-handling remain open.
+**Delivered for shared construction and named HTTP route families.**
+[Runtime startup](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/main.ts) now injects shared services,
+and HTTP and MCP invoke through the shared catalog. Activity, tool, and Session
+routes and Session activation have explicit owners. Further Core and transport
+extraction belongs to [#97](https://github.com/markur4/LTCook/issues/97).
 
 ### CSC-03 — Session Memory concentrates recording, inference, retrieval, and handoff
 
-**Observed coupling.** [SessionMemory](runtime/src/session-memory/service.ts)
-owns history ingestion, epochs, checkpoints, durable records, inference
-placement and foreground pauses, Activity state, retrieval and handoff.
-Existing owners include [units](runtime/src/session-memory/units.ts),
-[store](runtime/src/session-memory/store.ts),
-[summarization](runtime/src/session-memory/summarization.ts), and
-[handoff](runtime/src/session-memory/handoff.ts).
-
-Establish production recovery coverage (CSC-07) and extract cohesive
-responsibilities around existing owners. Keep one derived-store owner and
-explicit epoch/checkpoint ownership. Preserve the short Discussion threshold
-including attachment text, deterministic action bundles, native source
-ownership, citations and user authority, pause and resume, pending progress,
-model placement, and the distinction between delivered and retained handoff
-evidence. See the
-[Session Memory behavior contract](docs/Explanations.md#context-aware-session-memory).
+**Superseded in its original form.** The old Session Memory service concentrated
+recording, model inference, retrieval, and handoff. [PR #132](https://github.com/markur4/LTCook/pull/132)
+retired Tracker and removed those production inference paths with
+[#131](https://github.com/markur4/LTCook/issues/131). The current
+[ConversationRecords](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/session-memory/conversation.ts)
+and [conversation evidence documentation](docs/Explanations.md#session-memory-and-conversation-evidence)
+describe the surviving behavior. Recheck current recovery and evidence contracts
+when changing them. The original decomposition prescription is historical.
 
 ### CSC-04 — RuntimeController concentrates coordination responsibilities
 
-**Observed coupling.** [RuntimeController](runtime/src/core/runtime.ts) owns
-commands, scheduling, native member lifecycle, delivery, authorization, and
-snapshot projection. Scheduling and the snapshot already share
-`taskGates()` for task dependencies and approvals.
+**Open, major architectural finding.**
+[RuntimeController construction](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L180-L394)
+still binds many subsystem callbacks back to the controller. It combines native
+bindings, scheduling, Planning and Goal coordination, worktrees, Deliver,
+BugFix, authorization, projections, and recovery. The file is about 6,000
+lines at the scan revision. [Command handling](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L3579-L4553)
+spans an outer set of scheduling, publication, and observation decisions and an
+inner dispatch body of about 780 lines.
 
-Keep one coordination and dispatch owner. Reuse the shared gate code and
-extract responsibilities where the dependencies are explicit. Preserve
-serialization, fresh reads after awaited sends, approved Pass checks, uncertain
-delivery without automatic replay, reviewer authority, and revision-sensitive
-review. Verify the existing scheduling, planning, recovery, and Team contract
-scenarios. Treat changes to transport and error mapping as separately reviewable.
+Give the existing owners their operations and state, retaining one runtime and
+explicit cross-subsystem coordination. Preserve serialization, review and consent,
+fresh reads around external actions, and recovery without replay of uncertain
+actions. [#97](https://github.com/markur4/LTCook/issues/97) owns decomposition, with workflow policy in
+[#194](https://github.com/markur4/LTCook/issues/194) and BugFix delivery in [#195](https://github.com/markur4/LTCook/issues/195).
 
 ### CSC-05 — Backend contracts sit under the Paseo plugin
 
-**Observed ownership problem with packaging constraints.** Core and multiple
-integrations import
-[workspace tool metadata](runtime/src/paseo-plugin/shared/workspace-tools.ts)
-from the plugin. The plugin server itself currently needs the MCP server name
-from that module. [Memory units](runtime/src/session-memory/units.ts) refer to a
-type under the plugin's [timeline decoder](runtime/src/paseo-plugin/server/memory-source.ts),
-which the [Paseo integration](runtime/src/integrations/paseo-memory.ts) also uses.
-The build copies the plugin source subtree to the deployment. The sidebar
-loading correction in `120da91` moved a helper into that subtree so installed
-Paseo could load it. Source tests alone miss that boundary.
-
-Give domain capabilities and contracts domain owners. Keep actual panel
-contracts with the plugin, and preserve provenance and runtime dispatch marker
-checks when moving timeline logic. Check the built plugin's dependency
-resolution before removing the current import path. Keep shared MCP transport
-metadata accessible to the deployed plugin.
-
-The authorization pass moves [workspace tool metadata](runtime/src/tools/workspace-tools.ts)
-to runtime tools. The plugin retains its MCP registration name. The timeline
-decoder and neutral Memory data contract belong to the later Memory pass.
+**Partially delivered.** [PR #66](https://github.com/markur4/LTCook/pull/66) moved tool metadata to
+runtime tools. Surviving examples include the
+[conversation unit type](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/session-memory/units.ts#L1-L5)
+and [Paseo history adapter](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/integrations/paseo-memory.ts#L1-L18)
+depending on a plugin-owned timeline decoder, and
+[Instruction Audit](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/services/instruction-audit/service.ts#L1-L20)
+depending on plugin Catalog contracts. Move neutral contracts when a concrete
+consumer needs them and verify installed plugin resolution. Track tool ownership
+in [#96](https://github.com/markur4/LTCook/issues/96) and the remaining backend boundaries in
+[#97](https://github.com/markur4/LTCook/issues/97).
 
 ### CSC-06A — Managed authorization repeats broad reads
 
-**Observed redundant work, unmeasured latency.** The Pi hook asks
-`/v1/tool/authorize` for Session Memory, and then `/v1/workspace-tool` authorizes
-at invocation. The latter builds one Session snapshot to check the actor and
-another through `authorizeTool()`. Repository and web tools already take the
-single endpoint path. The standard managed Agent Evals disable Memory and
-worktree registration, so this trace does not show double charging in those
-runs. Worktree scope separately consults the Session projection.
-
-Use a current bound-member lookup, then targeted state for role, assignment and
-Pass decisions. Retain server-side authorization at invocation and check
-whether the earlier hook adds an independent guarantee for adapter-owned tools.
-Avoid cached positive decisions and preserve actual evaluation budget semantics.
-Do not treat the scheduler's post-send refresh as redundant. Verify fresh,
-stale, mismatched, and uninitialized binding cases and measure query count before
-claiming a latency improvement.
-
-The authorization pass replaces two Session projections and the separate
-Planning binding read per managed HTTP invocation with a single Core lookup.
-Session Memory and worktree calls keep their native authorization round trip
-because Pi's call hook sees the tool name and input and lacks the selected
-handler's identity. The separate worktree Pass context and the dedicated
-Session RIED route still read their Session projections.
+**Partially delivered, additional cost unmeasured.** [PR #66](https://github.com/markur4/LTCook/pull/66)
+removed broad projections from the managed HTTP authorization path. The
+[native agent-to-Session lookup](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L1579-L1588)
+still scans Sessions and bindings. The
+[scheduler](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/pass-scheduler.ts#L115-L215)
+repeatedly filters Session-wide Task reads by Pass. Qualify targeted lookups
+and revision-aware queries in [#96](https://github.com/markur4/LTCook/issues/96) and [#194](https://github.com/markur4/LTCook/issues/194).
+Prefer fresh authority reads. Retain the scheduler's post-send refresh.
 
 ### CSC-06B — Broad Memory search walks original history
 
-**Observed scaling characteristic, practical impact unmeasured.** In
-[SessionMemory](runtime/src/session-memory/service.ts), broad discovery pages
-through authorized original history and re-ranks after each page. Peers run
-concurrently, and an output budget limits results. Exact source lookup already
-uses a cursor-based page read. Handoff recovery can call broad discovery with
-its own budget.
-
-Measure exact lookup, broad searches, and handoff recovery separately. For
-broad discovery record pages, bytes, peers, ranking time, deadlines, result
-completeness, and recall on old identifiers and revised decisions. Consider
-derived-record lookup or a rebuildable epoch-aware lexical index only if the
-measurements support it. Preserve peer authority, rewind invalidation, exact
-Paseo citations, and explicit incomplete/unavailable results.
+**Measured and deferred.** The [pilot](#retrieval-measurements) met its
+deadlines and recall checks. The current conversation evidence implementation
+still distinguishes exact lookup, broad discovery, and handoff. Revisit
+indexing when representative load exposes deadline or recall issues. Preserve
+epoch, workspace and peer scope, citations, and truthful partial results.
+[#98](https://github.com/markur4/LTCook/issues/98)
 
 ### CSC-06C — Live workspace preparation uses synchronous I/O
 
-**Observed blocking and unbounded cache, practical impact unmeasured.** The
-[Paseo integration](runtime/src/integrations/paseo.ts) invokes AppRC with
-`spawnSync`. [WorkspacePreparationCache](runtime/src/integrations/workspace-preparation.ts)
-uses synchronous fingerprints and a Map without eviction. AppRC owns settings,
-secrets, and original shell provenance. Different Session cache keys can
-resolve to one Pi home. The AppRC
-[config writer](src/ltcook/config/pi_config.py) reads, merges, and atomically
-replaces `models.json`.
-
-Measure event-loop delay and cache growth independently. If async work is
-justified, deduplicate equal in-flight requests and serialize writes by shared
-output path where needed. Preserve dependency identity, content invalidation,
-shell provenance, and cancellation. Check concurrent Sessions sharing one Pi
-home, external edits, and bounded cache behavior.
+**Delivered.** [PR #75](https://github.com/markur4/LTCook/pull/75) shipped async AppRC preparation, bounded
+reuse, fingerprint checks, and shared Pi-home serialization.
+[Workspace preparation measurements](#workspace-preparation-measurements)
+qualify the tested workload. Installed cold overhead and hit rates remain
+unmeasured. [Closed issue #99](https://github.com/markur4/LTCook/issues/99)
 
 ### CSC-07 — Production Memory carries historical evaluation strategies
 
-**Observed coupling and test gap.** The production
-[composition](runtime/src/main.ts) uses deterministic Markdown with
-`contextIndependent: true`. Some [recovery tests](tests/runtime/unit/session-memory.test.ts)
-select legacy JSON. The
-[comparison runner](evals/session-memory-simplified.ts) exercises legacy JSON,
-deterministic JSON, and deterministic Markdown. It explicitly sets context
-independence for its hosted arm. Legacy behavior also affects queue and pause
-semantics. The [qualification guide](docs/Development.md#session-memory-qualification)
-documents the comparison.
-
-[PR #64](https://github.com/markur4/LTCook/pull/64) adds production-profile
-characterization with an incomplete timeline, shutdown during Markdown
-inference, same-store reopen and resume, and old-epoch citation and row
-invalidation. The delayed history and missed terminal event fixtures exercise
-both profiles. Re-run these assertions after restructuring Session Memory.
-
-Characterize restart, resume, partial history, rewind and interrupted
-summaries with the real production profile. Then extract qualification variants
-and reusable fixtures from production. Retain runnable historical comparisons
-with the same behavior and attribution. Keep Traditional Tests, bundled Agent
-Evals, and checkout-only qualification roles intact.
+**Superseded in production.** [PR #64](https://github.com/markur4/LTCook/pull/64) first added recovery
+coverage for the then-current Markdown inference path. [PR #132](https://github.com/markur4/LTCook/pull/132)
+then removed the Tracker runtime and its Agent Evals. Current Session Memory
+retains conversation evidence. Earlier summary qualification results describe
+their recorded revisions. The old production-strategy extraction is obsolete.
 
 ### CSC-08 — Model and documentation contracts have split ownership
 
-**Observed declaration duplication, no confirmed alias drift.** The
-[alias registry](runtime/src/models/aliases.ts) owns model aliases and strict
-inputs. The [panel model DTO](runtime/src/paseo-plugin/shared/models.ts) repeats
-reasoning values and field shapes and accepts broader model strings. That
-boundary also projects native overrides.
-
-Share neutral declarations if the resulting import fits the deployed plugin,
-while retaining the distinct input constraints and panel projection. Keep
-public aliases and native overrides usable. Update the
-[repository routing guide](docs/Development.md#repository-routing) with the
-resulting module owners and label current production versus qualification
-instructions. Change existing documentation in place.
+**Delivered.** [PR #76](https://github.com/markur4/LTCook/pull/76) introduced `@ltcook/model-contracts`
+with packaged plugin verification. The
+[current model composer](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/paseo-plugin/client/components/ModelComposerItem.tsx)
+consumes it and [repository routing](docs/Development.md#repository-routing)
+documents the package, alias validation, AppRC settings, and deployment.
+[PR #178](https://github.com/markur4/LTCook/pull/178) shipped the Paseo settings editor under
+[#176](https://github.com/markur4/LTCook/issues/176). [#100](https://github.com/markur4/LTCook/issues/100) records the original scope.
 
 ### CSC-09 — Adapters discard actionable failure detail
 
-**Observed information loss.** [RuntimeApi](runtime/src/integrations/runtime-api.ts)
-maps uncaught request failures to HTTP 400 and returns the exception
-message. The [Pi extension](runtime/src/integrations/pi-extension.ts) reports
-only an HTTP status for RIED failures. Session Memory preserves a returned
-reason for HTTP 403, while repository search preserves reasons across error
-statuses. [SessionMemory](runtime/src/session-memory/service.ts) records a
-generic update failure on unexpected errors.
+**Open.** [RuntimeApi](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/integrations/runtime-api.ts#L1069-L1075)
+maps uncaught request errors to HTTP 400. The
+[Pi adapter](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/integrations/pi-extension.ts#L845-L865)
+can reduce RIED failures to a status code. The
+[publication path](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L1093-L1130)
+can emit a generic pending event. [#97](https://github.com/markur4/LTCook/issues/97) owns transport
+failure mapping. [#194](https://github.com/markur4/LTCook/issues/194) owns workflow recovery projection.
+Use a small, caller-driven distinction among warning, degraded, retryable,
+blocked, fatal, and unauthorized results. Preserve redaction, hard authority
+gates, and unaffected work outside the failed scope.
 
-Start with concrete failures where a caller can act on a safer detail. Preserve
-typed unavailable, partial, or paused outcomes where they express valid degraded
-behavior. Keep hard authority and unsafe-state failures hard, separate client
-errors from actionable service failures, and redact sensitive context. Introduce
-a common error contract only if actual callers benefit. Verify the affected
-CLI, native, or GUI consumers when changing status or message contracts.
+### CSC-10 — Native Modes and Goal documents are missing from the workflow panel
+
+**Confirmed on the reviewed main.** [Core Modes](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/workflow-api/commands.ts#L66-L72)
+are Chat, Design, Plan, and Goal. [WorkflowStatus](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/paseo-plugin/client/screens/WorkflowStatus.tsx#L8-L27)
+labels preparation, execution, and complete as Modes and omits the Goal
+document action. Mode, workflow Phase, and Goal status are separate concepts.
+[#187](https://github.com/markur4/LTCook/issues/187) already owns this feature. Its
+[GUI draft #193](https://github.com/markur4/LTCook/pull/193) now implements separate
+Mode, Phase, and Goal status and includes Goal document navigation in
+[its reviewed draft revision](https://github.com/markur4/LTCook/blob/c166c870cfbe5aa817f74b90fdc12cc638d962b1/runtime/src/paseo-plugin/client/screens/WorkflowStatus.tsx).
+Integration and packaged verification remain with that Pass.
+
+### CSC-11 — Pass progression has multiple decision owners
+
+**Open, major architectural finding.** Core's
+[execution and Goal dispatch checks](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L3060-L3134),
+[Goal reconciliation](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L3241-L3367),
+and the [Pass scheduler](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/pass-scheduler.ts#L83-L215)
+each contribute decisions about eligibility and completion. Give Core one
+owner for progression. Planning supplies approved scope, Goal supplies pursuit
+strategy, the scheduler dispatches, and Deliver supplies verified outcomes.
+[#194](https://github.com/markur4/LTCook/issues/194)
+
+### CSC-12 — BugFix uses a second delivery architecture
+
+**Open, major architectural finding.** [BugFix delivery](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/services/bugfix-delivery.ts#L539-L730)
+implements commit, push, PR, integration, and recovery operations alongside
+[managed Deliver](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/operations/deliver-service.ts).
+Core also has a [special BugFix Pass completion path](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L2766-L2786).
+Make BugFix a consumer of common operations where the contracts agree,
+preserving the narrow repair grant, exact review, and recovery evidence.
+[#195](https://github.com/markur4/LTCook/issues/195) · [Related Deliver and Run scope](https://github.com/markur4/LTCook/issues/144)
+
+### CSC-13 — Standard execution Tasks depend on Leader interpretation
+
+**Open, behavior change to qualify.** After Plan approval, Core's
+[scheduling handoff](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L5328-L5410)
+asks the Leader to register execution Tasks and routine lifecycle dependencies.
+Derive the standard lifecycle Tasks where the approved Plan supplies enough
+structure. Leave implementation Task design with the Leader. Resolve optional
+review, checkout, and Team-specific cases, then measure the effect with matched
+Agent Evals. [#194](https://github.com/markur4/LTCook/issues/194)
+
+### CSC-14 — Feature ownership is difficult to trace across runtime directories
+
+**Open, incremental cleanup.** Deliver crosses Core, operations, tools,
+workflow API, and adapters. BugHunter and conversation evidence also cross
+multiple layers. The reverse dependencies in CSC-05 make the ownership problem
+concrete. Co-locate domain operations and contracts as boundaries gain explicit
+owners. Preserve the existing public Team, Guidance, and Workflow APIs where
+they serve independent consumers. [#97](https://github.com/markur4/LTCook/issues/97) owns boundary work and
+[#95](https://github.com/markur4/LTCook/issues/95) owns runtime Services and container deployment separation.
+
+### CSC-15 — Paseo internals broaden the cost of host upgrades
+
+**Deferred, upgrade risk.** The [patch inventory](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/paseo-patches/README.md)
+records web patches and digest-bound native modifications for the installed pin.
+Prefer supported host contracts when equivalent and keep necessary adaptations
+at the Paseo boundary. Apply the inventory's retirement criteria to the exact
+candidate, including installed plugin and native workflow checks.
+[#128](https://github.com/markur4/LTCook/issues/128) owns candidate and platform selection and patch qualification.
+
+### CSC-16 — The architecture backlog describes replaced implementations
+
+**Reconciled in this update.** Historical CSC IDs and measurements remain
+available. The report and backlog now distinguish merged prerequisites,
+superseded production designs, deferred measurements, and open work. Use
+[repository routing](docs/Development.md#repository-routing) for current owners.
+[Draft PR #192](https://github.com/markur4/LTCook/pull/192) separately owns tracked legacy Plan retirement
+and Deliver guidance. Its changes were outside the reviewed main.
+
+### CSC-17 — Runtime state should provide consistent recovery guidance
+
+**Open, shared with workflow progression.** The
+[Session snapshot](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/session-snapshot.ts#L42-L115),
+[Goal reconciliation](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/core/runtime.ts#L3241-L3367),
+and GUI project different portions of blockers and progress. Define an existing
+runtime projection that identifies the affected scope, reason, available next
+action, and whether user action is required. Align the future projection with
+the confirmed Mode UI work. [#194](https://github.com/markur4/LTCook/issues/194) · [Draft PR #193](https://github.com/markur4/LTCook/pull/193)
 
 ## Coverage and existing backlog
 
-The analysis traced obvious failures, responsibility and traversal, efficiency,
-documentation, errors, user-facing messages, and removal candidates. It was a
-static review with selected tests read and no deeper edge-case audit. It did
-not benchmark latency or recall, run live Agent Evals, certify an installed
-build, or establish that historical evaluation paths are unused.
+The scan traced primary failures, architecture and traversal, efficiency,
+documentation, errors, messages, and cleanup candidates. The follow-up
+compared current source, issue dispositions, and the changed files of the Mode
+GUI draft. It is a static review. It does not establish installed behavior,
+live model results, or the performance of proposed changes. The Catalog's
+[bounded snapshots](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/services/catalog/service.ts#L1023-L1036),
+[in-flight deduplication](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/services/catalog/service.ts#L782-L818),
+and [parallel adapter discovery](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/runtime/src/services/catalog/service.ts#L946-L975)
+are existing mechanisms to preserve.
 
-The independent Explorer patch passed eight focused guard tests, the
-TypeScript/formatting checks, 397 TypeScript Traditional Tests with two skips,
-and 269 Python Traditional Tests. The TypeScript suite used an isolated view of
-host skills, addressing the already tracked fixture issue. Those checks apply
-to the Explorer patch's reviewed tree and do not verify the proposed refactors.
-See [PR #62](https://github.com/markur4/LTCook/pull/62) for its evidence.
-
-The composition pass passed native Paseo browser worktree acceptance. The
-broader offline browser team-flow case timed out waiting for `12.5 tokens/s`
-during the live Session Memory rate stage. The matched pre-change run reached
-the same timeout. Live-rate display remains unverified. See the
-[original tooling report](https://github.com/markur4/LTCook/blob/7dbb8eec46f416e0ba93c64beca08fa576a7b544/BACKLOG.md#p3--e2-tooling---investigate-the-native-activity-live-rate-timeout).
-
-Existing backlog entries remain authoritative for detached runtime shutdown,
-mobile Activity observation, chat diff/worktree selection, host-skill fixture
-isolation, local summarizer fidelity, and intermittent Agent Eval retries.
-See [BACKLOG.md](BACKLOG.md).
+The original scan transcript available to this pass ends during the CSC-17
+illustration. The report records the recoverable findings and independently
+verified cleanup dispositions. The full historical report and prior
+verification are linked below.
 
 ## Implementation evidence
 
-On November 26, 2026, GitHub `main` was at `8742f8`. The Explorer fix and
-this report remained open drafts. A local rehearsal combined Explorer tip
-`176b072` and report tip `b9f7cb`. That tree, `dea849`, passed 397 Bun
-Traditional Tests, 274 Python Traditional Tests, static checks, the build,
-and offline Pi/Paseo clockwork. Dependent work
-requires the Explorer and report PRs on the published target. Local merges and
-scratch verification leave that prerequisite pending. [Explorer fix](https://github.com/markur4/LTCook/pull/62)
+| Finding | Verified disposition on the reviewed main |
+| --- | --- |
+| CSC-01, CSC-05, CSC-06A | Explorer correction and scoped managed HTTP lookup merged in [#62](https://github.com/markur4/LTCook/pull/62) and [#66](https://github.com/markur4/LTCook/pull/66). Cross-harness and remaining ownership work stays open. |
+| CSC-02, CSC-04 | Shared construction, route extraction, Session activation, scheduler and projection merged in [#68](https://github.com/markur4/LTCook/pull/68), [#70](https://github.com/markur4/LTCook/pull/70), [#71](https://github.com/markur4/LTCook/pull/71), [#72](https://github.com/markur4/LTCook/pull/72), and [#74](https://github.com/markur4/LTCook/pull/74). Runtime coordination remains open. |
+| CSC-03, CSC-07 | [#64](https://github.com/markur4/LTCook/pull/64) and [#77](https://github.com/markur4/LTCook/pull/77) verified recovery on historical production profiles. [#132](https://github.com/markur4/LTCook/pull/132) retired Tracker and superseded the old extraction. |
+| CSC-06B, CSC-06C | See the measured workloads below. [#75](https://github.com/markur4/LTCook/pull/75) delivered the async preparation fix. |
+| CSC-08 | Neutral contracts and routing shipped in [#76](https://github.com/markur4/LTCook/pull/76) and the editor in [#178](https://github.com/markur4/LTCook/pull/178). |
+| CSC-10 | Core [#189](https://github.com/markur4/LTCook/pull/189), Goal [#190](https://github.com/markur4/LTCook/pull/190), and Deliver [#191](https://github.com/markur4/LTCook/pull/191) merged. Paseo [#193](https://github.com/markur4/LTCook/pull/193) was in draft. |
 
-| Finding | Evidence on the draft trees | Remaining work |
-| --- | --- | --- |
-| CSC-01 | Both read-only Explorer lifetimes passed. The authorization draft verified managed bindings, MCP workspace grants, and Memory peer access as distinct scopes. [#62](https://github.com/markur4/LTCook/pull/62), [#66](https://github.com/markur4/LTCook/pull/66) | Integrate in order and verify authorization on the combined target. |
-| CSC-02 | The reviewed passes cover injected services, Activity routes, a shared catalog for tool dispatch, and Session activation and routes. [#68](https://github.com/markur4/LTCook/pull/68), [#70](https://github.com/markur4/LTCook/pull/70), [#71](https://github.com/markur4/LTCook/pull/71), [#72](https://github.com/markur4/LTCook/pull/72) | Reconcile the transport sequence with the target and verify affected callers together. |
-| CSC-03 | Production-profile coverage exercises restart, rewind, incomplete history, and interruption. The recording draft adds history-read and SQLite-write failure recovery. [#64](https://github.com/markur4/LTCook/pull/64), [#77](https://github.com/markur4/LTCook/pull/77) | Integrate the recovery baseline, extract the workflows, and rerun these cases. |
-| CSC-04 | The scheduler and Session projection share task gates. The reviewed draft passed the offline clockwork fixture. [#74](https://github.com/markur4/LTCook/pull/74) | Reconcile the scheduler with Core, then extract command policy, native lifecycle, and delivery. |
-| CSC-05 | Tool metadata has a runtime owner. The authorization draft verified the copied Paseo plugin's dependency. [#66](https://github.com/markur4/LTCook/pull/66) | Move the neutral Memory source contract and Paseo decoding with the Memory extraction. |
-| CSC-06A | For a warm, bound Explorer web-tool request without an active Pass or scheduled Tasks, source tracing counted 23 coordination reads on `main` and one binding read in the draft. The loopback regression rejected snapshot calls. [#66](https://github.com/markur4/LTCook/pull/66) | Verify the scoped path after integration. The source count establishes query work for that request. |
-| CSC-06B | The local Paseo pilot measured exact lookup, targeted and peer search, and handoff recovery separately. See [Retrieval measurements](#retrieval-measurements). | Retain the current retrieval design for the measured workload. Revisit indexing when a representative workload shows missed deadlines or recall loss. |
-| CSC-06C | The async draft bounds the cache, serializes writes by canonical Pi home, and verifies source versions and generated files. See [Workspace preparation measurements](#workspace-preparation-measurements). [#75](https://github.com/markur4/LTCook/pull/75) | Reconcile startup and Session registration on the combined target. |
-| CSC-07 | The recovery suite exercises production Markdown and retains historical comparison cases. [#64](https://github.com/markur4/LTCook/pull/64) | Isolate the historical policies and fixtures and verify their documented baselines. |
-| CSC-08 | The model contract draft verified offline package staging, both installed plugin entry points, and a representative Team type consumer. [#76](https://github.com/markur4/LTCook/pull/76) | Integrate the draft and keep the routing references current as ownership moves. |
-| CSC-09 | A transient history read or rejected SQLite summary write leaves unfinished work eligible for restart. Activity surfaces the known history failure, and a combined rehearsal with #72 passed both Traditional Test suites and offline native recovery. [#77](https://github.com/markur4/LTCook/pull/77) | Integrate the recording fixes and carry actionable RIED and Session Memory errors through the managed tool transport. |
-
-The unified backlog in the Activity draft includes the Services and container
-deployment entry and the Session Memory explanation entry. Both point to the
-affected decomposition entries and remain scheduled follow-ups. [Activity routes and backlog](https://github.com/markur4/LTCook/pull/70)
+The [historical implementation record](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/code-smells.md#implementation-evidence)
+holds the original candidate-specific verification, including the offline
+clockwork and recovery runs and their limits.
 
 ### Retrieval measurements
 
