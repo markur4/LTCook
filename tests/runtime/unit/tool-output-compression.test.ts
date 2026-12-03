@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { createToolOutputCompression } from '../../../runtime/src/services/tool-output-compression.js';
+import {
+  createToolOutputCompression,
+  extractorAuthorizationIdentity,
+} from '../../../runtime/src/services/tool-output-compression.js';
 
 const output = ['begin build', 'WARN líné 2: café', 'detail '.repeat(860), 'finished'].join('\n');
 const chosen = { text: '{"ranges":[{"start":2,"end":2},{"start":4,"end":4}]}', tokens: 2_500 };
@@ -55,6 +58,39 @@ test('reconstructs exact excerpts and reports completed cache selections per par
     'miss',
   );
   expect(complete).toBe(3);
+});
+
+test('reuses hosted ranges after a token refresh for the same principal', async () => {
+  const credential = (account: string, subject: string, issued: number) => ({
+    apiKey: `header.${Buffer.from(
+      JSON.stringify({
+        iss: 'fixture-issuer',
+        sub: subject,
+        iat: issued,
+        'https://api.openai.com/auth': { chatgpt_account_id: account },
+      }),
+    ).toString('base64url')}.signature`,
+  });
+  let auth = credential('account-one', 'subject-one', 1);
+  const service = createToolOutputCompression({
+    resolve: () => ({
+      identity: JSON.stringify(extractorAuthorizationIdentity('openai-codex', auth)),
+      model: 'smol',
+      async complete() {
+        return chosen;
+      },
+    }),
+  });
+  expect((await service.project(input())).metrics?.cache).toBe('miss');
+  auth = credential('account-one', 'subject-one', 2);
+  expect((await service.project(input())).metrics?.cache).toBe('hit');
+  auth = credential('account-two', 'subject-one', 3);
+  expect((await service.project(input())).metrics?.cache).toBe('miss');
+  auth = credential('account-two', 'subject-two', 4);
+  expect((await service.project(input())).metrics?.cache).toBe('miss');
+  expect(extractorAuthorizationIdentity('openai', auth)).toBe(auth);
+  const malformed = { apiKey: 'header.malformed.signature' };
+  expect(extractorAuthorizationIdentity('openai-codex', malformed)).toBe(malformed);
 });
 
 test('checks authorization, text risk and complete request limits before resolving', async () => {
