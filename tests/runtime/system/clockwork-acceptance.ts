@@ -705,7 +705,7 @@ try {
     const observed = author ? await backend.inspect(author) : undefined;
     return (
       observed !== undefined &&
-      (observed === null || ['idle', 'ready', 'closed'].includes(observed.status))
+      (observed === null || ['idle', 'ready', 'closed', 'error'].includes(observed.status))
     );
   });
   const corrected = await readGoal();

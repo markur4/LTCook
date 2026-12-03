@@ -72,7 +72,6 @@ import type {
   TeamPackage,
   PlanningRecord,
   PlanPassSpec,
-  GoalEvidence,
   NativeTurnObservation,
   PassCheckoutIntent,
   PassWorktreeResolution,
@@ -2985,69 +2984,10 @@ Task to register: ${input.description}`,
     );
   }
 
-  /** Accepted reports are attempt-bound. Missing evidence does not mean a condition failed. */
-  private goalVerification(
-    goal: GoalRecord,
-    plan: PlanningRecord,
-    evidence: GoalEvidence,
-  ): GoalEvidence['result'] | undefined {
-    const index = plan.passSpecs?.findIndex(({ key }) => key === evidence.passKey) ?? -1;
-    const passId = plan.passIds?.[index];
-    if (!passId) return;
-    const tasks = new Map(
-      this.store
-        .listTasks(goal.sessionId)
-        .filter((task) => task.passId === passId && ['completed', 'failed'].includes(task.status))
-        .map((task) => [task.id, task]),
+  private goalPassDecision(goal: GoalRecord, plan: PlanningRecord, passId: string) {
+    return this.goals.passDecision(goal, plan, passId, (prior) =>
+      this.goalPassAccepted(goal.sessionId, prior),
     );
-    const assignments = new Map(
-      this.store
-        .listAssignments(goal.sessionId)
-        .filter((assignment) => assignment.status === 'reported')
-        .map((assignment) => [assignment.id, assignment]),
-    );
-    for (const report of this.store.listReports(goal.sessionId).toReversed()) {
-      const task = tasks.get(report.taskId);
-      const assignment = assignments.get(report.assignmentId);
-      if (!task || !assignment || (assignment.attempt ?? 1) !== (task.attempt ?? 1)) continue;
-      const entry = report.verification?.find(
-        ({ requirement }) => requirement === evidence.verification,
-      );
-      if (entry?.goalObservation && task.status === 'completed' && report.outcome === 'success')
-        return entry.result;
-      const result = entry?.result;
-      if (result === 'passed' && task.status === 'completed' && report.outcome === 'success')
-        return result;
-      if ((result === 'failed' || result === 'inconclusive') && task.status === 'failed')
-        return result;
-    }
-  }
-
-  private goalPassDecision(
-    goal: GoalRecord,
-    plan: PlanningRecord,
-    passId: string,
-  ): 'ready' | 'skip' | 'hold' {
-    if (goal.skippedPassIds.includes(passId)) return 'skip';
-    const passKey = plan.passSpecs?.[plan.passIds?.indexOf(passId) ?? -1]?.key;
-    const strategy = goal.strategy;
-    if (!passKey || strategy.kind === 'sequential') return 'ready';
-    if (strategy.kind === 'conditional') {
-      const condition = strategy.branches.find((branch) => branch.passKey === passKey)?.when;
-      if (!condition) return 'ready';
-      const evidence = this.goalVerification(goal, plan, condition);
-      return evidence === undefined ? 'hold' : evidence === condition.result ? 'ready' : 'skip';
-    }
-    const slot = strategy.slots.indexOf(passKey);
-    if (slot < 0) return 'ready';
-    for (const key of strategy.slots.slice(0, slot)) {
-      const prior = plan.passIds?.[plan.passSpecs?.findIndex((spec) => spec.key === key) ?? -1];
-      if (!prior || !this.goalPassAccepted(goal.sessionId, prior)) return 'hold';
-      const result = this.goalVerification(goal, plan, { ...strategy.until, passKey: key });
-      if (result === undefined) return 'hold';
-      if (result === strategy.until.result) return 'skip';
-    }
-    return 'ready';
   }
 
   private goalDispatchAllowed(sessionId: string, passId?: string): boolean {
@@ -3162,14 +3102,14 @@ Task to register: ${input.description}`,
     let blocker: string | undefined;
     if (complete) {
       const unmet = goal.requiredEvidence.find(
-        (evidence) => this.goalVerification(goal, plan, evidence) !== evidence.result,
+        (evidence) => this.goals.verificationResult(goal, plan, evidence) !== evidence.result,
       );
       const strategy = goal.strategy;
       const exhausted =
         strategy.kind === 'bounded' &&
         !strategy.slots.some(
           (passKey) =>
-            this.goalVerification(goal, plan, { ...strategy.until, passKey }) ===
+            this.goals.verificationResult(goal, plan, { ...strategy.until, passKey }) ===
             strategy.until.result,
         );
       if (unmet || exhausted) {

@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Managed Goals can start with one exact Plan approval and continue through
+  dependent, conditional, and bounded Passes. The runtime persists pause,
+  resume, and completion based on accepted Task and delivery evidence.
+
 - Managed Pi and Codex Sessions now share persistent Chat, Design, and Plan
   Modes. Core enforces scoped preparation and Pass permissions, registers
   Design and Plan documents across worktree changes, and binds approval to
