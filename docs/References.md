@@ -279,6 +279,7 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_DEPLOYMENT_DIR` | LTCook-owned deployment location, normally beneath AppRC appdata. |
 | `LTCOOK_MODEL_SMART` | `runtime.smart_model` sets `@smart` and `@plan`. Defaults to `openai-codex/gpt-6.2-sol`. |
 | `LTCOOK_MODEL_SMOL` | `runtime.smol_model` sets `@smol` and `@tiny`. Defaults to `openai-codex/gpt-6-luna`. The `@tiny` preset uses low reasoning. |
+| `LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED` | Host-wide `runtime.tool_output_compression_enabled`. Defaults to `true` for qualified managed tool results. Restart the runtime after changing it. |
 | `LTCOOK_MODEL_MEDIUM` | `runtime.medium_model` sets `@mid`. Defaults to `openai-codex/gpt-6.1-terra` with high reasoning. |
 | `LTCOOK_MODEL_EXPENSIVE` | `runtime.expensive_model` sets `@expensive` and `@review-art`. Defaults to `openai-codex/gpt-6-astra`. |
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Optional provider credentials declared as secrets. |
@@ -315,6 +316,30 @@ diagnostics, browser paths, API listeners, and service configuration. See the
 source declarations for the complete exact names. Never print the raw
 launch environment: it can contain credentials. Secret redaction is presentation,
 not encryption of the AppRC-managed files.
+
+### Tool Output Compression
+
+Qualified managed Pi Bash results can substitute verbatim diagnostic excerpts
+in model context while Pi keeps its native result, structured data and
+execution status. The runtime starts considering output at 2,000 estimated
+tokens and uses hosted `@smol` with reasoning off. The complete extractor
+request must fit 8,000 estimated tokens and 32,000 bytes. Eligible output
+must already be authorized for the extractor's provider. Exact data,
+native-clipped results and unsupported paths use native handling.
+
+Use `nativeOutput: true` on a Bash invocation that needs its original
+model-facing result, subject to Pi's native limits. To inspect omitted text,
+the model can use the current agent session's reference with
+`ltcook_original_tool_output`. Prefer a line range or literal search with
+surrounding context. Full retrieval has a byte limit. Retrieval reads Pi's
+retention under the current grant and never executes the command again.
+
+**Activity → Open Details → Tool Call Details** shows the recorded native
+output and the exact committed projection when available. It also shows
+estimated main-model savings, observed extractor use, cache status and
+omitted ranges for that occurrence. The shared cache holds up to 256
+validated selections for identical authorized extractor requests and clears
+when LTCook restarts.
 
 ### Workspace service settings
 

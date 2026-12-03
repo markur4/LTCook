@@ -4,6 +4,7 @@ import { observeActivity } from '../../../runtime/src/paseo-plugin/server/activi
 import {
   readToolCallDetails,
   summarizeToolCall,
+  type ToolOutputCompressionLookup,
 } from '../../../runtime/src/paseo-plugin/server/activity-tool-calls';
 import type {
   Timeline,
@@ -52,12 +53,12 @@ function canonicalEntry(item: NativeToolCall, turnId: string, seqEnd: number, st
   };
 }
 
-function handle(page: Partial<Timeline>, snapshot = agent) {
+function handle(page: Partial<Timeline>, snapshot = agent, position = occurrence.position) {
   return {
     refresh: async () => ({ agent: snapshot }),
     timeline: {
       refetch: async (options: Parameters<PaseoAgentHandle['timeline']['refetch']>[0]) => {
-        expect(options?.cursor).toEqual({ epoch: 'initial', seq: 1 });
+        expect(options?.cursor).toEqual({ epoch: 'initial', seq: position - 1 });
         expect(options?.direction).toBe('after');
         return { agent: snapshot, epoch: 'initial', entries: [], ...page };
       },
@@ -113,12 +114,25 @@ test('Recent groups remain exclusive and filters search the recorded summaries',
 test('resolves an older exact shell occurrence with a repeated native call ID in another turn', async () => {
   const output = JSON.stringify({ rows: 'x'.repeat(80_000) });
   const archivedCall = canonicalEntry(command('jq . earlier.json', output), 'earlier', 45, 2);
-  const duplicate = canonicalEntry(command('jq . later.json', 'incorrect result'), 'later', 46);
-  const result = await readToolCallDetails(handle({ entries: [archivedCall, duplicate] }), {
-    workspaceId: 'workspace',
-    agentId: agent.id,
-    occurrence,
-  });
+  const duplicate = canonicalEntry(command('jq . later.json', 'later result'), 'later', 46);
+  const entries = [archivedCall, duplicate];
+  const lookups: Parameters<ToolOutputCompressionLookup>[0][] = [];
+  const lookup: ToolOutputCompressionLookup = (address) => {
+    lookups.push(address);
+    const earlier = address.occurrence.position === 45;
+    return {
+      status: 'compressed',
+      text: earlier ? 'earlier projection\n' : 'later projection\n',
+      confirmation: earlier ? 'committed' : 'confirmed',
+      retention: earlier ? 'expired' : 'retained',
+      originalTokens: 2000,
+      projectedTokens: 10,
+      omittedRanges: [[2, 80]],
+      metrics: { model: 'fixture', reasoning: 'off', latencyMs: 1, cache: 'hit', avoidedTokens: 8 },
+    };
+  };
+  const input = { workspaceId: 'workspace', agentId: agent.id, occurrence };
+  const result = await readToolCallDetails(handle({ entries }), input, lookup);
   expect(result.kind).toBe('available');
   if (result.kind !== 'available') return;
   expect(result.target).toMatchObject({ epoch: 'initial', turnId: 'earlier', position: 45 });
@@ -131,25 +145,61 @@ test('resolves an older exact shell occurrence with a repeated native call ID in
   });
   expect(result.sections).toContainEqual({ title: 'Output', text: output, language: 'json' });
   expect(result.sections.some(({ title }) => title === 'stderr')).toBe(false);
+  expect(result.compression).toMatchObject({
+    text: 'earlier projection\n',
+    confirmation: 'committed',
+    retention: 'expired',
+    omittedRanges: [[2, 80]],
+    metrics: { cache: 'hit', avoidedTokens: 8 },
+  });
+
+  const laterOccurrence = { ...occurrence, turnId: 'later', position: 46 };
+  const later = await readToolCallDetails(
+    handle({ entries }, agent, laterOccurrence.position),
+    { ...input, occurrence: laterOccurrence },
+    lookup,
+  );
+  expect(later).toMatchObject({
+    kind: 'available',
+    target: laterOccurrence,
+    compression: { text: 'later projection\n', confirmation: 'confirmed', retention: 'retained' },
+  });
+  expect(lookups).toEqual([
+    { ...input, occurrence: { ...occurrence, position: 45 } },
+    { ...input, occurrence: laterOccurrence },
+  ]);
 });
 
 test('rejects replaced, unrecorded, or out-of-scope occurrences', async () => {
   const entry = canonicalEntry(command('jq . earlier.json'), 'earlier', 2);
   const input = { workspaceId: 'workspace', agentId: agent.id, occurrence };
+  let lookups = 0;
+  const lookup: ToolOutputCompressionLookup = () => {
+    lookups++;
+    throw new Error('Fixture compression evidence unavailable.');
+  };
   await expect(
-    readToolCallDetails(handle({ epoch: 'replacement', entries: [entry] }), input),
+    readToolCallDetails(handle({ epoch: 'replacement', entries: [entry] }), input, lookup),
   ).resolves.toEqual({ kind: 'unavailable' });
   await expect(
-    readToolCallDetails(handle({ entries: [{ ...entry, turnId: 'later' }] }), input),
+    readToolCallDetails(handle({ entries: [{ ...entry, turnId: 'later' }] }), input, lookup),
   ).resolves.toEqual({ kind: 'unavailable' });
   await expect(
-    readToolCallDetails(handle({ entries: [entry] }), { ...input, workspaceId: 'other' }),
+    readToolCallDetails(handle({ entries: [entry] }), { ...input, workspaceId: 'other' }, lookup),
   ).resolves.toEqual({ kind: 'unavailable' });
-  await expect(readToolCallDetails(handle({ entries: [entry] }), input)).resolves.toMatchObject({
+  await expect(
+    readToolCallDetails(handle({ entries: [entry] }), { ...input, agentId: 'other' }, lookup),
+  ).resolves.toEqual({ kind: 'unavailable' });
+  expect(lookups).toBe(0);
+
+  const result = await readToolCallDetails(handle({ entries: [entry] }), input, lookup);
+  expect(lookups).toBe(1);
+  expect(result).toMatchObject({
     kind: 'available',
     outputUnavailable: true,
     sections: [{ title: 'Command' }],
   });
+  expect(result).not.toHaveProperty('compression');
 });
 
 test('keeps selection across completion and excludes a reused call ID from a later turn', () => {

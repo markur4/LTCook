@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,6 +21,13 @@ import { SessionWorktrees } from '../../../runtime/src/integrations/session-work
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { readInspectGuidance } from '../../../runtime/src/integrations/native-guidance.js';
 import { ollamaEndpoint } from '../../../runtime/src/integrations/ollama.js';
+import { readToolCallDetails } from '../../../runtime/src/paseo-plugin/server/activity-tool-calls.js';
+import {
+  timelineAnchor,
+  timelineTime,
+} from '../../../runtime/src/paseo-plugin/server/activity-uses.js';
+import { ToolOutputCompressionDetailsSchema } from '../../../runtime/src/paseo-plugin/shared/activity.js';
+import { createToolOutputCompression } from '../../../runtime/src/services/tool-output-compression.js';
 import { createTools, ToolCatalog } from '../../../runtime/src/tools/catalog.js';
 import { DELIVER_TOOL_NAME } from '../../../runtime/src/tools/deliver.js';
 import type { RepositoryFilterInput } from '../../../runtime/src/repository/filter.js';
@@ -51,6 +58,11 @@ const material = 'Release R-17 passed 42 checks but did not deploy. The cause is
 const summary = 'R-17 passed 42 checks and did not deploy. The cause is uncertain.';
 const summaryModel = 'fixture-summary';
 const agentPrompt = 'Preserve the fixture workspace instructions.';
+const keptDiagnostic = 'MANAGED_DIAGNOSTIC_96BA';
+const originalDiagnostic = 'MANAGED_ORIGINAL_7D3E';
+let extractionCalls = 0;
+const originalOutputTool = 'ltcook_original_tool_output';
+let concurrentBash = false;
 const liveModel = process.env.LTCOOK_NATIVE_PI_MODEL;
 const verifyColgrep = Boolean(process.env.LTCOOK_COLGREP_DEPLOYMENT);
 if (verifyColgrep) {
@@ -101,7 +113,7 @@ let marker = '';
 let inspectExpected = true;
 let calls = 0;
 let providerError: unknown;
-let verifyRepositoryResult: ((content: string) => void) | undefined;
+let verifyRepositoryResult: ((content: string) => void | Promise<void>) | undefined;
 const verifiedRepositoryCases: string[] = [];
 
 function verifyRetryEvidence(content: string) {
@@ -176,7 +188,10 @@ const provider = createServer(async (request, response) => {
       return;
     }
     const managedDeliver = tool === DELIVER_TOOL_NAME;
-    const managedPi = managedDeliver && marker === 'call_pi_managed_deliver';
+    const managedPi =
+      (managedDeliver && marker === 'call_pi_managed_deliver') ||
+      tool === 'bash' ||
+      tool === originalOutputTool;
     const servedTool = managedPi ? tool : `mcp__ltcook_workspace__${tool}`;
     const codex = request.url?.endsWith('/responses') ?? false;
     const messages = codex ? input.input : input.messages;
@@ -222,13 +237,21 @@ const provider = createServer(async (request, response) => {
     let useSearch = false;
     let namespace: string | undefined;
     if (result) {
+      if (concurrentBash) {
+        const original = messages.findLast(
+          (item: Record<string, unknown>) => item.tool_call_id === `${marker}_bypassed`,
+        );
+        assert(typeof original?.content === 'string');
+        assert(original.content.includes(originalDiagnostic));
+        assert(!original.content.includes('Original available via'));
+      }
       if (verifyRepositoryResult) {
         const output = codex ? result.output : result.content;
         const content = Array.isArray(output)
           ? output.map((item: { text?: string }) => item.text ?? '').join('\n')
           : output;
         assert.equal(typeof content, 'string', `${marker} needs tool text.`);
-        verifyRepositoryResult(content);
+        await verifyRepositoryResult(content);
         verifiedRepositoryCases.push(marker.slice('call_'.length));
       } else {
         const returned = JSON.stringify(result);
@@ -244,7 +267,7 @@ const provider = createServer(async (request, response) => {
       const tools = input.tools as FixtureTool[];
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
-      if (!managedDeliver)
+      if (!managedDeliver && !managedPi)
         assert(
           [...names, ...toolNames(tools)].every((name) => !name?.endsWith(DELIVER_TOOL_NAME)),
           `${marker} must not expose Deliver to an unmanaged agent.`,
@@ -339,6 +362,22 @@ const provider = createServer(async (request, response) => {
               type: 'function',
               function: { name: servedTool, arguments: argumentsJson },
             },
+            ...(concurrentBash
+              ? [
+                  {
+                    index: 1,
+                    id: `${marker}_bypassed`,
+                    type: 'function',
+                    function: {
+                      name: servedTool,
+                      arguments: JSON.stringify({
+                        ...JSON.parse(argumentsJson),
+                        nativeOutput: true,
+                      }),
+                    },
+                  },
+                ]
+              : []),
           ],
         });
       send({}, result ? 'stop' : 'tool_calls');
@@ -516,6 +555,21 @@ async function start() {
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
     },
   });
+  api.setToolOutputHost(host.api, {
+    extractor: createToolOutputCompression({
+      resolve: () => ({
+        identity: 'offline-managed-output',
+        model: 'offline-managed-output',
+        async complete(_instructions, prompt) {
+          extractionCalls++;
+          assert.match(prompt, /MANAGED_DIAGNOSTIC_96BA/);
+          assert.match(prompt, /MANAGED_ORIGINAL_7D3E/);
+          return { text: '{"ranges":[{"start":1,"end":1}]}', tokens: 2101 };
+        },
+      }),
+    }),
+    permitsProvider: (provider, baseUrl) => provider === 'fixture' && baseUrl === endpoint,
+  });
   return host;
 }
 
@@ -603,6 +657,14 @@ async function exercise(
   agent: Awaited<ReturnType<NonNullable<typeof host>['api']['agents']['create']>>,
   phase: string,
   toolInput?:
+    | { command: string; nativeOutput?: boolean }
+    | {
+        reference: string;
+        selection:
+          | { mode: 'range'; start: number; end: number }
+          | { mode: 'search'; literal: string; context: number }
+          | { mode: 'full' };
+      }
     | { path: string }
     | { action: 'status' }
     | { operation: 'section'; section: 'workflows' }
@@ -615,25 +677,30 @@ async function exercise(
     | { trace: { question: string; mode: 'semantic' } }
     | { query: string; mode?: 'exact' | 'semantic'; filter?: RepositoryFilterInput }
     | { operation: 'use' | 'release'; path: string },
-  verifyResult?: (content: string) => void,
+  verifyResult?: (content: string) => void | Promise<void>,
   expectInspect = true,
 ) {
   tool =
-    toolInput && 'action' in toolInput
-      ? DELIVER_TOOL_NAME
-      : toolInput && 'section' in toolInput
-        ? 'ltcook_ried'
-        : toolInput && 'operation' in toolInput
-          ? 'ltcook_worktree'
-          : toolInput && ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
-            ? 'ltcook_repo_locate'
-            : toolInput && 'query' in toolInput
-              ? 'ltcook_repo_search'
-              : toolInput && 'file' in toolInput
-                ? 'ltcook_explore_file'
-                : toolInput
-                  ? 'ltcook_summarize'
-                  : 'ltcook_ried';
+    toolInput && 'command' in toolInput
+      ? 'bash'
+      : toolInput && 'reference' in toolInput
+        ? originalOutputTool
+        : toolInput && 'action' in toolInput
+          ? DELIVER_TOOL_NAME
+          : toolInput && 'section' in toolInput
+            ? 'ltcook_ried'
+            : toolInput && 'operation' in toolInput
+              ? 'ltcook_worktree'
+              : toolInput &&
+                  ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
+                ? 'ltcook_repo_locate'
+                : toolInput && 'query' in toolInput
+                  ? 'ltcook_repo_search'
+                  : toolInput && 'file' in toolInput
+                    ? 'ltcook_explore_file'
+                    : toolInput
+                      ? 'ltcook_summarize'
+                      : 'ltcook_ried';
   argumentsJson = JSON.stringify(toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
   inspectExpected = expectInspect;
@@ -807,6 +874,188 @@ async function exerciseManagedDeliver(
         },
         false,
       );
+      if (provider === 'pi') {
+        await writeFile(
+          path.join(checkout, 'bound-output.sh'),
+          [
+            "printf '%s\\n' '" + keptDiagnostic + "' '" + originalDiagnostic + "'",
+            'for (( line=1; line<=170; line++ )); do',
+            `  printf 'completed ordinary fixture step %s with diagnostics available\\n' "$line"`,
+            'done',
+            "printf 'once\\n' >> counts.txt",
+          ].join('\n'),
+        );
+        let reference = '';
+        for (const phase of ['miss', 'hit']) {
+          const previousReference = reference;
+          await exercise(
+            agent,
+            `managed_shell_${phase}`,
+            { command: 'bash ./bound-output.sh' },
+            async (content) => {
+              assert.match(content, /Native exit code: 0/);
+              assert(content.includes(keptDiagnostic));
+              assert(!content.includes(originalDiagnostic));
+              reference = content.match(/reference ([^)]+)\)/)?.[1] ?? '';
+              assert(reference && reference !== previousReference);
+              if (phase !== 'miss') return;
+
+              // > Check the actual admission route while its native occurrence is current.
+              const { entries, agent: current } = await agent.timeline.refetch({
+                direction: 'tail',
+                projection: 'canonical',
+                limit: 16,
+              });
+              const entry = entries.find(
+                ({ item }) => item.type === 'tool_call' && item.callId === marker,
+              );
+              const nativeSessionId = current?.runtimeInfo?.sessionId;
+              assert(nativeSessionId && entry?.item.type === 'tool_call');
+              assert(entry.item.detail.type === 'shell' && entry.item.detail.output);
+              const source = {
+                action: 'project',
+                sessionId,
+                nativeAgentId: agent.id,
+                nativeSessionId,
+                cwd: checkout,
+                callId: marker,
+                completedAt: timelineTime(entry.timestamp),
+                text: entry.item.detail.output,
+                bypass: false,
+                provider: 'fixture',
+                providerEndpoint: endpoint,
+                model,
+              };
+              const post = (body: typeof source) =>
+                fetch(`http://${authority}/v1/tool-output-compression`, {
+                  method: 'POST',
+                  headers: {
+                    authorization: `Bearer ${agentBearer(secret, agent.id)}`,
+                    'content-type': 'application/json',
+                  },
+                  body: JSON.stringify(body),
+                });
+              const unrelated = await post({ ...source, text: `unrelated\n${source.text}` });
+              assert.equal(unrelated.status, 403);
+              const wrongModel = await post({ ...source, model: 'not-the-native-model' });
+              assert.equal(wrongModel.status, 200);
+              const { decision } = await wrongModel.json();
+              assert.equal(decision.reason, 'not-authorized');
+              assert.equal(decision.metrics, undefined);
+            },
+            false,
+          );
+        }
+        concurrentBash = true;
+        try {
+          await exercise(
+            agent,
+            'managed_shell_parallel',
+            { command: 'bash ./bound-output.sh' },
+            (content) => {
+              assert(content.includes(keptDiagnostic));
+              assert(!content.includes(originalDiagnostic));
+            },
+            false,
+          );
+        } finally {
+          concurrentBash = false;
+        }
+        await exercise(
+          agent,
+          'managed_shell_retrieval',
+          { reference, selection: { mode: 'range', start: 2, end: 2 } },
+          (content) => {
+            assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m);
+            assert(!content.includes(keptDiagnostic));
+          },
+          false,
+        );
+        await exercise(
+          agent,
+          'managed_shell_literal_retrieval',
+          { reference, selection: { mode: 'search', literal: originalDiagnostic, context: 1 } },
+          (content) => {
+            assert.match(content, /^1: MANAGED_DIAGNOSTIC_96BA$/m);
+            assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m);
+            assert.match(
+              content,
+              /^3: completed ordinary fixture step 1 with diagnostics available$/m,
+            );
+            assert.doesNotMatch(content, /^4: /m);
+          },
+          false,
+        );
+        await exercise(
+          agent,
+          'managed_shell_full_retrieval',
+          { reference, selection: { mode: 'full' } },
+          (content) => {
+            assert.match(content, /^1: MANAGED_DIAGNOSTIC_96BA$/m);
+            assert.match(
+              content,
+              /^172: completed ordinary fixture step 170 with diagnostics available$/m,
+            );
+            assert(!content.includes('Retrieval clipped'));
+          },
+          false,
+        );
+        await exercise(
+          agent,
+          'managed_shell_unknown_reference',
+          { reference: 'unknown', selection: { mode: 'range', start: 2, end: 2 } },
+          (content) => assert.match(content, /unavailable in this agent session/),
+          false,
+        );
+        assert.equal(
+          await readFile(path.join(checkout, 'counts.txt'), 'utf8'),
+          'once\nonce\nonce\nonce\n',
+        );
+        const page = await agent.timeline.refetch({
+          direction: 'tail',
+          projection: 'canonical',
+          limit: 64,
+        });
+        for (const [phase, cache] of [
+          ['miss', 'miss'],
+          ['hit', 'hit'],
+        ] as const) {
+          const nativeCall = page.entries.find(
+            ({ item }) =>
+              item.type === 'tool_call' &&
+              item.callId === `call_managed_shell_${phase}` &&
+              item.status === 'completed',
+          );
+          assert(nativeCall && page.agent && page.epoch);
+          const occurrence = timelineAnchor(
+            nativeCall.item,
+            page.epoch,
+            nativeCall.seqEnd,
+            timelineTime(nativeCall.timestamp),
+            nativeCall.turnId,
+          );
+          assert(occurrence);
+          const details = await readToolCallDetails(
+            agent,
+            { workspaceId: page.agent.workspaceId, agentId: agent.id, occurrence },
+            async (address) => {
+              const res = await fetch(`http://${authority}/v1/tool-output-compression`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'read', ...address }),
+              });
+              assert.equal(res.status, 200);
+              return ToolOutputCompressionDetailsSchema.parse(await res.json());
+            },
+          );
+          assert.equal(details.kind, 'available');
+          assert.equal(details.compression?.confirmation, 'committed');
+          assert.equal(details.compression.metrics?.cache, cache);
+          assert.match(details.compression.text ?? '', /Native exit code: 0/);
+          assert(details.sections.some((section) => section.text.includes(originalDiagnostic)));
+        }
+        assert.equal(extractionCalls, 1, 'Identical fresh output reuses the extraction once.');
+      }
     } finally {
       await agent.archive();
     }

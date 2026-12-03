@@ -257,6 +257,33 @@ export const activitySkillDocumentRpc = defineRpc({
   output: z.object({ name: id, markdown: z.string() }),
 });
 
+const outputLineRange = z
+  .tuple([count.positive(), count.positive()])
+  .refine(([start, end]) => start <= end)
+  .readonly();
+
+export const ToolOutputCompressionDetailsSchema = z.object({
+  status: z.enum(['compressed', 'unchanged', 'bypassed', 'fallback', 'failed', 'unsupported']),
+  reason: z.string().optional(),
+  originalTokens: count.optional(),
+  projectedTokens: count.optional(),
+  text: z.string().optional(),
+  originalText: z.string().optional(),
+  confirmation: z.enum(['committed', 'confirmed']).optional(),
+  omittedRanges: z.array(outputLineRange).readonly().optional(),
+  retention: z.enum(['retained', 'clipped', 'unavailable', 'expired']).optional(),
+  metrics: z
+    .object({
+      model: id,
+      reasoning: z.literal('off'),
+      latencyMs: z.number().nonnegative(),
+      cache: z.enum(['hit', 'miss']),
+      extractorTokens: count.optional(),
+      avoidedTokens: count.optional(),
+    })
+    .optional(),
+});
+
 const toolCallDetails = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('available'),
@@ -267,6 +294,7 @@ const toolCallDetails = z.discriminatedUnion('kind', [
     exitCode: z.number().int().optional(),
     incomplete: z.boolean().optional(),
     outputUnavailable: z.boolean().optional(),
+    compression: ToolOutputCompressionDetailsSchema.optional(),
     sections: z.array(
       z.object({
         title: id,
@@ -333,4 +361,5 @@ export type RagStatus = z.infer<typeof ragStatus>;
 export type ActivityAnchor = z.infer<typeof ActivityAnchorSchema>;
 export type ToolCall = z.infer<typeof toolCall>;
 export type ToolCallDetails = z.infer<typeof toolCallDetails>;
+export type ToolOutputCompressionDetails = z.infer<typeof ToolOutputCompressionDetailsSchema>;
 export type SkillLoad = z.infer<typeof skillLoad>;

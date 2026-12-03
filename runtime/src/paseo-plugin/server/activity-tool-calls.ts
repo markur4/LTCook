@@ -1,5 +1,10 @@
 import type { PaseoAgentHandle } from '@getpaseo/client';
-import type { ActivityAnchor, ToolCall, ToolCallDetails } from '../shared/activity';
+import type {
+  ActivityAnchor,
+  ToolCall,
+  ToolCallDetails,
+  ToolOutputCompressionDetails,
+} from '../shared/activity';
 import {
   findActivityOccurrence,
   timelineAnchor,
@@ -10,6 +15,10 @@ import {
 type NativeToolCall = Extract<TimelineItem, { type: 'tool_call' }>;
 type ToolCallSummary = Pick<ToolCall, 'kind' | 'executable' | 'description' | 'preview'>;
 type AvailableDetails = Extract<ToolCallDetails, { kind: 'available' }>;
+type ToolCallAddress = { workspaceId: string; agentId: string; occurrence: ActivityAnchor };
+export type ToolOutputCompressionLookup = (
+  address: ToolCallAddress,
+) => ToolOutputCompressionDetails | undefined | Promise<ToolOutputCompressionDetails | undefined>;
 
 const maxCommandLength = 4096;
 const maxSummaryLength = 96;
@@ -312,15 +321,8 @@ function describeToolCall(item: NativeToolCall, target: ActivityAnchor): Availab
 /** Resolve one native call while its agent and exact occurrence are still available. */
 export async function readToolCallDetails(
   handle: PaseoAgentHandle,
-  {
-    workspaceId,
-    agentId,
-    occurrence,
-  }: {
-    workspaceId: string;
-    agentId: string;
-    occurrence: ActivityAnchor;
-  },
+  { workspaceId, agentId, occurrence }: ToolCallAddress,
+  lookupCompression?: ToolOutputCompressionLookup,
 ): Promise<ToolCallDetails> {
   const unavailable = { kind: 'unavailable' } as const;
   if (occurrence.kind !== 'tool') return unavailable;
@@ -337,5 +339,13 @@ export async function readToolCallDetails(
     timelineTime(entry.timestamp),
     entry.turnId,
   );
-  return target ? describeToolCall(entry.item, target) : unavailable;
+  if (!target) return unavailable;
+  const details = describeToolCall(entry.item, target);
+  if (!lookupCompression) return details;
+  try {
+    const compression = await lookupCompression({ workspaceId, agentId, occurrence: target });
+    return compression ? { ...details, compression } : details;
+  } catch {
+    return details;
+  }
 }

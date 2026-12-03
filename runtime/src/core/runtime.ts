@@ -324,6 +324,14 @@ export class RuntimeController implements RuntimeControllerContract {
     return this.boundAgent(sessionId, nativeAgentId) !== undefined;
   }
 
+  readToolOutputEvidence(sessionId: string, key: string): unknown {
+    return this.store.record<{ value: unknown }>(sessionId, 'tool-output-evidence', key)?.value;
+  }
+
+  recordToolOutputEvidence(sessionId: string, key: string, value: unknown): void {
+    this.store.putRecord(sessionId, 'tool-output-evidence', { id: key, value });
+  }
+
   /** Resolve authority from the native assignment and verified repository. */
   deliverBinding(
     sessionId: string,

@@ -15,6 +15,7 @@ import {
   type ActivityAnchor,
   type ToolCall,
   type ToolCallDetails as CallDetails,
+  type ToolOutputCompressionDetails,
 } from '../../shared/activity';
 import type { ToolOccurrence } from '../activity-call-groups';
 import {
@@ -47,6 +48,8 @@ const toolSelectionSchema = z.object({
 });
 const savedSelectionSchema = toolSelectionSchema.nullable();
 type ToolSelection = z.infer<typeof toolSelectionSchema>;
+type Theme = PluginAgentPanelProps['theme'];
+type CallSection = Extract<CallDetails, { kind: 'available' }>['sections'][number];
 
 const pendingSelections = new Map<string, ToolSelection>();
 const RUNNING_REFRESH_MS = 2_000;
@@ -86,6 +89,127 @@ function fencedSection(text: string, language: string) {
   for (const match of text.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
   const fence = '`'.repeat(longest + 1);
   return `${fence}${language}\n${text}\n${fence}`;
+}
+
+function ToolCallSection({
+  theme,
+  title,
+  text,
+  language,
+  testID,
+}: CallSection & { theme: Theme; testID?: string }) {
+  const toast = useToast();
+  return (
+    <View testID={testID} style={{ gap: 5, minWidth: 0 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+        <Text
+          accessibilityRole="header"
+          style={{ color: theme.colors.foreground, fontWeight: '600' }}
+        >
+          {title}
+        </Text>
+        <ActivityButton
+          theme={theme}
+          label={`Copy ${title}`}
+          onPress={() => {
+            void copyText(text).then(
+              () => toast.show(`Copied ${title.toLowerCase()}.`),
+              () => toast.error(`Could not copy ${title.toLowerCase()}.`),
+            );
+          }}
+          compact
+        >
+          <Text style={{ color: theme.colors.foreground }}>Copy</Text>
+        </ActivityButton>
+      </View>
+      <Markdown>{fencedSection(text, language)}</Markdown>
+    </View>
+  );
+}
+
+function CompressionDetails({
+  theme,
+  compression,
+  recordedOutput,
+}: {
+  theme: Theme;
+  compression: ToolOutputCompressionDetails;
+  recordedOutput?: string;
+}) {
+  const { originalTokens, projectedTokens, metrics, omittedRanges, retention } = compression;
+  const gross =
+    originalTokens !== undefined && projectedTokens !== undefined
+      ? originalTokens - projectedTokens
+      : undefined;
+  const ratio =
+    originalTokens !== undefined && originalTokens > 0 && projectedTokens !== undefined
+      ? projectedTokens / originalTokens
+      : undefined;
+  const extractorTokens = metrics?.cache === 'hit' ? 0 : metrics?.extractorTokens;
+  const net =
+    gross !== undefined && extractorTokens !== undefined ? gross - extractorTokens : undefined;
+  const projectionTitle =
+    compression.confirmation === 'confirmed'
+      ? 'Confirmed model input'
+      : compression.confirmation === 'committed'
+        ? 'Committed projection'
+        : 'Prepared projection';
+  const rows = [
+    ['Status', statusLabel(compression.status)],
+    ['Reason', compression.reason],
+    ['Original tokens (est.)', originalTokens?.toLocaleString()],
+    ['Projected tokens (est.)', projectedTokens?.toLocaleString()],
+    [
+      'Size ratio',
+      ratio?.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 }),
+    ],
+    ['Gross savings (est.)', gross === undefined ? undefined : `${gross.toLocaleString()} tokens`],
+    ['Net savings (est.)', net === undefined ? undefined : `${net.toLocaleString()} tokens`],
+    ['Extractor', metrics?.model],
+    ['Reasoning', metrics && statusLabel(metrics.reasoning)],
+    ['Extraction time', metrics && `${metrics.latencyMs.toLocaleString()} ms`],
+    ['Cache', metrics && statusLabel(metrics.cache)],
+    ['Extractor tokens', extractorTokens?.toLocaleString()],
+    ['Extractor tokens avoided', metrics?.avoidedTokens?.toLocaleString()],
+    ['Original retention', retention && statusLabel(retention)],
+    [
+      'Omitted lines',
+      omittedRanges?.map(([start, end]) => (start === end ? start : `${start}–${end}`)).join(', '),
+    ],
+  ] as const;
+  return (
+    <View testID="ltcook-tool-call-compression" style={{ gap: 6, minWidth: 0 }}>
+      <Text
+        accessibilityRole="header"
+        style={{ color: theme.colors.foreground, fontWeight: '600' }}
+      >
+        Output Compression
+      </Text>
+      {rows.map(([label, value]) =>
+        value ? (
+          <ActivityField key={label} theme={theme} label={label}>
+            {value}
+          </ActivityField>
+        ) : null,
+      )}
+      {compression.originalText !== undefined && compression.originalText !== recordedOutput && (
+        <ToolCallSection
+          theme={theme}
+          title="Available original"
+          language="text"
+          text={compression.originalText}
+        />
+      )}
+      {compression.text !== undefined && (
+        <ToolCallSection
+          theme={theme}
+          title={projectionTitle}
+          language="text"
+          text={compression.text}
+        />
+      )}
+    </View>
+  );
 }
 
 function SelectedToolCall({
@@ -204,38 +328,23 @@ function SelectedToolCall({
       {details.sections.length === 0 && !details.outputUnavailable && (
         <Text style={{ color: theme.colors.foregroundMuted }}>No recorded details.</Text>
       )}
-      {details.sections.map(({ title, text, language }) => (
-        <View
-          key={title}
-          testID={title === 'Output' ? 'ltcook-tool-call-output' : undefined}
-          style={{ gap: 5, minWidth: 0 }}
-        >
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-            <Text
-              accessibilityRole="header"
-              style={{ color: theme.colors.foreground, fontWeight: '600' }}
-            >
-              {title}
-            </Text>
-            <ActivityButton
-              theme={theme}
-              label={`Copy ${title}`}
-              onPress={() => {
-                void copyText(text).then(
-                  () => toast.show(`Copied ${title.toLowerCase()}.`),
-                  () => toast.error(`Could not copy ${title.toLowerCase()}.`),
-                );
-              }}
-              compact
-            >
-              <Text style={{ color: theme.colors.foreground }}>Copy</Text>
-            </ActivityButton>
-          </View>
-          <Markdown>{fencedSection(text, language)}</Markdown>
-        </View>
+      {details.sections.map((section) => (
+        <ToolCallSection
+          key={section.title}
+          theme={theme}
+          testID={section.title === 'Output' ? 'ltcook-tool-call-output' : undefined}
+          {...section}
+        />
       ))}
       {details.outputUnavailable && (
         <Text style={{ color: theme.colors.foregroundMuted }}>Output was not recorded.</Text>
+      )}
+      {details.compression && (
+        <CompressionDetails
+          theme={theme}
+          compression={details.compression}
+          recordedOutput={details.sections.find(({ title }) => title === 'Output')?.text}
+        />
       )}
     </>
   );

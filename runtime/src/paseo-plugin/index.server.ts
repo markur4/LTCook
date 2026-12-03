@@ -21,6 +21,7 @@ import {
   activitySubscription,
   activityToggleRpc,
   activityToolCallRpc,
+  ToolOutputCompressionDetailsSchema,
   bugScanRunRpc,
   subagentLifecycleResponse,
   TURN_SKILLS_TIMELINE_KIND,
@@ -617,7 +618,17 @@ export default function contribute(server: PluginServerContext) {
     if (!(await activityWorkspaceAvailable(paseo, input.workspaceId))) {
       return { kind: 'unavailable' as const };
     }
-    return readToolCallDetails(paseo.agents.ref(input.agentId), input);
+    return readToolCallDetails(paseo.agents.ref(input.agentId), input, async (address) => {
+      const { endpoint, headers } = runtimeConfig();
+      const response = await fetch(`${endpoint}/v1/tool-output-compression`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'read', ...address }),
+        signal: AbortSignal.timeout(3000) as NonNullable<Parameters<typeof fetch>[1]>['signal'],
+      });
+      if (!response.ok) return;
+      return ToolOutputCompressionDetailsSchema.safeParse(await response.json()).data;
+    });
   });
   server.handle(activityHistoryPageRpc, (input, { paseo }) =>
     readActivityHistoryPage(paseo, input),

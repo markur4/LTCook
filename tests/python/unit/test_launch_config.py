@@ -340,13 +340,19 @@ def test_markerless_launch_uses_global_app_rc_without_creating_selection_files(
     assert global_launch.environment["LTCOOK_MODEL_LOCAL_EVALS"] == "bonsai-2:27b"
     assert global_launch.environment["LTCOOK_SESSION_MEMORY_DELEGATION"] == "false"
     assert global_launch.environment["LTCOOK_INSPECT_ENABLED"] == "true"
+    assert global_launch.environment["LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED"] == "true"
     assert inspect_setting(environment) == "true\n"
 
     opted_out = launch.resolve_launch(
         project,
-        original_environment={**environment, "LTCOOK_INSPECT_ENABLED": "false"},
+        original_environment={
+            **environment,
+            "LTCOOK_INSPECT_ENABLED": "false",
+            "LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED": "false",
+        },
     )
     assert opted_out.environment["LTCOOK_INSPECT_ENABLED"] == "false"
+    assert opted_out.environment["LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED"] == "false"
     assert global_launch.environment["LTCOOK_SHARED_SKILLS_DIR"] == str(
         (user_home / ".agents" / "skills").resolve()
     )
