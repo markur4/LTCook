@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createDeliverService,
+  publishedDeliverDocument,
   type DeliverBinding,
   type DeliverRecord,
   type DeliverServiceOptions,
@@ -413,7 +414,8 @@ test('recovers the exact published comment from a retired checkout without repla
   let connectionLost = false;
   let worktreeRetired = false;
   let writes = 0;
-  let comment: { id: number; html_url: string; body: string } | undefined;
+  const author = { id: 82 };
+  let comment: { id: number; html_url: string; body: string; user: typeof author } | undefined;
   const { deliver, options, journal } = fixture({
     authorize(_caller, _action, _expected, _mutation, selection) {
       expect(selection).toBe(worktreeRetired ? 'anchor-scope' : undefined);
@@ -426,6 +428,7 @@ test('recovers the exact published comment from a retired checkout without repla
     async run({ command, args, cwd }) {
       expect(command).toBe('gh');
       expect(cwd).toBe(worktreeRetired ? binding.repositoryRoot : binding.worktree);
+      if (args.includes('user')) return commandResult(JSON.stringify(author));
       if (args.includes('list'))
         return commandResult(
           JSON.stringify([
@@ -446,7 +449,12 @@ test('recovers the exact published comment from a retired checkout without repla
       if (args.includes('POST')) {
         writes++;
         const { body } = JSON.parse(await readFile(args[args.indexOf('--input') + 1]!, 'utf8'));
-        comment = { id: commentId, html_url: `${url}#issuecomment-${commentId}`, body };
+        comment = {
+          id: commentId,
+          html_url: `${url}#issuecomment-${commentId}`,
+          body,
+          user: author,
+        };
         connectionLost = true;
         throw new Error('Uncertain remote response');
       }
@@ -485,6 +493,189 @@ test('recovers the exact published comment from a retired checkout without repla
   });
   expect(journal.get(first.operationId!)?.outcome.status).toBe('success');
   expect(writes).toBe(1);
+});
+
+test('retains older exact Goal references while keeping the latest revision in Deliver status', async () => {
+  const url = 'https://github.com/owner/repo/pull/7';
+  const author = { id: 82 };
+  const comments: { id: number; html_url: string; body: string; user: typeof author }[] = [];
+  let content = { markdown: '# Initial objective', revision: 'goal-1' };
+  const { deliver, journal } = fixture({
+    remote: () => remote,
+    async publicationDocument() {
+      return content;
+    },
+    async run({ command, args }) {
+      if (command === 'git')
+        return args.includes('ls-remote') ? commandResult('', 2) : localStatus(args);
+      if (args.includes('user')) return commandResult(JSON.stringify(author));
+      if (args.includes('list'))
+        return commandResult(
+          JSON.stringify([
+            {
+              number: 7,
+              title: 'Prepared change',
+              url,
+              state: 'OPEN',
+              headRefOid: head,
+              headRefName: binding.branch,
+              baseRefName: binding.targetBranch,
+              isDraft: true,
+              isCrossRepository: false,
+              mergeCommit: null,
+            },
+          ]),
+        );
+      if (args.includes('--paginate')) {
+        const filter = args.join(' ');
+        return commandResult(
+          JSON.stringify(
+            comments.filter(({ body }) => filter.includes(body.split(' -->', 1)[0]!.slice(0, -1))),
+          ),
+        );
+      }
+      if (args.includes('POST')) {
+        const { body } = JSON.parse(await readFile(args[args.indexOf('--input') + 1]!, 'utf8'));
+        const id = 42 + comments.length;
+        const comment = { id, html_url: `${url}#issuecomment-${id}`, body, user: author };
+        comments.push(comment);
+        return commandResult(JSON.stringify(comment));
+      }
+      const existing = comments.find(({ id }) =>
+        args.includes(`repos/owner/repo/issues/comments/${id}`),
+      );
+      if (existing) return commandResult(JSON.stringify(existing));
+      if (args.includes('repos/owner/repo')) return commandResult('{"private":true}');
+      throw new Error('Unexpected mocked GitHub command.');
+    },
+  });
+  const command = { action: 'publish-document', document: 'goal' } as const;
+  const first = await deliver(command, context);
+  const original = content;
+  content = { markdown: '# Newer objective', revision: 'goal-2' };
+  const latest = await deliver(command, context);
+  expect(first.status).toBe('success');
+  expect(latest.status).toBe('success');
+  content = original;
+  const replayed = await deliver(command, context);
+  expect(replayed).toMatchObject({
+    status: 'success',
+    publication: {
+      documentRevision: { revision: 'goal-1', parts: [{ id: 42, url: `${url}#issuecomment-42` }] },
+      documents: {
+        goal: { revision: 'goal-2', parts: [{ id: 43, url: `${url}#issuecomment-43` }] },
+      },
+    },
+  });
+  expect(comments).toHaveLength(2);
+  expect(journal.size).toBe(2);
+  expect(publishedDeliverDocument(journal.get(first.operationId!)!)).toMatchObject({
+    document: 'goal',
+    revision: 'goal-1',
+    parts: [{ id: 42 }],
+  });
+  expect(await deliver({ action: 'status' }, context)).toMatchObject({
+    status: 'success',
+    publication: { documents: { goal: { revision: 'goal-2' } } },
+  });
+});
+
+test('retains an acknowledged part and blocks cleanup until the whole Goal publication is reconciled', async () => {
+  const url = 'https://github.com/owner/repo/pull/7';
+  const author = { id: 82 };
+  const comments: { id: number; html_url: string; body: string; user: typeof author }[] = [];
+  let disconnected = false;
+  let privateRepository = true;
+  let checkedCleanup = 0;
+  const { deliver, options, journal } = fixture({
+    authorize(_caller, action, _expected, mutation) {
+      if (action === 'cleanup' && mutation) checkedCleanup++;
+      return binding;
+    },
+    remote: () => remote,
+    async publicationDocument() {
+      return {
+        markdown: '# Required Goal\n' + 'x'.repeat(13_000),
+        revision: 'goal-1',
+        requirePrivateRepository: true,
+      };
+    },
+    async run({ args }) {
+      if (args.includes('user')) return commandResult(JSON.stringify(author));
+      if (args.includes('repos/owner/repo'))
+        return commandResult(JSON.stringify({ private: privateRepository }));
+      if (args.includes('list'))
+        return commandResult(
+          JSON.stringify([
+            {
+              number: 7,
+              title: 'Prepared change',
+              url,
+              state: 'OPEN',
+              headRefOid: head,
+              headRefName: binding.branch,
+              baseRefName: binding.targetBranch,
+              isDraft: true,
+              isCrossRepository: false,
+              mergeCommit: null,
+            },
+          ]),
+        );
+      if (disconnected) throw new Error('Lost publication readback');
+      if (args.includes('--paginate')) return commandResult(JSON.stringify(comments));
+      if (args.includes('POST')) {
+        const { body } = JSON.parse(await readFile(args[args.indexOf('--input') + 1]!, 'utf8'));
+        const id = 42 + comments.length;
+        const comment = { id, html_url: `${url}#issuecomment-${id}`, body, user: author };
+        comments.push(comment);
+        if (comments.length === 2) {
+          disconnected = true;
+          throw new Error('Lost the second write receipt');
+        }
+        return commandResult(JSON.stringify(comment));
+      }
+      const existing = comments.find(({ id }) =>
+        args.includes(`repos/owner/repo/issues/comments/${id}`),
+      );
+      if (existing) return commandResult(JSON.stringify(existing));
+      throw new Error('Unexpected mocked GitHub command.');
+    },
+  });
+  const pending = await deliver({ action: 'publish-document', document: 'goal' }, context);
+  expect(pending.status).toBe('unknown');
+  const operationId = pending.operationId!;
+  expect(journal.get(operationId)?.checkpoint).toMatchObject({
+    publicationRequest: { requirePrivateRepository: true },
+    publication: { documentRevision: { complete: false, actorId: author.id, parts: [{ id: 42 }] } },
+  });
+  const reopened = createDeliverService(options);
+  expect(await reopened({ action: 'cleanup' }, context)).toMatchObject({
+    status: 'blocked',
+    code: 'DELIVERY_RECOVERY_REQUIRED',
+    operationId,
+  });
+  expect(checkedCleanup).toBe(0);
+  disconnected = false;
+  privateRepository = false;
+  expect(await reopened({ action: 'recover', operationId }, context)).toMatchObject({
+    status: 'blocked',
+    code: 'REMOTE_PUBLICATION_PRIVATE_REPOSITORY_REQUIRED',
+    operationId,
+  });
+  expect(journal.get(operationId)?.outcome.status).toBe('unknown');
+  privateRepository = true;
+  const recovered = await reopened({ action: 'recover', operationId }, context);
+  expect(recovered).toMatchObject({
+    status: 'success',
+    publication: {
+      documentRevision: { complete: true, revision: 'goal-1', parts: [{ id: 42 }, { id: 43 }] },
+    },
+  });
+  expect(comments).toHaveLength(2);
+  expect(await reopened({ action: 'cleanup' }, context)).toMatchObject({
+    status: 'blocked',
+    code: 'INTEGRATION_EVIDENCE_REQUIRED',
+  });
 });
 
 test('keeps partial local cleanup recoverable and reauthorizes the bounded resume', async () => {

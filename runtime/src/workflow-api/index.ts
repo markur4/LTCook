@@ -249,14 +249,14 @@ export interface MemberSnapshot {
   binding: NativeBinding | null;
   nativeStatus: string | null;
 }
-export type WorkflowDocumentKind = 'design' | 'plan' | 'tasks';
+export type WorkflowDocumentKind = 'goal' | 'design' | 'plan' | 'tasks';
 export interface WorkflowDocumentSelection {
   planId: string;
   passId?: string;
   document: WorkflowDocumentKind;
   tasksScopeId?: string;
 }
-type PublishedWorkflowDocument = { kind: 'published'; url: string };
+type PublishedWorkflowDocument = { kind: 'published'; url: string; parts?: string[] };
 type UnavailableWorkflowDocument = { kind: 'unavailable' };
 export type WorkflowDocumentResult =
   { kind: 'local'; markdown: string } | PublishedWorkflowDocument | UnavailableWorkflowDocument;
@@ -278,13 +278,15 @@ export interface NativeWorkflowSnapshot {
   pass?: { id: string; title: string; index: number; total: number };
   progress: { completed: number; total: number };
   blockers: string[];
-  documents: Record<
-    WorkflowDocumentKind,
-    { kind: 'local' } | PublishedWorkflowDocument | UnavailableWorkflowDocument
-  >;
+  documents: Record<Exclude<WorkflowDocumentKind, 'goal'>, NativeWorkflowDocumentLink> & {
+    goal?: NativeWorkflowDocumentLink;
+  };
   tasksScopeId?: string;
   pullRequest?: string;
+  planAnchorPullRequest?: string;
 }
+export type NativeWorkflowDocumentLink =
+  { kind: 'local' } | PublishedWorkflowDocument | UnavailableWorkflowDocument;
 export interface SessionSnapshot {
   documentsDirectory: string;
   session: Session;

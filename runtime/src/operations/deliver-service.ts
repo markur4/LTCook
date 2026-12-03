@@ -11,7 +11,16 @@ import {
   type DeliverRemoteResult,
   type DeliverRemoteScope,
 } from './deliver-remote.js';
-import type { DeliverPublicationRequest, DeliverPublicationState } from './deliver-publication.js';
+import {
+  fixedDocumentRevision,
+  publicationDigest,
+  type DeliverDocument,
+  type DeliverDocumentContent,
+  type DeliverPublicationRequest,
+  type DeliverPublicationState,
+  type PublishedDocument,
+  type PublishedDocumentRevision,
+} from './deliver-publication.js';
 import type { OperationalCommandRunner } from './process.js';
 
 export interface DeliverBinding {
@@ -104,6 +113,28 @@ export interface DeliverRecord {
   outcome: JournalOutcome;
 }
 
+/** Resolve only the document acknowledged by this successful scoped operation. */
+export function publishedDeliverDocument(
+  record: DeliverRecord,
+): (PublishedDocument & { document: DeliverDocument }) | undefined {
+  const request = record.checkpoint.publicationRequest;
+  const published = record.outcome.publication;
+  if (record.outcome.status !== 'success' || request?.kind !== 'document' || !published) return;
+  const receipt = published.documentRevision;
+  if (receipt?.document === request.document && receipt.revision === request.revision) {
+    if (
+      !receipt.complete ||
+      receipt.digest !== publicationDigest(request.markdown) ||
+      !receipt.parts.length
+    )
+      return;
+    return { document: receipt.document, revision: receipt.revision, parts: receipt.parts };
+  }
+  const latest = published.documents?.[request.document];
+  if (latest && latest.revision === request.revision && latest.parts.length)
+    return { document: request.document, ...latest };
+}
+
 export interface DeliverServiceOptions extends RemotePorts {
   run: OperationalCommandRunner;
   authorize(
@@ -124,7 +155,7 @@ export interface DeliverServiceOptions extends RemotePorts {
     binding: DeliverBinding,
     input: DeliverInput,
     signal: AbortSignal,
-  ): Promise<{ markdown: string; revision?: string } | undefined>;
+  ): Promise<DeliverDocumentContent | undefined>;
   prepare(binding: DeliverBinding, signal: AbortSignal): Promise<DeliverResult>;
   observePrepare?(binding: DeliverBinding, signal: AbortSignal): Promise<DeliverResult>;
   verify(
@@ -234,10 +265,14 @@ function relatedRecovery(
   if (!needsRecovery(record)) return false;
   const pending = record.checkpoint.publicationRequest;
   if (publication) {
-    if (pending) return publicationResource(pending) === publicationResource(publication);
+    if (pending)
+      return (
+        (publication.kind === 'abandon' && pending.kind === 'document') ||
+        publicationResource(pending) === publicationResource(publication)
+      );
     return record.action === 'pr';
   }
-  if (pending) return false;
+  if (pending) return action === 'cleanup' && pending.kind === 'document';
   // > Local Git mutations share a checkout and its index. An uncertain PR-only
   // > operation has its own recovery lane.
   return record.action === 'pr' ? action === 'pr' : action !== 'pr';
@@ -317,10 +352,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
       return options
         .records(binding)
         .filter((record) => sameScope(record, binding))
-        .sort(
-          (left, right) =>
-            left.startedAt.localeCompare(right.startedAt) || left.id.localeCompare(right.id),
-        );
+        .sort((left, right) => left.startedAt.localeCompare(right.startedAt));
     }
 
     function publishedState() {
@@ -337,7 +369,11 @@ export function createDeliverService(options: DeliverServiceOptions) {
           }
           continue;
         }
-        if (state && state.pullRequest !== published.pullRequest)
+        if (
+          state &&
+          (state.pullRequest !== published.pullRequest ||
+            state.url.toLowerCase() !== published.url.toLowerCase())
+        )
           throw new Error('Deliver records refer to different pull requests.');
         state ??= { pullRequest: published.pullRequest, url: published.url };
         if (request?.kind === 'document') {
@@ -346,6 +382,45 @@ export function createDeliverService(options: DeliverServiceOptions) {
         } else if (request?.kind === 'index') {
           if (published.indexDigest !== undefined) state.indexDigest = published.indexDigest;
         } else if (published.lifecycle !== undefined) state.lifecycle = published.lifecycle;
+      }
+      return state;
+    }
+
+    function stateForPublication(
+      request: DeliverPublicationRequest,
+    ): DeliverPublicationState | undefined {
+      const state = publishedState();
+      if (!state || request.kind !== 'document') return state;
+      const exact = fixedDocumentRevision(request);
+      if (!exact) return state;
+      for (const record of records().reverse()) {
+        const savedRequest = record.checkpoint.publicationRequest;
+        if (
+          savedRequest?.kind !== 'document' ||
+          savedRequest.document !== exact.document ||
+          savedRequest.revision !== exact.revision
+        )
+          continue;
+        const document = publishedDeliverDocument(record);
+        if (!document) continue;
+        const publication = record.outcome.publication;
+        if (
+          !publication ||
+          publication.pullRequest !== state.pullRequest ||
+          publication.url.toLowerCase() !== state.url.toLowerCase()
+        )
+          throw new Error('The saved document reference is outside this pull request.');
+        const known = publication.documentRevision;
+        const receipt: PublishedDocumentRevision = {
+          ...exact,
+          digest: publicationDigest(savedRequest.markdown),
+          parts: document.parts,
+          complete: true,
+          ...(known?.document === exact.document &&
+            known.revision === exact.revision &&
+            known.actorId !== undefined && { actorId: known.actorId }),
+        };
+        return { ...state, documentRevision: receipt };
       }
       return state;
     }
@@ -437,6 +512,15 @@ export function createDeliverService(options: DeliverServiceOptions) {
         transport: options.transport,
         ...(options.integrate && { integrate: options.integrate }),
         ...(options.queued && { queued: options.queued }),
+        acknowledgePublication(_remote, publication) {
+          if (!active || active.checkpoint.step !== 'publish') return;
+          const updated: DeliverRecord = {
+            ...active,
+            checkpoint: { ...active.checkpoint, publication },
+          };
+          options.save(binding, updated);
+          active = updated;
+        },
         async beforeMutation(remote, step, precondition) {
           const current = await options.remote(binding, signal);
           if (
@@ -594,7 +678,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
 
     async function publish(
       request: DeliverPublicationRequest,
-      previous = publishedState(),
+      previous = stateForPublication(request),
     ): Promise<OperationResult> {
       const actionName = publicationAction(request);
       const intent = {
@@ -659,6 +743,15 @@ export function createDeliverService(options: DeliverServiceOptions) {
           : existing.filter(needsRecovery).at(-1);
         if (!record) return blocked('DELIVERY_OPERATION_NOT_FOUND');
         abandoned = record.action === 'abandon';
+        if (record.action === 'cleanup' || abandoned) {
+          const pending = existing.find(
+            (item) =>
+              item.id !== record.id &&
+              needsRecovery(item) &&
+              item.checkpoint.publicationRequest?.kind === 'document',
+          );
+          if (pending) return { ...blocked('DELIVERY_RECOVERY_REQUIRED'), operationId: pending.id };
+        }
         if (
           record.checkpoint.step === 'publication-pending' &&
           record.checkpoint.publicationRequest &&
@@ -692,8 +785,11 @@ export function createDeliverService(options: DeliverServiceOptions) {
 
       let publication: DeliverPublicationRequest | undefined;
       if (action === 'publish-document' && input.document) {
+        if (input.document === 'goal' && (input.path !== undefined || input.body !== undefined))
+          return blocked('PUBLICATION_DOCUMENT_UNAVAILABLE');
         const document = await options.publicationDocument?.(binding, input, signal);
-        if (!document) return blocked('PUBLICATION_DOCUMENT_UNAVAILABLE');
+        if (!document || (input.document === 'goal' && !document.revision))
+          return blocked('PUBLICATION_DOCUMENT_UNAVAILABLE');
         publication = { kind: 'document', document: input.document, ...document };
       } else if (action === 'publish-index' && input.body)
         publication = { kind: 'index', markdown: input.body };
@@ -923,8 +1019,12 @@ export function createDeliverService(options: DeliverServiceOptions) {
           };
         return result;
       }
+      const preservePublication =
+        result.status === 'blocked' && active.checkpoint.publicationRequest?.kind === 'document';
       const saved = outcome(
-        result.recoveryRequired === true ? { ...result, status: 'unknown' } : result,
+        result.recoveryRequired === true || preservePublication
+          ? { ...result, status: 'unknown' }
+          : result,
       );
       options.save(binding, { ...active, outcome: saved });
       if (retireAbandoned && options.cleanupAbandoned)

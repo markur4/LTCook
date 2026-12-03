@@ -11,23 +11,43 @@ const lifecycleDefinitions = {
 } as const;
 
 export type DeliverLifecycleLabel = keyof typeof lifecycleDefinitions;
-export type DeliverDocument = 'design' | 'plan' | 'tasks' | 'report';
+export type DeliverDocument = 'goal' | 'design' | 'plan' | 'tasks' | 'report';
+type FixedDeliverDocument = Extract<DeliverDocument, 'goal' | 'plan'>;
+export interface DeliverDocumentContent {
+  markdown: string;
+  revision?: string;
+  requirePrivateRepository?: true;
+}
 export type DeliverPublicationRequest =
-  | { kind: 'document'; document: DeliverDocument; markdown: string; revision?: string }
+  | ({ kind: 'document'; document: DeliverDocument } & DeliverDocumentContent)
   | { kind: 'index'; markdown: string }
   | { kind: 'lifecycle'; label: DeliverLifecycleLabel | null }
   | { kind: 'abandon' };
 
-interface PublishedPart {
+export interface PublishedPart {
   id: number;
   url: string;
   digest: string;
 }
 
+export interface PublishedDocument {
+  revision?: string;
+  parts: PublishedPart[];
+}
+
+export interface PublishedDocumentRevision extends PublishedDocument {
+  document: FixedDeliverDocument;
+  revision: string;
+  digest: string;
+  complete: boolean;
+  actorId?: number;
+}
+
 export interface DeliverPublicationState {
   pullRequest: number;
   url: string;
-  documents?: Partial<Record<DeliverDocument, { revision?: string; parts: PublishedPart[] }>>;
+  documents?: Partial<Record<DeliverDocument, PublishedDocument>>;
+  documentRevision?: PublishedDocumentRevision;
   indexDigest?: string;
   lifecycle?: DeliverLifecycleLabel | null;
 }
@@ -39,6 +59,8 @@ type BoundPullRequest = {
 };
 
 interface PublicationIo {
+  actor(): Promise<number>;
+  acknowledge?(state: DeliverPublicationState): void | Promise<void>;
   read(endpoint: string): Promise<unknown>;
   pages(endpoint: string, filter: string): Promise<unknown[]>;
   write(
@@ -57,14 +79,18 @@ const partBytes = 12_000;
 const maxDocumentBytes = 256 * 1024;
 const knownLabels = Object.keys(lifecycleDefinitions) as DeliverLifecycleLabel[];
 const labelName = z.object({ name: z.string() });
+export const deliverGithubActor = z.object({
+  id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
 const remoteComment = z.object({
   id: z.number().int().positive(),
   html_url: z.string(),
   body: z.string(),
+  user: deliverGithubActor.nullish(),
 });
 type RemoteComment = z.infer<typeof remoteComment>;
 
-function digest(body: string) {
+export function publicationDigest(body: string) {
   return createHash('sha256').update(body).digest('hex');
 }
 
@@ -86,7 +112,10 @@ function conflict(state: DeliverPublicationState) {
 
 function safeMarkdown(body: string, bytes: number) {
   return (
-    !body.includes('\0') && !body.includes(markerPrefix) && Buffer.byteLength(body, 'utf8') <= bytes
+    !body.includes('\0') &&
+    !body.includes(markerPrefix) &&
+    Buffer.byteLength(body, 'utf8') <= bytes &&
+    Buffer.from(body, 'utf8').toString('utf8') === body
   );
 }
 
@@ -121,7 +150,14 @@ function partReference(pr: BoundPullRequest, comment: RemoteComment): PublishedP
     comment.html_url.toLowerCase() !== `${pr.url.toLowerCase()}#issuecomment-${comment.id}`
   )
     throw new Error('GitHub returned an unrelated managed comment.');
-  return { id: comment.id, url: comment.html_url, digest: digest(comment.body) };
+  return { id: comment.id, url: comment.html_url, digest: publicationDigest(comment.body) };
+}
+
+export function fixedDocumentRevision(
+  request: Extract<DeliverPublicationRequest, { kind: 'document' }>,
+): { document: FixedDeliverDocument; revision: string } | undefined {
+  const { document, revision } = request;
+  if ((document === 'goal' || document === 'plan') && revision) return { document, revision };
 }
 
 async function document(
@@ -132,19 +168,42 @@ async function document(
   observeOnly: boolean,
 ) {
   const { document, markdown, revision } = request;
-  if (!safeMarkdown(markdown, maxDocumentBytes) || (revision && !/^[\w.-]{1,120}$/.test(revision)))
+  if (
+    !safeMarkdown(markdown, maxDocumentBytes) ||
+    ((revision !== undefined || document === 'goal') && !/^[\w.-]{1,120}$/.test(revision ?? ''))
+  )
     return publicationResult('blocked', state, 'REMOTE_PUBLICATION_INVALID_CONTENT');
+  const fixed = fixedDocumentRevision(request);
   const current = state.documents?.[document];
-  const known = current?.revision === revision ? (current?.parts ?? []) : [];
+  const receipt = state.documentRevision;
+  const exact =
+    fixed && receipt?.document === fixed.document && receipt.revision === fixed.revision
+      ? receipt
+      : undefined;
+  const contentDigest = fixed ? publicationDigest(markdown) : undefined;
+  if (exact && exact.digest !== contentDigest) return conflict(state);
+  const currentParts = current?.revision === revision ? current?.parts : undefined;
+  const known = exact?.parts ?? currentParts ?? [];
+  const complete = exact?.complete ?? Boolean(fixed && currentParts);
+  let actorId = exact?.actorId;
+  let actor: Promise<number> | undefined;
+  const authenticatedActor = () => (actor ??= io.actor());
+  if (fixed && !actorId && !complete) actorId = await authenticatedActor();
   const identifier = `${markerPrefix}document:${document}:${revision ?? 'current'}:`;
   const commentsPath = `issues/${pr.number}/comments`;
   const chunks = splitMarkdown(markdown);
+  if (fixed && (known.length > chunks.length || (complete && known.length !== chunks.length)))
+    return conflict(state);
   while (chunks.length < known.length) chunks.push('');
-  const heading = { design: 'Design', plan: 'Plan', tasks: 'Tasks', report: 'Pass report' }[
-    document
-  ];
+  const heading = {
+    goal: 'Goal',
+    design: 'Design',
+    plan: 'Plan',
+    tasks: 'Tasks',
+    report: 'Pass report',
+  }[document];
   const summary =
-    document === 'design' || document === 'plan'
+    document === 'goal' || document === 'design' || document === 'plan'
       ? markdown
           .split('\n')
           .map((line) => line.trim())
@@ -168,43 +227,71 @@ async function document(
       .parse(
         await io.pages(
           commentsPath,
-          `[.[] | select((.body // "") | startswith(${JSON.stringify(identifier)})) | {id, html_url, body}]`,
+          `[.[] | select((.body // "") | startswith(${JSON.stringify(identifier)})) | ` +
+            `{id, html_url, body, user: (if .user then {id: .user.id} else null end)}]`,
         ),
       );
   const firstLine = (comment: RemoteComment) => comment.body.split('\n', 1)[0];
   const observed = await list();
   const byMarker = new Map<string, RemoteComment>();
   const validMarkers = new Set(expected.map(({ marker }) => marker));
+  const observedIds = new Set<number>();
   for (const comment of observed) {
     const marker = firstLine(comment);
-    if (!marker || !validMarkers.has(marker) || byMarker.has(marker)) return conflict(state);
+    if (!marker || !validMarkers.has(marker) || byMarker.has(marker) || observedIds.has(comment.id))
+      return conflict(state);
+    if (actorId !== undefined && comment.user?.id !== actorId) return conflict(state);
+    partReference(pr, comment);
+    observedIds.add(comment.id);
     byMarker.set(marker, comment);
   }
   // > Validate the entire known record before making the first write.
   for (const [index, desired] of expected.entries()) {
     const existing = byMarker.get(desired.marker);
     const previous = known[index];
-    if (previous && existing?.id !== previous.id) return conflict(state);
+    if (
+      previous &&
+      (!existing ||
+        existing.id !== previous.id ||
+        existing.html_url.toLowerCase() !== previous.url.toLowerCase())
+    )
+      return conflict(state);
+    if (fixed && previous && existing && publicationDigest(existing.body) !== previous.digest)
+      return conflict(state);
     if (
       existing &&
       existing.body !== desired.body &&
-      (!previous || digest(existing.body) !== previous.digest)
+      (fixed || !previous || publicationDigest(existing.body) !== previous.digest)
     )
       return conflict(state);
   }
   const parts = [...known];
-  const snapshot = () => ({
-    ...state,
-    documents: {
-      ...state.documents,
-      [document]: { ...(revision && { revision }), parts: [...parts] },
-    },
-  });
+  // > A historical replay keeps the latest document and reports its own exact receipt.
+  const snapshot = (finished = false): DeliverPublicationState => {
+    const published = { ...(revision && { revision }), parts: [...parts] };
+    return {
+      ...state,
+      ...((!fixed || (finished && (!complete || !current))) && {
+        documents: { ...state.documents, [document]: published },
+      }),
+      ...(fixed &&
+        contentDigest && {
+          documentRevision: {
+            ...fixed,
+            digest: contentDigest,
+            parts: published.parts,
+            complete: finished || complete,
+            ...(actorId !== undefined && { actorId }),
+          },
+        }),
+    };
+  };
   for (const [index, desired] of expected.entries()) {
     const existing = byMarker.get(desired.marker);
     let readback = existing;
     if (existing?.body !== desired.body) {
       if (observeOnly) return pending(snapshot());
+      if (fixed && actorId !== (await authenticatedActor())) return conflict(snapshot());
       const route = existing ? `issues/comments/${existing.id}` : commentsPath;
       const response = remoteComment.safeParse(
         await io.write(route, existing ? 'PATCH' : 'POST', { body: desired.body }, snapshot()),
@@ -225,9 +312,11 @@ async function document(
     }
     if (readback?.body !== desired.body)
       return publicationResult('unknown', snapshot(), 'REMOTE_PUBLICATION_UNCONFIRMED');
+    if (actorId !== undefined && readback.user?.id !== actorId) return conflict(snapshot());
     parts[index] = partReference(pr, readback);
+    if (fixed && !known[index]) await io.acknowledge?.(snapshot());
   }
-  return publicationResult('success', snapshot());
+  return publicationResult('success', snapshot(true));
 }
 
 function indexRange(body: string) {
@@ -255,7 +344,7 @@ async function index(
     return publicationResult('blocked', state, 'REMOTE_PUBLICATION_INVALID_CONTENT');
   const endpoint = `pulls/${pr.number}`;
   const section = `${indexStart}\n${markdown}\n${indexEnd}`;
-  const next = { ...state, indexDigest: digest(section) };
+  const next = { ...state, indexDigest: publicationDigest(section) };
   const schema = z.object({ body: z.string().nullable() });
   const body = schema.parse(await io.read(endpoint)).body ?? '';
   let range: ReturnType<typeof indexRange>;
@@ -266,7 +355,10 @@ async function index(
   }
   const current = range && body.slice(range.begin, range.end);
   if (current === section) return publicationResult('success', next);
-  if ((current && digest(current) !== state.indexDigest) || (!range && state.indexDigest))
+  if (
+    (current && publicationDigest(current) !== state.indexDigest) ||
+    (!range && state.indexDigest)
+  )
     return conflict(state);
   if (observeOnly) return pending(state);
   const changed = range

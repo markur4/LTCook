@@ -296,20 +296,22 @@ export class PlanningWorkflow {
   ownsRetirementSource(
     sessionId: string,
     planId: string,
-    kind: 'design' | 'plan',
+    kind: DocumentReference['kind'],
     source: string,
   ): boolean {
     const record = this.get(sessionId, planId);
+    const reference =
+      kind === 'goal' ? this.dependencies.goalDocument?.(sessionId, planId) : record[kind];
     const relocation = this.relocation(sessionId, `retire:${planId}:${kind}`);
     return (
-      record[kind].path === source ||
+      reference?.path === source ||
       (relocation?.moves.some((move) => move.source.path === source) ?? false)
     );
   }
   retireDocument(
     sessionId: string,
     planId: string,
-    kind: 'design' | 'plan',
+    kind: DocumentReference['kind'],
     directory: string,
     preserveSource: boolean,
     incarnation: string,
@@ -323,7 +325,9 @@ export class PlanningWorkflow {
       return;
     }
     const record = this.get(sessionId, planId);
-    const source = record[kind];
+    const source =
+      kind === 'goal' ? this.dependencies.goalDocument?.(sessionId, planId) : record[kind];
+    if (!source) throw new Error('Document retirement requires a registered document');
     const checkout = path.dirname(path.dirname(path.dirname(source.path)));
     const name = `${kind.toUpperCase()}.md`;
     if (source.path !== path.join(checkout, 'agents', 'draft-pr', name))
