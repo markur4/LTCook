@@ -15,7 +15,7 @@ records.
 - Follow the installed Modes guide at `~/.agents/skills/modes/planning/guide.md` and the adjacent `application.md`. Mode selects a working context. Core records Phase, Goal and Task state, and execution authorization separately.
 - Keep the working Goal at `agents/draft-pr/GOAL.md`, the exact approved multi-Pass scope in `PLAN.md`, and operational progress in `TODO.md`. Advance eligible Passes under that approval and preserve each Pass’s required acceptance and cleanup evidence.
 - Follow the shared agent-workflow skill. Use one branch, worktree, and draft PR from Pass-Preparation through integration. Checkout-bound Tasks share that checkout. Keep blocked work available and perform eligible cleanup from a stable location outside the checkout.
-- Develop and test instructions and skills in Codex, with Codex in Paseo as the integration target. Settle the policy in guidance first. Defer new Pi runtime enforcement until the guidance is settled and the behavior still needs enforcement. See [prototype workflow](docs/Development.md#prototype-workflow).
+- Follow the [Pi-first harness support policy](docs/Development.md#harness-support-policy) for product features. Develop and test instructions and skills in Codex, with Codex in Paseo as the integration target. Settle the policy in guidance first. Defer new Pi runtime enforcement until the guidance is settled and the behavior still needs enforcement. See [prototype workflow](docs/Development.md#prototype-workflow).
 
 ## Release policy
 - Treat the committed `RELEASE_PYPI` value in `justfile` as a hard gate. When it is `"false"`, do not recommend or run a manual PyPI publish or retry command.
@@ -69,8 +69,9 @@ records.
 - Repository policy: keep pytest-xdist in the development dependency group and run Python tests with six workers by default. Do not remove the dependency or reduce this default without explicit user approval. A complete test-suite measurement includes both Traditional Tests and model-backed Agent Evals; report their times and outcomes separately and together.
 - Repository policy: call the two categories Traditional Tests and Agent Evals. Use the established labels Instruction Audit, Behavior Evaluation, and Bottleneck Attribution in interfaces, documentation, and reports. Routine Agent Evals use full instructions in the selected setup, with one repetition by default. Behavior Evaluation and Bottleneck Attribution share the same executions; do not add reduced-instruction runs or repeated timing runs by default.
 - Agent Evals safeguards use three times the slowest of the five most recent comparable successful attempts, with separate no-reasoning and low-reasoning histories. Preserve diagnostics before fallback, cancellation, or failure; failed attempts must not increase the safeguard. The 120-second safeguard applies only when there is no compatible successful history.
-- Run the project’s relevant lint and type checks and the full local Traditional Test suite before merging.
-  Require model-backed Agent Evals when the changed behavior needs model-backed qualification.
+- Follow [Verification](docs/Development.md#verification) for the applicable
+  pre-merge checks, including the narrow BACKLOG.md-only procedure and any
+  model-backed Agent Evals required by the change.
 - Before native installer work, follow the
   [integration and system procedures](docs/Development.md#integration-and-system-procedures).
 - From WSL, never launch native Windows verification executables, directly or

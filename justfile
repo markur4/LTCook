@@ -781,6 +781,10 @@ format-check:
     uv run --locked --no-sync ruff format --check src tests
 
 [group('Checks')]
+verify-backlog base head="HEAD":
+    bash .github/scripts/verify-backlog.sh check {{quote(base)}} {{quote(head)}}
+
+[group('Checks')]
 check:
     {{quote(BUN)}} run check
     uv run --locked --no-sync ruff format --check src tests

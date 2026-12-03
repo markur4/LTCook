@@ -6,7 +6,7 @@ import type {
   AuditModel,
   AuditProviderBoundary,
   AuditSessionIdentity,
-} from '../../paseo-plugin/shared/instruction-audit.js';
+} from '@ltcook/inspection-contracts/instruction-audit';
 import { openServiceModelRuntime } from '../workspace-metadata-inference.js';
 import { instructionHash } from './inventory.js';
 

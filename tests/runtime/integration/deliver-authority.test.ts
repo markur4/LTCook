@@ -175,7 +175,7 @@ test('Deliver exposes scoped preparation and leaves local work available after o
     const snapshot = await runtime.openSession({ id: sessionId, workspaceRoot: original });
     const agentId = snapshot.members.find(({ member }) => member.key === 'leader')!.binding!
       .nativeAgentId!;
-    expect(runtime.deliverSession(agentId)).toBeUndefined();
+    expect(runtime.delivery.deliverSession(agentId)).toBeUndefined();
 
     const designPath = path.join(
       snapshot.documentsDirectory,
@@ -200,15 +200,15 @@ test('Deliver exposes scoped preparation and leaves local work available after o
         },
       },
     );
-    expect(runtime.deliverSession(agentId)).toBe(sessionId);
-    expect(runtime.deliverBinding(sessionId, agentId, 'status')).toMatchObject({
+    expect(runtime.delivery.deliverSession(agentId)).toBe(sessionId);
+    expect(runtime.delivery.deliverBinding(sessionId, agentId, 'status')).toMatchObject({
       phase: 'preparation',
       worktree: checkout,
       remoteRepository: 'fixture/repository',
     });
-    expect(() => runtime.deliverBinding(sessionId, agentId, 'integrate')).toThrow();
+    expect(() => runtime.delivery.deliverBinding(sessionId, agentId, 'integrate')).toThrow();
     expect(() =>
-      runtime.deliverBinding(sessionId, agentId, 'commit', {
+      runtime.delivery.deliverBinding(sessionId, agentId, 'commit', {
         step: 'commit',
         head,
         paths: ['unrelated.txt'],
@@ -216,7 +216,7 @@ test('Deliver exposes scoped preparation and leaves local work available after o
     ).toThrow();
 
     git('remote', 'set-url', '--push', 'origin', 'https://github.com/fixture/elsewhere.git');
-    const catalog = new ToolCatalog([managedDeliverTool(() => runtime, stateDirectory)]);
+    const catalog = new ToolCatalog([managedDeliverTool(() => runtime?.delivery, stateDirectory)]);
     const status = await catalog.invoke(
       DELIVER_TOOL_NAME,
       { action: 'status' },
@@ -252,7 +252,7 @@ test('Deliver exposes scoped preparation and leaves local work available after o
         },
       },
     );
-    expect(runtime.deliverSession(agentId)).toBe(sessionId);
+    expect(runtime.delivery.deliverSession(agentId)).toBe(sessionId);
     const choices = await catalog.invoke(
       DELIVER_TOOL_NAME,
       { action: 'status' },
@@ -362,18 +362,18 @@ test('settling a registered Design creates its draft without granting integratio
       'publish-document',
       'set-lifecycle',
     ]);
-    const binding = runtime.deliverBinding(sessionId, leader, 'status');
+    const binding = runtime.delivery.deliverBinding(sessionId, leader, 'status');
     expect(calls.find(({ action }) => action === 'publish-document')?.deliveryScopeId).toBe(
       binding.scopeId,
     );
     expect(() =>
-      runtime.deliverBinding(sessionId, leader, 'pr', {
+      runtime.delivery.deliverBinding(sessionId, leader, 'pr', {
         step: 'pr-content',
         prContent: `Repository checkout ${original}`,
       }),
     ).toThrow('publication-ready');
     expect(() =>
-      runtime.deliverBinding(
+      runtime.delivery.deliverBinding(
         sessionId,
         leader,
         'set-lifecycle',
@@ -385,7 +385,7 @@ test('settling a registered Design creates its draft without granting integratio
       ),
     ).toThrow('preparation lifecycle');
     expect(runtime.snapshot(sessionId).passes).toEqual([]);
-    expect(() => runtime.deliverBinding(sessionId, leader, 'integrate')).toThrow();
+    expect(() => runtime.delivery.deliverBinding(sessionId, leader, 'integrate')).toThrow();
     await expect(
       runtime.execute(
         sessionId,
@@ -417,12 +417,12 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
   const authority = await localAuthority();
   const api = new RuntimeApi(runtime, secret, authority, new SessionActivation());
   const catalog = new ToolCatalog([
-    managedDeliverTool(() => runtime, path.join(fixture, 'runtime')),
+    managedDeliverTool(() => runtime?.delivery, path.join(fixture, 'runtime')),
     createInspectTool(),
   ]);
   api.setWorkspaceMcp(
     new WorkspaceMcp(catalog, authority, undefined, undefined, undefined, undefined, (agentId) =>
-      runtime.deliverSession(agentId),
+      runtime.delivery.deliverSession(agentId),
     ),
   );
   const clients: Client[] = [];
@@ -577,7 +577,7 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     expect(git('-C', checkout, 'rev-parse', 'HEAD^')).toBe(ordinary);
     expect(git('-C', checkout, 'show', 'HEAD:deliver.txt')).toBe('Deliver change');
     expect(() =>
-      runtime.deliverBinding(sessionId, agent, 'integrate', { step: 'integrate', head }),
+      runtime.delivery.deliverBinding(sessionId, agent, 'integrate', { step: 'integrate', head }),
     ).toThrow();
 
     await runtime.execute(

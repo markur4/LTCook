@@ -14,7 +14,7 @@ import {
   type CatalogScopeOption,
   type CatalogSnapshot,
   type CatalogSource,
-} from '../../paseo-plugin/shared/catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 import {
   assertRepositoryPathVisible,
   isRepositoryPathVisible,
@@ -717,6 +717,15 @@ async function currentFile(root: InstructionRoot, relative: string): Promise<str
 }
 
 /** Assemble passive inventory and retain bounded, metadata-only snapshots for inspection. */
+export class CatalogSelectionError extends Error {
+  constructor(
+    readonly kind: 'forbidden' | 'stale' | 'unavailable',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export class CatalogService {
   private readonly snapshots = new Map<string, CapturedSnapshot>();
   private readonly latest = new Map<string, CapturedSnapshot>();
@@ -746,12 +755,20 @@ export class CatalogService {
   /** Return evidence and coverage exactly as captured after revalidating scope access. */
   async retainedSnapshot(scope: CatalogScope, snapshotId: string): Promise<CatalogSnapshot> {
     const record = this.snapshots.get(snapshotId);
-    if (!record) throw new Error('This Catalog snapshot has expired or is no longer retained.');
+    if (!record)
+      throw new CatalogSelectionError(
+        'stale',
+        'This Catalog snapshot has expired or is no longer retained.',
+      );
     if (scopeKey(scope) !== scopeKey(record.snapshot.scope))
-      throw new Error('This Catalog snapshot belongs to another scope.');
+      throw new CatalogSelectionError(
+        'forbidden',
+        'This Catalog snapshot belongs to another scope.',
+      );
     const context = await this.options.resolve(scope);
     if (!context || accessIdentity(context) !== record.accessIdentity)
-      throw new Error(
+      throw new CatalogSelectionError(
+        'stale',
         'This Catalog snapshot is unavailable because its session, checkout, or source access changed.',
       );
     return structuredClone(record.snapshot);
@@ -782,7 +799,7 @@ export class CatalogService {
     audit?: AuditCatalogSource,
   ): Promise<CatalogSnapshot> {
     const context = await this.options.resolve(scope);
-    if (!context) throw new Error('Catalog scope is unavailable.');
+    if (!context) throw new CatalogSelectionError('unavailable', 'Catalog scope is unavailable.');
     const key = scopeKey(scope);
     const generation = this.generation(key);
     const prior = this.latest.get(key);
@@ -986,7 +1003,8 @@ export class CatalogService {
       current.agentLive !== context.agentLive ||
       generation !== this.generation(key)
     )
-      throw new Error(
+      throw new CatalogSelectionError(
+        'stale',
         'Catalog scope changed during discovery. Refresh to inspect the current scope.',
       );
     const capturedAt = this.now();

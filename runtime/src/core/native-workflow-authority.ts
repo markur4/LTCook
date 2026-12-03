@@ -1,3 +1,5 @@
+import { CommandRejectedError } from './command-outcome.js';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type {
@@ -30,6 +32,32 @@ interface NativeWorkflowDependencies {
   ): PassWorktreeRecord | undefined;
   isInitialized(sessionId: string): boolean;
   isPassActive(sessionId: string, passId: string): boolean;
+  checkoutClaimed(workspaceRoot: string): boolean;
+}
+
+const chatTurnRecords = 'native-chat-turn';
+interface ChatTurn {
+  id: string;
+  workspaceRoot: string;
+  turnId: string;
+  process?: { pid: number; started: string };
+}
+
+function processStart(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat
+      .slice(stat.lastIndexOf(')') + 1)
+      .trim()
+      .split(/\s+/);
+    if (fields[0] !== 'Z' && fields[0] !== 'X') return fields[19];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+export function workspacesOverlap(first: string, second: string): boolean {
+  return isWithin(first, second, true) || isWithin(second, first, true);
 }
 
 /** Owns native launch reservations and the policy derived from current Session bindings. */
@@ -61,7 +89,11 @@ export class NativeWorkflowAuthority {
 
   managedSessionForAgent(nativeAgentId: string): string | undefined {
     const sessions = this.store.sessionsForNativeAgent(nativeAgentId);
-    if (sessions.length > 1) throw new Error('The native agent has ambiguous Session bindings');
+    if (sessions.length > 1)
+      throw new CommandRejectedError(
+        'state-conflict',
+        'The native agent has ambiguous Session bindings',
+      );
     return sessions[0];
   }
 
@@ -85,7 +117,10 @@ export class NativeWorkflowAuthority {
 
   assertWorkspace(workspaceRoot: string) {
     if (canonicalWorkspace(workspaceRoot) !== workspaceRoot)
-      throw new Error('A managed native workspace requires its canonical path');
+      throw new CommandRejectedError(
+        'invalid-request',
+        'A managed native workspace requires its canonical path',
+      );
     const configHome = process.env.XDG_CONFIG_HOME ?? path.join(homedir(), '.config');
     const protectedRoots = [
       this.dependencies.stateDirectory,
@@ -105,14 +140,77 @@ export class NativeWorkflowAuthority {
         return isWithin(workspaceRoot, absolute, true) || isWithin(absolute, workspaceRoot, true);
       })
     )
-      throw new Error('The native workspace overlaps a protected control directory');
+      throw new CommandRejectedError(
+        'forbidden',
+        'The native workspace overlaps a protected control directory',
+      );
+  }
+
+  private activeChatTurn(turn: ChatTurn): boolean {
+    return turn.process !== undefined && processStart(turn.process.pid) === turn.process.started;
+  }
+
+  hasChatTurn(sessionId: string, nativeAgentId: string): boolean {
+    const turn = this.store.record<ChatTurn>(sessionId, chatTurnRecords, nativeAgentId);
+    return turn !== undefined && this.activeChatTurn(turn);
+  }
+
+  assertNoChatTurn(workspaceRoot: string): void {
+    const conflict = this.store
+      .listSessions()
+      .some(({ id }) =>
+        this.store
+          .records<ChatTurn>(id, chatTurnRecords)
+          .some(
+            (turn) =>
+              workspacesOverlap(turn.workspaceRoot, workspaceRoot) && this.activeChatTurn(turn),
+          ),
+      );
+    if (conflict)
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Wait for the managed Codex Chat turn in this checkout to finish',
+      );
   }
 
   policy(input: NativeWorkflowPolicyRequest): NativeWorkflowPolicy {
     const launch = this.launches.get(input.nativeAgentId);
     const sessionId = this.managedSessionForAgent(input.nativeAgentId) ?? launch?.sessionId;
     if (!sessionId) return { managed: false };
-    return this.policyForBinding(input, sessionId, this.boundAgent(sessionId, input.nativeAgentId));
+    const policy = this.policyForBinding(
+      input,
+      sessionId,
+      this.boundAgent(sessionId, input.nativeAgentId),
+    );
+    const request = input.chatTurn;
+    if (!request || !policy.managed) return policy;
+    const existing = this.store.record<ChatTurn>(sessionId, chatTurnRecords, input.nativeAgentId);
+    if (request.action === 'settle') {
+      if (existing?.turnId === request.id)
+        this.store.putRecord(sessionId, chatTurnRecords, { ...existing, process: undefined });
+      return policy;
+    }
+    if (request.revision !== policy.revision)
+      throw new CommandRejectedError('state-conflict', 'The active LTCook Mode changed');
+    if (!policy.chatWrite) return policy;
+    if (existing && this.activeChatTurn(existing)) {
+      if (existing.turnId === request.id && existing.process?.pid === request.pid) return policy;
+      throw new CommandRejectedError(
+        'state-conflict',
+        'A previous managed Codex Chat turn has yet to finish',
+      );
+    }
+    const started = processStart(request.pid);
+    if (!started)
+      throw new CommandRejectedError('unavailable', 'The Codex app server is unavailable');
+    // > The positive decision and admission are synchronous with Core checkout claims.
+    this.store.putRecord(sessionId, chatTurnRecords, {
+      id: input.nativeAgentId,
+      workspaceRoot: policy.workspaceRoot,
+      turnId: request.id,
+      process: { pid: request.pid, started },
+    } satisfies ChatTurn);
+    return policy;
   }
 
   policyForBinding(
@@ -129,7 +227,10 @@ export class NativeWorkflowAuthority {
     const sessionMode = readSessionMode(this.store, sessionId);
     if (!binding) {
       if (input.operation !== 'create' || launch?.workspaceRoot !== workspaceRoot)
-        throw new Error('The managed native agent has no verified Session binding');
+        throw new CommandRejectedError(
+          'forbidden',
+          'The managed native agent has no verified Session binding',
+        );
       return {
         managed: true,
         sessionId,
@@ -140,7 +241,10 @@ export class NativeWorkflowAuthority {
       };
     }
     if (binding.workspaceRoot !== workspaceRoot)
-      throw new Error('The native workspace changed after binding');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'The native workspace changed after binding',
+      );
     const scoped = 'passId' in binding ? binding : undefined;
     let execution = false;
     if (scoped) {
@@ -151,7 +255,10 @@ export class NativeWorkflowAuthority {
         !checkout.incarnation ||
         worktreeIncarnation(workspaceRoot) !== checkout.incarnation
       )
-        throw new Error('The authenticated Pass checkout is unavailable');
+        throw new CommandRejectedError(
+          'state-conflict',
+          'The authenticated Pass checkout is unavailable',
+        );
       execution =
         this.dependencies.isInitialized(sessionId) &&
         !this.dependencies.isReadOnly(session, binding.memberKey) &&
@@ -173,13 +280,21 @@ export class NativeWorkflowAuthority {
           );
         });
     }
+    const chatWrite =
+      sessionMode.mode === 'chat' &&
+      !scoped &&
+      binding.memberKey === this.dependencies.leaderKey(session) &&
+      !this.dependencies.isReadOnly(session, binding.memberKey) &&
+      this.managedCodexAgent(input.nativeAgentId, workspaceRoot) &&
+      !this.dependencies.checkoutClaimed(workspaceRoot);
     return {
       managed: true,
       sessionId,
       ...sessionMode,
       workspaceRoot,
       execution,
-      guidance: sessionModeGuidance(sessionMode.mode, execution),
+      ...(chatWrite && { chatWrite }),
+      guidance: sessionModeGuidance(sessionMode.mode, execution, chatWrite),
     };
   }
 }

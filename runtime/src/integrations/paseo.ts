@@ -61,7 +61,7 @@ import type {
   CatalogScope,
   CatalogScopeOption,
   CatalogSnapshot,
-} from '../paseo-plugin/shared/catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 import type { AcceptCatalogObservation } from './runtime-catalog-routes.js';
 import type { TeamRegistry } from './team-loader.js';
 import { BUG_HUNTER_AGENT_METADATA } from '../paseo-plugin/shared/bughunter.js';

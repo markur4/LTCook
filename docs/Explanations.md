@@ -569,6 +569,14 @@ The runtime's `pass.create` record tracks a Pass and can reference a Plan
 document through `planRef`. Review covers the current candidate. The full Team
 requires independent review, and the minimal Team permits self-review.
 
+Core records whether a report or exact Plan approval was saved before its
+follow-up work ran. If scheduling fails after the write, recovery can read the
+same report or approval and continue using its existing identity. A native
+send with an uncertain outcome requires reconciliation before replay. The
+native member lifecycle owns agent creation and binding reconciliation.
+NativeWorkflowAuthority still checks live bindings, approved checkouts and
+assignments for each authorization decision.
+
 For an approved managed Pass with GitHub delivery, the Leader registers each
 repository's integration Task and its dependent cleanup Task. When the Team
 requires review or a final review Task is registered, the scheduler gates
@@ -576,6 +584,11 @@ integration on acceptance of the current candidate. The Leader uses Deliver for
 approved integration and cleanup. The Pass waits for verified integration and
 checkout release. A delivery blocker keeps the Pass open until resolved. A
 completed record is final.
+
+Core keeps one checkout record per repository in a managed Pass. The checkout
+owner validates the recorded worktree and its incarnation. Deliver checks the
+current approval and review before any release, records verified integration
+evidence in its journal, and retires documents only for the authorized scope.
 
 Scheduled Pass Tasks have stable request IDs, optional assignees, dependency IDs,
 named verification requirements, and exact approval scopes. Dependencies may

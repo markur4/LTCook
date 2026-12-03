@@ -14,18 +14,18 @@ import {
   parseFrontmatter,
 } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
-import { redactDiagnosticText } from '../../paseo-plugin/shared/diagnostic-redaction.js';
+import { redactDiagnosticText } from '@ltcook/inspection-contracts/diagnostic-redaction';
 import type {
   CatalogCoverage,
   CatalogEntry,
   CatalogObservation,
   CatalogScope,
   CatalogSource,
-} from '../../paseo-plugin/shared/catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 import { readBoundedFile } from '../../repository/filesystem.js';
 import { parseInspectDocuments, type InspectNode } from '../../repository/inspect/adapters.js';
 import { openRepositoryWorkspace, type RepositoryWorkspace } from '../../repository/workspace.js';
-import { managedPiRegistryDomain } from '../../paseo-plugin/shared/catalog.js';
+import { managedPiRegistryDomain } from '@ltcook/inspection-contracts/catalog';
 import type { CatalogAdapter, CatalogContext } from './service.js';
 
 const piOrigin = 'Pi native tool registry';

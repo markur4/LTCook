@@ -74,6 +74,7 @@ export const workflowDocumentRpc = defineRpc({
 });
 
 export const workflowAgentMetadataKey = 'ltcook.workflowAgentId';
+export const codexCreationMetadataKey = 'ltcook.codexCreation';
 const workflowId = z.string().min(1);
 const workflowRevision = z.string().regex(/^[a-f0-9]{64}$/);
 const controlVersion = z.number().int().nonnegative();
@@ -111,6 +112,7 @@ export const WorkflowControlStateSchema = z.object({
   sessionId: workflowId,
   leaderAgentId: workflowId,
   sessionMode: z.object({ mode: SessionModeSchema, revision: controlVersion }),
+  chatCheckoutAccess: z.enum(['read-only', 'checkout-write']).optional(),
   canContinue: z.boolean().optional(),
   canRevise: z.boolean().optional(),
   presentationId: workflowId.optional(),

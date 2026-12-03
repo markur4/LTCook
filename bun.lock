@@ -28,6 +28,7 @@
         "@getpaseo/server": "0.16.0-beta.2",
         "@lezer/markdown": "1.8.1",
         "@lezer/python": "1.1.19",
+        "@ltcook/inspection-contracts": "0.1.0",
         "@ltcook/model-contracts": "0.1.0",
         "@ltcook/team-default": "0.1.0",
         "@ltcook/team-default-minimal": "0.1.0",
@@ -51,6 +52,14 @@
       "devDependencies": {
         "@types/react": "19.3.0",
         "typescript": "7.0.2",
+      },
+    },
+    "runtime/src/inspection-contracts": {
+      "name": "@ltcook/inspection-contracts",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ltcook/model-contracts": "0.1.0",
+        "zod": "4.6.7",
       },
     },
     "runtime/src/models/contracts": {
@@ -359,6 +368,8 @@
     "@libsql/linux-x64-musl": ["@libsql/linux-x64-musl@0.5.29", "", { "os": "linux", "cpu": "x64" }, "sha512-gquqwA/39tH4pFl+J9n3SOMSymjX+6kZ3kWgY3b94nXFTwac9bnFNMffIomgvlFaC4ArVqMnOZD3nuJ3H3VO1w=="],
 
     "@libsql/win32-x64-msvc": ["@libsql/win32-x64-msvc@0.5.29", "", { "os": "win32", "cpu": "x64" }, "sha512-4/0CvEdhi6+KjMxMaVbFM2n2Z44escBRoEYpR+gZg64DdetzGnYm8mcNLcoySaDJZNaBd6wz5DNdgRmcI4hXcg=="],
+
+    "@ltcook/inspection-contracts": ["@ltcook/inspection-contracts@workspace:runtime/src/inspection-contracts"],
 
     "@ltcook/model-contracts": ["@ltcook/model-contracts@workspace:runtime/src/models/contracts"],
 

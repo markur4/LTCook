@@ -19,6 +19,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Documentation authoring](#documentation-authoring)
 - [Verify and release](#verify-and-release)
   - [Verification](#verification)
+    - [Backlog-only bookkeeping](#backlog-only-bookkeeping)
   - [Catalog discovery and qualification](#catalog-discovery-and-qualification)
   - [Operational diagnostics](#operational-diagnostics)
   - [Local Ollama and Agent Evals](#local-ollama-and-agent-evals)
@@ -35,9 +36,36 @@ packaging internals, verification limits, troubleshooting, and release procedure
 
 # Work in the project
 
+## Harness support policy
+
+Pi is LTCook’s primary harness and the first target for new product features.
+Stock Codex remains an independently usable fallback for essential workflows
+and provides a second integration target for compatibility. Additional Codex
+features are desirable when their benefit justifies the implementation and
+maintenance cost. Optional enhancements must preserve native Codex behavior
+and fallback reliability.
+
+LTCook forbids compiling or recompiling Codex from source for LTCook
+purposes. LTCook must never maintain, build, package or distribute a modified
+Codex executable. Prefer officially distributed stock binaries and supported
+integration interfaces.
+
+Invasive hooks, indirect interception, extra service layers, protocol
+proxies and workarounds involving Codex internals require prior Design
+validation. Establish feasibility, actual benefit, maintenance implications,
+compatibility and security. Check whether a substantially simpler design
+can meet the need. Feature parity alone cannot justify an invasive integration.
+
+Maintain regression tests for essential workflows and the supported Codex
+integrations. Pi remains the primary harness for model-backed Agent Evals.
+Feature parity alone does not require duplicate Agent Evals.
+
+Keep the [feature support matrix](Feature-Support.md) current in the same Pass
+that changes delivered support.
+
 ## Prototype workflow
 
-Develop and test instructions and skills in Codex first. Use ordinary Codex
+For instruction and skill changes, keep the Codex-first prototype workflow. Use ordinary Codex
 chats in Paseo to check that the project and personal guidance, shared skills,
 and LTCook workspace tools reach the agent together. Keep the policy in its
 owning instructions or skill and use the fixed
@@ -202,11 +230,24 @@ The Session Memory domain owns its timeline message types and text
 processing. The Paseo integration translates canonical host events into
 those message types and preserves the existing runtime dispatch provenance.
 
+Core command families declare their handlers and ordered follow-up effects
+together in `runtime/src/core`. The command dispatcher coordinates those
+effects and carries the saved record's identity when follow-up work fails.
+`native-member-lifecycle.ts` owns the native inventory, in-flight binding
+creation, and member reconciliation. It uses the current checkout authority
+and the existing subagent archive lifecycle.
+
 The Pass scheduler in `runtime/src/core/pass-scheduler.ts` owns each
 Session's scheduling queue and selects scheduled assignments. It delegates
 native delivery to RuntimeController. The Session projection in
 `runtime/src/core/session-snapshot.ts` uses the same dependency and approval
 rules as the scheduler and controller, from `runtime/src/core/task-gates.ts`.
+
+Managed Pass checkout preparation, identity, and release are owned by
+`runtime/src/core/managed-checkout.ts`. The managed Deliver owner provides the
+binding, verification and journal operations used by the Deliver integration.
+`workflow-publication.ts` owns the pending publication updates and uses those
+operations to publish documents and indexes.
 
 Native workspace preparation calls AppRC asynchronously from
 `runtime/src/integrations/paseo.ts`. The preparation cache bounds reusable
@@ -383,8 +424,9 @@ for diagnosis; it does not change the default. Small scheduling batches
 (`--maxschedchunk=1`) keep the slow process-based checks distributed across
 workers.
 
-Run the full local Traditional Test suite before merging. Require model-backed
-Agent Evals when the change affects behavior that needs model-backed
+Run the relevant lint and type checks and the full local Traditional Test suite
+before merging, except for eligible [backlog-only bookkeeping](#backlog-only-bookkeeping).
+Require model-backed Agent Evals when the change affects behavior that needs model-backed
 qualification, such as a recommended model, its prompt, or the way an agent
 uses model output. Documentation and deterministic interface changes can be
 verified with Traditional Tests and the relevant native checks.
@@ -426,6 +468,27 @@ service connectivity, or a live Pi model conversation. Integration tests require
 an explicitly prepared environment. System checks may require service, network,
 source archive, native OS, or installer prerequisites. Do not add an unbounded
 model prompt loop to quick checks.
+
+### Backlog-only bookkeeping
+
+For changes confined to bookkeeping in the root `BACKLOG.md`, review the
+actual candidate diff, fulfill applicable repository review, and run
+`just verify-backlog BASE HEAD` against the committed revisions being merged.
+Use the target revision as `BASE` and the candidate as `HEAD`. The shared
+check requires a nonempty diff that modifies only the regular backlog file and
+preserves its header policy and `Ignore` section. It runs `git diff --check`
+and checks headings, anchors, and references against the candidate tree. CI
+uses the same procedure for eligible pull requests and
+pushes to `main`, within the existing quick-check status.
+
+Use the normal verification path for mixed changes and changes to code,
+configuration, tests, CI, or agent guidance. An ineligible candidate, or one
+whose base cannot be established, keeps the normal path. Tag and manual CI
+profiles retain their release and validation checks.
+
+A request limited to closing a GitHub issue or PR uses the authorized GitHub
+operation and readback of its final state. A separate backlog edit or
+worktree retirement follows the checks and permissions for its own scope.
 
 ## Operational diagnostics
 

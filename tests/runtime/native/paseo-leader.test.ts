@@ -259,3 +259,46 @@ test('a real turn fails before inference when native initialization is unavailab
     await runtime.close();
   }
 });
+
+test('binds a fresh regular managed Codex launch before requesting the workspace grant', async () => {
+  const hook = hooks()('agent.open.before');
+  process.env.LTCOOK_RUNTIME_API_URL = 'http://runtime.invalid';
+  process.env.LTCOOK_RUNTIME_USER_TOKEN = 'server-secret';
+  const calls: string[] = [];
+  let accept = false;
+  globalThis.fetch = (async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    calls.push(path);
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer server-secret');
+    const body = JSON.parse(String(init?.body));
+    if (path === '/v1/session/open') {
+      expect(body).toEqual({
+        workspaceRoot: '/workspace',
+        sessionId: 'native-leader',
+        codex: { nativeAgentId: 'native-leader' },
+      });
+      return accept
+        ? Response.json({ sessionId: 'native-leader', leaderAgentId: 'native-leader' })
+        : Response.json({ error: 'Native launch is unavailable' }, { status: 409 });
+    }
+    expect(body.nativeAgentId).toBe('native-leader');
+    return Response.json({ token: 'managed-workspace' });
+  }) as typeof fetch;
+  const request = {
+    ...openRequest,
+    provider: 'codex',
+    metadata: { 'ltcook.codexCreation': 'managed' },
+  };
+  await expect(hook({ request })).rejects.toThrow('Native launch is unavailable');
+  expect(calls.splice(0)).toEqual(['/v1/session/open']);
+  accept = true;
+  const opened = await hook({ request });
+  expect(calls.splice(0)).toEqual(['/v1/session/open', '/v1/mcp/grant']);
+  expect(opened?.mcpServers.ltcook_workspace).toMatchObject({
+    headers: { Authorization: 'Bearer managed-workspace' },
+  });
+  await hook({ request: { ...request, reason: 'resume' } });
+  await hook({ request: { ...request, reason: 'import' } });
+  await hook({ request: { ...request, metadata: { 'ltcook.codexCreation': 'unmanaged' } } });
+  expect(calls).toEqual(Array(3).fill('/v1/mcp/grant'));
+});

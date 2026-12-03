@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- New Codex conversations in the bundled Paseo app start in managed Chat, with
+  an Unmanaged Codex choice at creation. Managed Chat supports ordinary edits
+  and tests inside the verified checkout according to native permissions.
+
 - Managed Paseo conversations show confirmed Chat, Design, Plan, and Goal Modes
   in the composer. Review the exact Plan in Paseo, control Goal pursuit, and
   follow its Phase and Tasks. The bundled web app keeps the Goal indicator
@@ -340,6 +344,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- BACKLOG.md-only bookkeeping uses a shared local and CI check for whitespace,
+  headings, anchors, and references. Mixed and behavioral changes use the
+  applicable full verification path.
+
 - **Breaking:** 💥 Compose definitions and templates now live under
   `containers/` in a checkout and under `app/containers/` in a deployment.
   Reinstall an older local prototype before using the new package layout.
@@ -500,6 +508,8 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🔥 Removed
 
+- Retire the experimental custom Codex Output Compression patch and its test paths. Stock Codex keeps native tool output.
+
 - **Breaking:** 💥 BugHunter uses the registered editable LTCook checkout.
   Remove `runtime.services.bughunter.workspace` or
   `LTCOOK_BUGHUNTER_WORKSPACE` from existing configuration. Packaged
@@ -520,6 +530,10 @@ All notable changes to `ltcook` will be documented in this file.
 <br>
 
 ### 🐛 Fixed
+
+- A saved Task report or exact Plan approval survives a follow-up scheduling
+  failure. Core can recover with the original report or approval and avoids
+  duplicate native handoffs.
 
 - Managed Pi reports the reason when a RIED request is denied, the assigned
   checkout changes, or the inventory service is unavailable.

@@ -9,6 +9,7 @@ import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { PassScheduler } from '../../../runtime/src/core/pass-scheduler.js';
 import {
   readWorkflowDocument,
   resolveWorkflow,
@@ -114,6 +115,126 @@ describe('authoritative planning workflow', () => {
       expect(snapshot.sessionMode).toEqual({ mode: 'design', revision: 1 });
     } finally {
       await recovered.close();
+    }
+  });
+
+  test('a fresh native Codex binding recovers and serializes Chat writes with workflow claims', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ltcook-managed-chat-'));
+    temporaryDirectories.push(directory);
+    const repository = join(directory, 'repo');
+    const workspaceRoot = join(directory, 'chat-worktree');
+    mkdirSync(repository);
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
+    git('init', '-b', 'main');
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--no-gpg-sign',
+      '--allow-empty',
+      '-m',
+      'Fixture',
+    );
+    const startRevision = git('rev-parse', 'HEAD');
+    git('worktree', 'add', '-b', 'chat-worktree', workspaceRoot, startRevision);
+    const databasePath = join(directory, 'core.sqlite');
+    const agents = new LifecycleAgents();
+    const id = 'codex-new';
+    const old = 'codex-existing';
+    const options = { databasePath, stateDirectory: join(directory, 'state'), team, agents };
+    const record = (nativeAgentId: string) => ({
+      id: nativeAgentId,
+      workspaceRoot,
+      codex: { nativeAgentId },
+    });
+    const policy = { nativeAgentId: id, workspaceRoot, operation: 'turn' } as const;
+    const turnId = 'chat-turn';
+    const admit = {
+      ...policy,
+      chatTurn: { action: 'admit', id: turnId, pid: process.pid, revision: 0 },
+    } as const;
+    let runtime = createRuntime(options);
+    try {
+      agents.observations.set(old, {
+        id: old,
+        state: 'closed',
+        workspaceRoot,
+        parentAgentId: null,
+        pendingWork: false,
+        descendants: 'clear',
+      });
+      await expect(runtime.openSession(record(old))).rejects.toThrow('fresh Paseo agent');
+      expect(runtime.nativeWorkflowPolicy({ ...policy, nativeAgentId: old })).toEqual({
+        managed: false,
+      });
+      await runtime.openSession(record(id));
+      expect(agents.creates).toBe(0);
+      expect(runtime.nativeWorkflowPolicy(admit)).toMatchObject({
+        managed: true,
+        execution: false,
+        chatWrite: true,
+      });
+      agents.agents.set(id, { id, status: 'ready' });
+      agents.observations.set(id, {
+        id,
+        state: 'present',
+        workspaceRoot,
+        parentAgentId: null,
+        pendingWork: false,
+        descendants: 'clear',
+      });
+      await runtime.close();
+      runtime = createRuntime(options);
+      await runtime.openSession(record(id));
+      expect(agents.creates).toBe(0);
+      await runtime.openSession({ id, workspaceRoot });
+      const design = { type: 'mode.set', mode: 'design', expectedRevision: 0 } as const;
+      await expect(runtime.execute(id, { kind: 'user' }, design)).rejects.toThrow(
+        'Chat turn to finish',
+      );
+      expect(() =>
+        runtime.nativeWorkflowPolicy({ ...admit, chatTurn: { ...admit.chatTurn, id: 'later' } }),
+      ).toThrow('previous managed Codex Chat turn');
+      const prepare = {
+        type: 'planning.design.start',
+        title: 'Claim the active checkout',
+        prepareOnly: true,
+        checkout: {
+          kind: 'adopt',
+          path: workspaceRoot,
+          branch: 'chat-worktree',
+          startRevision,
+          targetBranch: 'main',
+        },
+      } as const;
+      const planner = 'claim-while-chat-running';
+      await runtime.openSession({ id: planner, workspaceRoot: repository });
+      await expect(runtime.execute(planner, { kind: 'user' }, prepare)).rejects.toThrow(
+        'Chat turn in this checkout',
+      );
+      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({ chatWrite: true });
+      runtime.nativeWorkflowPolicy({ ...policy, chatTurn: { action: 'settle', id: turnId } });
+      const next = 'claim-after-chat-settled';
+      await runtime.openSession({ id: next, workspaceRoot: repository });
+      await expect(runtime.execute(next, { kind: 'user' }, prepare)).resolves.toMatchObject({
+        documentCheckout: workspaceRoot,
+      });
+      expect(runtime.nativeWorkflowPolicy(admit)).toMatchObject({
+        managed: true,
+        execution: false,
+      });
+      expect(runtime.nativeWorkflowPolicy(admit)).not.toHaveProperty('chatWrite');
+      await expect(runtime.execute(id, { kind: 'user' }, design)).resolves.toEqual({
+        mode: 'design',
+        revision: 1,
+      });
+      expect(runtime.nativeWorkflowPolicy(policy)).not.toHaveProperty('chatWrite');
+      expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('Mode changed');
+    } finally {
+      await runtime.close();
     }
   });
 
@@ -287,7 +408,16 @@ describe('authoritative planning workflow', () => {
   test.each([false, true])(
     'publishes the full Plan only to its adopted preparation scope (Goal %s)',
     async (managedGoal) => {
-      const f = await fixture(team, false, false, true, true, 'design', undefined, managedGoal);
+      const f = await fixture(
+        managedGoal ? team : defaultTeam,
+        false,
+        false,
+        true,
+        true,
+        'design',
+        undefined,
+        managedGoal,
+      );
       const id = f.snapshot.session.id;
       const leaderId = f.snapshot.members[0]!.binding!.nativeAgentId!;
       const siblingRoot = join(f.directory, 'sibling-repository');
@@ -321,7 +451,7 @@ describe('authoritative planning workflow', () => {
           ],
         });
         await answerMandatory(f);
-        const preparing = f.runtime.deliverBinding(id, leaderId, 'status');
+        const preparing = f.runtime.delivery.deliverBinding(id, leaderId, 'status');
         const goal = f.runtime.snapshot(id).goal;
         const shown = (await f.runtime.execute(id, user, {
           type: 'planning.show',
@@ -338,36 +468,127 @@ describe('authoritative planning workflow', () => {
           }),
         })) as typeof f.plan;
         const passId = approved.passIds![0]!;
-        await f.runtime.prepareDeliverCheckout({ ...preparing, passId });
-        const bindings = f.runtime
+        await f.runtime.delivery.prepareDeliverCheckout({ ...preparing, passId });
+        const bindings = f.runtime.delivery
           .deliveryScopes(id, leaderId)
           .map(({ deliveryScopeId }) =>
-            f.runtime.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
+            f.runtime.delivery.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
           );
         const anchor = bindings.find(({ repositoryRoot }) => repositoryRoot === f.original);
         const secondary = bindings.find(({ repositoryRoot }) => repositoryRoot === siblingRoot);
         if (!anchor || !secondary) throw new Error('Expected both authorized delivery bindings');
         const readPlan = { action: 'publish-document', document: 'plan' } as const;
         const signal = AbortSignal.timeout(1000);
-        expect(f.runtime.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
+        expect(f.runtime.delivery.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
           markdown: '# Plan\n',
           revision: approved.revision,
           requirePrivateRepository: true,
         });
-        expect(f.runtime.deliverPublicationDocument(secondary, readPlan, signal)).toBeUndefined();
+        expect(
+          f.runtime.delivery.deliverPublicationDocument(secondary, readPlan, signal),
+        ).toBeUndefined();
         if (managedGoal) {
           const readGoal = { action: 'publish-document', document: 'goal' } as const;
-          expect(f.runtime.deliverPublicationDocument(anchor, readGoal, signal)).toEqual({
+          expect(f.runtime.delivery.deliverPublicationDocument(anchor, readGoal, signal)).toEqual({
             markdown: '# Approved objective\n',
             revision: shown.presented?.goal?.revision,
             requirePrivateRepository: true,
           });
-          expect(f.runtime.deliverPublicationDocument(secondary, readGoal, signal)).toBeUndefined();
+          expect(
+            f.runtime.delivery.deliverPublicationDocument(secondary, readGoal, signal),
+          ).toBeUndefined();
+        } else {
+          const leader = { kind: 'agent' as const, nativeAgentId: leaderId };
+          const handoff = f.runtime
+            .snapshot(id)
+            .tasks.find((task) => task.requestId?.endsWith(':execution-handoff'))!;
+          const handoffAssignment = f.runtime
+            .snapshot(id)
+            .assignments.find(({ taskId }) => taskId === handoff.id)!;
+          const registerDelivery = async (repositoryRoot: string) => {
+            const integration = (await f.runtime.execute(id, leader, {
+              type: 'task.create',
+              passId,
+              repositoryRoot,
+              phase: 'integration',
+              title: 'Integrate',
+              description: 'Integrate reviewed head',
+              acceptance: 'Merge verified',
+            })) as { id: string };
+            await f.runtime.execute(id, leader, {
+              type: 'task.create',
+              passId,
+              repositoryRoot,
+              phase: 'cleanup',
+              dependencyIds: [integration.id],
+              title: 'Clean up',
+              description: 'Release the integrated checkout',
+              acceptance: 'Release verified',
+            });
+            return integration.id;
+          };
+          const anchorIntegration = await registerDelivery(f.original);
+          const siblingIntegration = await registerDelivery(siblingRoot);
+          await f.runtime.execute(id, leader, {
+            type: 'report.create',
+            assignmentId: handoffAssignment.id,
+            summary: 'Delivery registered',
+            evidence: 'Integration and cleanup Tasks exist for each repository',
+          });
+          await f.runtime.execute(id, leader, {
+            type: 'task.update',
+            taskId: handoff.id,
+            status: 'completed',
+          });
+          const snapshot = f.runtime.snapshot(id);
+          const review = snapshot.tasks.find(
+            ({ phase, repositoryRoot }) => phase === 'review' && repositoryRoot === siblingRoot,
+          )!;
+          const assignment = snapshot.assignments.find(({ taskId }) => taskId === review.id)!;
+          const reviewer = { kind: 'agent' as const, nativeAgentId: assignment.nativeAgentId };
+          const acceptance = {
+            type: 'review.create',
+            passId,
+            assignmentId: assignment.id,
+            revision: snapshot.passes.find(({ id }) => id === passId)!.revision,
+            outcome: 'accepted',
+            summary: 'Sibling repository reviewed',
+          } as const;
+          const receipt = await f.runtime.execute(id, reviewer, acceptance);
+          const verifySibling = (head: string) =>
+            f.runtime.delivery.deliverVerification(
+              { ...secondary, taskId: siblingIntegration },
+              head,
+            );
+          expect(verifySibling(sibling.startRevision).passed).toBe(true);
+          expect(
+            f.runtime.delivery.deliverVerification(
+              { ...anchor, taskId: anchorIntegration },
+              sibling.startRevision,
+            ).checks.review,
+          ).toBe('pending');
+          git(
+            '-C',
+            sibling.path,
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.test',
+            'commit',
+            '--allow-empty',
+            '--no-gpg-sign',
+            '-m',
+            'Advance after review',
+          );
+          expect(await f.runtime.execute(id, reviewer, acceptance)).toEqual(receipt);
+          expect(verifySibling(sibling.startRevision).checks.candidate).toBe('passed');
+          expect(verifySibling(git('-C', sibling.path, 'rev-parse', 'HEAD')).passed).toBe(false);
         }
       } finally {
         await f.runtime.close();
       }
     },
+    15_000,
   );
 
   test('adopts scoped preparation and advances from verified cleanup under one approval', async () => {
@@ -1009,6 +1230,17 @@ describe('authoritative planning workflow', () => {
               ? { kind: 'original', path: f.original }
               : { kind: 'invalid', passId: approved.passId },
           );
+          if (integrated) {
+            await expect(
+              reopened.execute(id, user, {
+                type: 'pass.worktree.release',
+                passId: approved.passId,
+              }),
+            ).resolves.toMatchObject({
+              state: 'released',
+              integratedRevision: git('rev-parse', 'main').trim(),
+            });
+          }
         } finally {
           await reopened.close();
         }
@@ -1312,6 +1544,96 @@ describe('authoritative planning workflow', () => {
       await f.runtime.close();
     }
   });
+  test('recovers a saved Plan approval after scheduling rejects without renewing consent', async () => {
+    const f = await fixture();
+    const sessionId = f.snapshot.session.id;
+    const user = { kind: 'user' } as const;
+    try {
+      await finishStages(f);
+      await answerMandatory(f);
+      const consent = approval(f);
+      await expect(
+        f.runtime.execute(sessionId, user, { ...consent, revision: 'stale' }),
+      ).rejects.toThrow('stale');
+      expect(f.runtime.snapshot(sessionId).passes).toHaveLength(0);
+
+      const server = createServer();
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+      if (!address || typeof address === 'string') throw new Error('No local port available');
+      const activation = new SessionActivation();
+      activation.register(f.original, sessionId);
+      const api = new RuntimeApi(
+        f.runtime,
+        'approval-recovery-secret',
+        `127.0.0.1:${address.port}`,
+        activation,
+      );
+      const endpoint = await api.listen();
+      const sendsBefore = f.agents.sends.length;
+      const scheduler = spyOn(PassScheduler.prototype, 'schedule').mockImplementationOnce(
+        async () => {
+          throw new Error('injected scheduling rejection');
+        },
+      );
+      try {
+        const response = await fetch(`${endpoint}/v1/command`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer approval-recovery-secret',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ sessionId, command: consent }),
+        });
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          code: 'committed-follow-up-failed',
+          error: expect.stringContaining('The command was saved'),
+          receipt: {
+            command: 'planning.approve',
+            planId: consent.planId,
+            revision: consent.revision,
+          },
+        });
+      } finally {
+        scheduler.mockRestore();
+        await api.close();
+      }
+
+      const committed = f.runtime.snapshot(sessionId);
+      expect(committed.passes).toHaveLength(1);
+      expect(
+        committed.approvals.filter(({ scope }) => scope.action === 'plan.execute'),
+      ).toHaveLength(1);
+      expect(f.agents.sends).toHaveLength(sendsBefore);
+
+      await f.runtime.close();
+      const recovered = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents: f.agents,
+      });
+      try {
+        await recovered.openSession({ id: sessionId, workspaceRoot: f.original });
+        const resumed = recovered.snapshot(sessionId);
+        expect(resumed.passes.map(({ id }) => id)).toEqual(committed.passes.map(({ id }) => id));
+        expect(resumed.approvals).toEqual(committed.approvals);
+        expect(
+          resumed.tasks.filter(({ requestId }) => requestId?.endsWith(':execution-handoff')),
+        ).toHaveLength(1);
+        expect(f.agents.sends).toHaveLength(sendsBefore + 1);
+      } finally {
+        await recovered.close();
+      }
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
   for (const uncertain of [false, true]) {
     test(`CLI approval persists one Leader handoff without replay (uncertain=${uncertain})`, async () => {
       const f = await fixture();
@@ -1561,14 +1883,16 @@ describe('authoritative planning workflow', () => {
       });
     try {
       expect((await readDocument({}, 'wrong')).status).toBe(401);
-      expect((await readDocument()).status).toBe(400);
+      const needsIdentity = await readDocument();
+      expect(needsIdentity.status).toBe(409);
+      expect(await needsIdentity.json()).toMatchObject({ code: 'SESSION_IDENTITY_REQUIRED' });
       const savedIdentity = {
         leaderAgentId: f.snapshot.members.find(({ member }) => member.key === 'leader')!.binding!
           .nativeAgentId!,
         workspaceRoot: f.original,
         teamSelection: f.snapshot.session.teamId,
       };
-      expect((await readDocument({ ...savedIdentity, leaderAgentId: 'other' })).status).toBe(400);
+      expect((await readDocument({ ...savedIdentity, leaderAgentId: 'other' })).status).toBe(403);
       expect(await (await readDocument(savedIdentity)).json()).toEqual({
         kind: 'local',
         markdown: '# Design\n',
@@ -1604,7 +1928,7 @@ describe('authoritative planning workflow', () => {
         'Recovered explicit user answer',
       );
       const approve = await post(approval({ ...f, runtime: reopened }));
-      expect(approve.status).toBe(400);
+      expect(approve.status).toBe(409);
       expect(await approve.text()).toContain('reconciled');
       const native = f.snapshot.members[0]!.binding!.nativeAgentId!;
       expect(

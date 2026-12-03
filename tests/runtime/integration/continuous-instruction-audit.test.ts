@@ -1,8 +1,9 @@
-import { expect, test } from 'bun:test';
+import { startPaseoInstructionAudit } from '../../../runtime/src/integrations/paseo-instruction-audit.js';
+import { expect, mock, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { AuditModel } from '../../../runtime/src/paseo-plugin/shared/instruction-audit.js';
+import type { AuditModel } from '@ltcook/inspection-contracts/instruction-audit';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import type { PreparedAuditModel } from '../../../runtime/src/services/instruction-audit/authorization.js';
 import type { ContinuousAuditLimits } from '../../../runtime/src/services/instruction-audit/scheduler.js';
@@ -650,5 +651,60 @@ test('an explicit Manual request overtakes a queued baseline', async () => {
   } finally {
     receipt.resolve();
     await f.close();
+  }
+});
+
+test('Paseo Audit detaches startup observers and releases a late workspace subscription', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-audit-owner-'));
+  const detachAgents = mock(() => {});
+  const detachWorkspaces = mock(() => {});
+  const release = mock(async () => {});
+  let finishList!: (value: { subscription: { release: typeof release } }) => void;
+  const workspaceList = new Promise<{ subscription: { release: typeof release } }>((resolve) => {
+    finishList = resolve;
+  });
+  const input = {
+    api: {
+      workspaces: {
+        subscribe: () => detachWorkspaces,
+        list: () => workspaceList,
+      },
+    },
+    backend: { subscribeLifecycle: () => detachAgents },
+    stateDirectory: directory,
+    environment: {},
+    telemetry: { record: async () => {}, log: async () => {} },
+    tools: { definitions: [] },
+  } as unknown as Parameters<typeof startPaseoInstructionAudit>[0];
+  try {
+    const audit = await startPaseoInstructionAudit(input);
+    await audit.close();
+    finishList({ subscription: { release } });
+    await until(
+      () => release.mock.calls.length,
+      (count) => count === 1,
+    );
+    expect(detachAgents).toHaveBeenCalledTimes(1);
+    expect(detachWorkspaces).toHaveBeenCalledTimes(1);
+    await audit.close();
+
+    await expect(
+      startPaseoInstructionAudit({
+        ...input,
+        api: {
+          ...input.api,
+          workspaces: {
+            ...input.api.workspaces,
+            subscribe() {
+              throw new Error('Workspace observer failed');
+            },
+          },
+        },
+      }),
+    ).rejects.toThrow('Workspace observer failed');
+    expect(detachAgents).toHaveBeenCalledTimes(2);
+    expect(detachWorkspaces).toHaveBeenCalledTimes(1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

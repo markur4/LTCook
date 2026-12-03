@@ -32,9 +32,15 @@ const guidance = {
   goal: 'Follow the authorized Goal and Plan. Continue eligible work from accepted runtime evidence.',
 } satisfies Record<SessionMode, string>;
 
-export function sessionModeGuidance(mode: SessionMode, execution: boolean): string {
+export function sessionModeGuidance(
+  mode: SessionMode,
+  execution: boolean,
+  chatWrite = false,
+): string {
   const task = execution
     ? 'You have an active approved checkout-bound assignment. Work within it.'
-    : '';
+    : chatWrite
+      ? 'Ordinary edits and local tests are available inside the verified checkout when native permissions allow. Workflow documents and operations use their existing authorization.'
+      : '';
   return [`LTCook Session Mode: ${mode}.`, guidance[mode], task].filter(Boolean).join(' ');
 }

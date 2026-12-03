@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { PassScheduler } from '../../../runtime/src/core/pass-scheduler.js';
 import type {
   Assignment,
   CreateAgentOptions,
@@ -149,7 +150,7 @@ test('native execution distinguishes current, stale and ambiguous Session bindin
     expect(runtime.isAgentBound(first.id, 'old-native-agent')).toBe(false);
     expect(runtime.isAgentBound(first.id, 'ambiguous-native-agent')).toBe(false);
     expect(runtime.isAgentBound(second.id, 'ambiguous-native-agent')).toBe(false);
-    expect(runtime.deliverSession('ambiguous-native-agent')).toBeUndefined();
+    expect(runtime.delivery.deliverSession('ambiguous-native-agent')).toBeUndefined();
     expect(() =>
       runtime.nativeWorkflowPolicy({
         nativeAgentId: 'ambiguous-native-agent',
@@ -272,6 +273,107 @@ describe('RuntimeController coordination', () => {
       ),
     ).rejects.toThrow(/trusted user/);
     await runtime.close();
+  });
+
+  test('reports the saved Task identity when scheduling fails after creation', async () => {
+    const runtime = createRuntime({ databasePath: ':memory:', team, agents: new FakeAgents() });
+    try {
+      const sessionId = (await runtime.openSession({ workspaceRoot: '/workspace' })).session.id;
+      const failure = new Error('injected scheduling rejection; token=example-private-token');
+      const scheduler = spyOn(PassScheduler.prototype, 'schedule').mockImplementationOnce(
+        async () => {
+          throw failure;
+        },
+      );
+      try {
+        const outcome = await runtime
+          .execute(
+            sessionId,
+            { kind: 'user' },
+            {
+              type: 'task.create',
+              workType: 'task.investigate',
+              title: 'Find the saved Task',
+              description: 'Inspect the fixture',
+              acceptance: 'Record a result',
+            },
+          )
+          .catch((error: unknown) => error);
+        const tasks = runtime.snapshot(sessionId).tasks;
+        expect(tasks).toMatchObject([{ title: 'Find the saved Task' }]);
+        expect(outcome).toMatchObject({
+          kind: 'committed-follow-up-failed',
+          receipt: { command: 'task.create', recordId: tasks[0]?.id },
+          message: expect.stringContaining('injected scheduling rejection; token=<redacted>'),
+          cause: failure,
+        });
+      } finally {
+        scheduler.mockRestore();
+      }
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test('recovers a saved report when scheduling rejects without duplicating it or sending again', async () => {
+    const workspaceRoot = mkdtempSync(join(tmpdir(), 'ltcook-report-recovery-'));
+    temporaryDirectories.push(workspaceRoot);
+    const agents = new FakeAgents();
+    const options = { databasePath: join(workspaceRoot, 'coordination.sqlite'), team, agents };
+    let runtime = createRuntime(options);
+    const user = { kind: 'user' } as const;
+    try {
+      const sessionId = (await runtime.openSession({ workspaceRoot })).session.id;
+      const task = (await runtime.execute(sessionId, user, {
+        type: 'task.create',
+        workType: 'task.investigate',
+        title: 'Investigate',
+        description: 'Check the fixture',
+        acceptance: 'Record a result',
+      })) as Task;
+      const assignment = (await runtime.execute(sessionId, user, {
+        type: 'assignment.create',
+        taskId: task.id,
+        memberKey: 'adjutant',
+        message: 'Inspect the fixture',
+      })) as Assignment;
+      const report = {
+        type: 'report.create',
+        assignmentId: assignment.id,
+        summary: 'Done',
+        evidence: 'Checked',
+      } as const;
+      const actor = { kind: 'agent', nativeAgentId: assignment.nativeAgentId } as const;
+      const sends = agents.sends.length;
+
+      const failure = new Error('injected scheduling rejection');
+      const scheduler = spyOn(PassScheduler.prototype, 'schedule').mockImplementationOnce(
+        async () => {
+          throw failure;
+        },
+      );
+      try {
+        await expect(runtime.execute(sessionId, actor, report)).rejects.toMatchObject({
+          kind: 'committed-follow-up-failed',
+          receipt: { command: 'report.create', assignmentId: assignment.id },
+          cause: failure,
+        });
+      } finally {
+        scheduler.mockRestore();
+      }
+      const persisted = runtime.snapshot(sessionId);
+      expect(persisted.reports).toHaveLength(1);
+      expect(persisted.assignments.find(({ id }) => id === assignment.id)?.status).toBe('reported');
+
+      await runtime.close();
+      runtime = createRuntime(options);
+      await runtime.openSession({ id: sessionId, workspaceRoot });
+      expect(await runtime.execute(sessionId, actor, report)).toEqual(persisted.reports[0]);
+      expect(runtime.snapshot(sessionId).reports).toEqual(persisted.reports);
+      expect(agents.sends).toHaveLength(sends);
+    } finally {
+      await runtime.close();
+    }
   });
 
   test('blocks and records uncertain handoff without resending', async () => {
@@ -636,7 +738,11 @@ describe('RuntimeController coordination', () => {
     agents.failSends = true;
     await expect(
       runtime.execute(snapshot.session.id, { kind: 'agent', nativeAgentId: adjutantId }, message),
-    ).rejects.toThrow(/outcome is uncertain/);
+    ).rejects.toMatchObject({
+      kind: 'external-outcome-uncertain',
+      command: 'team.message',
+      message: expect.stringMatching(/outcome is uncertain/),
+    });
     expect(agents.sends).toHaveLength(4);
     expect(runtime.snapshot(snapshot.session.id).tasks).toHaveLength(0);
     expect(runtime.snapshot(snapshot.session.id).assignments).toHaveLength(0);
@@ -1000,6 +1106,20 @@ describe('RuntimeController coordination', () => {
         },
       );
       await agents.archiveStarted.wait();
+      const sends = agents.sends.length;
+      await expect(
+        runtime.execute(
+          session.id,
+          { kind: 'agent', nativeAgentId: leaderId },
+          {
+            type: 'team.message',
+            memberKey: temporaryReviewer,
+            message: 'Please check the handoff',
+          },
+        ),
+      ).rejects.toThrow('The agent has a pending archive operation');
+      expect(agents.sends).toHaveLength(sends);
+
       await expect(assignInvestigation(runtime, session.id)).rejects.toThrow(
         /release|unavailable|assignment/i,
       );
@@ -1297,9 +1417,9 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     expect(
       (await post('session/open', { ...identity, teamSelection: defaultTeam.definition.id }))
         .status,
-    ).toBe(400);
+    ).toBe(409);
     expect((await post('session/prepare', { ...identity, workspaceRoot: '/other' })).status).toBe(
-      400,
+      403,
     );
     expect(preparations).toHaveLength(0);
     expect((await post('session/prepare', identity)).status).toBe(200);
@@ -1327,7 +1447,7 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     expect((await post('snapshot', { workspaceRoot: '/workspace' })).status).toBe(404);
     expect(
       (await post('snapshot', { sessionId: identity.sessionId, workspaceRoot: '/other' })).status,
-    ).toBe(400);
+    ).toBe(403);
     expect(
       (await post('snapshot', { sessionId: identity.sessionId, workspaceRoot: '/workspace' }))
         .status,
@@ -1337,7 +1457,7 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     expect(((await sessionOnly.json()) as { session: { id: string } }).session.id).toBe(
       identity.sessionId,
     );
-    expect((await post('snapshot', { sessionId: 'unknown-session' })).status).toBe(400);
+    expect((await post('snapshot', { sessionId: 'unknown-session' })).status).toBe(404);
     agents.failNextCreateAfterSideEffect = true;
     const unresolved = await runtime.openSession({ workspaceRoot: '/workspace' });
     const listed = (await (await post('session/list', { workspaceRoot: '/workspace' })).json()) as {
@@ -1367,15 +1487,14 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     activation = new SessionActivation();
     api = new RuntimeApi(runtime, 'local-user-secret', `127.0.0.1:${address.port}`, activation);
     await api.listen();
-    expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(400);
+    expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(409);
     expect((await post('snapshot', identity, 'wrong-token')).status).toBe(401);
     for (const changed of [
       { workspaceRoot: '/other' },
       { teamSelection: defaultTeam.definition.id },
       { leaderAgentId: 'other-leader' },
-      { sessionId: 'unknown-session', leaderAgentId: 'unknown-session' },
     ])
-      expect((await post('snapshot', { ...identity, ...changed })).status).toBe(400);
+      expect((await post('snapshot', { ...identity, ...changed })).status).toBe(403);
     const recovered = await post('snapshot', identity);
     expect(recovered.status).toBe(200);
     const recoveredSnapshot = (await recovered.json()) as typeof saved & {
@@ -1429,7 +1548,7 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
       cli.session.id,
     );
     // > Read-only history recovery must not grant active Session command access.
-    expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(400);
+    expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(409);
     expect(
       (
         await post('command', {
@@ -1443,7 +1562,7 @@ test('catalog, list, adoption and preparation APIs enforce explicit authenticate
     expect((await post('snapshot', { sessionId: identity.sessionId })).status).toBe(200);
     expect(
       (await post('snapshot', { sessionId: identity.sessionId, workspaceRoot: '/other' })).status,
-    ).toBe(400);
+    ).toBe(403);
     expect(agents.creates).toBe(creationsBeforeRecovery);
   } finally {
     await api.close();

@@ -1,3 +1,4 @@
+import { commandFailureResult } from '../core/command-outcome.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -98,7 +99,11 @@ const RESTART_TOOL: Tool = {
 };
 
 function allowsWorkspaceTool(grant: Grant, name: string): boolean {
-  if (grant.deliveryOnly) return name === DELIVER_TOOL_NAME;
+  if (grant.deliveryOnly)
+    return (
+      name === DELIVER_TOOL_NAME ||
+      (grant.workflowManaged && grant.repositorySearchAccess && isRepositoryTool(name))
+    );
   if (name === INSPECT_TOOL_NAME) return grant.inspectAccess;
   if (isRepositoryTool(name) || name === WORKTREE_TOOL_NAME) return grant.repositorySearchAccess;
   return true;
@@ -157,7 +162,7 @@ export class WorkspaceMcp {
     if (!isAbsolute(cwd)) throw new Error('MCP requires an absolute workspace directory.');
     const workspaceRoot = realpathSync(cwd);
     const workspaceIdentity = directoryIdentity(workspaceRoot);
-    if (workflowManaged && (workspaceFileAccess || repositorySearchAccess || !deliveryOnly))
+    if (workflowManaged && !deliveryOnly)
       throw new Error('Managed workflow MCP grants require restricted workspace access.');
     const inspectAccess =
       !deliveryOnly &&
@@ -444,8 +449,14 @@ export class WorkspaceMcp {
           structuredContent: output,
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'LTCook tool failed.';
-        return { isError: true, content: [{ type: 'text', text: message }] };
+        const outcome = params.name === TEAM_TOOL.name ? commandFailureResult(error) : undefined;
+        const message =
+          outcome?.error ?? (error instanceof Error ? error.message : 'LTCook tool failed.');
+        return {
+          isError: true,
+          content: [{ type: 'text', text: message }],
+          ...(outcome && { structuredContent: outcome }),
+        };
       }
     });
     return connection;

@@ -6,7 +6,7 @@ import {
   type CatalogObservation,
   type CatalogSnapshot,
   type CatalogSource,
-} from './catalog.js';
+} from '@ltcook/inspection-contracts/catalog';
 
 export interface CatalogEquivalenceMapping {
   readonly id: string;

@@ -5,7 +5,7 @@ import type {
   CatalogDetail,
   CatalogScope,
   CatalogScopeOption,
-} from '../../shared/catalog';
+} from '@ltcook/inspection-contracts/catalog';
 import { Action, Card, Label } from './PanelChrome';
 import type { Theme } from './PanelChrome';
 

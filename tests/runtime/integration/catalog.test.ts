@@ -6,10 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
-import {
-  catalogDetailSchema,
-  catalogSnapshotSchema,
-} from '../../../runtime/src/paseo-plugin/shared/catalog.js';
+import { catalogDetailSchema, catalogSnapshotSchema } from '@ltcook/inspection-contracts/catalog';
 import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
 import {
   CatalogPiObservations,
@@ -148,7 +145,7 @@ test('operator routes enforce authentication and disclose no historical source a
       },
       token,
     );
-    expect(wrongScope.status).toBe(400);
+    expect(wrongScope.status).toBe(403);
     expect(await wrongScope.json()).toMatchObject({
       error: expect.stringContaining('another scope'),
     });

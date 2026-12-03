@@ -782,15 +782,15 @@ export default async function activate(
         });
       if (!response.ok) {
         let reason: string | undefined;
+        const error: unknown = await response.json().catch(() => undefined);
+        if (
+          error &&
+          typeof error === 'object' &&
+          'error' in error &&
+          typeof error.error === 'string'
+        )
+          reason = sanitizeEvaluationText(error.error);
         if (evaluation) {
-          const error: unknown = await response.json().catch(() => undefined);
-          if (
-            error &&
-            typeof error === 'object' &&
-            'error' in error &&
-            typeof error.error === 'string'
-          )
-            reason = sanitizeEvaluationText(error.error);
           await observe({
             kind: 'runtime.error',
             operation: 'coordination',
@@ -803,6 +803,16 @@ export default async function activate(
             ...(reason ? { error: reason } : {}),
           });
         }
+        const details =
+          error &&
+          typeof error === 'object' &&
+          'code' in error &&
+          (error.code === 'committed-follow-up-failed' ||
+            error.code === 'external-outcome-uncertain')
+            ? error
+            : undefined;
+        if (details && reason)
+          return { content: [{ type: 'text', text: reason }], details, isError: true };
         throw new Error(
           `Coordination request failed (${response.status})${reason ? `: ${reason}` : ''}`,
         );

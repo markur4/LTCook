@@ -1,7 +1,7 @@
 import { appendFile, mkdir, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { redactDiagnosticText as redactText } from '../paseo-plugin/shared/diagnostic-redaction.js';
+import { redactDiagnosticText as redactText } from '@ltcook/inspection-contracts/diagnostic-redaction';
 
 const SECRET_KEYS =
   /(?:secret|token|password|api.?key|authorization|credential|prompt|transcript|cookie)/i;

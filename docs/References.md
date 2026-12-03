@@ -325,6 +325,9 @@ not encryption of the AppRC-managed files.
 
 ### Tool Output Compression
 
+Stock Codex and ordinary Pi agent sessions retain native tool output. See the
+[feature support matrix](Feature-Support.md) for harness coverage.
+
 Qualified managed Pi results can substitute verbatim diagnostic excerpts in
 model context while Pi keeps its native result, structured data and execution
 status. Eligible sources include completed Bash, whole diagnostic `.log` reads,
