@@ -18,6 +18,7 @@ export function snapshotFor(
   workspaceRoot = '/workspace',
 ): SessionSnapshot {
   return {
+    ownerKey: 'worker',
     documentsDirectory: '/runtime/documents',
     planning: [],
     decisions: [],

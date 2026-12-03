@@ -11,6 +11,7 @@ describe('Paseo panel snapshot', () => {
         workspaceRoot: '/project',
         createdAt: '2026-01-01T00:00:00Z',
       },
+      ownerKey: 'leader',
       definition: { name: 'Test team', leaderKey: 'leader' },
       members: [
         {

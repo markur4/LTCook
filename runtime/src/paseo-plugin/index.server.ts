@@ -933,7 +933,9 @@ export default function contribute(server: PluginServerContext) {
         !request.labels['ltcook.session'] &&
         request.metadata[piCreationMetadataKey] === 'managed';
       const nativePiOwner =
-        request.provider === 'pi' && request.metadata[workflowAgentMetadataKey] === request.agentId;
+        request.provider === 'pi' &&
+        request.metadata[piCreationMetadataKey] === 'managed' &&
+        request.metadata[workflowAgentMetadataKey] === request.agentId;
       if (freshPi || nativePiOwner) {
         const identity = {
           sessionId: request.agentId,
