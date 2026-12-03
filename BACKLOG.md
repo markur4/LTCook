@@ -28,12 +28,13 @@ entry to its issue.
    3. [Architecture follow-ups](#architecture-follow-ups)
 2. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - _Quiesce the detached runtime during uninstall_](#issue-105)
-3. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
-   1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
-4. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
-   1. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
-5. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+3. [Planned Pass — Local evaluation reliability](#planned-pass--local-evaluation-reliability)
    1. [P1 / E1 \[Tooling\] - _Investigate intermittent Agent Evals retries_](#issue-106)
+   2. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
+4. [Planned Pass — Effective Codex permission diagnostics](#planned-pass--effective-codex-permission-diagnostics)
+   1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
+5. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
+   1. [P2 / E1 \[Feature\] - _Editable Mode Documents in Paseo with live diffs and user-edit preservation_](#issue-202)
 6. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
@@ -66,13 +67,24 @@ The earlier CSC coordination [#196](https://github.com/markur4/LTCook/pull/196) 
 <a id="issue-100"></a>
 <a id="issue-187"></a>
 <a id="native-workflow-modes"></a>
+<a id="approved-csc-sequence-and-follow-up-queue"></a>
 
 Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCook/pull/132) superseded the old production Memory decomposition and [#76](https://github.com/markur4/LTCook/pull/76), [#178](https://github.com/markur4/LTCook/pull/178) delivered model ownership (#100). [#192](https://github.com/markur4/LTCook/pull/192) and [#193](https://github.com/markur4/LTCook/pull/193) are merged. See [code-smells.md](code-smells.md) for all historical finding dispositions.
+
+<a id="in-progress--managed-codex"></a>
+<a id="issue-203"></a>
+
+[PR #209](https://github.com/markur4/LTCook/pull/209) delivered native managed Codex conversations and closed [#203](https://github.com/markur4/LTCook/issues/203).
+
+<a id="native-deliver-and-run"></a>
+<a id="issue-144"></a>
+
+Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182](https://github.com/markur4/LTCook/pull/182). Run was retired. [#147](https://github.com/markur4/LTCook/pull/147) closed unmerged, and [#211](https://github.com/markur4/LTCook/pull/211) removed the active [#144](https://github.com/markur4/LTCook/issues/144) backlog entry.
 
 <a id="issue-204"></a>
 <a id="planned-pass--csc-follow-up-1-core-command-and-native-lifecycle-ownership"></a>
 
-[PR #210](https://github.com/markur4/LTCook/pull/210) owns CSC-19 and closes [#204](https://github.com/markur4/LTCook/issues/204) when integrated. Run was retired in [#147](https://github.com/markur4/LTCook/pull/147), and [#211](https://github.com/markur4/LTCook/pull/211) removed the active #144 entry.
+[PR #210](https://github.com/markur4/LTCook/pull/210) owns CSC-19 and closed [#204](https://github.com/markur4/LTCook/issues/204) when it merged. Run was retired in [#147](https://github.com/markur4/LTCook/pull/147), and [#211](https://github.com/markur4/LTCook/pull/211) removed the active #144 entry.
 
 <br>
 
@@ -83,7 +95,7 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 <a id="issue-205"></a>
 <a id="planned-pass--csc-follow-up-2-managed-checkout-and-deliver-ownership"></a>
 
-[PR #212](https://github.com/markur4/LTCook/pull/212) owns CSC-20 and closes [#205](https://github.com/markur4/LTCook/issues/205) when integrated.
+[PR #212](https://github.com/markur4/LTCook/pull/212) owns CSC-20 and closed [#205](https://github.com/markur4/LTCook/issues/205) when it merged.
 
 <br>
 
@@ -94,7 +106,7 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 <a id="issue-206"></a>
 <a id="planned-pass--csc-follow-up-3-application-composition-and-transport"></a>
 
-[PR #213](https://github.com/markur4/LTCook/pull/213) owns CSC-21 and closes [#206](https://github.com/markur4/LTCook/issues/206) when integrated.
+[PR #213](https://github.com/markur4/LTCook/pull/213) owns CSC-21 and closed [#206](https://github.com/markur4/LTCook/issues/206) when it merged.
 
 <br>
 
@@ -105,13 +117,15 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 <a id="issue-207"></a>
 <a id="planned-pass--csc-follow-up-4-domain-contract-ownership"></a>
 
-[PR #214](https://github.com/markur4/LTCook/pull/214) owns CSC-22 and closes [#207](https://github.com/markur4/LTCook/issues/207) when integrated.
+[PR #214](https://github.com/markur4/LTCook/pull/214) owns CSC-22 and closed [#207](https://github.com/markur4/LTCook/issues/207) when it merged.
 
 <br>
 
 ---
 
 <br>
+
+<a id="planned-pass--detached-runtime-uninstall"></a>
 
 # Planned Pass 4 — Detached runtime uninstall
 
@@ -124,7 +138,7 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 - **Observed while:** Aligning uninstall with the AppRC lifecycle.
 - **Why not fixed now:** Automatic shutdown needs authenticated listener and runtime identity.
 - **Evidence:** Cleanup stops Compose. The detached Node runtime can remain live while uninstall removes managed state.
-- **Context:** The removal guide requires explicit stop commands today.
+- **Context:** The active implementation is [PR #222](https://github.com/markur4/LTCook/pull/222).
 - **Suggested next step:** Reuse the authenticated runtime stop path and fail safely when the recorded runtime cannot be confirmed stopped.
 
 <br>
@@ -133,27 +147,27 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <br>
 
-# Planned Pass 5 — Paseo review and Activity
+<a id="planned-pass-6--qualification-and-fixture-maintenance"></a>
+<a id="planned-pass-7--agent-evals-reliability"></a>
 
-<a id="issue-94"></a>
+# Planned Pass — Local evaluation reliability
 
-## P2 / E2 [Tooling] - _Make effective Codex approval settings visible in Paseo_
+Use the existing local evaluation setup for both issues and report separate
+results. Review current evidence and run bounded qualification during
+preparation where needed. Close findings that no longer reproduce. Propose
+implementation only for a demonstrated current defect.
 
-- **Issue:** https://github.com/markur4/LTCook/issues/94
-- **Area:** Paseo's Codex app-server adapter and [LTCook's Paseo host configuration](runtime/src/integrations/paseo.ts).
-- **Observed while:** Diagnosing a blocked default-branch integration.
-- **Why not fixed now:** Diagnostic changes require separate scope.
-- **Evidence:** A Paseo agent’s active mode can override the CLI defaults.
-- **Context:** Expose the mode’s source alongside the effective approval and sandbox choices.
-- **Suggested next step:** Trace fresh and resumed modes and expose their computed settings in existing diagnostics.
+<a id="issue-106"></a>
 
-<br>
+## P1 / E1 [Tooling] - _Investigate intermittent Agent Evals retries_
 
----
+- **Issue:** https://github.com/markur4/LTCook/issues/106
+- **Area:** `runtime/src/evals/` and `runtime/src/integrations/pi-extension.ts`
+- **Observed while:** Verifying Agent Evals diagnostics.
+- **Why not fixed now:** The historical retry variation predates current safeguards and does not establish a current defect.
+- **Evidence:** The [triage record](https://github.com/markur4/LTCook/issues/106#issuecomment-7386657202) links the current safeguards and explains the limits of the older runs.
+- **Suggested next step:** Inspect recent sanitized traces and run a bounded local reproduction if needed. Close as stale if no actionable failure remains. Keep the existing repetition and success criteria.
 
-<br>
-
-# Planned Pass 6 — Qualification and fixture maintenance
 
 <a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
 <a id="issue-104"></a>
@@ -163,9 +177,9 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 - **Issue:** https://github.com/markur4/LTCook/issues/104
 - **Area:** `runtime/src/tools/summarize.ts` and the summarization evaluations.
 - **Observed while:** Qualifying local summarizers with fixed operational passages.
-- **Why not fixed now:** Candidate settings need comparison in the existing qualification suite.
-- **Evidence:** Some attempts omitted operational identifiers or reversed a recovery decision.
-- **Suggested next step:** Compare prompts or generation settings using the existing qualification before changing the default.
+- **Why not fixed now:** The latest overall qualification was blocked by an invalid source quotation from the grader.
+- **Evidence:** The [triage record](https://github.com/markur4/LTCook/issues/104#issuecomment-7386655436) records a 17/17 baseline and distinguishes the grading failure from earlier summary omissions.
+- **Suggested next step:** Verify grading and run bounded qualification on the current production profile. Close if it passes. Fix only a demonstrated omission, reversed decision, or cutoff.
 
 <br>
 
@@ -173,19 +187,40 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <br>
 
-# Planned Pass 7 — Agent Evals reliability
+<a id="planned-pass-5--paseo-review-and-activity"></a>
 
-<a id="issue-106"></a>
+# Planned Pass — Effective Codex permission diagnostics
 
-## P1 / E1 [Tooling] - _Investigate intermittent Agent Evals retries_
+<a id="issue-94"></a>
 
-- **Issue:** https://github.com/markur4/LTCook/issues/106
-- **Area:** `runtime/src/evals/` and `runtime/src/integrations/pi-extension.ts`
-- **Observed while:** Verifying Agent Evals diagnostics.
-- **Why not fixed now:** The evidenced retries need focused diagnosis.
-- **Evidence:** Repeated runs varied in attempts and blocking behavior.
-- **Context:** Use retained sanitized diagnostics.
-- **Suggested next step:** Investigate recurring timeouts or tool loops before raising routine repetition.
+## P2 / E2 [Tooling] - _Make effective Codex approval settings visible in Paseo_
+
+- **Issue:** https://github.com/markur4/LTCook/issues/94
+- **Area:** Paseo's Codex app-server adapter and [LTCook's Paseo host configuration](runtime/src/integrations/paseo.ts).
+- **Observed while:** Diagnosing a blocked default-branch integration.
+- **Why not fixed now:** [PR #209](https://github.com/markur4/LTCook/pull/209) delivered effective managed Chat permission display. Ordinary and resumed settings still need comparison against the original issue.
+- **Evidence:** A Paseo agent’s active mode can override the CLI defaults.
+- **Context:** Expose the mode’s source alongside the effective approval and sandbox choices.
+- **Suggested next step:** [Reconcile residual scope](https://github.com/markur4/LTCook/issues/94#issuecomment-7386653827). Close the issue if #209 covers the original request. Otherwise expose the missing effective settings and their provenance in existing diagnostics.
+
+<br>
+
+---
+
+<br>
+
+# Planned Pass — Editable Mode documents
+
+<a id="issue-202"></a>
+
+## P2 / E1 [Feature] - _Editable Mode Documents in Paseo with live diffs and user-edit preservation_
+
+- **Issue:** https://github.com/markur4/LTCook/issues/202
+- **Area:** Managed document identity, Paseo file tabs, approval, and native writer ownership.
+- **Observed while:** Designing direct collaboration on Mode documents.
+- **Why not fixed now:** Editor hooks, version-checked saves, and writer handoff need design validation.
+- **Evidence:** [PR #193](https://github.com/markur4/LTCook/pull/193) delivered document navigation and immutable Plan review. User editing and edit delivery remain open.
+- **Suggested next step:** [Validate the design](https://github.com/markur4/LTCook/issues/202#issuecomment-7386658898) against the integrated native lifecycle and checkout owners. Prototype editor reuse, conflict detection, and restart-safe delivery of user-attributed diffs while preserving exact-revision Plan approval.
 
 <br>
 
