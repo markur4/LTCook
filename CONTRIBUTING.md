@@ -45,6 +45,7 @@ unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md).
 | --- | --- |
 | GitHub Issues | Durable work and its details, evidence, scope, discussion, labels, and resolution. |
 | `BACKLOG.md` | Concise issue summaries grouped into ordered planned Passes. Every actionable entry links to its GitHub Issue. |
+| `agents/draft-pr/GOAL.md` | The objective, pursuit strategy, constraints, evidence, and stopping conditions for a managed Goal. |
 | `agents/draft-pr/PLAN.md` | The scope and implementation approach of the active Plan, including every approved Pass. |
 | `agents/draft-pr/TODO.md` | The active Pass's operational checklist for reproduction, implementation, tests, documentation, and delivery as applicable. |
 | `CHANGELOG.md` | Notable delivered changes. |
@@ -53,6 +54,12 @@ unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md).
 Several TODO steps may implement one issue, and one Pass may address several
 issues. Do not create an issue for each operational step. Keep one authoritative
 active checklist rather than duplicating editable checkboxes across documents.
+
+A multi-Pass Plan uses the first authorized repository's early draft PR as the
+Plan anchor. Link the anchor from later Pass PRs when their readers have access.
+Use the immutable approved Goal and Plan revisions in Deliver. Keep the
+working Goal, Plan, and Tasks files protected from routine staging and preserve
+the acknowledged publication links before retiring their checkout.
 
 ## Labels and focus
 

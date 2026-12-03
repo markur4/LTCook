@@ -1034,7 +1034,13 @@ When a Design already exists, use `start --design PATH` with its registered
 path. Add `--checkout INTENT.json` to the preparation command that should create
 or adopt the checkout. Use `--validation-path` for each authorized validation
 file. The same checkout and branch continue with the Pass. Deliver can
-publish the settled records on its draft PR.
+publish the settled records on its draft PR. For a multi-Pass Plan the early
+draft PR is the Plan anchor. Later Pass PRs link to it where their audience can
+open it. Deliver uses the presented Goal and Plan revisions so an edit to a
+working file cannot change the approved text. Full Goal and Plan publication for
+a cross-repository Goal requires a verified private anchor. The exact approved
+documents also remain readable through the managed Session after checkout
+retirement. Recover an interrupted document publication before cleanup.
 
 To open a Session with a managed Codex Leader, use
 `ltcook planning open-codex --session SESSION --workspace ROOT`. Managed Pi and

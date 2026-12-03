@@ -12,6 +12,7 @@ import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import {
   readWorkflowDocument,
   resolveWorkflow,
+  workflowAnchorCheckout,
 } from '../../../runtime/src/core/workflow-documents.js';
 import { worktreeIncarnation } from '../../../runtime/src/integrations/pass-worktree-preparation.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
@@ -125,6 +126,7 @@ describe('authoritative planning workflow', () => {
     prepareOnly = false,
     entry: 'legacy' | 'direct' | 'design' = 'legacy',
     nativeAgents?: FakeAgents,
+    goalBeforePreparation = false,
   ) {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
     temporaryDirectories.push(directory);
@@ -175,6 +177,17 @@ describe('authoritative planning workflow', () => {
       id: 'planning-session',
       workspaceRoot: original,
     });
+    const goal = goalBeforePreparation
+      ? ((await runtime.execute(
+          snapshot.session.id,
+          { kind: 'user' },
+          {
+            type: 'goal.register',
+            title: 'Deliver the managed fixture',
+            markdown: '# Approved objective\n',
+          },
+        )) as GoalRecord)
+      : undefined;
     const designPath = join(
       stateDirectory,
       'documents/designs/Design-2026_11_14-16_00-framework.md',
@@ -187,6 +200,7 @@ describe('authoritative planning workflow', () => {
         type: entry === 'design' ? 'planning.design.start' : 'planning.start',
         ...(entry === 'legacy' ? { designPath } : {}),
         title: 'Framework',
+        ...(goal && { goalId: goal.id }),
         ...(prepareOnly && {
           prepareOnly: true,
           validationPaths: ['validation.txt'],
@@ -214,6 +228,7 @@ describe('authoritative planning workflow', () => {
       plan,
       memory,
       ried,
+      goal,
     };
   }
   async function finishStages(
@@ -781,60 +796,280 @@ describe('authoritative planning workflow', () => {
     }
   });
 
-  test('publishes the full Plan only to its adopted preparation scope', async () => {
-    const f = await fixture(team, false, false, true, true);
+  test.each([false, true])(
+    'publishes the full Plan only to its adopted preparation scope (Goal %s)',
+    async (managedGoal) => {
+      const f = await fixture(team, false, false, true, true, 'design', undefined, managedGoal);
+      const id = f.snapshot.session.id;
+      const leaderId = f.snapshot.members[0]!.binding!.nativeAgentId!;
+      const siblingRoot = join(f.directory, 'sibling-repository');
+      mkdirSync(siblingRoot);
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: siblingRoot, encoding: 'utf8' }).trim();
+      git('clone', '--quiet', f.original, '.');
+      const checkout = f.plan.preparationCheckout!;
+      const sibling = {
+        ...checkout,
+        path: join(f.directory, 'sibling-pass'),
+        branch: 'sibling-pass',
+        startRevision: git('rev-parse', 'HEAD'),
+      };
+      const user = { kind: 'user' as const };
+      try {
+        const plan = (await f.runtime.execute(id, user, {
+          type: 'planning.continue',
+          planId: f.plan.id,
+        })) as typeof f.plan;
+        await finishStages({ ...f, plan }, 'Resolved', {
+          passSpecs: [
+            {
+              key: 'first',
+              title: 'First',
+              repositories: [
+                { root: siblingRoot, checkout: sibling },
+                { root: f.original, checkout },
+              ],
+            },
+          ],
+        });
+        await answerMandatory(f);
+        const preparing = f.runtime.deliverBinding(id, leaderId, 'status');
+        const goal = f.runtime.snapshot(id).goal;
+        const shown = (await f.runtime.execute(id, user, {
+          type: 'planning.show',
+          planId: plan.id,
+        })) as typeof f.plan;
+        const approved = (await f.runtime.execute(id, user, {
+          ...approval(f),
+          ...(goal && {
+            goal: {
+              goalId: goal.id,
+              revision: shown.presented!.goal!.revision,
+              expectedVersion: goal.version,
+            },
+          }),
+        })) as typeof f.plan;
+        const passId = approved.passIds![0]!;
+        await f.runtime.prepareDeliverCheckout({ ...preparing, passId });
+        const bindings = f.runtime
+          .deliveryScopes(id, leaderId)
+          .map(({ deliveryScopeId }) =>
+            f.runtime.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
+          );
+        const anchor = bindings.find(({ repositoryRoot }) => repositoryRoot === f.original);
+        const secondary = bindings.find(({ repositoryRoot }) => repositoryRoot === siblingRoot);
+        if (!anchor || !secondary) throw new Error('Expected both authorized delivery bindings');
+        const readPlan = { action: 'publish-document', document: 'plan' } as const;
+        const signal = AbortSignal.timeout(1000);
+        expect(f.runtime.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
+          markdown: '# Plan\n',
+          revision: approved.revision,
+          requirePrivateRepository: true,
+        });
+        expect(f.runtime.deliverPublicationDocument(secondary, readPlan, signal)).toBeUndefined();
+        if (managedGoal) {
+          const readGoal = { action: 'publish-document', document: 'goal' } as const;
+          expect(f.runtime.deliverPublicationDocument(anchor, readGoal, signal)).toEqual({
+            markdown: '# Approved objective\n',
+            revision: shown.presented?.goal?.revision,
+            requirePrivateRepository: true,
+          });
+          expect(f.runtime.deliverPublicationDocument(secondary, readGoal, signal)).toBeUndefined();
+        }
+      } finally {
+        await f.runtime.close();
+      }
+    },
+  );
+
+  test('publishes the exact Goal and retains its registered identity after retirement', async () => {
+    const f = await fixture(team, false, false, true, true, 'design', undefined, true);
     const id = f.snapshot.session.id;
     const leaderId = f.snapshot.members[0]!.binding!.nativeAgentId!;
-    const siblingRoot = join(f.directory, 'sibling-repository');
-    mkdirSync(siblingRoot);
-    const git = (...args: string[]) =>
-      execFileSync('git', args, { cwd: siblingRoot, encoding: 'utf8' }).trim();
-    git('clone', '--quiet', f.original, '.');
+    const user = { kind: 'user' } as const;
     const checkout = f.plan.preparationCheckout!;
-    const sibling = {
-      ...checkout,
-      path: join(f.directory, 'sibling-pass'),
-      branch: 'sibling-pass',
-      startRevision: git('rev-parse', 'HEAD'),
-    };
-    const user = { kind: 'user' as const };
+    const goalPath = join(checkout.path, 'agents/draft-pr/GOAL.md');
+    const selection = { document: 'goal', planId: f.plan.id } as const;
     try {
-      const plan = (await f.runtime.execute(id, user, {
+      expect(f.runtime.snapshot(id).goal?.document).toMatchObject({
+        id: f.goal?.document.id,
+        path: goalPath,
+      });
+      expect(f.runtime.workflowDocument(id, selection)).toEqual({
+        kind: 'local',
+        markdown: '# Approved objective\n',
+      });
+      const planning = (await f.runtime.execute(id, user, {
         type: 'planning.continue',
         planId: f.plan.id,
       })) as typeof f.plan;
-      await finishStages({ ...f, plan }, 'Resolved', {
+      expect(f.runtime.snapshot(id).sessionMode.mode).toBe('goal');
+      await finishStages({ ...f, plan: planning }, 'Resolved', {
         passSpecs: [
           {
             key: 'first',
-            title: 'First',
-            repositories: [
-              { root: siblingRoot, checkout: sibling },
-              { root: f.original, checkout },
-            ],
+            title: 'Deliver the fixture',
+            repositories: [{ root: f.original, checkout }],
           },
         ],
       });
       await answerMandatory(f);
-      const preparing = f.runtime.deliverBinding(id, leaderId, 'status');
-      const approved = (await f.runtime.execute(id, user, approval(f))) as typeof f.plan;
-      const passId = approved.passIds![0]!;
-      await f.runtime.prepareDeliverCheckout({ ...preparing, passId });
-      const bindings = f.runtime
-        .deliveryScopes(id, leaderId)
-        .map(({ deliveryScopeId }) =>
-          f.runtime.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
-        );
-      const anchor = bindings.find(({ repositoryRoot }) => repositoryRoot === f.original);
-      const secondary = bindings.find(({ repositoryRoot }) => repositoryRoot === siblingRoot);
-      if (!anchor || !secondary) throw new Error('Expected both authorized delivery bindings');
-      const readPlan = { action: 'publish-document', document: 'plan' } as const;
+      const goal = f.runtime.snapshot(id).goal!;
+      const shown = (await f.runtime.execute(id, user, {
+        type: 'planning.show',
+        planId: planning.id,
+      })) as typeof f.plan;
+      const { revision } = shown.presented!.goal!;
+      const preparing = f.runtime.deliverBinding(
+        id,
+        leaderId,
+        'status',
+        undefined,
+        `preparation:${planning.id}`,
+      );
+      const publish = { action: 'publish-document', document: 'goal' } as const;
       const signal = AbortSignal.timeout(1000);
-      expect(f.runtime.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
-        markdown: '# Plan\n',
-        revision: approved.revision,
+      const immutable = { markdown: '# Approved objective\n', revision };
+      expect(f.runtime.deliverPublicationDocument(preparing, publish, signal)).toEqual(immutable);
+      expect(
+        f.runtime.deliverPublicationDocument(
+          preparing,
+          { ...publish, body: 'replacement' },
+          signal,
+        ),
+      ).toBeUndefined();
+      const request = {
+        kind: 'document',
+        document: 'goal',
+        markdown: immutable.markdown,
+        revision,
+      } as const;
+      const deliveryRecord = {
+        id: 'interrupted-document-publication',
+        action: 'publish-document',
+        passId: preparing.passId,
+        taskId: preparing.taskId,
+        scopeId: preparing.scopeId,
+        agentId: leaderId,
+        repositoryIdentity: preparing.repositoryIdentity,
+        worktree: preparing.worktree,
+        branch: preparing.branch,
+        baseRevision: preparing.baseRevision,
+        targetBranch: preparing.targetBranch,
+        startedAt: '2026-12-03T12:00:00Z',
+        checkpoint: { step: 'published', publicationRequest: request },
+      } as const;
+      f.runtime.saveDeliverRecord(preparing, { ...deliveryRecord, outcome: { status: 'pending' } });
+      const approved = (await f.runtime.execute(id, user, {
+        ...approval(f),
+        goal: { goalId: goal.id, revision, expectedVersion: goal.version },
+      })) as typeof f.plan;
+      const binding = f.runtime.deliverBinding(
+        id,
+        leaderId,
+        'recover',
+        undefined,
+        preparing.scopeId,
+      );
+      expect(binding.scopeId).toBe(preparing.scopeId);
+      await f.runtime.execute(id, user, {
+        type: 'goal.control',
+        goalId: goal.id,
+        action: 'pause',
+        expectedVersion: f.runtime.snapshot(id).goal!.version,
       });
-      expect(f.runtime.deliverPublicationDocument(secondary, readPlan, signal)).toBeUndefined();
+      expect(f.runtime.snapshot(id).goal).toMatchObject({
+        status: 'pausing',
+        blocker: expect.stringContaining(deliveryRecord.id),
+      });
+      expect(() =>
+        f.runtime.saveDeliverRecord(binding, {
+          ...deliveryRecord,
+          id: 'late-publication-admission',
+          outcome: { status: 'pending' },
+        }),
+      ).toThrow('Goal pause holds new publication operations');
+      expect(() =>
+        f.runtime.deliverBinding(
+          id,
+          leaderId,
+          'publish-document',
+          {
+            step: 'publication-pending',
+            publication: request,
+          },
+          binding.scopeId,
+        ),
+      ).toThrow('Goal pause holds new publication operations');
+      expect(
+        f.runtime.deliverBinding(
+          id,
+          leaderId,
+          'publish-document',
+          {
+            step: 'publication-pending',
+            publication: request,
+            operationId: deliveryRecord.id,
+          },
+          binding.scopeId,
+        ).scopeId,
+      ).toBe(binding.scopeId);
+      f.runtime.saveDeliverRecord(binding, { ...deliveryRecord, outcome: { status: 'success' } });
+      await f.runtime.execute(id, user, {
+        type: 'mode.set',
+        mode: 'goal',
+        expectedRevision: f.runtime.snapshot(id).sessionMode.revision,
+      });
+      expect(f.runtime.snapshot(id).goal?.status).toBe('paused');
+      writeFileSync(goalPath, '# Changed after consent\n');
+      f.runtime.retireDeliverDocuments(binding);
+      f.runtime.retireDeliverDocuments(binding);
+      const retired = f.runtime.snapshot(id).goal!;
+      expect(retired.document.id).toBe(goal.document.id);
+      expect(retired.document.path).not.toBe(goalPath);
+      expect(existsSync(goalPath)).toBe(false);
+      expect(
+        f.runtime.workflowDocument(id, { ...selection, passId: approved.passIds![0] }),
+      ).toEqual({ kind: 'local', markdown: immutable.markdown });
+      expect(f.runtime.deliverPublicationDocument(binding, publish, signal)).toEqual(immutable);
+      expect(f.runtime.workflowDocument(id, { ...selection, planId: 'unrelated-plan' })).toEqual({
+        kind: 'unavailable',
+      });
+      const relocation = `retire:${planning.id}:goal`;
+      const records = new Database(f.databasePath);
+      records.run(
+        "UPDATE workflow_records SET value=json_set(value, '$.state', 'pending') WHERE kind='document-relocation' AND session_id=? AND id=?",
+        [id, relocation],
+      );
+      records.close();
+      await f.runtime.close();
+      const recovered = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents: f.agents,
+      });
+      try {
+        await recovered.openSession({ id, workspaceRoot: f.original });
+        expect(recovered.workflowDocument(id, selection)).toEqual({
+          kind: 'local',
+          markdown: immutable.markdown,
+        });
+        const persisted = new Database(f.databasePath, { readonly: true });
+        try {
+          expect(
+            persisted
+              .query(
+                "SELECT json_extract(value, '$.state') AS state FROM workflow_records WHERE kind='document-relocation' AND session_id=? AND id=?",
+              )
+              .get(id, relocation),
+          ).toEqual({ state: 'complete' });
+        } finally {
+          persisted.close();
+        }
+      } finally {
+        await recovered.close();
+      }
     } finally {
       await f.runtime.close();
     }
@@ -1085,6 +1320,7 @@ describe('authoritative planning workflow', () => {
       expect(f.runtime.snapshot(id).planning[0]!.revision).toBe(approved.revision);
       const pullRequest = 'https://github.com/owner/fixture/pull/42';
       const publishedPlan = `${pullRequest}#issuecomment-99`;
+      const laterPublication = `${pullRequest}#issuecomment-100`;
       const scopeId = `preparation:${approved.id}`;
       const retained = f.runtime.snapshot(id);
       const [firstSpec, ...laterSpecs] = approved.passSpecs!;
@@ -1129,9 +1365,12 @@ describe('authoritative planning workflow', () => {
             state: 'released',
           },
         ],
-        journal: () => [
-          {
-            id: 'published-plan',
+        journal: () =>
+          [
+            { revision: approved.revision, commentId: 99, url: publishedPlan },
+            { revision: '9'.repeat(64), commentId: 100, url: laterPublication },
+          ].map(({ revision, commentId, url }) => ({
+            id: `published-plan-${commentId}`,
             action: 'publish-document',
             passId: first!,
             taskId: integration.id,
@@ -1142,7 +1381,15 @@ describe('authoritative planning workflow', () => {
             baseRevision: checkout.startRevision,
             targetBranch: checkout.targetBranch,
             startedAt: '2026-11-14T16:00:00Z',
-            checkpoint: { step: 'published' },
+            checkpoint: {
+              step: 'published',
+              publicationRequest: {
+                kind: 'document',
+                document: 'plan',
+                revision,
+                markdown: '# Plan\n',
+              },
+            },
             outcome: {
               status: 'success',
               publication: {
@@ -1150,19 +1397,31 @@ describe('authoritative planning workflow', () => {
                 url: pullRequest,
                 documents: {
                   plan: {
-                    revision: approved.revision,
-                    parts: [{ id: 99, url: publishedPlan, digest: 'observed' }],
+                    revision,
+                    parts: [{ id: commentId, url, digest: 'observed' }],
                   },
                 },
               },
             },
-          },
-        ],
+          })),
       });
       expect(retired?.snapshot).toMatchObject({
         pass: { id: next },
+        planAnchorPullRequest: pullRequest,
         documents: { plan: { kind: 'published', url: publishedPlan } },
       });
+      const laterCheckout = {
+        id: next!,
+        passId: next,
+        repositoryRoot: f.original,
+        repository: 'repository-identity',
+        remoteRepository: 'owner/fixture',
+        intent: { ...checkout, path: nextPath },
+        state: 'released' as const,
+      };
+      expect(
+        workflowAnchorCheckout(retained.planning[0]!, [laterCheckout], scopeId, [first!]),
+      ).toBe(laterCheckout);
       expect(readWorkflowDocument(retired!.documents.plan)).toEqual({
         kind: 'published',
         url: publishedPlan,
@@ -1938,6 +2197,15 @@ describe('authoritative planning workflow', () => {
   });
   test('authenticated CLI recovers pending decisions at idle restart without native replay', async () => {
     const f = await fixture(team, true);
+    await f.runtime.execute(
+      f.snapshot.session.id,
+      { kind: 'user' },
+      {
+        type: 'goal.register',
+        title: 'Recovered Goal',
+        planId: f.plan.id,
+      },
+    );
     await f.runtime.close();
     const creates = f.agents.creates;
     const sends = f.agents.sends.length;
@@ -1992,6 +2260,10 @@ describe('authoritative planning workflow', () => {
       expect(await (await readDocument(savedIdentity)).json()).toEqual({
         kind: 'local',
         markdown: '# Design\n',
+      });
+      expect(await (await readDocument({ ...savedIdentity, document: 'goal' })).json()).toEqual({
+        kind: 'local',
+        markdown: '# Recovered Goal\n',
       });
       expect(await (await readDocument({ ...savedIdentity, passId: 'stale' })).json()).toEqual({
         kind: 'unavailable',

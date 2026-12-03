@@ -44,6 +44,7 @@ const file = Type.String({ minLength: 1, maxLength: 4096 });
 const title = Type.String({ minLength: 1, maxLength: 256 });
 const text = Type.String({ minLength: 1, maxLength: 262_144 });
 const document = Type.Union([
+  Type.Literal('goal'),
   Type.Literal('design'),
   Type.Literal('plan'),
   Type.Literal('tasks'),
@@ -132,7 +133,9 @@ export function validDeliverInput(input: unknown): input is DeliverInput {
         input.body === undefined || (input.bodyFile === undefined && input.body.length <= 16_000)
       );
     case 'publish-document':
-      return input.document !== undefined && (input.path === undefined || input.body === undefined);
+      return input.document === 'goal'
+        ? input.path === undefined && input.body === undefined
+        : input.document !== undefined && (input.path === undefined || input.body === undefined);
     case 'publish-index':
       return input.body !== undefined && input.body.length <= 16_000;
     case 'set-lifecycle':

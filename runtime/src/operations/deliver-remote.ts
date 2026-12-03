@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import {
+  deliverGithubActor,
   reconcileDeliverPublication,
   type DeliverPublicationRequest,
   type DeliverPublicationState,
@@ -16,10 +17,14 @@ import type {
 
 export type {
   DeliverDocument,
+  DeliverDocumentContent,
   DeliverLifecycleLabel,
   DeliverPublicationRequest,
   DeliverPublicationState,
 } from './deliver-publication.js';
+
+class PrivatePublicationRequired extends Error {}
+class PublicLinkRequired extends Error {}
 
 export interface DeliverRemoteScope {
   cwd: string;
@@ -95,6 +100,10 @@ interface RemoteOptions {
     scope: DeliverRemoteScope,
     action: DeliverRemoteMutation,
     details?: RemoteMutationDetails,
+  ): void | Promise<void>;
+  acknowledgePublication?(
+    scope: DeliverRemoteScope,
+    state: DeliverPublicationState,
   ): void | Promise<void>;
   /** Optional provider route for explicitly selected ordinary integration behavior. */
   integrate?(
@@ -314,6 +323,16 @@ export function createDeliverRemote(options: RemoteOptions) {
     return false;
   }
 
+  async function repositoryVisibility(scope: DeliverRemoteScope): Promise<boolean | undefined> {
+    try {
+      return z.object({ private: z.boolean() }).parse(await json(scope, repoApi(scope, '')))
+        .private;
+    } catch (error) {
+      if (error instanceof DeliverTransportBlocked) throw error;
+      return undefined;
+    }
+  }
+
   async function status(scope: DeliverRemoteScope): Promise<DeliverRemoteResult> {
     try {
       const [remoteHead, remoteTarget, pr] = await Promise.all([
@@ -322,14 +341,7 @@ export function createDeliverRemote(options: RemoteOptions) {
         readPullRequest(scope),
       ]);
       const observedMerge = pr?.state === 'MERGED' ? await readMerge(scope, pr) : undefined;
-      const access = pr
-        ? await json(scope, repoApi(scope, ''))
-            .then(
-              (value) => z.object({ private: z.boolean() }).parse(value).private,
-              () => undefined,
-            )
-            .catch(() => undefined)
-        : undefined;
+      const access = pr ? await repositoryVisibility(scope).catch(() => undefined) : undefined;
       return {
         status: 'success',
         remoteHead,
@@ -576,7 +588,28 @@ export function createDeliverRemote(options: RemoteOptions) {
     previous: DeliverPublicationState | undefined,
     observeOnly: boolean,
   ): Promise<DeliverRemoteResult> {
+    let acknowledged = previous;
+    const linkedRepositories = new Set(
+      request.kind === 'index'
+        ? [...request.markdown.matchAll(/https:\/\/github\.com\/([\w-]+\/[\w.-]+)/gi)]
+            .map((match) => match[1]!.toLowerCase())
+            .filter((name) => name !== scope.repository.toLowerCase() && !/\/\.{1,2}$/.test(name))
+        : [],
+    );
+    const requireAudience = async () => {
+      if (
+        request.kind === 'document' &&
+        request.requirePrivateRepository &&
+        (await repositoryVisibility(scope)) !== true
+      )
+        throw new PrivatePublicationRequired();
+      for (const repository of linkedRepositories) {
+        if ((await repositoryVisibility({ ...scope, repository })) !== false)
+          throw new PublicLinkRequired();
+      }
+    };
     try {
+      if (!observeOnly || request.kind !== 'index') await requireAudience();
       const pr = await readPullRequest(scope);
       if (!pr) return blocked('REMOTE_PR_NOT_OBSERVED');
       const result = await reconcileDeliverPublication(
@@ -584,6 +617,15 @@ export function createDeliverRemote(options: RemoteOptions) {
         request,
         previous,
         {
+          async actor() {
+            return deliverGithubActor.parse(
+              await json(scope, ['api', '--hostname', 'github.com', 'user']),
+            ).id;
+          },
+          async acknowledge(state) {
+            acknowledged = state;
+            await options.acknowledgePublication?.(scope, state);
+          },
           read: (endpoint) => json(scope, repoApi(scope, endpoint)),
           async pages(endpoint, filter) {
             // > Keep unrelated comments out of the transport output budget.
@@ -612,6 +654,7 @@ export function createDeliverRemote(options: RemoteOptions) {
           async write(endpoint, method, data, state) {
             const args = [...repoApi(scope, endpoint), '--method', method];
             const send = async (input: string[]) => {
+              await requireAudience();
               const reply = await mutate(scope, 'publish', 'gh', input, { publication: state });
               if (reply?.code === 0 && reply.stdout) return JSON.parse(reply.stdout) as unknown;
             };
@@ -629,6 +672,17 @@ export function createDeliverRemote(options: RemoteOptions) {
         },
         observeOnly,
       );
+      if (observeOnly && request.kind === 'index' && result.status === 'pending') {
+        for (const repository of linkedRepositories) {
+          if ((await repositoryVisibility({ ...scope, repository })) === true)
+            return {
+              ...describe(pr),
+              ...result,
+              status: 'blocked',
+              code: 'REMOTE_PUBLICATION_PUBLIC_LINK_NOT_WRITTEN',
+            };
+        }
+      }
       return {
         ...describe(pr),
         ...result,
@@ -638,8 +692,12 @@ export function createDeliverRemote(options: RemoteOptions) {
     } catch (error) {
       if (error instanceof DeliverTransportBlocked) throw error;
       return {
-        ...unknown('REMOTE_PUBLICATION_UNCONFIRMED'),
-        ...(previous && { publication: previous }),
+        ...(error instanceof PrivatePublicationRequired
+          ? blocked('REMOTE_PUBLICATION_PRIVATE_REPOSITORY_REQUIRED')
+          : error instanceof PublicLinkRequired
+            ? blocked('REMOTE_PUBLICATION_PUBLIC_LINK_REQUIRED')
+            : unknown('REMOTE_PUBLICATION_UNCONFIRMED')),
+        ...(acknowledged && { publication: acknowledged }),
       };
     }
   }

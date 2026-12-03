@@ -407,8 +407,10 @@ test('preserves verified PR readiness when the integration response goes missing
   });
 });
 
+const publishingActor = { id: 401 };
+
 function comment(id: number, body: string) {
-  return { id, html_url: `${draft.url}#issuecomment-${id}`, body };
+  return { id, html_url: `${draft.url}#issuecomment-${id}`, body, user: publishingActor };
 }
 
 async function publicationBody({ args }: OperationalCommandInput) {
@@ -484,6 +486,7 @@ test('publishes the whole oversized Plan revision and keeps each part addressabl
   };
   const repo = backend([
     ['pr list', ok(JSON.stringify([draft]))],
+    ['github.com user', ok(JSON.stringify(publishingActor))],
     ['issues/12/comments?', ok('[]\n')],
     ['issues/12/comments --method POST', create],
     ['issues/comments/30', async () => ok(JSON.stringify(rows[0]))],
@@ -509,6 +512,122 @@ test('publishes the whole oversized Plan revision and keeps each part addressabl
     )
     .join('');
   expect(published).toBe(markdown);
+});
+
+test('an exact Goal revision rejects changing its bytes and adopting a foreign receipt', async () => {
+  const request = {
+    kind: 'document',
+    document: 'goal',
+    revision: 'goal-1',
+    markdown: '# Approved objective',
+  } as const;
+  let published: ReturnType<typeof comment>;
+  const repo = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['github.com user', ok(JSON.stringify(publishingActor))],
+    ['issues/12/comments?', ok('[]')],
+    [
+      'issues/12/comments --method POST',
+      async (input) => {
+        published = comment(44, (await publicationBody(input)).body);
+        return ok(JSON.stringify(published));
+      },
+    ],
+    ['issues/comments/44', async () => ok(JSON.stringify(published))],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['issues/12/comments?', async () => ok(JSON.stringify([{ ...published, user: { id: 12 } }]))],
+  ]);
+  const result = await repo.service.publish(scope, request);
+  expect(result.publication?.documentRevision).toMatchObject({
+    document: 'goal',
+    revision: 'goal-1',
+    complete: true,
+    actorId: publishingActor.id,
+    parts: [{ id: 44, url: `${draft.url}#issuecomment-44` }],
+  });
+  const conflicting = { status: 'blocked', code: 'REMOTE_PUBLICATION_CONFLICT' };
+  expect(
+    await repo.service.publish(
+      scope,
+      { ...request, markdown: '# Changed objective' },
+      result.publication,
+    ),
+  ).toMatchObject(conflicting);
+  expect(await repo.service.observePublication(scope, request, result.publication)).toMatchObject(
+    conflicting,
+  );
+  expect(repo.mutations).toEqual(['publish']);
+});
+
+test('enforces repository privacy immediately before a guarded document write', async () => {
+  const steps: Step[] = [
+    ['repos/example/project', ok('{"private":true}')],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['github.com user', ok(JSON.stringify(publishingActor))],
+    ['issues/12/comments?', ok('[]')],
+    ['repos/example/project', ok('{"private":false}')],
+  ];
+  const repo = backend(steps);
+  const result = await repo.service.publish(scope, {
+    kind: 'document',
+    document: 'goal',
+    revision: 'goal-private',
+    markdown: '# Private Goal',
+    requirePrivateRepository: true,
+  });
+  expect(result).toMatchObject({
+    status: 'blocked',
+    code: 'REMOTE_PUBLICATION_PRIVATE_REPOSITORY_REQUIRED',
+  });
+  expect(repo.mutations).toEqual([]);
+  expect(steps).toHaveLength(0);
+});
+
+test('requires a cross-repository index link to remain public through writes', async () => {
+  const steps: Step[] = [
+    ['repos/other/project', ok('{"private":false}')],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', ok('{"body":"Human-written context."}')],
+    ['repos/other/project', ok('{"private":true}')],
+  ];
+  const repo = backend(steps);
+  const request = {
+    kind: 'index',
+    markdown: '[Pass](https://github.com/other/project/pull/42)',
+  } as const;
+  const blocked = { status: 'blocked', code: 'REMOTE_PUBLICATION_PUBLIC_LINK_REQUIRED' };
+  expect(await repo.service.publish(scope, request)).toMatchObject(blocked);
+  expect(repo.mutations).toEqual([]);
+  expect(steps).toHaveLength(0);
+});
+
+test('reconciles an interrupted index without replaying a link that became private', async () => {
+  const markdown = '[Pass](https://github.com/other/project/pull/42)';
+  const request = { kind: 'index', markdown } as const;
+  const visibleBody = 'Context from the user.';
+  const appliedBody = `${visibleBody}\n\n<!-- ltcook-deliver-managed:index:start -->\n${markdown}\n<!-- ltcook-deliver-managed:index:end -->`;
+  const repo = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', ok(JSON.stringify({ body: visibleBody }))],
+    ['repos/other/project', ok('{"private":true}')],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', ok(JSON.stringify({ body: appliedBody }))],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', { code: 1, stdout: '', stderr: 'No observation' }],
+  ]);
+  const previous = { pullRequest: draft.number, url: draft.url };
+  expect(await repo.service.observePublication(scope, request, previous)).toMatchObject({
+    status: 'blocked',
+    code: 'REMOTE_PUBLICATION_PUBLIC_LINK_NOT_WRITTEN',
+  });
+  expect(await repo.service.observePublication(scope, request, previous)).toMatchObject({
+    status: 'success',
+  });
+  expect(await repo.service.observePublication(scope, request, previous)).toMatchObject({
+    status: 'unknown',
+  });
+  expect(repo.mutations).toEqual([]);
 });
 
 test('updates only the managed description section and reads back after a lost reply', async () => {

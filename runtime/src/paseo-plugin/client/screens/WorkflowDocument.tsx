@@ -21,7 +21,12 @@ const selectionSchema = WorkflowDocumentRequestSchema.required({ leaderAgentId: 
 type Selection = z.infer<typeof selectionSchema>;
 type DocumentResult = z.infer<typeof WorkflowDocumentResultSchema>;
 
-export const workflowDocumentTitles = { design: 'Design', plan: 'Plan', tasks: 'Tasks' } as const;
+export const workflowDocumentTitles = {
+  goal: 'Goal',
+  design: 'Design',
+  plan: 'Plan',
+  tasks: 'Tasks',
+} as const;
 
 const pendingSelections = new Map<string, Selection>();
 
@@ -75,14 +80,17 @@ function WorkflowMarkdown({ selection, theme }: { selection: Selection; theme: T
   if (result?.kind === 'published') {
     return (
       <>
-        <Action
-          theme={theme}
-          title={`Open published ${workflowDocumentTitles[document]}`}
-          onPress={() => {
-            setLinkFailed(false);
-            void Linking.openURL(result.url).catch(() => setLinkFailed(true));
-          }}
-        />
+        {(result.parts ?? [result.url]).map((url, index) => (
+          <Action
+            key={url}
+            theme={theme}
+            title={`Open published ${workflowDocumentTitles[document]}${result.parts ? ` · Part ${index + 1}` : ''}`}
+            onPress={() => {
+              setLinkFailed(false);
+              void Linking.openURL(url).catch(() => setLinkFailed(true));
+            }}
+          />
+        ))}
         {linkFailed && (
           <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>
             Could not open the published document.
