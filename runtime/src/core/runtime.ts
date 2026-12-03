@@ -59,7 +59,6 @@ import type {
   Assignment,
   ManagedCodexLaunch,
   NativeWorkflowPolicy,
-  CreateAgentOptions,
   NativeWorkflowPolicyRequest,
   SessionMode,
   NativeBinding,
