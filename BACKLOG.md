@@ -30,21 +30,19 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass — CSC follow-up 2: Managed checkout and Deliver ownership](#planned-pass--csc-follow-up-2-managed-checkout-and-deliver-ownership)
-   1. [P2 / E1 \[Code smell\] - *Give managed checkout and Deliver coordination explicit state owners*](#issue-205)
-3. [Planned Pass — CSC follow-up 3: Application composition and transport](#planned-pass--csc-follow-up-3-application-composition-and-transport)
+2. [Planned Pass — CSC follow-up 3: Application composition and transport](#planned-pass--csc-follow-up-3-application-composition-and-transport)
    1. [P2 / E1 \[Code smell\] - *Move service lifecycle out of startup and make runtime transport failures actionable*](#issue-206)
-4. [Planned Pass — CSC follow-up 4: Domain contract ownership](#planned-pass--csc-follow-up-4-domain-contract-ownership)
+3. [Planned Pass — CSC follow-up 4: Domain contract ownership](#planned-pass--csc-follow-up-4-domain-contract-ownership)
    1. [P2 / E1 \[Code smell\] - *Move Catalog and Instruction Audit domain contracts out of the Paseo plugin*](#issue-207)
-5. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
+4. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
-6. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
+5. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
    1. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
-7. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
+6. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
    1. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
-8. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+7. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
-9. [Deferred](#deferred)
+8. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
    2. [P2 / E1 \[Code smell\] - *Give approved Pass progression and recovery one Core owner*](#issue-194)
    3. [P2 / E1 \[Code smell\] - *Reuse managed Pass and Deliver operations for BugFix*](#issue-195)
@@ -89,16 +87,10 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <br>
 
-# Planned Pass — CSC follow-up 2: Managed checkout and Deliver ownership
-
 <a id="issue-205"></a>
+<a id="planned-pass--csc-follow-up-2-managed-checkout-and-deliver-ownership"></a>
 
-## P2 / E1 [Code smell] - *Give managed checkout and Deliver coordination explicit state owners*
-- **Issue:** https://github.com/markur4/LTCook/issues/205
-- **Area:** Core managed checkout and delivery coordination.
-- **Observed while:** Second architectural CSC scan of main at `2e0b8d9`.
-- **Evidence:** Delivery binding/journal/publication and checkout preparation remain in the controller.
-- **Suggested next step:** Separate the checkout and delivery owners, narrow ports and verify exact review, integration and recovery. CSC-20.
+[PR #212](https://github.com/markur4/LTCook/pull/212) owns CSC-20 and closes [#205](https://github.com/markur4/LTCook/issues/205) when integrated.
 
 <br>
 

@@ -505,7 +505,7 @@ async function run(): Promise<void> {
             })
         : undefined;
     const inspect = createInspectTool({ nodeExecutable: node });
-    const deliver = managedDeliverTool(() => runtime, stateDirectory);
+    const deliver = managedDeliverTool(() => runtime?.delivery, stateDirectory);
     const tools = createTools(
       ried,
       summarization,
@@ -537,7 +537,7 @@ async function run(): Promise<void> {
         );
         return stdout.trim() === 'true';
       },
-      (agentId) => runtime?.deliverSession(agentId),
+      (agentId) => runtime?.delivery.deliverSession(agentId),
       () => readInspectGuidance(path.join(appRoot, 'runtime', 'resources')),
       async (nativeAgentId, workspaceRoot, operation) => {
         if (!runtime || !runtime.managedCodexAgent(nativeAgentId, workspaceRoot))

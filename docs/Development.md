@@ -242,6 +242,12 @@ native delivery to RuntimeController. The Session projection in
 `runtime/src/core/session-snapshot.ts` uses the same dependency and approval
 rules as the scheduler and controller, from `runtime/src/core/task-gates.ts`.
 
+Managed Pass checkout preparation, identity, and release are owned by
+`runtime/src/core/managed-checkout.ts`. The managed Deliver owner provides the
+binding, verification and journal operations used by the Deliver integration.
+`workflow-publication.ts` owns the pending publication updates and uses those
+operations to publish documents and indexes.
+
 Native workspace preparation calls AppRC asynchronously from
 `runtime/src/integrations/paseo.ts`. The preparation cache bounds reusable
 workspace entries and checks recorded dependency fingerprints and generated

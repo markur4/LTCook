@@ -8,15 +8,16 @@ import type {
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
 import { taskGateBlockers } from './task-gates.js';
 import { recordStoredCommand } from './command-outcome.js';
-import {
-  confirmPassWorktreeReleased,
-  type PassWorktreeRecord,
-} from '../integrations/pass-worktree-preparation.js';
+import { type PassWorktreeRecord } from '../integrations/pass-worktree-preparation.js';
 import type { DeliverBinding } from '../operations/deliver-service.js';
-export const passWorktreeRecords = 'pass-worktree';
+import type { ManagedCheckout } from './managed-checkout.js';
 type PassCommandKind = 'pass.abandon' | 'pass.create' | 'pass.update' | 'pass.worktree.release';
 interface PassCommandsDependencies {
   store: CoordinationStore;
+  markCheckoutReleased: ManagedCheckout['recordReleased'];
+  markCheckoutAbandoned: ManagedCheckout['recordAbandoned'];
+  confirmCheckoutRelease: ManagedCheckout['confirmRelease'];
+  checkoutRecords: ManagedCheckout['records'];
   executionAllowed(sessionId: string, passId: string): boolean;
   executionPlan(sessionId: string, passId: string): PlanningRecord | undefined;
   passSpec(sessionId: string, passId: string): PlanPassSpec | undefined;
@@ -96,16 +97,12 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
         }
         if (!(await deps.passCanRelease(sessionId, pass.id, record.intent.path, repositoryRoot)))
           throw new Error('Pass release requires reported assignments and idle native work');
-        const { integratedRevision } = await confirmPassWorktreeReleased(
+        const { integratedRevision } = await deps.confirmCheckoutRelease(
           repositoryRoot,
           record,
           command.integratedRevision,
         );
-        const released = deps.store.putRecord(sessionId, passWorktreeRecords, {
-          ...record,
-          integratedRevision,
-          state: 'released',
-        });
+        const released = deps.markCheckoutReleased(sessionId, record, integratedRevision);
         recordCommit({ command: 'pass.worktree.release', passId: pass.id });
         deps.emit({ type: 'worktree.changed', sessionId });
         return released;
@@ -120,8 +117,8 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
         const pass = deps.store.getPass(sessionId, command.passId);
         if (!deps.executionPlan(sessionId, pass.id) || pass.status === 'completed')
           throw new Error('Only an unfinished managed Pass may be abandoned');
-        const records = deps.store
-          .records<PassWorktreeRecord>(sessionId, passWorktreeRecords)
+        const records = deps
+          .checkoutRecords(sessionId)
           .filter((record) => record.passId === pass.id && record.state !== 'released');
         for (const record of records)
           if (
@@ -132,8 +129,7 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
             })
           )
             throw new Error('Use authorized cleanup for the integrated Pass checkout');
-        for (const record of records)
-          deps.store.putRecord(sessionId, passWorktreeRecords, { ...record, abandoned: true });
+        for (const record of records) deps.markCheckoutAbandoned(sessionId, record);
         return recordStoredCommand(
           recordCommit,
           command.type,

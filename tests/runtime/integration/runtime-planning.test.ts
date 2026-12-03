@@ -408,7 +408,16 @@ describe('authoritative planning workflow', () => {
   test.each([false, true])(
     'publishes the full Plan only to its adopted preparation scope (Goal %s)',
     async (managedGoal) => {
-      const f = await fixture(team, false, false, true, true, 'design', undefined, managedGoal);
+      const f = await fixture(
+        managedGoal ? team : defaultTeam,
+        false,
+        false,
+        true,
+        true,
+        'design',
+        undefined,
+        managedGoal,
+      );
       const id = f.snapshot.session.id;
       const leaderId = f.snapshot.members[0]!.binding!.nativeAgentId!;
       const siblingRoot = join(f.directory, 'sibling-repository');
@@ -442,7 +451,7 @@ describe('authoritative planning workflow', () => {
           ],
         });
         await answerMandatory(f);
-        const preparing = f.runtime.deliverBinding(id, leaderId, 'status');
+        const preparing = f.runtime.delivery.deliverBinding(id, leaderId, 'status');
         const goal = f.runtime.snapshot(id).goal;
         const shown = (await f.runtime.execute(id, user, {
           type: 'planning.show',
@@ -459,31 +468,121 @@ describe('authoritative planning workflow', () => {
           }),
         })) as typeof f.plan;
         const passId = approved.passIds![0]!;
-        await f.runtime.prepareDeliverCheckout({ ...preparing, passId });
-        const bindings = f.runtime
+        await f.runtime.delivery.prepareDeliverCheckout({ ...preparing, passId });
+        const bindings = f.runtime.delivery
           .deliveryScopes(id, leaderId)
           .map(({ deliveryScopeId }) =>
-            f.runtime.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
+            f.runtime.delivery.deliverBinding(id, leaderId, 'status', undefined, deliveryScopeId),
           );
         const anchor = bindings.find(({ repositoryRoot }) => repositoryRoot === f.original);
         const secondary = bindings.find(({ repositoryRoot }) => repositoryRoot === siblingRoot);
         if (!anchor || !secondary) throw new Error('Expected both authorized delivery bindings');
         const readPlan = { action: 'publish-document', document: 'plan' } as const;
         const signal = AbortSignal.timeout(1000);
-        expect(f.runtime.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
+        expect(f.runtime.delivery.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
           markdown: '# Plan\n',
           revision: approved.revision,
           requirePrivateRepository: true,
         });
-        expect(f.runtime.deliverPublicationDocument(secondary, readPlan, signal)).toBeUndefined();
+        expect(
+          f.runtime.delivery.deliverPublicationDocument(secondary, readPlan, signal),
+        ).toBeUndefined();
         if (managedGoal) {
           const readGoal = { action: 'publish-document', document: 'goal' } as const;
-          expect(f.runtime.deliverPublicationDocument(anchor, readGoal, signal)).toEqual({
+          expect(f.runtime.delivery.deliverPublicationDocument(anchor, readGoal, signal)).toEqual({
             markdown: '# Approved objective\n',
             revision: shown.presented?.goal?.revision,
             requirePrivateRepository: true,
           });
-          expect(f.runtime.deliverPublicationDocument(secondary, readGoal, signal)).toBeUndefined();
+          expect(
+            f.runtime.delivery.deliverPublicationDocument(secondary, readGoal, signal),
+          ).toBeUndefined();
+        } else {
+          const leader = { kind: 'agent' as const, nativeAgentId: leaderId };
+          const handoff = f.runtime
+            .snapshot(id)
+            .tasks.find((task) => task.requestId?.endsWith(':execution-handoff'))!;
+          const handoffAssignment = f.runtime
+            .snapshot(id)
+            .assignments.find(({ taskId }) => taskId === handoff.id)!;
+          const registerDelivery = async (repositoryRoot: string) => {
+            const integration = (await f.runtime.execute(id, leader, {
+              type: 'task.create',
+              passId,
+              repositoryRoot,
+              phase: 'integration',
+              title: 'Integrate',
+              description: 'Integrate reviewed head',
+              acceptance: 'Merge verified',
+            })) as { id: string };
+            await f.runtime.execute(id, leader, {
+              type: 'task.create',
+              passId,
+              repositoryRoot,
+              phase: 'cleanup',
+              dependencyIds: [integration.id],
+              title: 'Clean up',
+              description: 'Release the integrated checkout',
+              acceptance: 'Release verified',
+            });
+            return integration.id;
+          };
+          const anchorIntegration = await registerDelivery(f.original);
+          const siblingIntegration = await registerDelivery(siblingRoot);
+          await f.runtime.execute(id, leader, {
+            type: 'report.create',
+            assignmentId: handoffAssignment.id,
+            summary: 'Delivery registered',
+            evidence: 'Integration and cleanup Tasks exist for each repository',
+          });
+          await f.runtime.execute(id, leader, {
+            type: 'task.update',
+            taskId: handoff.id,
+            status: 'completed',
+          });
+          const snapshot = f.runtime.snapshot(id);
+          const review = snapshot.tasks.find(
+            ({ phase, repositoryRoot }) => phase === 'review' && repositoryRoot === siblingRoot,
+          )!;
+          const assignment = snapshot.assignments.find(({ taskId }) => taskId === review.id)!;
+          const reviewer = { kind: 'agent' as const, nativeAgentId: assignment.nativeAgentId };
+          const acceptance = {
+            type: 'review.create',
+            passId,
+            assignmentId: assignment.id,
+            revision: snapshot.passes.find(({ id }) => id === passId)!.revision,
+            outcome: 'accepted',
+            summary: 'Sibling repository reviewed',
+          } as const;
+          const receipt = await f.runtime.execute(id, reviewer, acceptance);
+          const verifySibling = (head: string) =>
+            f.runtime.delivery.deliverVerification(
+              { ...secondary, taskId: siblingIntegration },
+              head,
+            );
+          expect(verifySibling(sibling.startRevision).passed).toBe(true);
+          expect(
+            f.runtime.delivery.deliverVerification(
+              { ...anchor, taskId: anchorIntegration },
+              sibling.startRevision,
+            ).checks.review,
+          ).toBe('pending');
+          git(
+            '-C',
+            sibling.path,
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.test',
+            'commit',
+            '--allow-empty',
+            '--no-gpg-sign',
+            '-m',
+            'Advance after review',
+          );
+          expect(await f.runtime.execute(id, reviewer, acceptance)).toEqual(receipt);
+          expect(verifySibling(sibling.startRevision).checks.candidate).toBe('passed');
+          expect(verifySibling(git('-C', sibling.path, 'rev-parse', 'HEAD')).passed).toBe(false);
         }
       } finally {
         await f.runtime.close();
@@ -1130,6 +1229,17 @@ describe('authoritative planning workflow', () => {
               ? { kind: 'original', path: f.original }
               : { kind: 'invalid', passId: approved.passId },
           );
+          if (integrated) {
+            await expect(
+              reopened.execute(id, user, {
+                type: 'pass.worktree.release',
+                passId: approved.passId,
+              }),
+            ).resolves.toMatchObject({
+              state: 'released',
+              integratedRevision: git('rev-parse', 'main').trim(),
+            });
+          }
         } finally {
           await reopened.close();
         }

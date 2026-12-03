@@ -585,6 +585,11 @@ approved integration and cleanup. The Pass waits for verified integration and
 checkout release. A delivery blocker keeps the Pass open until resolved. A
 completed record is final.
 
+Core keeps one checkout record per repository in a managed Pass. The checkout
+owner validates the recorded worktree and its incarnation. Deliver checks the
+current approval and review before any release, records verified integration
+evidence in its journal, and retires documents only for the authorized scope.
+
 Scheduled Pass Tasks have stable request IDs, optional assignees, dependency IDs,
 named verification requirements, and exact approval scopes. Dependencies may
 change only while pending and unassigned. Self, cyclic, and cross-Pass edges are
