@@ -37,6 +37,8 @@ export type ManagedWorkspaceMcpOperation =
   | { kind: 'command'; command: RuntimeCommand }
   | { kind: 'write-document'; path: string; text: string; expectedDigest?: string };
 
+type CheckoutCheck = 'create' | 'turn';
+
 type Grant = {
   agentId: string;
   workspaceRoot: string;
@@ -142,9 +144,15 @@ export class WorkspaceMcp {
   private readonly connections = new Map<string, Connection>();
   private readonly restartApprovals = new Map<string, RestartApproval>();
   private readonly descriptors: Tool[];
-  private currentManagedCheckout?: (agentId: string, root: string) => boolean;
+  private currentManagedCheckout?: (
+    agentId: string,
+    root: string,
+    operation: CheckoutCheck,
+  ) => boolean;
 
-  setManagedCheckoutAuthorization(check: (agentId: string, root: string) => boolean): void {
+  setManagedCheckoutAuthorization(
+    check: (agentId: string, root: string, operation: CheckoutCheck) => boolean,
+  ): void {
     this.currentManagedCheckout = check;
   }
 
@@ -228,7 +236,7 @@ export class WorkspaceMcp {
 
   private async activateIndex(grant: Grant): Promise<void> {
     if (!this.repositoryIndex || !grant.repositorySearchAccess || grant.stopIndexing) return;
-    const workspace = await this.repositorySearchWorkspace(grant.agentId);
+    const workspace = await this.workspaceForGrant(grant, 'create');
     if (workspace && this.grants.get(grant.agentId) === grant && !grant.stopIndexing)
       grant.stopIndexing = this.repositoryIndex.activate(workspace);
   }
@@ -273,14 +281,14 @@ export class WorkspaceMcp {
     }
   }
 
-  private inspectWorkspace(grant: Grant) {
-    if (grant.inspectAccess) return this.workspaceForGrant(grant);
+  private inspectWorkspace(grant: Grant, operation: CheckoutCheck = 'turn') {
+    if (grant.inspectAccess) return this.workspaceForGrant(grant, operation);
   }
 
-  private async workspaceForGrant(grant: Grant) {
+  private async workspaceForGrant(grant: Grant, operation: CheckoutCheck = 'turn') {
     const workspace = await openRepositoryWorkspace(grant.workspaceRoot).catch(() => undefined);
     if (
-      !this.isCurrentGrant(grant) ||
+      !this.isCurrentGrant(grant, operation) ||
       workspace?.root !== grant.workspaceRoot ||
       workspace.identity !== grant.workspaceIdentity
     )
@@ -289,7 +297,7 @@ export class WorkspaceMcp {
       ...workspace,
       assertUnchanged: async () => {
         await workspace.assertUnchanged();
-        if (!this.isCurrentGrant(grant))
+        if (!this.isCurrentGrant(grant, operation))
           throw new Error('The workspace grant is no longer active.');
       },
     };
@@ -355,11 +363,11 @@ export class WorkspaceMcp {
     }
   }
 
-  private isCurrentGrant(grant: Grant): boolean {
+  private isCurrentGrant(grant: Grant, operation: CheckoutCheck = 'turn'): boolean {
     return (
       this.tokens.get(grant.token) === grant &&
       (!grant.workflowManaged ||
-        (this.currentManagedCheckout?.(grant.agentId, grant.workspaceRoot) ?? true))
+        (this.currentManagedCheckout?.(grant.agentId, grant.workspaceRoot, operation) ?? true))
     );
   }
 
@@ -410,7 +418,7 @@ export class WorkspaceMcp {
 
   async inspectGuidance(token: string): Promise<string | undefined> {
     const grant = this.tokens.get(token);
-    if (grant && (await this.inspectWorkspace(grant))) return this.inspectCue();
+    if (grant && (await this.inspectWorkspace(grant, 'create'))) return this.inspectCue();
   }
 
   private callWorkflowTool(grant: Grant, name: string, input: unknown) {

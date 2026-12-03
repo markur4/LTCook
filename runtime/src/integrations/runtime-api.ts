@@ -193,9 +193,18 @@ export class RuntimeApi {
   }
 
   setWorkspaceMcp(mcp: WorkspaceMcp): void {
-    mcp.setManagedCheckoutAuthorization(
-      (agentId, root) => this.runtime?.managedCodexAgent?.(agentId, root) === true,
-    );
+    mcp.setManagedCheckoutAuthorization((nativeAgentId, workspaceRoot, operation) => {
+      try {
+        const policy = this.runtime?.nativeWorkflowPolicy({
+          nativeAgentId,
+          workspaceRoot,
+          operation,
+        });
+        return policy?.managed === true && policy.workspaceRoot === workspaceRoot;
+      } catch {
+        return false;
+      }
+    });
     this.workspaceTools = { catalog: mcp.catalog, mcp };
   }
   setWorkspaceTools(catalog: ToolCatalog): void {

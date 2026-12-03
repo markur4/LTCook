@@ -904,7 +904,7 @@ async function exercise(
                         : 'ltcook_ried');
   argumentsJson = JSON.stringify(direct?.input ?? toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
-  inspectExpected = expectedCodexMode !== undefined || expectInspect;
+  inspectExpected = expectInspect;
   verifyRepositoryResult = verifyResult;
   const before = calls;
   let outcome = await agent.run(`Call ${tool}. Fixture phase ${phase}.`, {
@@ -1097,7 +1097,7 @@ async function exerciseManagedDeliver(
           assert.equal(result.local.branch, branch);
           assert.equal(result.local.head, head);
         },
-        provider === 'codex',
+        false,
       );
       if (provider === 'pi') {
         await writeFile(
@@ -1641,7 +1641,9 @@ try {
   expectedCodexMode = 'chat';
   try {
     await exercise(regularChat, 'codex_managed_reads_inventory', undefined, (text) => {
-      const { value } = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+      const payload = text.replace(/^Wall time:[^\n]*\nOutput:\n/, '');
+      assert.match(payload, /^\{/, `Managed inventory returned: ${payload.slice(0, 500)}`);
+      const { value } = JSON.parse(payload);
       assert.equal(value.workspaceRoot, chatRoot);
     });
     await exerciseInspect(regularChat, 'codex_managed_inspects_file');
@@ -1655,7 +1657,6 @@ try {
         },
       },
       (text) => assert.match(text, /exited with code 0/),
-      false,
     );
     assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
     const chatThread = (await regularChat.refresh())?.agent.runtimeInfo?.sessionId;
@@ -1671,7 +1672,6 @@ try {
         },
       },
       (text) => assert.match(text, /running with session ID/i),
-      false,
     );
     await writeFile(path.join(chatRoot, 'finish-turn.txt'), 'Turn finished');
     await delay(500);
@@ -1686,7 +1686,6 @@ try {
         },
       },
       (text) => assert.match(text, /read-only file system/i),
-      false,
     );
     assert.equal(await readFile(path.join(chatDocuments, 'PLAN.md'), 'utf8'), 'Protected document');
     await exercise(
@@ -1694,7 +1693,6 @@ try {
       'codex_regular_chat_outside_checkout',
       { nativeTool: 'exec_command', input: { cmd: 'printf outside > ../chat-outside.txt' } },
       (text) => assert.match(text, /Process exited with code/),
-      false,
     );
     assert.equal(await readFile(outsideChat, 'utf8'), 'Original outside content');
     const modeClient = createHostClient(active.listen, { clientId: 'native-permissions-fixture' });
@@ -1712,7 +1710,6 @@ try {
         input: { cmd: 'printf changed > example.txt' },
       },
       (text) => assert.match(text, /read-only file system/i),
-      false,
     );
     assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
     assert.equal((await regularChat.refresh())?.agent.runtimeInfo?.sessionId, chatThread);
@@ -1734,7 +1731,7 @@ try {
     setExpectedMode(mode) {
       expectedCodexMode = mode;
     },
-    exercise,
+    exercise: (agent, phase, input, verify) => exercise(agent, phase, input, verify, true),
   });
   const codexRepository = path.join(fixture, 'codex-repository');
   const codexWorktree = path.join(fixture, 'codex-worktree');

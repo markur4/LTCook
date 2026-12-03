@@ -1362,7 +1362,8 @@ describe('authoritative planning workflow', () => {
       const task = f.runtime
         .snapshot(first.sessionId)
         .tasks.find((item) => item.id === result.taskId);
-      expect(task?.description).toContain('RIED discovery is pending; call ltcook_ried');
+      expect(task?.description).toContain('Repository inventory is still loading');
+      expect(task?.description).not.toContain('call ltcook_ried for the inventory');
       discovery.resolve();
       await inventory.mock.results[0]!.value;
       expect(discovered).toBe(true);

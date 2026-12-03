@@ -209,6 +209,7 @@ function managedTurnParams(session, policy, params, profile, method) {
     .filter(Boolean)
     .join('\n\n');
   const workspaceTools = config?.mcp_servers?.ltcook_workspace;
+  const scopedReadApproval = workspaceTools?.default_tools_approval_mode ?? 'approve';
   const safeConfig = {
     ...(config?.model_provider && { model_provider: config.model_provider }),
     ...(config?.model_providers && { model_providers: config.model_providers }),
@@ -221,6 +222,14 @@ function managedTurnParams(session, policy, params, profile, method) {
           default_tools_approval_mode: workspaceTools?.default_tools_approval_mode,
           tools: {
             ...workspaceTools?.tools,
+            ltcook_ried: {
+              approval_mode: scopedReadApproval,
+              ...workspaceTools?.tools?.ltcook_ried,
+            },
+            ltcook_explore_file: {
+              approval_mode: scopedReadApproval,
+              ...workspaceTools?.tools?.ltcook_explore_file,
+            },
             ltcook_team: { approval_mode: 'approve' },
             ltcook_workflow_document_write: { approval_mode: 'approve' },
             ltcook_deliver: { approval_mode: 'approve' },
