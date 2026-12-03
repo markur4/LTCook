@@ -119,7 +119,7 @@ export class WorkspaceMcp {
   private readonly descriptors: Tool[];
 
   constructor(
-    private readonly tools: ToolCatalog,
+    readonly catalog: ToolCatalog,
     private readonly authority: string,
     private readonly web?: WebToolService,
     private readonly requestRestart?: (update: boolean) => Promise<Record<string, unknown>>,
@@ -133,7 +133,7 @@ export class WorkspaceMcp {
       operation: ManagedWorkspaceMcpOperation,
     ) => Promise<Record<string, unknown>>,
   ) {
-    this.descriptors = tools.definitions.map(({ name, description, inputSchema, outputSchema }) =>
+    this.descriptors = catalog.definitions.map(({ name, description, inputSchema, outputSchema }) =>
       ToolSchema.parse({
         name,
         description,
@@ -425,7 +425,7 @@ export class WorkspaceMcp {
           const repositoryWorkspace = inspect ? await this.inspectWorkspace(grant) : undefined;
           if (inspect && !repositoryWorkspace)
             throw new Error('The authorized workspace is no longer available.');
-          output = await this.tools.invoke(params.name, params.arguments ?? {}, {
+          output = await this.catalog.invoke(params.name, params.arguments ?? {}, {
             agentId: grant.agentId,
             ...(sessionId && { sessionId }),
             workspaceRoot: grant.workspaceRoot,

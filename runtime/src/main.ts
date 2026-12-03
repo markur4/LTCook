@@ -565,7 +565,6 @@ async function run(): Promise<void> {
         return { result };
       },
     );
-    api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(workspaceMcp);
     const backend = await createPaseoAgentBackend({
       telemetry,

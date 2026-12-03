@@ -283,8 +283,7 @@ export class RuntimeApi {
   private reservingIdleRestart = false;
   private stopping = false;
   private readonly shutdownController = new AbortController();
-  private workspaceMcp: WorkspaceMcp | undefined;
-  private workspaceTools: ToolCatalog | undefined;
+  private workspaceTools?: { catalog: ToolCatalog; mcp?: WorkspaceMcp };
   setConversationRecords(memory: ConversationRecords, context?: RuntimeApi['memoryContext']): void {
     this.memory = memory;
     this.memoryContext = context;
@@ -295,10 +294,10 @@ export class RuntimeApi {
   }
 
   setWorkspaceMcp(mcp: WorkspaceMcp): void {
-    this.workspaceMcp = mcp;
+    this.workspaceTools = { catalog: mcp.catalog, mcp };
   }
   setWorkspaceTools(catalog: ToolCatalog): void {
-    this.workspaceTools = catalog;
+    this.workspaceTools = { catalog };
   }
   private evals: EvalRunService | undefined;
   private instructionAudit?: InstructionAuditService;
@@ -468,8 +467,9 @@ export class RuntimeApi {
     response: import('node:http').ServerResponse,
   ): Promise<void> {
     if (request.url === '/mcp') {
-      if (this.stopping || !this.workspaceMcp) response.writeHead(503).end();
-      else await this.workspaceMcp.handle(request, response);
+      const mcp = this.workspaceTools?.mcp;
+      if (this.stopping || !mcp) response.writeHead(503).end();
+      else await mcp.handle(request, response);
       return;
     }
     const operation = (
@@ -924,12 +924,12 @@ export class RuntimeApi {
           bugScan: this.bugScan,
           bugFix: this.bugFix?.service,
           hasBugFixGrant: () => Boolean(this.bugFix?.authorization.current()),
-          catalog: this.workspaceTools,
+          catalog: this.workspaceTools?.catalog,
           workspaceServices: this.workspaceServices,
           lastDelivered: (sessionId, agentId) => this.memory?.lastDelivered(sessionId, agentId),
           readSession: (id) => this.runtime?.snapshot(id),
           registeredWorkspace: (id) => this.activation.registeredWorkspace(id),
-          readGrantedWorkspace: (id) => this.workspaceMcp?.repositorySearchWorkspace(id),
+          readGrantedWorkspace: (id) => this.workspaceTools?.mcp?.repositorySearchWorkspace(id),
           worktrees: this.services.worktrees,
           managedSessionForAgent: (id) => this.runtime?.managedSessionForAgent?.(id),
           isAgentBound: (sessionId, id) => this.runtime?.isAgentBound(sessionId, id) ?? false,
@@ -997,13 +997,14 @@ export class RuntimeApi {
         }
         if (typeof input.nativeAgentId !== 'string' || !input.nativeAgentId)
           throw new Error('A native agent identity is required.');
+        const mcp = this.workspaceTools?.mcp;
         if (request.url === '/v1/mcp/revoke') {
           this.activation.revokeRepositoryIndex(input.nativeAgentId);
-          await this.workspaceMcp?.revoke(input.nativeAgentId);
+          await mcp?.revoke(input.nativeAgentId);
           response.writeHead(200).end('{}');
           return;
         }
-        if (!this.workspaceMcp || this.stopping) {
+        if (!mcp || this.stopping) {
           response.writeHead(503).end('{}');
           return;
         }
@@ -1019,7 +1020,7 @@ export class RuntimeApi {
           this.runtime?.managedCodexAgent?.(input.nativeAgentId, input.workspaceRoot) === true;
         const workspaceFileAccess =
           !deliveryOnly && !workflowManaged && (provider === 'pi' || provider === 'codex');
-        const token = await this.workspaceMcp.grant(
+        const token = await mcp.grant(
           input.nativeAgentId,
           input.workspaceRoot,
           workspaceFileAccess,
@@ -1027,7 +1028,7 @@ export class RuntimeApi {
           deliveryOnly || workflowManaged,
           workflowManaged,
         );
-        const inspectGuidance = await this.workspaceMcp.inspectGuidance(token);
+        const inspectGuidance = await mcp.inspectGuidance(token);
         response.writeHead(200).end(JSON.stringify({ token, inspectGuidance }));
         return;
       }
@@ -1180,7 +1181,7 @@ export class RuntimeApi {
       if (toolRoute) {
         await handleToolRoute(toolRoute, parsed, response, actor, {
           runtime,
-          catalog: this.workspaceTools,
+          catalog: this.workspaceTools?.catalog,
           registeredWorkspace: (id) => this.activation.registeredWorkspace(id),
         });
         return;
@@ -1296,7 +1297,7 @@ export class RuntimeApi {
   }
   async close(): Promise<void> {
     this.beginShutdown();
-    await this.workspaceMcp?.close();
+    await this.workspaceTools?.mcp?.close();
     if (this.server)
       await new Promise<void>((resolve, reject) =>
         this.server!.close((error) => (error ? reject(error) : resolve())),

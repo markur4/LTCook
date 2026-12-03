@@ -769,7 +769,6 @@ async function start() {
       },
     ),
   );
-  api.setWorkspaceTools(tools);
   await api.listen();
   host = await startPaseoHost({
     node: process.env.LTCOOK_TEST_NODE ?? 'node',

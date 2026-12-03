@@ -420,7 +420,6 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     managedDeliverTool(() => runtime, path.join(fixture, 'runtime')),
     createInspectTool(),
   ]);
-  api.setWorkspaceTools(catalog);
   api.setWorkspaceMcp(
     new WorkspaceMcp(catalog, authority, undefined, undefined, undefined, undefined, (agentId) =>
       runtime.deliverSession(agentId),

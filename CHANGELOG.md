@@ -517,6 +517,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- Managed Pi reports the reason when a RIED request is denied, the assigned
+  checkout changes, or the inventory service is unavailable.
+
 - BugFix accepts unused Git filters, including global Git LFS settings, and
   shows the specific setup blocker when it cannot bind the repair checkout.
 - BugHunter findings open their saved GitHub issues even when repair is blocked.

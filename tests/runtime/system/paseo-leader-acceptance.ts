@@ -19,7 +19,7 @@ import {
 import { catalogModelAliases } from '../../../runtime/src/models/aliases.js';
 import { TeamRegistry } from '../../../runtime/src/integrations/team-loader.js';
 import { ConversationRecords } from '../../../runtime/src/session-memory/conversation.js';
-import type { MemoryMessage } from '../../../runtime/src/paseo-plugin/server/memory-text.js';
+import type { MemoryMessage } from '../../../runtime/src/session-memory/message.js';
 import { PastedDocuments } from '../../../runtime/src/session-memory/pasted-documents.js';
 import type { MemorySourceMessage } from '../../../runtime/src/session-memory/units.js';
 import { createSessionMemoryTool } from '../../../runtime/src/tools/session-memory.js';
@@ -274,7 +274,6 @@ try {
   api.setRuntime(runtime);
   const memoryTool = createSessionMemoryTool(memory);
   const tools = new ToolCatalog([memoryTool]);
-  api.setWorkspaceTools(tools);
   api.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
   api.setPastedDocuments(pastedDocuments);
   activation.setWorkspaceActivator(async (request) =>
@@ -416,7 +415,6 @@ try {
   api.setRuntime(runtime);
   const reopenedTool = createSessionMemoryTool(memory);
   const reopenedTools = new ToolCatalog([reopenedTool]);
-  api.setWorkspaceTools(reopenedTools);
   api.setWorkspaceMcp(new WorkspaceMcp(reopenedTools, listen));
   await runtime.openSession({
     id: leaderId,

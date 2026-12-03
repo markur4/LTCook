@@ -785,7 +785,6 @@ acceptance: try {
   api.setRuntime(runtime);
   const repoSearch = createRepoSearchTool(colgrep);
   const tools = new ToolCatalog([repoSearch, createRepoLocateTool(repoSearch)]);
-  api.setWorkspaceTools(tools);
   api.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
   const { catalog, acceptObservation, resolveAuditSession } = createPaseoCatalog({
     api: host.api,

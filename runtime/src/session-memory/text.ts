@@ -1,7 +1,5 @@
 import { countCharacters, estimateCharacters, estimateTokens } from '@ltcook/model-contracts';
 
-export type { MemoryMessage } from './memory-source.js';
-
 export function estimateMemoryTokens(text: string): number {
   return estimateTokens(countCharacters(text));
 }
