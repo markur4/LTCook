@@ -693,9 +693,15 @@ Use `--remove-repository` to also select the editable checkout and any environme
 inside it. AppRC rejects checkout removal if it contains configuration selected
 for retention.
 
+Before confirming removal of a native installation, close any active LTCook
+commands that hold the installed program open. If a runtime is running in the
+foreground or managed by an idle restart worker, stop it with `ltcook stop`
+and let its launcher exit before confirming. AppRC checks for active commands
+before it runs cleanup.
+
 After you confirm removal, LTCook blocks new starts and restarts for the saved
-installation. Cleanup stops the recorded runtime, waits for its process to
-exit, then stops the owned local Compose project before AppRC removes files.
+installation. Cleanup stops the recorded detached runtime, waits for its
+process to exit, then stops the owned local Compose project before AppRC removes files.
 If cleanup cannot confirm the runtime identity or exit, it preserves the data
 and reports the failure. For an older runtime without recorded ownership, use
 `ltcook stop`, confirm it exits, and use that installation's original launcher

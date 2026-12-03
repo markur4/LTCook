@@ -16,8 +16,10 @@ from pathlib import Path
 from uuid import UUID
 
 from apprc.definition.installation import (
+    InstallationError,
     InstallationInspection,
     InstallationPlacement,
+    InstallationRecord,
     InstallationSnapshot,
     OperationContext,
 )
@@ -51,7 +53,10 @@ _CONTROL_KEYS = (
     "LTCOOK_DEPLOYMENT_DIR",
     "LTCOOK_DATABASE",
 )
-_NO_AUTHORITY = "Runtime startup requires the same Ready LTCook installation."
+_NO_AUTHORITY = (
+    "A Ready LTCook installation or usable replacement or repair "
+    "of the same generation is required."
+)
 
 
 @dataclass(frozen=True)
@@ -80,15 +85,32 @@ def _inspect(directory: Path) -> InstallationInspection:
     return inspect_installation(directory, app_id="ltcook")
 
 
+def _admitted_record(
+    inspection: InstallationInspection, generation: str | None
+) -> InstallationRecord:
+    try:
+        record = inspection.require_usable()
+    except InstallationError as error:
+        raise RuntimeClientError(_NO_AUTHORITY) from error
+    if (
+        record is None
+        or record.active_runtime is None
+        or str(record.generation_id) != generation
+    ):
+        raise RuntimeClientError(_NO_AUTHORITY)
+    return record
+
+
 @contextmanager
 def runtime_start_admission(
     environment: Mapping[str, str], *, allow_uninstalled: bool = False
 ) -> Iterator[tuple[UUID, InstallationPlacement] | None]:
-    """Hold AppRC's start fence while performing a launch-side mutation.
+    """Hold AppRC's start fence while performing a runtime lifecycle mutation.
 
     The spawned process rechecks the same generation before it opens any
     managed state. An unregistered development invocation requires a missing
-    authority. Pending and retired generations cannot opt into that path.
+    authority. A usable active runtime can recover an interrupted replacement
+    or repair. A pending uninstall or retired generation fences every write.
     """
     directory = Path(environment.get(INSTALLATION_DIR, ""))
     generation = environment.get(INSTALLATION_GENERATION)
@@ -98,21 +120,10 @@ def runtime_start_admission(
     if allow_uninstalled and generation is None and inspection.status == "missing":
         yield None
         return
-    if (
-        inspection.status != "ready"
-        or inspection.record is None
-        or str(inspection.record.generation_id) != generation
-    ):
-        raise RuntimeClientError(_NO_AUTHORITY)
+    _admitted_record(inspection, generation)
     with installation_lock(directory):
-        inspection = _inspect(directory)
-        if (
-            inspection.status != "ready"
-            or inspection.record is None
-            or str(inspection.record.generation_id) != generation
-        ):
-            raise RuntimeClientError(_NO_AUTHORITY)
-        yield inspection.record.generation_id, inspection.record.placement
+        record = _admitted_record(_inspect(directory), generation)
+        yield record.generation_id, record.placement
 
 
 def _owner_file(placement: InstallationPlacement) -> Path:

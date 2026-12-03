@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
+import select
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 import pytest
 from apprc.definition.installation import EditableCheckout
@@ -111,16 +116,63 @@ def test_native_and_editable_uninstall_remove_selected_resources(
     )
     for directory in managed_directories:
         assert directory is not None and directory.is_dir()
-    removed = subprocess.run(
-        ["ltcook", "app", "uninstall", "--yes"],
+    with socket.socket() as api, socket.socket() as paseo:
+        for listener in (api, paseo):
+            listener.bind(("127.0.0.1", 0))
+        runtime_shell = dict(
+            environment,
+            LTCOOK_API_LISTEN=f"127.0.0.1:{api.getsockname()[1]}",
+            LTCOOK_PASEO_LISTEN=f"127.0.0.1:{paseo.getsockname()[1]}",
+        )
+    instance_id = str(uuid4())
+    started = subprocess.run(
+        [
+            "ltcook",
+            "launch",
+            "runtime",
+            "--restart-instance-id",
+            instance_id,
+            "--restart-generation",
+            str(record.generation_id),
+            "--detach-runtime",
+        ],
         cwd=tmp_path,
-        env=environment,
+        env=runtime_shell,
         text=True,
         capture_output=True,
         check=False,
         timeout=120,
     )
-    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert started.returncode == 0, started.stdout + started.stderr
+    state_dir = record.placement.state_dir
+    assert state_dir is not None
+    owner = json.loads(
+        (state_dir / ".ltcook-runtime/owner.json").read_text(encoding="utf-8")
+    )["owner"]
+    assert owner["instanceId"] == instance_id
+    descriptor = os.pidfd_open(owner["pid"])
+    try:
+        assert not select.select([descriptor], [], [], 0)[0]
+        removed = subprocess.run(
+            ["ltcook", "app", "uninstall", "--yes"],
+            cwd=tmp_path,
+            env=environment,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
+        assert removed.returncode == 0, removed.stdout + removed.stderr
+        assert select.select([descriptor], [], [], 10)[0], (
+            "Detached runtime still alive"
+        )
+    finally:
+        if not select.select([descriptor], [], [], 0)[0]:
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        os.close(descriptor)
     _wait_for_removal(authority, metadata.identity.app_id)
     assert not command.exists()
     for directory in managed_directories:

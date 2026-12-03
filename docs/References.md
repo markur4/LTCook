@@ -197,8 +197,9 @@ including settings and secrets. `--remove-repository` selects the editable
 checkout for removal. AppRC rejects that option if the checkout contains
 configuration selected for retention.
 Hooks are declared once in `[tool.apprc.distribution.hooks]`. Initialization
-prepares prerequisites. Cleanup verifies the recorded runtime instance and its
-process exit, then stops the recorded LTCook Compose project. The pending AppRC
+prepares prerequisites. AppRC checks for active managed command leases before
+invoking the cleanup hook. Cleanup verifies the recorded detached runtime instance
+and its process exit, then stops the recorded LTCook Compose project. The pending AppRC
 uninstall operation blocks runtime admission through resource removal and
 installation retirement. AppRC owns directory removal and removes symbolic
 links without following their targets. No application file inventory is required.

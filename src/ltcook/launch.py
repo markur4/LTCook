@@ -613,19 +613,20 @@ def _open_existing_runtime(
             ) from error
 
 
-def _run_foreground_runtime(
+def _run_runtime(
     launch: LaunchConfig,
     shell: Mapping[str, str],
     *,
     verbose: bool = False,
     restart_instance_id: UUID | None = None,
+    detached: bool = False,
 ) -> int:
-    """Run explicit server-only startup while preserving terminal output and Ctrl+C."""
+    """Start the owner and attach to it unless the restart requested detachment."""
     child = start_runtime(
         launch.environment,
         workspace_root=launch.workspace_root,
         shell_environment=shell,
-        detached=False,
+        detached=detached,
         restart_instance_id=restart_instance_id,
     )
     try:
@@ -644,6 +645,8 @@ def _run_foreground_runtime(
         restart_instance_id
     ):
         raise RuntimeClientError("Another runtime won the restart launch race.")
+    if detached:
+        return 0
     if child.process.poll() == 75:
         if launch.workspace_root is None:
             typer.echo("Reusing LTCook runtime.")
@@ -666,13 +669,18 @@ def _run_foreground_runtime(
 
 
 def _prepare_runtime_launch(
-    workspace: Path | None, shell: Mapping[str, str], *, services_only: bool = False
+    workspace: Path | None,
+    shell: Mapping[str, str],
+    *,
+    services_only: bool = False,
+    restart_generation: UUID | None = None,
 ) -> LaunchConfig:
     """Keep first-run secret preparation within the captured lifecycle authority."""
+    snapshot = APP_RC.installation(environment=shell).inspect().snapshot
+    if restart_generation is not None and snapshot.generation_id != restart_generation:
+        raise RuntimeClientError("The registered installation changed before restart.")
     environment: dict[str, str] = {}
-    stamp_runtime_installation(
-        environment, APP_RC.installation(environment=shell).inspect().snapshot
-    )
+    stamp_runtime_installation(environment, snapshot)
     with runtime_start_admission(environment, allow_uninstalled=services_only):
         ensure_service_secrets(shell)
         return resolve_launch(workspace, original_environment=shell)
@@ -687,16 +695,28 @@ def launch_runtime(
     restart_instance_id: Annotated[
         UUID | None, typer.Option("--restart-instance-id", hidden=True)
     ] = None,
+    restart_generation: Annotated[
+        UUID | None, typer.Option("--restart-generation", hidden=True)
+    ] = None,
+    detach: Annotated[bool, typer.Option("--detach-runtime", hidden=True)] = False,
 ) -> None:
     """Start the global runtime or explicitly open a project session.
 
     :param workspace: Optional project directory to open when starting.
     :param restart_instance_id: Identify the sole owner candidate for a registered restart.
+    :param restart_generation: Installation authority captured by the restart caller.
+    :param detach: Release the launcher's slot lease once a detached owner is ready.
     :return: None.
     """
     shell = _shell_environment(os.environ)
     try:
-        launch = _prepare_runtime_launch(workspace, shell)
+        if (restart_instance_id is None) != (restart_generation is None) or (
+            detach and restart_instance_id is None
+        ):
+            raise RuntimeClientError("Incomplete LTCook restart authority.")
+        launch = _prepare_runtime_launch(
+            workspace, shell, restart_generation=restart_generation
+        )
         status = probe_runtime(launch.environment)
         if restart_instance_id is not None and status is not None:
             raise RuntimeClientError(
@@ -717,8 +737,12 @@ def launch_runtime(
                 )
             return
         raise typer.Exit(
-            _run_foreground_runtime(
-                launch, shell, verbose=verbose, restart_instance_id=restart_instance_id
+            _run_runtime(
+                launch,
+                shell,
+                verbose=verbose,
+                restart_instance_id=restart_instance_id,
+                detached=detach,
             )
         )
     except RuntimeClientError as error:

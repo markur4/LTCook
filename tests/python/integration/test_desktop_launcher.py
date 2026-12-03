@@ -203,6 +203,60 @@ def _wait_for_owner_events(
 
 @pytest.mark.skipif(shutil.which("bun") is None, reason="Bun runs the owner fixture.")
 @pytest.mark.integration
+def test_detached_restart_requires_the_saved_generation_and_releases_the_launcher(
+    tmp_path: Path,
+) -> None:
+    environment = _environment(tmp_path)
+    directory = installation_directory("ltcook", environment=environment)
+    saved = inspect_installation(directory, app_id="ltcook").record
+    assert saved is not None
+    instance_id = str(uuid4())
+    command = _command(
+        "launch", "runtime", "--detach-runtime", "--restart-instance-id", instance_id
+    )
+    stale = subprocess.run(
+        [*command, "--restart-generation", str(uuid4())],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert stale.returncode != 0
+    assert "installation changed before restart" in stale.stderr
+    assert not Path(environment["LTCOOK_DATABASE"]).exists()
+    assert not (
+        Path(environment["LTCOOK_DEPLOYMENT_DIR"]) / "logs/backend.log"
+    ).exists()
+
+    try:
+        started = subprocess.run(
+            [*command, "--restart-generation", str(saved.generation_id)],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert started.returncode == 0, started.stderr
+        status = probe_runtime(environment)
+        assert isinstance(status, RuntimeStatus)
+        assert status.instance_id == instance_id
+    finally:
+        if probe_runtime(environment) is not None:
+            stopped = subprocess.run(
+                _command("stop"),
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            assert stopped.returncode == 0, stopped.stderr
+
+
+@pytest.mark.skipif(shutil.which("bun") is None, reason="Bun runs the owner fixture.")
+@pytest.mark.integration
 def test_uninstall_fences_starts_and_waits_after_the_owner_listener_closes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -22,6 +22,11 @@ from ltcook._runtime_client import (
     probe_runtime,
     redact_runtime_token,
 )
+from ltcook._runtime_lifecycle import (
+    INSTALLATION_DIR,
+    INSTALLATION_GENERATION,
+    runtime_start_admission,
+)
 from ltcook.config.app import APP_RC
 from ltcook.launch import resolve_launch
 from ltcook_distr.payload.app_lifecycle._build import packaged_build
@@ -75,27 +80,36 @@ def save_restart_result(
 ) -> None:
     """Save the update and replacement outcomes separately for this installation."""
     target = _result_path(environment, installed)
+    authority = {
+        INSTALLATION_DIR: str(installed.directory),
+        INSTALLATION_GENERATION: str(installed.generation),
+    }
     try:
-        no_links(target)
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        write_json(
-            target,
-            {
-                "generation": str(installed.generation),
-                "registration_revision": result.registration_revision,
-                "build_fingerprint": result.status.build_fingerprint
-                if result.status
-                else None,
-                "instance_id": result.status.instance_id if result.status else None,
-                "update_exit": result.update_exit if update else None,
-                "update_error": redact_runtime_token(result.update_error, environment)
-                if result.update_error
-                else None,
-                "runtime_error": redact_runtime_token(result.start_error, environment)
-                if result.start_error
-                else None,
-            },
-        )
+        with runtime_start_admission(authority):
+            no_links(target)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            write_json(
+                target,
+                {
+                    "generation": str(installed.generation),
+                    "registration_revision": result.registration_revision,
+                    "build_fingerprint": result.status.build_fingerprint
+                    if result.status
+                    else None,
+                    "instance_id": result.status.instance_id if result.status else None,
+                    "update_exit": result.update_exit if update else None,
+                    "update_error": (
+                        redact_runtime_token(result.update_error, environment)
+                        if result.update_error
+                        else None
+                    ),
+                    "runtime_error": (
+                        redact_runtime_token(result.start_error, environment)
+                        if result.start_error
+                        else None
+                    ),
+                },
+            )
     except (OSError, SetupError) as error:
         raise RuntimeClientError(
             "Could not save the last LTCook restart result."
@@ -280,8 +294,19 @@ def _start_registered(
             subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
         )
     instance_id = str(uuid4())
+    command = [
+        str(launcher),
+        "launch",
+        "runtime",
+        "--restart-instance-id",
+        instance_id,
+        "--restart-generation",
+        str(installed.generation),
+    ]
+    if detached:
+        command.append("--detach-runtime")
     process = subprocess.Popen(
-        [str(launcher), "launch", "runtime", "--restart-instance-id", instance_id],
+        command,
         env=dict(shell),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -291,6 +316,7 @@ def _start_registered(
     )
     deadline = time.monotonic() + _START_SECONDS
     while time.monotonic() < deadline:
+        code = process.poll()
         status = probe_runtime(environment)
         if isinstance(status, RuntimeStatus):
             if status.instance_id == previous_instance_id:
@@ -306,7 +332,7 @@ def _start_registered(
                     "The registered installation changed during startup."
                 )
             return status
-        if (code := process.poll()) is not None:
+        if code is not None:
             raise RuntimeClientError(
                 f"The registered runtime launch exited before readiness (exit {code}). "
                 "Inspect LTCook's runtime logs or run ltcook serve."

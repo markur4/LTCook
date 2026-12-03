@@ -11,6 +11,7 @@ import tarfile
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import pytest
@@ -20,10 +21,15 @@ from apprc.definition.installation import (
     InstallationOperation,
     InstallationPlacement,
     InstallationRecord,
+    InstallationTarget,
     OperationContext,
+    ProjectSnapshot,
+    RuntimeSelection,
+    RuntimeSlot,
 )
 from apprc.definition.paths import Layout
 from apprc.user_files.installation.coordination import installation_lock, write_record
+from apprc.user_files.installation.discovery import inspect_installation
 
 from ltcook_distr.payload.app_lifecycle import _colgrep, prepare_runtime
 from ltcook_distr.payload.app_lifecycle._build import (
@@ -715,6 +721,53 @@ def pending_uninstall(tmp_path: Path) -> OperationContext:
     with installation_lock(directory):
         write_record(directory, record, expected_revision=None)
     return OperationContext(directory, operation_id, generation_id, placement)
+
+
+@pytest.mark.parametrize("kind", ["replace", "repair"])
+def test_runtime_admission_preserves_recovery_of_the_active_runtime(
+    pending_uninstall: OperationContext, kind: Literal["replace", "repair"]
+) -> None:
+    from ltcook._runtime_lifecycle import (
+        INSTALLATION_DIR,
+        INSTALLATION_GENERATION,
+        runtime_start_admission,
+    )
+
+    directory = pending_uninstall.directory
+    with installation_lock(directory):
+        inspection = inspect_installation(directory, app_id="ltcook")
+        record = inspection.record
+        assert record is not None
+        active = RuntimeSlot(
+            uuid4(),
+            ProjectSnapshot("1" * 64, "2" * 64, "3" * 40),
+            RuntimeSelection("3.13"),
+            version="0.1.0",
+            python_version="3.13.1",
+        )
+        recovered = replace(
+            record,
+            active_runtime=active,
+            operation=InstallationOperation(
+                operation_id=uuid4(),
+                kind=kind,
+                phase="failed",
+                intended=InstallationTarget(
+                    record.identity,
+                    record.placement,
+                    replace(active, slot_id=uuid4(), version=None, python_version=None),
+                ),
+                placement=record.placement,
+            ),
+        )
+        write_record(directory, recovered, expected_revision=inspection.revision)
+    environment = {
+        INSTALLATION_DIR: str(directory),
+        INSTALLATION_GENERATION: str(record.generation_id),
+    }
+
+    with runtime_start_admission(environment) as admitted:
+        assert admitted == (record.generation_id, record.placement)
 
 
 def test_uninstall_cleanup_stops_owned_services_without_removing_data(
