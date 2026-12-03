@@ -523,6 +523,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- A saved Task report or exact Plan approval survives a follow-up scheduling
+  failure. Core can recover with the original report or approval and avoids
+  duplicate native handoffs.
+
 - Managed Pi reports the reason when a RIED request is denied, the assigned
   checkout changes, or the inventory service is unavailable.
 

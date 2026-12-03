@@ -569,6 +569,14 @@ The runtime's `pass.create` record tracks a Pass and can reference a Plan
 document through `planRef`. Review covers the current candidate. The full Team
 requires independent review, and the minimal Team permits self-review.
 
+Core records whether a report or exact Plan approval was saved before its
+follow-up work ran. If scheduling fails after the write, recovery can read the
+same report or approval and continue using its existing identity. A native
+send with an uncertain outcome requires reconciliation before replay. The
+native member lifecycle owns agent creation and binding reconciliation.
+NativeWorkflowAuthority still checks live bindings, approved checkouts and
+assignments for each authorization decision.
+
 For an approved managed Pass with GitHub delivery, the Leader registers each
 repository's integration Task and its dependent cleanup Task. When the Team
 requires review or a final review Task is registered, the scheduler gates

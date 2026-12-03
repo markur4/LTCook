@@ -1,3 +1,4 @@
+import { runCommittedFollowUp, type CommandReceipt } from './command-outcome.js';
 import { allowsRestrictedTool } from '../tools/capabilities.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -439,7 +440,12 @@ export class PlanningWorkflow {
     }
     return passSpecs;
   }
-  async execute(session: Session, actor: RuntimeActor, command: RuntimeCommand): Promise<unknown> {
+  async execute(
+    session: Session,
+    actor: RuntimeActor,
+    command: RuntimeCommand,
+    recordCommit?: (receipt: CommandReceipt) => void,
+  ): Promise<unknown> {
     const sessionId = session.id;
     if (command.type === 'planning.start' || command.type === 'planning.design.start') {
       this.user(actor);
@@ -748,7 +754,15 @@ export class PlanningWorkflow {
           throw new Error('An exact registered Plan revision is required');
         if (record.stage === 'approved') {
           if (command.goal) this.dependencies.verifyApprovedGoal?.(session, record, command.goal);
-          await this.dependencies.scheduleExecution(session, record);
+          const receipt = {
+            command: 'planning.approve',
+            planId: record.id,
+            revision: record.revision,
+          } as const;
+          recordCommit?.(receipt);
+          await runCommittedFollowUp(receipt, () =>
+            this.dependencies.scheduleExecution(session, record),
+          );
           return this.projected(record);
         }
         if (
@@ -787,7 +801,15 @@ export class PlanningWorkflow {
           : undefined;
         if (command.goal && !startGoal) throw new Error('This Plan has no verified Goal to start');
         const approved = this.store.approvePlan(record, startGoal);
-        await this.dependencies.scheduleExecution(session, approved);
+        const receipt = {
+          command: 'planning.approve',
+          planId: approved.id,
+          revision: record.revision,
+        } as const;
+        recordCommit?.(receipt);
+        await runCommittedFollowUp(receipt, () =>
+          this.dependencies.scheduleExecution(session, approved),
+        );
         return this.projected(approved);
       }
       default:
