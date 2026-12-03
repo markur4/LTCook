@@ -1060,7 +1060,9 @@ class FixtureCodexAgents extends FixtureDeliveryAgents {
 async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseoHost>>) {
   const apiOwner = api;
   assert(apiOwner);
-  const managedWorkspace = await realpath(workspace);
+  const nativeWorkspace = path.join(fixture, 'managed-codex-workspace');
+  await mkdir(nativeWorkspace);
+  const managedWorkspace = await realpath(nativeWorkspace);
   const controlState = path.join(fixture, 'codex-workflow-core');
   await mkdir(controlState, { recursive: true });
   const outside = path.join(controlState, 'owner-credential-canary');
