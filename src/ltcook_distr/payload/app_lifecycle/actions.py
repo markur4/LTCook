@@ -26,6 +26,11 @@ from apprc.definition.maintenance import (
 from apprc.definition.paths import ResourceKind
 from filelock import FileLock
 
+from ltcook._runtime_lifecycle import (
+    initialize_runtime_ownership,
+    quiesce_uninstall_runtime,
+)
+
 from ._common import SetupError, extract_archive, no_links, run
 
 
@@ -42,6 +47,8 @@ def initialize(context: OperationContext) -> None:
     appdata = context.placement.appdata_dir
     if appdata is None:
         raise SetupError("LTCook AppRC appdata path is required for setup.")
+    if context.placement.state_dir is not None:
+        initialize_runtime_ownership(context)
     environment = dict(os.environ)
     payload = resources.files("ltcook_distr").joinpath("bundle.zip")
     with (
@@ -56,11 +63,13 @@ def initialize(context: OperationContext) -> None:
 
 
 def cleanup(context: OperationContext) -> None:
-    """Stop the owned Compose project before AppRC removes managed data.
+    """Quiesce the recorded runtime and Compose project before data removal.
 
     :param context: Saved operation authority and recorded resource placement.
     :return: None. AppRC owns filesystem removal after this callback succeeds.
     """
+    if context.placement.state_dir is not None:
+        quiesce_uninstall_runtime(context)
     appdata = context.placement.appdata_dir
     if appdata is not None:
         _stop_owned_services(appdata / "deployment")

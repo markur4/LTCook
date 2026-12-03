@@ -8,8 +8,10 @@ import os
 import shutil
 import sys
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 
+from ltcook._runtime_lifecycle import runtime_start_admission
 from ltcook.launch import resolve_launch
 
 
@@ -58,10 +60,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     command.extend(("runtime/src/main.ts", *runtime_arguments))
     try:
-        os.execvpe(bun, command, launch.environment)
+        auxiliary = bool(
+            (
+                runtime_arguments
+                and runtime_arguments[0] in {"model-launch", "service-action"}
+            )
+            or {"--help", "-h", "--version"}.intersection(runtime_arguments)
+        )
+        with (
+            nullcontext()
+            if auxiliary
+            else runtime_start_admission(launch.environment, allow_uninstalled=True)
+        ):
+            os.execvpe(bun, command, launch.environment)
     except OSError as exc:
         print(f"Cannot start Bun executable {bun!r}: {exc}", file=sys.stderr)
         return 127
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     return 0
 
 

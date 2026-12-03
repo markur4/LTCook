@@ -147,8 +147,6 @@ async function run(): Promise<void> {
   const databasePath = process.env.LTCOOK_DATABASE;
   const apiListen = process.env.LTCOOK_API_LISTEN;
   const paseoListen = process.env.LTCOOK_PASEO_LISTEN;
-  const teams = await TeamRegistry.load(appRoot);
-  const team = workspaceRoot ? teams.resolve(teamSelection) : undefined;
   const apiToken = process.env.LTCOOK_API_TOKEN;
   if (!apiToken) {
     throw new Error(
@@ -156,6 +154,34 @@ async function run(): Promise<void> {
         'service credentials, or set LTCOOK_API_TOKEN through AppRC.',
     );
   }
+  const lifecyclePython = process.env.LTCOOK_INTERNAL_LIFECYCLE_PYTHON;
+  if (!lifecyclePython || !path.isAbsolute(lifecyclePython)) {
+    throw new Error('LTCook runtime startup requires a verified AppRC launch.');
+  }
+  const sourceRuntime = process.versions.bun !== undefined;
+  const executingSource =
+    sourceRuntime &&
+    fileURLToPath(import.meta.url) === path.join(appRoot, 'runtime', 'src', 'main.ts');
+  const admission = childProcess.spawnSync(
+    lifecyclePython,
+    [
+      '-m',
+      'ltcook._runtime_lifecycle',
+      String(process.pid),
+      instanceId,
+      ...(executingSource ? ['--development'] : []),
+    ],
+    { timeout: 35_000, windowsHide: true },
+  );
+  if (admission.status === EX_TEMPFAIL) {
+    process.exitCode = EX_TEMPFAIL;
+    return;
+  }
+  if (admission.status !== 0) {
+    throw new Error('LTCook runtime ownership could not be established for startup.');
+  }
+  const teams = await TeamRegistry.load(appRoot);
+  const team = workspaceRoot ? teams.resolve(teamSelection) : undefined;
   await fs.mkdir(deploymentRoot, { recursive: true, mode: 0o700 });
   const canonicalDeploymentRoot = await fs.realpath(deploymentRoot);
   let canonicalDatabasePath = databasePath ?? '';
@@ -255,7 +281,6 @@ async function run(): Promise<void> {
         'AppRC did not resolve required native runtime paths; launch through `ltcook launch runtime`.',
       );
     }
-    const sourceRuntime = process.versions.bun !== undefined;
     const installedRuntime =
       !sourceRuntime && appRoot === path.join(canonicalDeploymentRoot, 'app');
     const receipt = z
@@ -286,9 +311,6 @@ async function run(): Promise<void> {
       : createHash('sha256')
           .update(await fs.readFile(fileURLToPath(import.meta.url)))
           .digest('hex');
-    const executingSource =
-      sourceRuntime &&
-      fileURLToPath(import.meta.url) === path.join(appRoot, 'runtime', 'src', 'main.ts');
     const sourceRevision = executingSource
       ? await cleanSourceRevision(await fs.realpath(appRoot))
       : deployedBuild?.sourceRevision;

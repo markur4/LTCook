@@ -399,14 +399,14 @@ def start_runtime(
     restart_instance_id: UUID | None = None,
 ) -> StartedRuntime:
     """Spawn one owner candidate with durable output and original shell provenance."""
+    from ltcook._runtime_lifecycle import runtime_start_admission
+
     native = Path(environment["LTCOOK_JS_ROOT"]) / "runtime" / "dist" / "main.js"
     node = environment["LTCOOK_NODE_EXECUTABLE"]
-    path = _backend_path(environment)
     child_environment = dict(environment)
     child_environment["LTCOOK_SHELL_PROVENANCE"] = json.dumps(
         dict(shell_environment), separators=(",", ":")
     )
-    child_environment["LTCOOK_BACKEND_LOG_PATH"] = str(path)
     creationflags = 0
     if detached and os.name == "nt":
         creationflags = (
@@ -415,30 +415,35 @@ def start_runtime(
     command = [node, str(native)]
     if restart_instance_id is not None:
         command.extend(("--restart-instance-id", str(restart_instance_id)))
-    with _open_log(path, append=True) as output:
-        offset = os.fstat(output.fileno()).st_size
-        if not Path(node).is_file() or not native.is_file():
-            message = (
-                "Runtime prerequisites are not prepared; re-run the LTCook installer "
-                "to prepare prerequisites."
-            )
-            output.write(f"[launcher.prerequisites-missing] {message}\n".encode())
-            raise RuntimeClientError(message)
-        try:
-            process = subprocess.Popen(
-                command,
-                cwd=workspace_root,
-                env=child_environment,
-                stdin=subprocess.DEVNULL if detached else None,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                close_fds=True,
-                start_new_session=detached and os.name == "posix",
-                creationflags=creationflags,
-            )
-        except OSError as error:
-            output.write(f"[launcher.spawn-failed] OS error {error.errno}\n".encode())
-            raise
+    with runtime_start_admission(environment):
+        path = _backend_path(environment)
+        child_environment["LTCOOK_BACKEND_LOG_PATH"] = str(path)
+        with _open_log(path, append=True) as output:
+            offset = os.fstat(output.fileno()).st_size
+            if not Path(node).is_file() or not native.is_file():
+                message = (
+                    "Runtime prerequisites are not prepared; re-run the LTCook installer "
+                    "to prepare prerequisites."
+                )
+                output.write(f"[launcher.prerequisites-missing] {message}\n".encode())
+                raise RuntimeClientError(message)
+            try:
+                process = subprocess.Popen(
+                    command,
+                    cwd=workspace_root,
+                    env=child_environment,
+                    stdin=subprocess.DEVNULL if detached else None,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    close_fds=True,
+                    start_new_session=detached and os.name == "posix",
+                    creationflags=creationflags,
+                )
+            except OSError as error:
+                output.write(
+                    f"[launcher.spawn-failed] OS error {error.errno}\n".encode()
+                )
+                raise
     return StartedRuntime(process, offset)
 
 
@@ -635,51 +640,16 @@ def follow_runtime_logs(
             follower.close()
 
 
-def stop_runtime(
-    environment: Mapping[str, str],
-    *,
-    when_idle: bool = False,
-    expected_instance_id: str | None = None,
-    expected_build_fingerprint: str | None = None,
-) -> int:
-    """Stop only the authenticated observed instance, optionally reserving idle Paseo.
-
-    :param environment: Resolved launch credentials and installation identity.
-    :param when_idle: Require an atomic Paseo idle reservation before shutdown.
-    :param expected_instance_id: Fail when the queued job's runtime was replaced.
-    :param expected_build_fingerprint: Require the active owner's verified build.
-    :return: Process exit status after the stop is confirmed.
-    """
-    status = probe_runtime(environment)
-    if expected_instance_id is not None and (
-        not isinstance(status, RuntimeStatus)
-        or status.instance_id != expected_instance_id
-    ):
-        raise RuntimeClientError(
-            "The queued restart runtime changed or is unavailable."
-        )
-    if status is None:
-        print("LTCook runtime is not running.")
-        return 0
-    if status == "starting":
-        raise RuntimeClientError(
-            "The runtime is still starting or unresponsive; retry ltcook stop when ready."
-        )
-    if (
-        expected_build_fingerprint is not None
-        and status.build_fingerprint != expected_build_fingerprint
-    ):
-        raise RuntimeClientError(
-            "The running LTCook runtime differs from the installed build."
-        )
-    if when_idle and not status.idle_restart:
-        raise RuntimeClientError("This runtime does not support restarting when idle.")
+def request_runtime_stop(
+    environment: Mapping[str, str], instance_id: str, *, when_idle: bool = False
+) -> None:
+    """Submit an authenticated shutdown request for one observed instance."""
     request = _request(
         environment,
         "/v1/runtime/stop",
-        {"instanceId": status.instance_id, "whenIdle": True}
+        {"instanceId": instance_id, "whenIdle": True}
         if when_idle
-        else {"instanceId": status.instance_id},
+        else {"instanceId": instance_id},
     )
     try:
         with _HTTP.open(request, timeout=8 if when_idle else 1) as response:
@@ -725,6 +695,53 @@ def stop_runtime(
         raise RuntimeClientError(
             "Could not confirm the runtime stop request."
         ) from error
+
+
+def stop_runtime(
+    environment: Mapping[str, str],
+    *,
+    when_idle: bool = False,
+    expected_instance_id: str | None = None,
+    expected_build_fingerprint: str | None = None,
+) -> int:
+    """Stop only the authenticated observed instance, optionally reserving idle Paseo.
+
+    :param environment: Resolved launch credentials and installation identity.
+    :param when_idle: Require an atomic Paseo idle reservation before shutdown.
+    :param expected_instance_id: Fail when the queued job's runtime was replaced.
+    :param expected_build_fingerprint: Require the active owner's verified build.
+    :return: Process exit status after the stop is confirmed.
+    """
+    from ltcook._runtime_lifecycle import wait_for_recorded_runtime_exit
+
+    status = probe_runtime(environment)
+    if expected_instance_id is not None and (
+        not isinstance(status, RuntimeStatus)
+        or status.instance_id != expected_instance_id
+    ):
+        raise RuntimeClientError(
+            "The queued restart runtime changed or is unavailable."
+        )
+    if status is None:
+        print("LTCook runtime is not running.")
+        return 0
+    if status == "starting":
+        raise RuntimeClientError(
+            "The runtime is still starting or unresponsive; retry ltcook stop when ready."
+        )
+    if (
+        expected_build_fingerprint is not None
+        and status.build_fingerprint != expected_build_fingerprint
+    ):
+        raise RuntimeClientError(
+            "The running LTCook runtime differs from the installed build."
+        )
+    if when_idle and not status.idle_restart:
+        raise RuntimeClientError("This runtime does not support restarting when idle.")
+    request_runtime_stop(environment, status.instance_id, when_idle=when_idle)
+    if wait_for_recorded_runtime_exit(environment, status.instance_id):
+        print("LTCook runtime stopped.")
+        return 0
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         current = _probe_pinned(environment, status.instance_id)

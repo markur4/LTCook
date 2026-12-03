@@ -30,6 +30,10 @@ from ltcook._runtime_client import (
     start_runtime,
     wait_for_runtime,
 )
+from ltcook._runtime_lifecycle import (
+    runtime_start_admission,
+    stamp_runtime_installation,
+)
 from ltcook.config.app import APP_RC
 from ltcook.config.bundle import LtcookConfig
 from ltcook.config.model_aliases import (
@@ -274,6 +278,7 @@ def resolve_launch(
         environment.update(
             section.current_env_mapping(prefixed=True, include_empty=True)
         )
+    stamp_runtime_installation(environment, global_resolved.paths.installation)
     # > Runtime services maintain the whole host, so project overlays cannot
     # > replace their user settings. Deliberate shell exports still apply.
     for section in (
@@ -660,6 +665,19 @@ def _run_foreground_runtime(
     )
 
 
+def _prepare_runtime_launch(
+    workspace: Path | None, shell: Mapping[str, str], *, services_only: bool = False
+) -> LaunchConfig:
+    """Keep first-run secret preparation within the captured lifecycle authority."""
+    environment: dict[str, str] = {}
+    stamp_runtime_installation(
+        environment, APP_RC.installation(environment=shell).inspect().snapshot
+    )
+    with runtime_start_admission(environment, allow_uninstalled=services_only):
+        ensure_service_secrets(shell)
+        return resolve_launch(workspace, original_environment=shell)
+
+
 @launch_cli.command("runtime")
 def launch_runtime(
     workspace: Annotated[Path | None, typer.Option("--workspace")] = None,
@@ -677,9 +695,8 @@ def launch_runtime(
     :return: None.
     """
     shell = _shell_environment(os.environ)
-    ensure_service_secrets(shell)
-    launch = resolve_launch(workspace, original_environment=shell)
     try:
+        launch = _prepare_runtime_launch(workspace, shell)
         status = probe_runtime(launch.environment)
         if restart_instance_id is not None and status is not None:
             raise RuntimeClientError(
@@ -712,8 +729,7 @@ def desktop_command(*, verbose: bool = False) -> int:
     """Start or reuse the global owner, open Paseo, and attach its logs."""
     try:
         shell = _shell_environment(os.environ)
-        ensure_service_secrets(shell)
-        launch = resolve_launch(None, original_environment=shell)
+        launch = _prepare_runtime_launch(None, shell)
         child = None
         status = probe_runtime(launch.environment)
         if status is None:
@@ -754,8 +770,9 @@ def service_action(action: str, workspace: Path) -> None:
     """
     shell = _shell_environment(os.environ)
     if action == "start":
-        ensure_service_secrets(shell)
-    launch = resolve_launch(workspace, original_environment=shell)
+        launch = _prepare_runtime_launch(workspace, shell, services_only=True)
+    else:
+        launch = resolve_launch(workspace, original_environment=shell)
     assert launch.workspace_root is not None
     native = Path(launch.environment["LTCOOK_JS_ROOT"]) / "runtime" / "dist" / "main.js"
     node = launch.environment["LTCOOK_NODE_EXECUTABLE"]

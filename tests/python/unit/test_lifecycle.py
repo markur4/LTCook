@@ -5,11 +5,25 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import tarfile
 import zipfile
+from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
+from apprc.definition.installation import (
+    EditableCheckout,
+    InstallationIdentity,
+    InstallationOperation,
+    InstallationPlacement,
+    InstallationRecord,
+    OperationContext,
+)
+from apprc.definition.paths import Layout
+from apprc.user_files.installation.coordination import installation_lock, write_record
 
 from ltcook_distr.payload.app_lifecycle import _colgrep, prepare_runtime
 from ltcook_distr.payload.app_lifecycle._build import (
@@ -581,7 +595,9 @@ def test_initialize_uses_pending_appdata_and_keeps_extracted_bundle_alive(
     appdata.mkdir()
     owner = appdata / ".apprc-owner.json"
     owner.write_text("pending-owner", encoding="utf-8")
-    context = SimpleNamespace(placement=SimpleNamespace(appdata_dir=appdata))
+    context = SimpleNamespace(
+        placement=SimpleNamespace(appdata_dir=appdata, state_dir=None)
+    )
     observed: dict[str, Path] = {}
 
     monkeypatch.setattr(actions.resources, "files", lambda _package: tmp_path)
@@ -662,14 +678,48 @@ def test_cache_clear_removes_only_ltcook_cache(tmp_path: Path) -> None:
     assert (unrelated / "keep").read_text() == "preserve"
 
 
+@pytest.fixture
+def pending_uninstall(tmp_path: Path) -> OperationContext:
+    directory = tmp_path / "installation"
+    state = tmp_path / "state"
+    state.mkdir()
+    placement = InstallationPlacement(
+        layout=Layout(),
+        appdata_dir=tmp_path / "appdata",
+        state_dir=state,
+        capabilities=frozenset({"appdata", "state"}),
+    )
+    generation_id = uuid4()
+    operation_id = uuid4()
+    record = InstallationRecord(
+        schema_version=3,
+        identity=InstallationIdentity("ltcook", "ltcook", "ltcook", None, ("ltcook",)),
+        command_name="ltcook",
+        generation_id=generation_id,
+        support_version="fixture",
+        placement=placement,
+        status="incomplete",
+        active_runtime=EditableCheckout(
+            tmp_path / "checkout", tmp_path / "environment"
+        ),
+        operation=InstallationOperation(
+            operation_id=operation_id,
+            kind="uninstall",
+            phase="pending",
+            intended=None,
+            placement=placement,
+            categories=frozenset({"appdata", "state"}),
+            complete=True,
+        ),
+    )
+    with installation_lock(directory):
+        write_record(directory, record, expected_revision=None)
+    return OperationContext(directory, operation_id, generation_id, placement)
+
+
 def test_uninstall_cleanup_stops_owned_services_without_removing_data(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pending_uninstall: OperationContext
 ) -> None:
-    from uuid import uuid4
-
-    from apprc.definition.installation import InstallationPlacement, OperationContext
-    from apprc.definition.paths import Layout
-
     from ltcook_distr.payload.app_lifecycle import actions
 
     appdata = tmp_path / "appdata"
@@ -679,60 +729,82 @@ def test_uninstall_cleanup_stops_owned_services_without_removing_data(
     sentinel.write_text("owned")
     stopped = []
     monkeypatch.setattr(actions, "_stop_owned_services", stopped.append)
-    context = OperationContext(
-        tmp_path / "installation",
-        uuid4(),
-        uuid4(),
-        InstallationPlacement(
-            layout=Layout(), appdata_dir=appdata, capabilities=frozenset({"appdata"})
-        ),
-    )
-
-    actions.cleanup(context)
+    actions.cleanup(pending_uninstall)
 
     assert stopped == [deployment]
     assert sentinel.read_text() == "owned"
 
 
 def test_uninstall_cleanup_preserves_data_when_services_cannot_be_stopped(
-    tmp_path: Path,
+    tmp_path: Path, pending_uninstall: OperationContext
 ) -> None:
-    from uuid import uuid4
-
-    from apprc.definition.installation import InstallationPlacement, OperationContext
-    from apprc.definition.paths import Layout
-
     from ltcook_distr.payload.app_lifecycle.actions import cleanup
 
     deployment = tmp_path / "appdata" / "deployment"
     deployment.mkdir(parents=True)
     receipt = deployment / "services.json"
     receipt.write_text("invalid receipt")
-    context = OperationContext(
-        tmp_path / "installation",
-        uuid4(),
-        uuid4(),
-        InstallationPlacement(
-            layout=Layout(),
-            appdata_dir=deployment.parent,
-            capabilities=frozenset({"appdata"}),
-        ),
-    )
-
     with pytest.raises(SetupError, match="invalid LTCook receipt"):
-        cleanup(context)
+        cleanup(pending_uninstall)
 
     assert receipt.read_text() == "invalid receipt"
 
 
-def test_uninstall_cleanup_needs_no_business_credentials(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_uninstall_cleanup_rejects_unproven_previous_runtime_before_services(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pending_uninstall: OperationContext
 ) -> None:
-    from uuid import uuid4
+    from ltcook_distr.payload.app_lifecycle import actions
 
-    from apprc.definition.installation import InstallationPlacement, OperationContext
-    from apprc.definition.paths import Layout
+    deployment = tmp_path / "appdata" / "deployment"
+    deployment.mkdir(parents=True)
+    previous_runtime = deployment / "runtime.json"
+    previous_runtime.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        actions, "_stop_owned_services", lambda _path: pytest.fail("services altered")
+    )
 
+    with pytest.raises(ValueError, match="runtime ownership is unavailable"):
+        actions.cleanup(pending_uninstall)
+
+    assert previous_runtime.is_file()
+
+
+@pytest.mark.skipif(
+    sys.platform not in {"linux", "win32", "darwin"},
+    reason="AppRC process-exit handles are limited to supported native platforms.",
+)
+def test_process_exit_wait_is_bound_to_the_recorded_process_start() -> None:
+    from apprc.distribution.runtime._process_waiter import process_start_token
+
+    from ltcook._runtime_lifecycle import RuntimeOwner, _boot_id, _process_exit
+
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(20)"]
+    ) as child:
+        try:
+            owner = RuntimeOwner(
+                child.pid, process_start_token(child.pid), _boot_id(), uuid4(), {}
+            )
+            stale = replace(owner, process_start=owner.process_start + "-stale")
+            with _process_exit(stale) as exited:
+                assert exited(0)
+            if owner.boot_id is not None:
+                with _process_exit(replace(owner, boot_id=uuid4())) as exited:
+                    assert exited(0)
+            with _process_exit(owner) as exited:
+                assert not exited(0)
+                assert child.poll() is None
+                child.terminate()
+                assert exited(5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+
+def test_uninstall_cleanup_needs_no_business_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pending_uninstall: OperationContext
+) -> None:
     from ltcook.config.app import APP_RC
     from ltcook_distr.payload.app_lifecycle import actions
 
@@ -770,18 +842,7 @@ def test_uninstall_cleanup_needs_no_business_credentials(
     monkeypatch.setattr(
         actions, "run", lambda *args, **kwargs: calls.append((args, kwargs))
     )
-    context = OperationContext(
-        tmp_path / "installation",
-        uuid4(),
-        uuid4(),
-        InstallationPlacement(
-            layout=Layout(),
-            appdata_dir=deployment.parent,
-            capabilities=frozenset({"appdata"}),
-        ),
-    )
-
-    actions.cleanup(context)
+    actions.cleanup(pending_uninstall)
 
     assert len(calls) == 1
     arguments, options = calls[0]

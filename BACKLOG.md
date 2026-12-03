@@ -26,15 +26,13 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
-   1. [P1 / E1 \[Tooling\] - _Quiesce the detached runtime during uninstall_](#issue-105)
-3. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
+2. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
    1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
-4. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
+3. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
    1. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
-5. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+4. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - _Investigate intermittent Agent Evals retries_](#issue-106)
-6. [Deferred](#deferred)
+5. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -106,26 +104,6 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 <a id="planned-pass--csc-follow-up-4-domain-contract-ownership"></a>
 
 [PR #214](https://github.com/markur4/LTCook/pull/214) owns CSC-22 and closes [#207](https://github.com/markur4/LTCook/issues/207) when integrated.
-
-<br>
-
----
-
-<br>
-
-# Planned Pass 4 — Detached runtime uninstall
-
-<a id="issue-105"></a>
-
-## P1 / E1 [Tooling] - _Quiesce the detached runtime during uninstall_
-
-- **Issue:** https://github.com/markur4/LTCook/issues/105
-- **Area:** `src/ltcook_distr/payload/app_lifecycle/actions.py`, `src/ltcook/_runtime_client.py`, and AppRC uninstall authority.
-- **Observed while:** Aligning uninstall with the AppRC lifecycle.
-- **Why not fixed now:** Automatic shutdown needs authenticated listener and runtime identity.
-- **Evidence:** Cleanup stops Compose. The detached Node runtime can remain live while uninstall removes managed state.
-- **Context:** The removal guide requires explicit stop commands today.
-- **Suggested next step:** Reuse the authenticated runtime stop path and fail safely when the recorded runtime cannot be confirmed stopped.
 
 <br>
 
