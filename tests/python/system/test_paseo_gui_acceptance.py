@@ -22,6 +22,18 @@ def test_native_paseo_team_flows(
 
 @pytest.mark.system
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux Chromium acceptance")
+def test_native_paseo_workflow_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use confirmed workflow state and the exact Goal approval in the packaged app."""
+    _configure_browser(monkeypatch)
+    _run_native_acceptance(
+        tmp_path, "paseo-gui-acceptance.ts", str(tmp_path), "--workflow-controls"
+    )
+
+
+@pytest.mark.system
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Chromium acceptance")
 def test_native_paseo_session_worktrees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

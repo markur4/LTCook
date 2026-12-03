@@ -207,6 +207,7 @@ export const RuntimeCommandSchema = Type.Union([
     {
       type: Type.Literal('planning.continue'),
       ...planContext,
+      expectedPresentationId: Type.Optional(MinimumString),
       checkout: Type.Optional(PassCheckoutIntentSchema),
       validationPaths: Type.Optional(
         Type.Array(MinimumString, { maxItems: 100, uniqueItems: true }),
@@ -299,6 +300,7 @@ export const RuntimeCommandSchema = Type.Union([
       type: Type.Literal('decision.answer'),
       ...planContext,
       decisionId: Type.String(),
+      expectedPrompt: Type.Optional(MinimumString),
       answer: Type.String({ minLength: 1 }),
     },
     { additionalProperties: false },

@@ -614,8 +614,19 @@ async function run(): Promise<void> {
           workspaceMcp.refreshDeliverAvailability();
         if (event.type === 'session.created' || event.type === 'worktree.changed')
           instructionAudit?.workspaceChanged();
-        if (event.type === 'worktree.changed') {
+        if (
+          [
+            'worktree.changed',
+            'workflow.mode.changed',
+            'workflow.goal.changed',
+            'planning.changed',
+            'session.initialized',
+            'scheduler.end',
+            'deliver.changed',
+          ].includes(event.type)
+        )
           worktrees.changed(event.sessionId);
+        if (event.type === 'worktree.changed') {
           void activation
             .refreshPassIndexes(
               event.sessionId,

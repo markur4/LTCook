@@ -33,6 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Managed Paseo conversations show confirmed Chat, Design, Plan, and Goal Modes
+  in the composer. Review the exact Plan in Paseo, control Goal pursuit, and
+  follow its Phase and Tasks. The bundled web app keeps the Goal indicator
+  above the focused conversation.
+
 - Deliver publishes managed Goal and Plan revisions on the authorized Plan
   anchor and retains acknowledged document links after checkout retirement.
 

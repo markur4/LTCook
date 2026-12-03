@@ -43,7 +43,16 @@ import { readTurnSkills, type RegisteredSkill } from './server/activity-uses';
 import { observeBugHunter } from './server/bughunter';
 import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/paseo-diagnostics';
 import { readSkillDocument } from './server/skill-documents';
-import { workflowDocumentRpc, WorkflowDocumentResultSchema } from './shared/workflow';
+import {
+  workflowAgentMetadataKey,
+  WorkflowGoalPursuitSchema,
+  workflowControlRpc,
+  WorkflowControlStateSchema,
+  workflowDocumentRpc,
+  WorkflowDocumentResultSchema,
+  workflowReviewRpc,
+  workflowStateSubscription,
+} from './shared/workflow';
 import { WORKSPACE_MCP_SERVER } from './shared/workspace-tools';
 import { SessionWorktreesSchema, sessionWorktreesSubscription } from './shared/session-worktrees';
 import { catalogDetailRpc, catalogSnapshotRpc } from './shared/catalog';
@@ -268,7 +277,7 @@ async function runtimeSessionRead(
   const native = await paseo.agents.ref(leaderAgentId).refresh();
   const profileLeader = native?.agent.provider === 'ltcook' && native.agent.id === sessionId;
   const managedLeader =
-    native?.agent.provider === 'pi' &&
+    (native?.agent.provider === 'pi' || native?.agent.provider === 'codex') &&
     native.agent.labels['ltcook.member'] === 'leader' &&
     native.agent.labels['ltcook.session'] === sessionId;
   const teamSelection = profileLeader
@@ -296,6 +305,47 @@ async function runtimeSessionRead(
 
 function runtimeSnapshot(sessionId: string, paseo: PaseoApi, leaderAgentId?: string) {
   return runtimeSessionRead('/v1/snapshot', { sessionId }, paseo, leaderAgentId);
+}
+
+async function workflowIdentity(paseo: PaseoApi, agentId: string) {
+  const native = (await paseo.agents.ref(agentId).refresh())?.agent;
+  if (!native?.cwd || native.archivedAt || native.id !== agentId) return;
+  const sessionId = native.provider === 'ltcook' ? agentId : native.labels['ltcook.session'];
+  if (!sessionId) return;
+  return { sessionId, nativeAgentId: agentId, workspaceRoot: native.cwd };
+}
+
+async function readWorkflowControl(paseo: PaseoApi, agentId: string) {
+  const identity = await workflowIdentity(paseo, agentId);
+  if (!identity) throw new Error('The active conversation has no managed LTCook Session.');
+  const state = WorkflowControlStateSchema.parse(
+    await runtimeJson('/v1/session/workflow-state', identity),
+  );
+  if (state.leaderAgentId !== identity.nativeAgentId || state.sessionId !== identity.sessionId)
+    throw new Error('The active LTCook Session binding changed.');
+  return { identity, state };
+}
+
+const workflowGoalDocument = z.object({
+  id: z.string(),
+  title: z.string(),
+  version: z.number(),
+  planId: z.string().optional(),
+  approvedRevision: z.string().optional(),
+  working: z.object({ markdown: z.string().optional() }).optional(),
+  presented: WorkflowGoalPursuitSchema.extend({
+    markdown: z.string(),
+    revision: z.string(),
+  }).optional(),
+});
+
+async function readWorkflowGoal(sessionId: string, goalId: string) {
+  return z.object({ value: workflowGoalDocument }).parse(
+    await runtimeJson('/v1/command', {
+      sessionId,
+      command: { type: 'goal.show', goalId },
+    }),
+  ).value;
 }
 
 async function listSessions(input: z.infer<typeof SessionListRequestSchema>, paseo: PaseoApi) {
@@ -921,6 +971,11 @@ export default function contribute(server: PluginServerContext) {
         mcpServers: { ...request.mcpServers, ...prepared.mcpServers },
       };
     }),
+    server.addHook('agent.create.after', async ({ agent }, { paseo }) => {
+      if (agent.metadata?.[workflowAgentMetadataKey] === agent.id) return;
+      if (agent.provider !== 'ltcook') return;
+      await paseo.agents.ref(agent.id).setMetadata({ [workflowAgentMetadataKey]: agent.id });
+    }),
     server.addHook('agent.archive.after', async ({ agent }) => {
       if (!['ltcook', 'pi', 'codex'].includes(agent.provider)) return;
       observeMemory(agent, { force: true });
@@ -1024,6 +1079,16 @@ export default function contribute(server: PluginServerContext) {
     return panelSnapshot(snapshot);
   });
   server.handle(workflowDocumentRpc, async (input, { paseo }) => {
+    if (!input.planId) {
+      if (input.document !== 'goal' || !input.goalId || !input.leaderAgentId)
+        return { kind: 'unavailable' } as const;
+      const { state } = await readWorkflowControl(paseo, input.leaderAgentId);
+      if (state.sessionId !== input.sessionId || state.goal?.id !== input.goalId)
+        return { kind: 'unavailable' } as const;
+      const goal = await readWorkflowGoal(state.sessionId, input.goalId);
+      const markdown = goal.presented?.markdown ?? goal.working?.markdown;
+      return markdown ? ({ kind: 'local', markdown } as const) : ({ kind: 'unavailable' } as const);
+    }
     const { response, detail } = await runtimeSessionRead(
       '/v1/session/workflow-document',
       input,
@@ -1032,6 +1097,127 @@ export default function contribute(server: PluginServerContext) {
     if (!response.ok)
       throw new Error(`LTCook workflow document unavailable (${response.status})${detail}`);
     return WorkflowDocumentResultSchema.parse(await response.json());
+  });
+  server.handle(workflowControlRpc, async ({ agentId, command }, { paseo }) => {
+    const identity = await workflowIdentity(paseo, agentId);
+    if (!identity) throw new Error('The active conversation has no managed LTCook Session.');
+    const confirmed = WorkflowControlStateSchema.parse(
+      await runtimeJson('/v1/session/workflow-state', { ...identity, command }),
+    );
+    if (
+      confirmed.leaderAgentId !== identity.nativeAgentId ||
+      confirmed.sessionId !== identity.sessionId
+    )
+      throw new Error('The active LTCook Session binding changed.');
+    return confirmed;
+  });
+  server.handle(workflowReviewRpc, async ({ agentId, planId }, { paseo }) => {
+    const { state } = await readWorkflowControl(paseo, agentId);
+    if (state.workflow?.planId !== planId)
+      throw new Error(
+        'The active Plan changed. Refresh the workflow and open the current revision.',
+      );
+    const { sessionId } = state;
+    const planResult = await runtimeJson('/v1/command', {
+      sessionId,
+      command: { type: 'planning.show', planId },
+    });
+    const { stage, presentationId, presented } = z
+      .object({
+        value: z.object({
+          stage: z.enum(['awaiting-approval', 'approved']),
+          presentationId: z.string(),
+          presented: z.object({
+            id: z.string(),
+            revision: z.string(),
+            markdown: z.string(),
+            passSpecs: z.unknown(),
+            goal: z.object({ id: z.string(), revision: z.string() }).optional(),
+          }),
+        }),
+      })
+      .parse(planResult).value;
+    if (presented.id !== presentationId) throw new Error('The stored Plan presentation changed.');
+    const goalId =
+      presented.goal?.id ?? (state.goal?.planId === planId ? state.goal.id : undefined);
+    const goal = goalId ? await readWorkflowGoal(sessionId, goalId) : undefined;
+    if (presented.goal && goal?.presented?.revision !== presented.goal.revision)
+      throw new Error('The Goal changed after Plan presentation. Refresh the workflow.');
+    return workflowReviewRpc.output.parse({
+      planId,
+      stage,
+      presentationId,
+      revision: presented.revision,
+      markdown: presented.markdown,
+      passSpecs: presented.passSpecs,
+      blockingDecisions: state.blockingDecisions,
+      ...(goal?.presented && {
+        goal: {
+          id: goal.id,
+          title: goal.title,
+          ...goal.presented,
+          version: goal.version,
+          approved: goal.approvedRevision === goal.presented.revision,
+        },
+      }),
+    });
+  });
+  server.handle(workflowStateSubscription, async ({ agentId }, { paseo, signal, push }) => {
+    let retry = 250;
+    while (!signal.aborted) {
+      const attempt = new AbortController();
+      const deadline = setTimeout(() => attempt.abort(), 5000);
+      let cancelReader: (() => Promise<void>) | undefined;
+      try {
+        const identity = await workflowIdentity(paseo, agentId);
+        if (!identity) throw new Error('Workflow binding unavailable.');
+        const { endpoint, headers } = runtimeConfig();
+        const response = await fetch(`${endpoint}/v1/session/workflow-state`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ ...identity, observe: true }),
+          signal: AbortSignal.any([signal, attempt.signal]) as NonNullable<
+            Parameters<typeof fetch>[1]
+          >['signal'],
+        });
+        if (!response.ok || !response.body) throw new Error('Workflow observation unavailable.');
+        const reader = response.body.getReader();
+        cancelReader = () => reader.cancel();
+        const decoder = new TextDecoder();
+        let pending = '';
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          pending += decoder.decode(value, { stream: true });
+          const frames = pending.split('\n');
+          pending = frames.pop() ?? '';
+          if (pending.length > 1_048_576 || frames.some((frame) => frame.length > 1_048_576))
+            throw new Error('Workflow observation exceeded its frame limit.');
+          for (const payload of frames) {
+            const event = workflowStateSubscription.event.parse(JSON.parse(payload));
+            if (
+              event.kind === 'snapshot' &&
+              (event.snapshot.leaderAgentId !== agentId ||
+                event.snapshot.sessionId !== identity.sessionId)
+            )
+              throw new Error('Workflow observation returned a different Session.');
+            clearTimeout(deadline);
+            retry = 250;
+            if (!signal.aborted) await push(event);
+          }
+        }
+      } catch {
+        if (signal.aborted) return;
+      } finally {
+        clearTimeout(deadline);
+        attempt.abort();
+        await cancelReader?.().catch(() => undefined);
+      }
+      if (signal.aborted) return;
+      await push({ kind: 'unavailable' });
+      await delay(retry, undefined, { signal }).catch(() => undefined);
+      retry = Math.min(retry * 2, 4000);
+    }
   });
   server.handle(openSession, async (input, { paseo }) => {
     if (!input.newSession) {
