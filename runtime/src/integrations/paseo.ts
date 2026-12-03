@@ -12,6 +12,7 @@ import {
   createPaseoApi,
   type PaseoAgent,
   type PaseoApi,
+  type PaseoAgentCreateOptions,
   type PaseoWorkspace,
 } from '@getpaseo/client';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1148,6 +1149,19 @@ function subscribeAgentLifecycle(
   };
 }
 
+export async function createCheckoutAgent(
+  api: PaseoApi,
+  options: PaseoAgentCreateOptions,
+  checkoutBound: boolean,
+) {
+  if (!checkoutBound) return api.agents.create(options);
+  const { cwd, ...configured } = options;
+  const workspace = await api.workspaces.open(cwd);
+  if (workspace.directory !== cwd)
+    throw new Error('Paseo did not bind the agent to the requested Pass checkout');
+  return workspace.agents.create(configured);
+}
+
 export async function createPaseoAgentBackend(input: {
   memoryProvenanceSecret?: string;
   api: PaseoApi;
@@ -1380,31 +1394,39 @@ export async function createPaseoAgentBackend(input: {
             throw new Error('Managed Codex requires a trusted workflow reservation.');
           signal?.throwIfAborted();
           input.reserveWorkflowAgent(nativeAgentId, options.sessionId, options.workspaceRoot);
-          const handle = await input.api.agents.create({
-            ...launch,
-            config: {
-              provider: options.codex.model ? `codex/${options.codex.model}` : 'codex',
-              ...(options.member.readOnly ? { options: { sandbox_mode: 'read-only' } } : {}),
+          const handle = await createCheckoutAgent(
+            input.api,
+            {
+              ...launch,
+              config: {
+                provider: options.codex.model ? `codex/${options.codex.model}` : 'codex',
+                ...(options.member.readOnly ? { options: { sandbox_mode: 'read-only' } } : {}),
+              },
             },
-          });
+            Boolean(options.passId),
+          );
           return state(handle);
         }
         const { env: agentEnv, model, mcpServers } = await prepare(options, nativeAgentId);
         signal?.throwIfAborted();
         const thinkingOptionId = piThinking(model.reasoning);
-        const handle = await input.api.agents.create({
-          ...launch,
-          config: {
-            provider: `pi/${model.provider}/${model.model}`,
-            ...(thinkingOptionId ? { thinkingOptionId } : {}),
-            ...(mcpServers ? { mcpServers } : {}),
+        const handle = await createCheckoutAgent(
+          input.api,
+          {
+            ...launch,
+            config: {
+              provider: `pi/${model.provider}/${model.model}`,
+              ...(thinkingOptionId ? { thinkingOptionId } : {}),
+              ...(mcpServers ? { mcpServers } : {}),
+            },
+            env: agentEnv,
+            metadata: {
+              [RESOLVED_MODEL_METADATA_KEY]: model,
+              ...(options.teamId === bugHunterTeamId ? { [BUG_HUNTER_AGENT_METADATA]: true } : {}),
+            },
           },
-          env: agentEnv,
-          metadata: {
-            [RESOLVED_MODEL_METADATA_KEY]: model,
-            ...(options.teamId === bugHunterTeamId ? { [BUG_HUNTER_AGENT_METADATA]: true } : {}),
-          },
-        });
+          Boolean(options.passId),
+        );
         return state(handle);
       } finally {
         span?.end();

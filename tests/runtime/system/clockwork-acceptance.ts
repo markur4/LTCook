@@ -4,14 +4,19 @@ import { execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createServer as createSocketServer } from 'node:net';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { GoalRecord } from '../../../runtime/src/core/goal.js';
 import { agentBearer } from '../../../runtime/src/integrations/runtime-api.js';
-import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
+import {
+  createPaseoAgentBackend,
+  createCheckoutAgent,
+  startPaseoHost,
+} from '../../../runtime/src/integrations/paseo.js';
 import team from '../../../teams/default/src/index.js';
 import type {
   AgentBackend,
+  PassCheckoutIntent,
   PlanningRecord,
   PlanPassSpec,
   RuntimeActor,
@@ -37,6 +42,12 @@ const secret = 'offline-system-fixture-token';
 const requestCounts = new Map<string, number>();
 const toolCalls: string[] = [];
 const nativeIds = new Map<string, string>();
+const checkoutAgents = new Map<string, string[]>();
+const passCheckouts = new Map<string, PassCheckoutIntent>();
+const reviewedHeads = new Map<string, string>();
+const integratedRevisions = new Map<string, string>();
+let lifecycleBackend: AgentBackend;
+let correctionSettlement: { wait: Promise<void>; held: boolean } | undefined;
 let owner: ChildProcess | undefined;
 let cachedSnapshot: SessionSnapshot;
 let sequence = 0;
@@ -99,21 +110,22 @@ async function waitFor(label: string, predicate: () => boolean | Promise<boolean
 function command(command: Record<string, unknown>) {
   return { name: 'ltcook_team', arguments: { command } };
 }
-function script(
+async function script(
   model: string,
   messages: unknown[],
-): { name: string; arguments: unknown } | undefined {
+): Promise<{ name: string; arguments: unknown } | undefined> {
   const snapshot = runtime.snapshot(sessionId);
   const memberKey = model;
   const latestUser = [...messages]
     .reverse()
     .find((entry) => (entry as { role?: string }).role === 'user');
-  const text = JSON.stringify(latestUser);
+  const text = JSON.stringify(latestUser ?? null);
   const assignment = [...snapshot.assignments]
     .reverse()
     .find(
       (entry) =>
         entry.memberKey === memberKey &&
+        text.includes(`Assignment ID: ${entry.id}.`) &&
         (['sent', 'sending'].includes(entry.status) ||
           (entry.status === 'reported' &&
             snapshot.tasks.some(
@@ -160,31 +172,19 @@ function script(
   const index = requestCounts.get(assignment.id) ?? 0;
   requestCounts.set(assignment.id, index + 1);
   if (task.requestId?.endsWith(':execution-handoff')) {
-    if (followUp) {
-      if (index === 0)
-        return command({
-          type: 'task.create',
-          passId: pass.id,
-          requestId: 'system-follow-up',
-          title: 'Verify the second checkout',
-          description:
-            'Copy the tracked baseline to a verification receipt in the dependent checkout',
-          acceptance:
-            'The receipt in the dependent checkout contains the tracked baseline evidence',
-          assigneeKey: 'senior',
-          verificationRequirements: ['local-check'],
-        });
-      if (index === 1)
-        return command({
-          type: 'report.create',
-          assignmentId: assignment.id,
-          summary: 'Registered dependent Pass verification',
-          evidence: 'One scheduled verification Task in the approved checkout',
-        });
-      if (index === 2)
-        return command({ type: 'task.update', taskId: task.id, status: 'completed' });
-      return;
-    }
+    const verificationCount = followUp ? 1 : 2;
+    if (followUp && index === 0)
+      return command({
+        type: 'task.create',
+        passId: pass.id,
+        requestId: 'system-follow-up',
+        title: 'Verify the second checkout',
+        description:
+          'Copy the tracked baseline to a verification receipt in the dependent checkout',
+        acceptance: 'The receipt in the dependent checkout contains the tracked baseline evidence',
+        assigneeKey: 'senior',
+        verificationRequirements: ['local-check'],
+      });
     if (index === 0)
       return command({
         type: 'task.create',
@@ -196,7 +196,7 @@ function script(
         assigneeKey: 'senior',
         verificationRequirements: ['local-check'],
       });
-    if (index === 1) {
+    if (!followUp && index === 1) {
       assert(original);
       return command({
         type: 'task.create',
@@ -210,15 +210,124 @@ function script(
         verificationRequirements: ['local-check'],
       });
     }
-    if (index === 2)
+    if (index === verificationCount) {
+      const verificationTask = snapshot.tasks.find(
+        ({ requestId }) => requestId === (followUp ? 'system-follow-up' : 'system-dependent'),
+      );
+      assert(verificationTask);
+      return command({
+        type: 'task.create',
+        passId: pass.id,
+        phase: 'integration',
+        title: 'Integrate the reviewed checkout locally',
+        description: 'Merge the reviewed candidate into the fixture target',
+        acceptance: 'The reviewed candidate is an ancestor of the local target',
+        dependencyIds: [verificationTask.id],
+      });
+    }
+    if (index === verificationCount + 1) {
+      const integration = snapshot.tasks.find(
+        (candidate) => candidate.passId === pass.id && candidate.phase === 'integration',
+      );
+      assert(integration);
+      return command({
+        type: 'task.create',
+        passId: pass.id,
+        phase: 'cleanup',
+        title: 'Retire the integrated checkout',
+        description: 'Release the checkout after validating local integration',
+        acceptance: 'Core records checkout release and the target merge',
+        dependencyIds: [integration.id],
+      });
+    }
+    if (index === verificationCount + 2)
       return command({
         type: 'report.create',
         assignmentId: assignment.id,
-        summary: 'Registered execution graph',
-        evidence: 'Two scheduled tasks',
+        summary: 'Registered execution and delivery Tasks',
+        evidence: 'Scheduled verification, reviewed integration, and dependent cleanup',
       });
-    if (index === 3) return command({ type: 'task.update', taskId: task.id, status: 'completed' });
+    if (index === verificationCount + 3)
+      return command({ type: 'task.update', taskId: task.id, status: 'completed' });
     return;
+  }
+  if (task.phase === 'integration' || task.phase === 'cleanup') {
+    assert.equal(index, 0, 'Local delivery must not repeat an assignment');
+    const checkout = passCheckouts.get(pass.id);
+    assert(checkout);
+    const target = `refs/heads/${checkout.targetBranch}`;
+    if (task.phase === 'integration') {
+      const candidate = reviewedHeads.get(pass.id);
+      assert(candidate);
+      assert(
+        snapshot.reviews.some(
+          ({ passId, revision, outcome }) =>
+            passId === pass.id && revision === pass.revision && outcome === 'accepted',
+        ),
+      );
+      assert.equal(git('rev-parse', `refs/heads/${checkout.branch}`), candidate);
+      assert.equal(git('symbolic-ref', 'HEAD'), target);
+      assert.equal(git('status', '--porcelain'), '');
+      git('merge', '--no-gpg-sign', '--no-ff', '--no-edit', candidate);
+      const integrated = git('rev-parse', target);
+      git('merge-base', '--is-ancestor', candidate, integrated);
+      integratedRevisions.set(pass.id, integrated);
+      return command({
+        type: 'report.create',
+        assignmentId: assignment.id,
+        summary: 'The local target contains the reviewed checkout',
+        evidence: integrated,
+        outcome: 'success',
+      });
+    }
+    const integrated = integratedRevisions.get(pass.id);
+    assert(integrated);
+    assert.equal(pass.status, 'running');
+    assert(snapshot.goal && snapshot.goal.status !== 'completed');
+    const report = {
+      type: 'report.create',
+      assignmentId: assignment.id,
+      summary: 'Retired the locally integrated checkout',
+      evidence: integrated,
+      outcome: 'success',
+    } as const;
+    await assert.rejects(
+      runtime.execute(
+        sessionId,
+        { kind: 'agent', nativeAgentId: assignment.nativeAgentId },
+        report,
+      ),
+      /Confirm the checkout release/,
+    );
+    for (const id of checkoutAgents.get(checkout.path) ?? []) {
+      await waitFor('checkout agent settles for release', async () => {
+        const observed = await lifecycleBackend.inspectLifecycle!(id);
+        return (
+          observed.state === 'archived' ||
+          ((observed.state === 'present' || observed.state === 'closed') &&
+            observed.workspaceRoot === checkout.path &&
+            !observed.pendingWork)
+        );
+      });
+      if ((await lifecycleBackend.inspectLifecycle!(id)).state !== 'archived')
+        await lifecycleBackend.close(id);
+      assert.equal((await lifecycleBackend.inspectLifecycle!(id)).state, 'archived');
+    }
+    await rm(path.join(checkout.path, 'agents/draft-pr/TODO.md'), { force: true });
+    git('worktree', 'remove', '--', checkout.path);
+    git('branch', '-d', '--', checkout.branch);
+    const release = (await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'pass.worktree.release',
+        passId: pass.id,
+        integratedRevision: integrated,
+      },
+    )) as { state: string; integratedRevision: string };
+    assert.equal(release.state, 'released');
+    assert.equal(release.integratedRevision, integrated);
+    return command(report);
   }
   const localCheck = followUp ? followUpCheck : 'test -f repaired.txt && cat repaired.txt';
   const localEvidence = followUp ? followUpEvidence : 'repaired';
@@ -227,7 +336,15 @@ function script(
       [...messages].reverse().find((entry) => (entry as { role?: string }).role === 'tool') ?? null,
     );
   if (task.phase === 'review') {
-    if (index === 0) return { name: 'bash', arguments: { command: localCheck } };
+    if (index === 0) {
+      const checkout = passCheckouts.get(pass.id);
+      assert(checkout);
+      const file = followUp ? 'follow-up.txt' : 'repaired.txt';
+      git('-C', checkout.path, 'add', '--', file);
+      git('-C', checkout.path, 'commit', '--no-gpg-sign', '-m', pass.title);
+      reviewedHeads.set(pass.id, git('-C', checkout.path, 'rev-parse', 'HEAD'));
+      return { name: 'bash', arguments: { command: localCheck } };
+    }
     if (index === 1) {
       assert(
         latestToolResult().includes(localEvidence),
@@ -254,7 +371,7 @@ function script(
           task.requestId === 'system-correction'
             ? "printf 'repaired\\n' > repaired.txt && test -s repaired.txt && cat repaired.txt"
             : task.requestId === 'system-follow-up'
-              ? `cp baseline.txt follow-up.txt && ${localCheck}`
+              ? `test -s repaired.txt && cp baseline.txt follow-up.txt && ${localCheck}`
               : localCheck,
       },
     };
@@ -319,7 +436,22 @@ const provider = createServer(async (request, response) => {
     // > Keep real native model continuations pending while the owner restarts.
     while (ownerRestart) await ownerRestart;
     await ownerRequest('snapshot');
-    const action = script(input.model, input.messages);
+    const action = await script(input.model, input.messages);
+    const settlement = correctionSettlement;
+    if (
+      settlement &&
+      !action &&
+      input.model === 'senior' &&
+      input.messages.some((message) => JSON.stringify(message).includes('Repair local fixture')) &&
+      runtime
+        .snapshot(sessionId)
+        .tasks.some(
+          ({ requestId, status }) => requestId === 'system-correction' && status === 'completed',
+        )
+    ) {
+      settlement.held = true;
+      await settlement.wait;
+    }
     if (action) toolCalls.push(action.name);
     const id = `fixture-${requests}`;
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -423,6 +555,19 @@ try {
   });
   assert.match(host.listen, /^127\.0\.0\.1:[1-9]\d*$/);
   const native = host.api;
+  // > Observe real Paseo lifecycles while keeping the fixture's scripted provider launch.
+  lifecycleBackend = await createPaseoAgentBackend({
+    api: native,
+    listProviderSubagents: host.listProviderSubagents,
+    python: 'python3',
+    runtimeApiUrl: endpoint,
+    piHome: agentHome,
+    extensionPath: path.join(root, 'runtime/dist/integrations/pi-extension.js'),
+    appNodeModules: path.join(root, 'node_modules'),
+    deploymentNode: process.env.LTCOOK_TEST_NODE ?? 'node',
+    browserAvailable: false,
+    identity: (id) => ({ token: agentBearer(secret, id), agentId: id }),
+  });
   const backend: AgentBackend = {
     async list() {
       return (await native.agents.list()).entries.map(({ agent }) => ({
@@ -432,41 +577,52 @@ try {
     },
     async create(options) {
       const id = randomUUID();
-      nativeIds.set(options.member.key, id);
-      const agent = await native.agents.create({
-        agentId: id,
-        idempotencyKey: id,
-        cwd: options.workspaceRoot,
-        title: options.member.name,
-        config: { provider: `pi/fixture/${options.member.key}`, thinkingOptionId: 'off' },
-        env: {
-          ...process.env,
-          HOME: directory,
-          PI_CODING_AGENT_DIR: agentHome,
-          PI_OFFLINE: '1',
-          LTCOOK_PI_AUTH_DIR: authHome,
-          LTCOOK_TEAM: 'default',
-          LTCOOK_MEMBER_KEY: options.member.key,
-          LTCOOK_NATIVE_AGENT_ID: id,
-          LTCOOK_SESSION: sessionId,
-          LTCOOK_SESSION_ID: sessionId,
-          LTCOOK_TEAM_ID: team.definition.id,
-          LTCOOK_TEAM_INSTANCE_ID: options.teamInstanceId,
-          LTCOOK_GUIDANCE_DIR: path.join(directory, 'guidance'),
-          LTCOOK_RUNTIME_API_URL: endpoint,
-          LTCOOK_AGENT_API_TOKEN: agentBearer(secret, id),
-          LTCOOK_API_TOKEN: '',
-          LTCOOK_READONLY: options.member.readOnly ? '1' : '0',
-          LTCOOK_BROWSER_ENABLED: 'false',
-          ...(options.passId ? { LTCOOK_PASS_WORKTREE: options.workspaceRoot } : {}),
+      if (options.passId) {
+        const prior = checkoutAgents.get(options.workspaceRoot) ?? [];
+        checkoutAgents.set(options.workspaceRoot, [...prior, id]);
+      } else {
+        nativeIds.set(options.member.key, id);
+      }
+      const parent = options.parentAgentId ?? options.leaderAgentId;
+      const agent = await createCheckoutAgent(
+        native,
+        {
+          agentId: id,
+          idempotencyKey: id,
+          cwd: options.workspaceRoot,
+          title: options.member.name,
+          ...(parent ? { parent } : {}),
+          config: { provider: `pi/fixture/${options.member.key}`, thinkingOptionId: 'off' },
+          env: {
+            ...process.env,
+            HOME: directory,
+            PI_CODING_AGENT_DIR: agentHome,
+            PI_OFFLINE: '1',
+            LTCOOK_PI_AUTH_DIR: authHome,
+            LTCOOK_TEAM: 'default',
+            LTCOOK_MEMBER_KEY: options.member.key,
+            LTCOOK_NATIVE_AGENT_ID: id,
+            LTCOOK_SESSION: sessionId,
+            LTCOOK_SESSION_ID: sessionId,
+            LTCOOK_TEAM_ID: team.definition.id,
+            LTCOOK_TEAM_INSTANCE_ID: options.teamInstanceId,
+            LTCOOK_GUIDANCE_DIR: path.join(directory, 'guidance'),
+            LTCOOK_RUNTIME_API_URL: endpoint,
+            LTCOOK_AGENT_API_TOKEN: agentBearer(secret, id),
+            LTCOOK_API_TOKEN: '',
+            LTCOOK_READONLY: options.member.readOnly ? '1' : '0',
+            LTCOOK_BROWSER_ENABLED: 'false',
+            ...(options.passId ? { LTCOOK_PASS_WORKTREE: options.workspaceRoot } : {}),
+          },
+          labels: {
+            'ltcook.session': sessionId,
+            'ltcook.team-instance': options.teamInstanceId,
+            'ltcook.team': team.definition.id,
+            'ltcook.member': options.member.key,
+          },
         },
-        labels: {
-          'ltcook.session': sessionId,
-          'ltcook.team-instance': options.teamInstanceId,
-          'ltcook.team': team.definition.id,
-          'ltcook.member': options.member.key,
-        },
-      });
+        Boolean(options.passId),
+      );
       return { id: agent.id, status: agent.status ?? 'unknown', workspaceRoot: agent.cwd };
     },
     async inspect(id) {
@@ -475,6 +631,7 @@ try {
         ? { id, status: result.agent.status ?? 'unknown', workspaceRoot: result.agent.cwd }
         : null;
     },
+    inspectLifecycle: lifecycleBackend.inspectLifecycle,
     async send(id, message) {
       await native.agents.ref(id).send(message);
     },
@@ -489,6 +646,10 @@ try {
       { execPath: process.execPath, cwd: root, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] },
     );
     owner = child;
+    const unsubscribe = lifecycleBackend.subscribeLifecycle?.((nativeAgentId, turn) => {
+      if (child.connected) child.send({ kind: 'backend-lifecycle', nativeAgentId, turn });
+    });
+    if (unsubscribe) child.once('exit', unsubscribe);
     await new Promise<void>((resolve, reject) => {
       child.once('error', reject);
       child.once('exit', (code, signal) => {
@@ -574,6 +735,7 @@ try {
       repositories: [
         {
           root: workspace,
+          baseFromPass: 'repair',
           checkout: {
             kind: 'create',
             path: followUpCheckout,
@@ -666,6 +828,9 @@ try {
   assert.equal((await readGoal()).approvedRevision, presented.goal.revision);
   assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'goal');
   const [firstPass, secondPass] = approved.passIds;
+  assert(firstPass && secondPass);
+  passCheckouts.set(firstPass, passSpecs[0]!.repositories[0]!.checkout);
+  passCheckouts.set(secondPass, passSpecs[1]!.repositories[0]!.checkout);
   const assertSecondPassPending = () => {
     const snapshot = runtime.snapshot(sessionId);
     assert.equal(snapshot.passes.find(({ id }) => id === secondPass)?.status, 'pending');
@@ -687,37 +852,37 @@ try {
       ),
   );
   assertSecondPassPending();
-  await backend.send(nativeIds.get('leader')!, 'FIXTURE_CORRECTION');
-  await waitFor('completed correction', () =>
-    runtime
-      .snapshot(sessionId)
-      .tasks.some(
-        (entry) => entry.requestId === 'system-correction' && entry.status === 'completed',
-      ),
-  );
-  await waitFor('native correction settles', async () => {
-    const correction = runtime
-      .snapshot(sessionId)
-      .tasks.find(({ requestId }) => requestId === 'system-correction');
-    const author = runtime
-      .snapshot(sessionId)
-      .assignments.find(({ taskId }) => taskId === correction?.id)?.nativeAgentId;
-    const observed = author ? await backend.inspect(author) : undefined;
-    return (
-      observed !== undefined &&
-      (observed === null || ['idle', 'ready', 'closed', 'error'].includes(observed.status))
+  let settleCorrection!: () => void;
+  correctionSettlement = {
+    held: false,
+    wait: new Promise<void>((resolve) => {
+      settleCorrection = resolve;
+    }),
+  };
+  try {
+    await backend.send(nativeIds.get('leader')!, 'FIXTURE_CORRECTION');
+    await waitFor(
+      'completed correction with a native turn still open',
+      () => correctionSettlement?.held === true,
     );
-  });
-  const corrected = await readGoal();
-  await runtime.execute(sessionId, user, {
-    type: 'goal.control',
-    goalId: goal.id,
-    expectedVersion: corrected.version,
-    action: 'pause',
-  });
+    const mode = runtime.snapshot(sessionId).sessionMode;
+    assert(mode?.mode === 'goal');
+    await runtime.execute(sessionId, user, {
+      type: 'mode.set',
+      mode: 'chat',
+      expectedRevision: mode.revision,
+    });
+    assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'goal');
+    assert.equal((await readGoal()).status, 'pausing');
+  } finally {
+    correctionSettlement = undefined;
+    settleCorrection();
+  }
   await waitFor(
-    'Goal paused at native idle boundary',
-    async () => (await readGoal()).status === 'paused',
+    'Goal paused and Chat selected at native quiescence',
+    async () =>
+      runtime.snapshot(sessionId).sessionMode?.mode === 'chat' &&
+      (await readGoal()).status === 'paused',
   );
   assertSecondPassPending();
   const before = runtime.snapshot(sessionId);
@@ -742,6 +907,7 @@ try {
   );
   const paused = await readGoal();
   assert.equal(paused.status, 'paused');
+  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'chat');
   assertSecondPassPending();
   await runtime.execute(sessionId, user, {
     type: 'goal.control',
@@ -749,15 +915,21 @@ try {
     expectedVersion: paused.version,
     action: 'resume',
   });
+  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'goal');
   await backend.send(nativeIds.get('leader')!, 'FIXTURE_RETRY');
-  await waitFor('both approved Passes and the Goal complete', async () => {
-    const snapshot = runtime.snapshot(sessionId);
-    return (
-      [firstPass, secondPass].every((passId) =>
-        snapshot.passes.some(({ id, status }) => id === passId && status === 'completed'),
-      ) && (await readGoal()).status === 'completed'
-    );
-  });
+  await waitFor('first Pass completes reviewed integration and cleanup', () =>
+    runtime
+      .snapshot(sessionId)
+      .passes.some(({ id, status }) => id === firstPass && status === 'completed'),
+  );
+  await waitFor(
+    'dependent Pass completes reviewed integration and the Goal completes',
+    async () =>
+      runtime
+        .snapshot(sessionId)
+        .passes.some(({ id, status }) => id === secondPass && status === 'completed') &&
+      (await readGoal()).status === 'completed',
+  );
   const result = runtime.snapshot(sessionId);
   assert.equal(
     result.approvals.filter(
@@ -779,23 +951,29 @@ try {
         ),
     ),
   );
-  assert.equal(await readFile(path.join(passCheckout, 'repaired.txt'), 'utf8'), 'repaired\n');
-  await assert.rejects(readFile(path.join(workspace, 'repaired.txt'), 'utf8'), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(workspace, 'repaired.txt'), 'utf8'), 'repaired\n');
+  assert.equal(
+    await readFile(path.join(workspace, 'follow-up.txt'), 'utf8'),
+    `${followUpEvidence}\n`,
+  );
+  for (const checkout of [passCheckout, followUpCheckout])
+    await assert.rejects(readFile(path.join(checkout, '.git'), 'utf8'), { code: 'ENOENT' });
   assert.equal(
     git('worktree', 'list', '--porcelain')
       .split('\n')
       .filter((line) => line.startsWith('worktree ')).length,
-    3,
+    1,
   );
-  assert.equal(
-    await readFile(path.join(followUpCheckout, 'follow-up.txt'), 'utf8'),
-    `${followUpEvidence}\n`,
-  );
-  for (const checkout of [workspace, passCheckout])
-    await assert.rejects(readFile(path.join(checkout, 'follow-up.txt'), 'utf8'), {
-      code: 'ENOENT',
-    });
+  assert.equal(git('branch', '--list', 'clockwork/*'), '');
+  assert.equal(git('rev-parse', 'main'), integratedRevisions.get(secondPass));
+  git('merge-base', '--is-ancestor', integratedRevisions.get(firstPass)!, 'main');
   for (const passId of [firstPass, secondPass]) {
+    const integration = result.tasks.find(
+      (task) => task.passId === passId && task.phase === 'integration',
+    );
+    const cleanup = result.tasks.find((task) => task.passId === passId && task.phase === 'cleanup');
+    assert(integration?.status === 'completed' && cleanup?.status === 'completed');
+    assert(cleanup.dependencyIds?.includes(integration.id));
     const revision = result.passes.find(({ id }) => id === passId)?.revision;
     assert(
       result.reviews.some(

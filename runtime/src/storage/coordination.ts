@@ -524,13 +524,18 @@ export class CoordinationStore implements CoordinationApi {
     this.updateTaskMetadata(sessionId, taskId, { assigneeKey: memberKey });
     return this.getTask(sessionId, taskId);
   }
-  retryTask(sessionId: string, input: RetryTaskInput): Task {
-    return this.transaction(() => this.retryTaskInTransaction(sessionId, input, 'failed'));
+  retryTask(
+    sessionId: string,
+    input: RetryTaskInput,
+    options?: { allowExecutionHandoff: boolean },
+  ): Task {
+    return this.transaction(() => this.retryTaskInTransaction(sessionId, input, 'failed', options));
   }
   private retryTaskInTransaction(
     sessionId: string,
     input: RetryTaskInput,
     expected: 'failed' | 'completed',
+    options?: { allowExecutionHandoff: boolean },
   ): Task {
     const previous = this.records<{ id: string; input: string }>(sessionId, 'task-retry').find(
       (record) => record.id === input.requestId,
@@ -540,7 +545,11 @@ export class CoordinationStore implements CoordinationApi {
       return this.getTask(sessionId, input.taskId);
     }
     const task = this.getTask(sessionId, input.taskId);
-    if (!task.scheduled || task.status !== expected)
+    const executionHandoff =
+      options?.allowExecutionHandoff &&
+      task.workType === 'task.execute' &&
+      task.requestId?.endsWith(':execution-handoff');
+    if ((!task.scheduled && !executionHandoff) || task.status !== expected)
       throw new Error('Only a failed scheduled Task may be retried');
     if (input.correctionTaskId) {
       const correction = this.getTask(sessionId, input.correctionTaskId);

@@ -73,6 +73,11 @@ export interface PlanningDependencies {
     goal: NonNullable<Extract<RuntimeCommand, { type: 'planning.approve' }>['goal']>,
     presentedGoal: PlanPresentation['goal'],
   ): () => void;
+  verifyApprovedGoal?(
+    session: Session,
+    plan: PlanningRecord,
+    goal: NonNullable<Extract<RuntimeCommand, { type: 'planning.approve' }>['goal']>,
+  ): void;
   satisfiedPass?(sessionId: string, passId: string): boolean | undefined;
   selectPreparationMode?(
     session: Session,
@@ -727,6 +732,7 @@ export class PlanningWorkflow {
         if (!record.revision || !presentation)
           throw new Error('An exact registered Plan revision is required');
         if (record.stage === 'approved') {
+          if (command.goal) this.dependencies.verifyApprovedGoal?.(session, record, command.goal);
           await this.dependencies.scheduleExecution(session, record);
           return this.projected(record);
         }

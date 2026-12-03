@@ -140,6 +140,7 @@ const passWorktreeRecords = 'pass-worktree';
 const passAgentRecords = 'pass-agent';
 const deliverRecords = 'deliver-operation';
 const deliverIntegrationRecords = 'deliver-integration';
+const goalReportMissing = 'The assigned native turn settled without an accepted Task report';
 const tasksDocumentMarker = '<!-- LTCook Tasks from Core -->';
 const deliverReadActions = new Set<DeliverAction>(['status', 'diff', 'history']);
 const deliverPublicationActions = new Set<DeliverAction>([
@@ -271,13 +272,14 @@ export class RuntimeController implements RuntimeControllerContract {
         if (!ready?.incarnation) throw new Error('The prepared checkout identity is unavailable');
         this.planning.adoptCheckout(session.id, record.id, checkout.path, ready.incarnation);
       },
-      selectPreparationMode: (session, mode, verify) =>
-        this.selectSessionMode(
-          session,
-          mode,
-          readSessionMode(this.store, session.id).revision,
-          verify,
-        ),
+      selectPreparationMode: async (session, mode, verify) => {
+        const selected = readSessionMode(this.store, session.id);
+        if (selected.mode === 'goal' && this.goals.active(session.id)?.status === 'preparing') {
+          verify?.();
+          return selected;
+        }
+        return this.selectSessionMode(session, mode, selected.revision, verify);
+      },
       assertGoalAvailable: (session, goalId, planId) => {
         const goal = this.goals.get(session.id, goalId);
         if (goal.status !== 'preparing' || (goal.planId && goal.planId !== planId))
@@ -312,6 +314,20 @@ export class RuntimeController implements RuntimeControllerContract {
           const current = readSessionMode(this.store, session.id);
           changeSessionMode(this.store, session.id, 'goal', current.revision);
         };
+      },
+      verifyApprovedGoal: (session, plan, approval) => {
+        const goal = this.goals.get(session.id, approval.goalId);
+        if (!goal.approvedLink)
+          throw new Error('This Plan is already approved. Start the Goal with goal.start.');
+        if (
+          goal.approvedLink.id !== plan.id ||
+          goal.approvedLink.revision !== plan.revision ||
+          goal.approvedLink.presentationId !== plan.presentationId ||
+          goal.approvedRevision !== approval.revision ||
+          this.planning.presented(session.id, plan.id)?.goal?.id !== goal.id
+        )
+          throw new Error('The Goal does not match the stored Plan approval');
+        this.goals.approved(session.id, goal.id);
       },
       satisfiedPass: (sessionId, passId) => {
         const goal = this.goalForPass(sessionId, passId);
@@ -1616,7 +1632,7 @@ export class RuntimeController implements RuntimeControllerContract {
     file: string,
   ) {
     return (
-      this.isGoalDraftFile(session, nativeAgentId, file) ||
+      this.goalDraftAllowed(session, nativeAgentId, file, 'write') ||
       this.planning.authorizeBoundTool(
         { ...session, workspaceRoot },
         nativeAgentId,
@@ -1627,16 +1643,25 @@ export class RuntimeController implements RuntimeControllerContract {
     );
   }
 
-  private isGoalDraftFile(session: Session, nativeAgentId: string, file: string): boolean {
+  private goalDraftAllowed(
+    session: Session,
+    nativeAgentId: string,
+    file: string,
+    action: 'read' | 'write',
+  ): boolean {
     const goal = this.goals.active(session.id);
+    if (goal?.status !== 'preparing' || goal.document.path !== file) return false;
+    const plan = goal.planId ? this.planning.get(session.id, goal.planId) : undefined;
+    const assigned =
+      action === 'read' && plan?.assignmentId
+        ? this.store.getAssignment(session.id, plan.assignmentId)
+        : undefined;
     if (
-      goal?.status !== 'preparing' ||
-      goal.document.path !== file ||
-      this.leaderBinding(session)?.nativeAgentId !== nativeAgentId
+      this.leaderBinding(session)?.nativeAgentId !== nativeAgentId &&
+      (assigned?.nativeAgentId !== nativeAgentId || !['sending', 'sent'].includes(assigned.status))
     )
       return false;
-    if (!goal.planId) return true;
-    const plan = this.planning.get(session.id, goal.planId);
+    if (!plan) return true;
     if (!plan.documentCheckout) return true;
     const checkout = this.checkoutRecord(session.id, this.preparationCheckoutId(plan.id));
     return Boolean(
@@ -1675,12 +1700,13 @@ export class RuntimeController implements RuntimeControllerContract {
   }
 
   private checkoutRequired(session: Session, passId: string) {
+    const repositories = this.passSpec(session.id, passId)?.repositories;
     return (
       this.evaluationPass?.passId !== passId &&
       session.teamId !== bugHunterTeamId &&
       (this.checkoutRecord(session.id, passId) !== undefined ||
-        !!this.passSpec(session.id, passId)?.repositories.length ||
-        hasGitCheckout(session.workspaceRoot))
+        !!repositories?.length ||
+        (!this.goalForPass(session.id, passId) && hasGitCheckout(session.workspaceRoot)))
     );
   }
 
@@ -2957,24 +2983,24 @@ Task to register: ${input.description}`,
   }
 
   private goalDeliveryAccepted(sessionId: string, passId: string): boolean {
+    const repositories = this.passSpec(sessionId, passId)?.repositories;
+    if (!repositories) return false;
     const tasks = this.store.listTasks(sessionId).filter((task) => task.passId === passId);
-    return this.store
-      .records<PassWorktreeRecord>(sessionId, passWorktreeRecords)
-      .filter((record) => record.passId === passId)
-      .every((record) => {
-        const delivery = tasks.filter(
-          (task) =>
-            ['integration', 'cleanup'].includes(task.phase ?? '') &&
-            (!task.repositoryRoot || task.repositoryRoot === record.repositoryRoot),
-        );
-        if (!record.remoteRepository && !delivery.length) return true;
-        return (
-          record.state === 'released' &&
-          Boolean(record.integratedRevision) &&
-          delivery.some((task) => task.phase === 'integration' && task.status === 'completed') &&
-          delivery.some((task) => task.phase === 'cleanup' && task.status === 'completed')
-        );
-      });
+    return repositories.every(({ root }) => {
+      const record = this.checkoutRecord(sessionId, passId, root);
+      if (record?.state !== 'released' || !record.integratedRevision) return false;
+      const accepted = tasks.filter(
+        (task) =>
+          task.status === 'completed' && (task.repositoryRoot ?? repositories[0]?.root) === root,
+      );
+      return accepted.some(
+        (task) =>
+          task.phase === 'integration' &&
+          accepted.some(
+            (cleanup) => cleanup.phase === 'cleanup' && cleanup.dependencyIds?.includes(task.id),
+          ),
+      );
+    });
   }
 
   private goalPassAccepted(sessionId: string, passId: string): boolean {
@@ -2985,6 +3011,7 @@ Task to register: ${input.description}`,
   }
 
   private goalPassDecision(goal: GoalRecord, plan: PlanningRecord, passId: string) {
+    if (this.store.getPass(goal.sessionId, passId).status !== 'pending') return 'ready';
     return this.goals.passDecision(goal, plan, passId, (prior) =>
       this.goalPassAccepted(goal.sessionId, prior),
     );
@@ -2998,6 +3025,7 @@ Task to register: ${input.description}`,
     return Boolean(
       goal.approvedLink &&
       plan &&
+      readSessionMode(this.store, sessionId).mode === 'goal' &&
       goal.approvedLink.revision === plan.revision &&
       ['pursuing', 'blocked'].includes(goal.status) &&
       this.goalPassDecision(goal, plan, passId) === 'ready',
@@ -3018,7 +3046,13 @@ Task to register: ${input.description}`,
     const nativeIds = new Set(assignments.map(({ nativeAgentId }) => nativeAgentId));
     for (const id of nativeIds) {
       const binding = this.boundAgent(goal.sessionId, id);
-      if (!binding) continue;
+      if (!binding) {
+        if (
+          assignments.some(({ nativeAgentId, status }) => nativeAgentId === id && status === 'sent')
+        )
+          return false;
+        continue;
+      }
       if (this.agents.inspectLifecycle) {
         const observed = await this.agents.inspectLifecycle(id).catch(() => undefined);
         if (
@@ -3071,18 +3105,41 @@ Task to register: ${input.description}`,
           throw new Error('Recover the running Pass checkout before resuming the Goal');
       }
     }
-    return this.goals.transition(session.id, goal.id, goal.version, { status: 'pursuing' });
+    const selected = readSessionMode(this.store, session.id);
+    let active: GoalRecord | undefined;
+    await this.selectSessionMode(session, 'goal', selected.revision, () => {
+      active = this.goals.transition(session.id, goal.id, goal.version, { status: 'pursuing' });
+    });
+    return active;
   }
 
   private async reconcileGoal(session: Session): Promise<void> {
     const goal = this.goals.active(session.id);
     if (!goal?.planId || !goal.approvedLink) return;
     const plan = this.planning.get(session.id, goal.planId);
-    this.goals.approved(session.id, goal.id);
+    try {
+      this.goals.approved(session.id, goal.id);
+    } catch (error) {
+      if (goal.status === 'pursuing' || goal.status === 'blocked') {
+        const blocked = this.goals.transition(session.id, goal.id, goal.version, {
+          status: 'blocked',
+          blocker:
+            error instanceof Error ? error.message : 'The approved Goal scope is unavailable',
+        });
+        if (blocked.version !== goal.version)
+          this.emit({ type: 'workflow.goal.changed', sessionId: session.id });
+      }
+      if (goal.status !== 'pausing') return;
+    }
     if (goal.status === 'pausing') {
-      if (await this.goalIsIdle(goal, plan)) {
+      if ((await this.goalIsIdle(goal, plan)) && (await this.modeLeaderIsIdle(session))) {
         const current = this.goals.active(session.id);
         if (current?.id !== goal.id || current.version !== goal.version) return;
+        const selected = readSessionMode(this.store, session.id);
+        if (goal.requestedMode && selected.mode === 'goal') {
+          changeSessionMode(this.store, session.id, goal.requestedMode, selected.revision);
+          this.emit({ type: 'workflow.mode.changed', sessionId: session.id });
+        }
         this.goals.transition(session.id, goal.id, goal.version, { status: 'paused' });
         this.emit({ type: 'workflow.goal.changed', sessionId: session.id });
       }
@@ -3274,6 +3331,7 @@ Task to register: ${input.description}`,
     const initialization = (async () => {
       await this.reconcile(session);
       await this.planning.recover(session);
+      await this.recoverGoalAssignments(session);
       this.initializedSessions.add(session.id);
       this.emit({ type: 'session.initialized', sessionId: session.id });
       await this.scheduler.schedule(session);
@@ -3499,17 +3557,9 @@ Task to register: ${input.description}`,
     }
   }
 
-  private async selectSessionMode(
-    session: Session,
-    mode: SessionMode,
-    expectedRevision: number,
-    verify?: () => void,
-  ) {
-    const current = readSessionMode(this.store, session.id);
+  private async modeLeaderIsIdle(session: Session): Promise<boolean> {
     const leader = this.leaderBinding(session);
-    if (current.revision !== expectedRevision)
-      throw new Error('Session Mode changed. Refresh the Session before retrying.');
-    if (current.mode !== mode && leader?.nativeAgentId) {
+    if (leader?.nativeAgentId) {
       const id = leader.nativeAgentId;
       const idle = this.agents.inspectLifecycle
         ? await this.agents.inspectLifecycle(id).then(
@@ -3525,11 +3575,38 @@ Task to register: ${input.description}`,
               native?.id === id && ['ready', 'idle', 'closed', 'error'].includes(native.status),
             () => false,
           );
-      if (!idle || this.leaderBinding(session)?.nativeAgentId !== id)
-        throw new Error(
-          'Wait for the native Leader to reach an idle boundary before changing Mode',
-        );
+      return idle && this.leaderBinding(session)?.nativeAgentId === id;
     }
+    return true;
+  }
+
+  private async selectSessionMode(
+    session: Session,
+    mode: SessionMode,
+    expectedRevision: number,
+    verify?: () => void,
+  ) {
+    const current = readSessionMode(this.store, session.id);
+    if (current.revision !== expectedRevision)
+      throw new Error('Session Mode changed. Refresh the Session before retrying.');
+    const active = this.goals.active(session.id);
+    if (
+      current.mode === 'goal' &&
+      mode !== 'goal' &&
+      active?.approvedLink &&
+      ['pursuing', 'blocked', 'pausing'].includes(active.status)
+    ) {
+      if (active.requestedMode && active.requestedMode !== mode)
+        throw new Error('A different Mode change is waiting for Goal work to settle');
+      this.goals.transition(session.id, active.id, active.version, {
+        status: 'pausing',
+        requestedMode: mode,
+      });
+      this.emit({ type: 'workflow.goal.changed', sessionId: session.id });
+      return current;
+    }
+    if (current.mode !== mode && !(await this.modeLeaderIsIdle(session)))
+      throw new Error('Wait for the native Leader to reach an idle boundary before changing Mode');
     if (readSessionMode(this.store, session.id).revision !== expectedRevision)
       throw new Error('Session Mode changed. Refresh the Session before retrying.');
     verify?.();
@@ -3626,7 +3703,19 @@ Task to register: ${input.description}`,
         throw new Error('Mode transitions require authenticated user authority');
       return this.selectSessionMode(session, command.mode, command.expectedRevision);
     }
-    if (command.type === 'goal.show') return this.goals.project(sessionId, command.goalId);
+    if (command.type === 'goal.show') {
+      const goal = this.goals.project(sessionId, command.goalId);
+      if (
+        goal?.status === 'preparing' &&
+        (actor.kind === 'user' ||
+          this.goalDraftAllowed(session, actor.nativeAgentId, goal.document.path, 'read'))
+      )
+        return {
+          ...goal,
+          working: { reference: goal.document, ...this.goals.read(sessionId, goal.id) },
+        };
+      return goal;
+    }
     if (
       command.type === 'goal.register' ||
       command.type === 'goal.start' ||
@@ -3661,10 +3750,12 @@ Task to register: ${input.description}`,
             throw new Error(
               'A changed pursuit strategy or evidence requirement needs a new Plan approval',
             );
-          const next = this.goals.prepareStart(sessionId, { ...command, plan }, presented?.goal);
-          const active = this.goals.commitStart(next);
           const current = readSessionMode(this.store, sessionId);
-          changeSessionMode(this.store, sessionId, 'goal', current.revision);
+          let active: GoalRecord | undefined;
+          await this.selectSessionMode(session, 'goal', current.revision, () => {
+            const next = this.goals.prepareStart(sessionId, { ...command, plan }, presented?.goal);
+            active = this.goals.commitStart(next);
+          });
           return active;
         }
         return this.controlGoal(session, command);
@@ -3676,8 +3767,20 @@ Task to register: ${input.description}`,
       command.type.startsWith('planning.') ||
       command.type.startsWith('decision.') ||
       command.type.startsWith('guidance.')
-    )
+    ) {
+      if (
+        command.type === 'planning.approve' &&
+        command.goal &&
+        actor.kind === 'user' &&
+        readSessionMode(this.store, sessionId).mode !== 'goal' &&
+        this.planning.get(sessionId, command.planId).stage !== 'approved' &&
+        !(await this.modeLeaderIsIdle(session))
+      )
+        throw new Error(
+          'Wait for the native Leader to reach an idle boundary before starting Goal',
+        );
       return this.planning.execute(session, actor, command);
+    }
 
     const executionPass = (passId: string | undefined) => {
       if (!this.scheduler.isActiveExecutionPass(sessionId, passId))
@@ -3902,7 +4005,10 @@ Task to register: ${input.description}`,
       }
       case 'task.retry':
         this.requireLeader(actor, leader);
-        return this.store.retryTask(sessionId, command);
+        return this.store.retryTask(sessionId, command, {
+          allowExecutionHandoff:
+            this.store.getTask(sessionId, command.taskId).blocker === goalReportMissing,
+        });
       case 'task.update': {
         const task = this.store.getTask(sessionId, command.taskId);
         if (
@@ -3914,6 +4020,7 @@ Task to register: ${input.description}`,
           const repositories = this.passSpec(sessionId, task.passId)?.repositories ?? [];
           const durable = repositories.filter(
             ({ root }) =>
+              this.goalForPass(sessionId, task.passId!) !== undefined ||
               plan?.preparationCheckout !== undefined ||
               this.checkoutRecord(sessionId, task.passId!, root)?.remoteRepository !== undefined ||
               repositories.length > 1,
@@ -4093,6 +4200,15 @@ Task to register: ${input.description}`,
                 !bugScan),
           },
         );
+        if (
+          reportedTask.scheduled &&
+          reportedTask.status === 'failed' &&
+          reportedTask.blocker === goalReportMissing &&
+          (reportedTask.attempt ?? 1) === (assignment.attempt ?? 1) &&
+          report.outcome === 'success' &&
+          !report.verification?.some((entry) => !entry.goalObservation && entry.result !== 'passed')
+        )
+          this.store.updateTask(sessionId, { taskId: reportedTask.id, status: 'running' });
         if (bugScan && !bugFix) {
           this.store.updateTask(sessionId, {
             taskId: assignment.taskId,
@@ -4489,12 +4605,12 @@ Task to register: ${input.description}`,
         goal?.approvedLink &&
         ['pursuing', 'pausing', 'blocked'].includes(goal.status) &&
         turn &&
-        this.initializedSessions.has(session.id) &&
         this.boundAgent(session.id, agentId)
       ) {
         this.observeGoalTurn(goal, agentId, turn);
-        this.scheduler.wake(session);
       }
+      if (goal?.approvedLink && this.initializedSessions.has(session.id))
+        this.scheduler.wake(session);
     }
   }
 
@@ -4512,7 +4628,7 @@ Task to register: ${input.description}`,
         (task.attempt ?? 1) !== (assignment.attempt ?? 1)
       )
         continue;
-      const observed = this.store.record<{ turnId: string }>(
+      const observed = this.store.record<{ turnId: string; settled?: boolean }>(
         goal.sessionId,
         'goal-assignment-turn',
         assignment.id,
@@ -4522,25 +4638,68 @@ Task to register: ${input.description}`,
           id: assignment.id,
           turnId: turn.turnId,
         });
-      } else if (
-        observed &&
-        !turn.turnId &&
-        !turn.pendingWork &&
-        assignment.status === 'sent' &&
-        (task.status === 'running' || task.status === 'pending')
-      ) {
-        this.store.updateAssignment(goal.sessionId, assignment.id, 'uncertain');
-        this.store.updateTask(goal.sessionId, {
-          taskId: task.id,
-          status: task.scheduled ? 'failed' : 'blocked',
-          blocker: 'The assigned native turn ended without an accepted Task report',
+      } else if (observed && !turn.turnId && !turn.pendingWork) {
+        this.store.putRecord(goal.sessionId, 'goal-assignment-turn', {
+          ...observed,
+          id: assignment.id,
+          settled: true,
         });
-        this.emit({
-          type: 'assignment.turn-without-report',
-          sessionId: goal.sessionId,
-          taskId: task.id,
-        });
+        if (assignment.status === 'sent') this.settleGoalAssignment(assignment);
       }
+    }
+  }
+
+  private settleGoalAssignment(assignment: Assignment): void {
+    const { sessionId, nativeAgentId } = assignment;
+    const current = this.store.getAssignment(sessionId, assignment.id);
+    if (current.status !== 'sent' && current.status !== 'uncertain') return;
+    const task = this.store.getTask(sessionId, current.taskId);
+    if (
+      !task.passId ||
+      !this.goalForPass(sessionId, task.passId)?.approvedLink ||
+      (task.attempt ?? 1) !== (current.attempt ?? 1) ||
+      (task.status !== 'running' && task.status !== 'pending')
+    )
+      return;
+    this.store.updateAssignment(sessionId, current.id, 'uncertain');
+    this.store.updateTask(sessionId, {
+      taskId: task.id,
+      status: 'failed',
+      blocker: goalReportMissing,
+    });
+    this.options.memory?.finalize(nativeAgentId);
+    this.emit({ type: 'assignment.turn-without-report', sessionId, taskId: task.id });
+  }
+
+  private async recoverGoalAssignments(session: Session): Promise<void> {
+    const goal = this.goals.active(session.id);
+    if (!goal?.approvedLink) return;
+    for (const assignment of this.store.listAssignments(session.id)) {
+      if (assignment.status !== 'sent' && assignment.status !== 'uncertain') continue;
+      const task = this.store.getTask(session.id, assignment.taskId);
+      if (!task.passId || this.goalForPass(session.id, task.passId)?.id !== goal.id) continue;
+      const binding = this.boundAgent(session.id, assignment.nativeAgentId);
+      const stored = this.store.record<{ settled?: boolean }>(
+        session.id,
+        'goal-assignment-turn',
+        assignment.id,
+      );
+      if (stored?.settled) {
+        this.settleGoalAssignment(assignment);
+        continue;
+      }
+      if (!binding || !this.agents.inspectLifecycle) continue;
+      const native = await this.agents
+        .inspectLifecycle(assignment.nativeAgentId)
+        .catch(() => undefined);
+      if (
+        native?.id === assignment.nativeAgentId &&
+        (native.state === 'archived' ||
+          ((native.state === 'present' || native.state === 'closed') &&
+            native.workspaceRoot === binding.workspaceRoot &&
+            !native.pendingWork))
+      )
+        this.settleGoalAssignment(assignment);
     }
   }
 
@@ -4952,6 +5111,14 @@ Task to register: ${input.description}`,
           confirmMemoryDelivery?.();
           if (this.store.getAssignment(assignment.sessionId, assignment.id).status === 'sending')
             this.store.updateAssignment(assignment.sessionId, assignment.id, 'sent');
+          if (
+            this.store.record<{ settled?: boolean }>(
+              session.id,
+              'goal-assignment-turn',
+              assignment.id,
+            )?.settled
+          )
+            this.settleGoalAssignment(assignment);
           this.emit({
             type: 'assignment.sent',
             sessionId: assignment.sessionId,
@@ -5051,8 +5218,16 @@ Task to register: ${input.description}`,
         return;
       }
     }
-    if (this.store.listAssignments(session.id).some((assignment) => assignment.taskId === task.id))
+    const previous = this.store
+      .listAssignments(session.id)
+      .find(
+        (assignment) =>
+          assignment.taskId === task.id && (assignment.attempt ?? 1) === (task.attempt ?? 1),
+      );
+    if (previous) {
+      if (previous.status === 'pending') await this.deliverAssignment(previous);
       return;
+    }
     const leader = this.store
       .listBindings(session.id)
       .find(
@@ -5125,11 +5300,15 @@ Task to register: ${input.description}`,
     } finally {
       clearTimeout(summaryTimer);
     }
+    const goal = this.goals.forPlan(session.id, record.id);
+    const goalContext = goal
+      ? ` Read the linked Goal ${goal.id} at ${goal.document.path} using goal.show to obtain the working text and digest. Preserve its objective, strategy and stopping conditions in the Plan scope.`
+      : '';
     const task =
       this.store.listTasks(session.id).find((task) => task.requestId === requestId) ??
       this.store.createTask(session.id, {
         title: `${workType}: ${record.title}`,
-        description: `Read the registered Design at ${record.design.path}, or create the minimum necessary Design there if absent; ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}. Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. RIED summary: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh`,
+        description: `Read the registered Design at ${record.design.path}, or create the minimum necessary Design there if absent; ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. RIED summary: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh`,
         acceptance:
           'Team-authored Plan with all six coverage topics; required user decisions are persisted',
         workType: 'design',
@@ -5206,7 +5385,7 @@ Task to register: ${input.description}`,
       if (typeof input.path !== 'string' || !path.isAbsolute(input.path))
         return { allowed: false, reason: 'Use an absolute, verified native read path' };
       if (!isWithin(policy.workspaceRoot, input.path)) {
-        if (this.isGoalDraftFile(session, nativeAgentId, input.path))
+        if (this.goalDraftAllowed(session, nativeAgentId, input.path, 'read'))
           return {
             allowed: true,
             reason: 'Registered Goal document',
@@ -5338,7 +5517,7 @@ Task to register: ${input.description}`,
     if (
       (toolName === 'write' || toolName === 'edit') &&
       typeof input.path === 'string' &&
-      this.isGoalDraftFile(session, nativeAgentId, input.path)
+      this.goalDraftAllowed(session, nativeAgentId, input.path, 'write')
     )
       return {
         allowed: true,

@@ -124,10 +124,12 @@ describe('authoritative planning workflow', () => {
     gitBacked = false,
     prepareOnly = false,
     entry: 'legacy' | 'direct' | 'design' = 'legacy',
+    nativeAgents?: FakeAgents,
   ) {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
     temporaryDirectories.push(directory);
-    const agents = verifyArchive || gitBacked ? new LifecycleAgents() : new FakeAgents();
+    const agents =
+      nativeAgents ?? (verifyArchive || gitBacked ? new LifecycleAgents() : new FakeAgents());
     const memory = verifyArchive ? lifecycleMemory() : undefined;
     agents.failSends = failSends;
     const original = gitBacked ? join(directory, 'original') : directory;
@@ -363,6 +365,16 @@ describe('authoritative planning workflow', () => {
           goal: { goalId: goal.id, revision, expectedVersion: goal.version },
         })) as typeof f.plan;
         const [first, second] = approved.passIds!;
+        await expect(
+          f.runtime.execute(id, user, {
+            ...consent,
+            goal: { goalId: goal.id, revision: '0'.repeat(64), expectedVersion: goal.version },
+          }),
+        ).rejects.toThrow('stored Plan approval');
+        await f.runtime.execute(id, user, {
+          ...consent,
+          goal: { goalId: goal.id, revision, expectedVersion: goal.version },
+        });
         const active = f.runtime.snapshot(id);
         expect(active.goal?.status).toBe('pursuing');
         expect(active.approvals).toHaveLength(1);
@@ -442,6 +454,16 @@ describe('authoritative planning workflow', () => {
         type: 'goal.show',
         goalId: goal.id,
       })) as { presented: { revision: string } };
+      await expect(
+        f.runtime.execute(id, user, {
+          ...consent,
+          goal: {
+            goalId: goal.id,
+            revision: shown.presented.revision,
+            expectedVersion: goal.version,
+          },
+        }),
+      ).rejects.toThrow('goal.start');
       await f.runtime.execute(id, user, {
         type: 'goal.start',
         goalId: goal.id,
@@ -456,10 +478,142 @@ describe('authoritative planning workflow', () => {
       expect(after.passes).toEqual(before.passes);
       expect(after.goal?.status).toBe('pursuing');
       expect(after.sessionMode?.mode).toBe('goal');
+      await f.runtime.execute(id, user, {
+        type: 'approval.create',
+        scope: after.approvals[0]!.scope,
+        decision: 'rejected',
+      });
+      expect(f.runtime.snapshot(id).goal).toMatchObject({
+        status: 'blocked',
+        blocker: expect.stringContaining('scope is unavailable'),
+      });
+      await expect(
+        f.runtime.execute(id, user, { type: 'goal.show', goalId: goal.id }),
+      ).resolves.toMatchObject({
+        status: 'blocked',
+        presented: { revision: shown.presented.revision },
+      });
     } finally {
       await f.runtime.close();
     }
   });
+
+  test.each(['held acknowledgement', 'cold restart'])(
+    'Goal preserves reportless native settlement across %s and accepts a late report',
+    async (interruption) => {
+      const agents = new LifecycleAgents();
+      const f = await fixture(team, false, false, false, false, 'direct', agents);
+      const { id } = f.snapshot.session;
+      const user = { kind: 'user' } as const;
+      let runtime = f.runtime;
+      const acknowledged = new Gate();
+      try {
+        const goal = (await runtime.execute(id, user, {
+          type: 'goal.register',
+          title: 'Recover the Goal',
+          planId: f.plan.id,
+        })) as GoalRecord;
+        await finishStages(f, 'Resolved', {
+          passSpecs: [{ key: 'proof', title: 'Evidence only', repositories: [] }],
+        });
+        await answerMandatory(f);
+        const plan = (await runtime.execute(id, user, {
+          type: 'planning.show',
+          planId: f.plan.id,
+        })) as typeof f.plan;
+        await runtime.execute(id, user, {
+          ...approval(f),
+          goal: {
+            goalId: goal.id,
+            revision: plan.presented!.goal!.revision,
+            expectedVersion: goal.version,
+          },
+        });
+        const handoff = runtime
+          .snapshot(id)
+          .tasks.find(({ requestId }) => requestId?.endsWith(':execution-handoff'))!;
+        const owner = runtime.snapshot(id).assignments.find(({ taskId }) => taskId === handoff.id)!;
+        const leader = { kind: 'agent', nativeAgentId: owner.nativeAgentId } as const;
+        const task = (await runtime.execute(id, leader, {
+          type: 'task.create',
+          passId: handoff.passId,
+          phase: 'verification',
+          title: 'Check the outcome',
+          description: 'Check the outcome',
+          acceptance: 'Record evidence',
+        })) as { id: string };
+        await runtime.execute(id, leader, {
+          type: 'report.create',
+          assignmentId: owner.id,
+          summary: 'Scheduled',
+          evidence: 'Verification registered',
+        });
+        const started = new Gate();
+        const send = agents.send.bind(agents);
+        agents.send = async (agentId, message) => {
+          await send(agentId, message);
+          if (!message.includes(`Task ID: ${task.id}.`)) return;
+          if (interruption === 'held acknowledgement') {
+            agents.publishTurn(agentId, { turnId: 'native-turn', pendingWork: true });
+            agents.publishTurn(agentId, { pendingWork: false });
+          }
+          started.resolve();
+          if (interruption === 'held acknowledgement') await acknowledged.wait();
+        };
+        const completedHandoff = runtime.execute(id, leader, {
+          type: 'task.update',
+          taskId: handoff.id,
+          status: 'completed',
+        });
+        await started.wait();
+        if (interruption === 'held acknowledgement') {
+          expect(
+            runtime.snapshot(id).assignments.find(({ taskId }) => taskId === task.id)?.status,
+          ).toBe('sending');
+          acknowledged.resolve();
+          await completedHandoff;
+        } else {
+          await completedHandoff;
+          expect(
+            runtime.snapshot(id).assignments.find(({ taskId }) => taskId === task.id)?.status,
+          ).toBe('sent');
+          await runtime.close();
+          runtime = createRuntime({
+            databasePath: f.databasePath,
+            stateDirectory: f.stateDirectory,
+            team,
+            agents,
+          });
+          await runtime.openSession({ id, workspaceRoot: f.original });
+        }
+        const settled = runtime.snapshot(id);
+        const assignment = settled.assignments.find(({ taskId }) => taskId === task.id)!;
+        expect(assignment.status).toBe('uncertain');
+        expect(settled.tasks.find(({ id }) => id === task.id)?.blocker).toContain(
+          'without an accepted Task report',
+        );
+        expect(settled.goal?.status).toBe('blocked');
+        await runtime.execute(
+          id,
+          { kind: 'agent', nativeAgentId: assignment.nativeAgentId },
+          {
+            type: 'report.create',
+            assignmentId: assignment.id,
+            outcome: 'success',
+            summary: 'Settled',
+            evidence: 'Original attempt proof',
+          },
+        );
+        expect(runtime.snapshot(id).goal?.status).toBe('completed');
+        expect(
+          runtime.snapshot(id).assignments.filter(({ taskId }) => taskId === task.id),
+        ).toHaveLength(1);
+      } finally {
+        acknowledged.resolve();
+        await runtime.close();
+      }
+    },
+  );
   test('registers independent canonical documents for direct Plan entry', async () => {
     const f = await fixture(team, false, false, false, false, 'direct');
     const id = f.snapshot.session.id;

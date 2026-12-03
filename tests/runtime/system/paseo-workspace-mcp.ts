@@ -98,7 +98,7 @@ let concurrentBash = false;
 let verifyPiProjectedHistory: { callId: string; text: string } | undefined;
 const liveModel = process.env.LTCOOK_NATIVE_PI_MODEL;
 const verifyColgrep = Boolean(process.env.LTCOOK_COLGREP_DEPLOYMENT);
-let expectedCodexMode: 'design' | 'plan' | undefined;
+let expectedCodexMode: 'design' | 'plan' | 'goal' | undefined;
 if (verifyColgrep) {
   process.env.LTCOOK_COLGREP_CACHE_DIR = path.join(fixture, 'colgrep-cache');
 }
@@ -900,7 +900,7 @@ async function exercise(
     | {
         command: Extract<
           RuntimeCommand,
-          { type: 'mode.show' | 'planning.show' | 'planning.submit' }
+          { type: 'mode.show' | 'planning.show' | 'planning.submit' | 'goal.show' }
         >;
       }
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
@@ -1296,6 +1296,44 @@ async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseo
       (content) => assert.match(content, /awaiting-approval/),
       false,
     );
+    const goal = (await runtime.execute(sessionId, user, {
+      type: 'goal.register',
+      title: 'Verify the managed draft',
+      markdown: '# Managed Goal draft\n',
+    })) as import('../../../runtime/src/workflow-api/index.js').GoalRecord;
+    await agent.reload();
+    expectedCodexMode = 'goal';
+    let goalDigest: string | undefined;
+    await exercise(
+      agent,
+      'codex_managed_goal_draft_read',
+      { command: { type: 'goal.show', goalId: goal.id } },
+      (content) => {
+        const { value } = JSON.parse(content.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+        const working = value.working;
+        assert.equal(working.markdown, '# Managed Goal draft\n');
+        assert.equal(working.reference.path, goal.document.path);
+        goalDigest = working.digest;
+        assert.match(goalDigest ?? '', /^[a-f0-9]{64}$/);
+      },
+      false,
+    );
+    const revisedGoal = '# Revised managed Goal draft\n';
+    await exercise(
+      agent,
+      'codex_managed_goal_draft_replace',
+      {
+        nativeTool: 'ltcook_workflow_document_write',
+        input: {
+          path: goal.document.path,
+          expectedDigest: goalDigest,
+          text: revisedGoal,
+        },
+      },
+      (content) => assert.match(content, /"digest"/),
+      false,
+    );
+    assert.equal(await readFile(goal.document.path, 'utf8'), revisedGoal);
   } finally {
     expectedCodexMode = undefined;
     await agent.archive();

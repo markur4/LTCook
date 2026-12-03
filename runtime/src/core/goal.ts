@@ -9,6 +9,7 @@ import type {
   PlanPassSpec,
   PlanPresentation,
   PlanningRecord,
+  SessionMode,
 } from '../workflow-api/index.js';
 import {
   planPresentation,
@@ -51,6 +52,7 @@ export interface GoalRecord {
   approvedRevision?: string;
   skippedPassIds: string[];
   blocker?: string;
+  requestedMode?: Exclude<SessionMode, 'goal'>;
 }
 
 export interface GoalRevision {
@@ -83,6 +85,7 @@ interface GoalTransition {
   status: GoalStatus;
   blocker?: string;
   skippedPassIds?: string[];
+  requestedMode?: GoalRecord['requestedMode'];
 }
 
 type ReviewedGoal = NonNullable<PlanPresentation['goal']>;
@@ -219,7 +222,8 @@ export class GoalWorkflow {
   ): (GoalRecord & { presented?: GoalRevision }) | undefined {
     const goal = goalId === undefined ? this.latest(sessionId) : this.get(sessionId, goalId);
     if (!goal) return;
-    if (goal.approvedRevision) return { ...goal, presented: this.approved(sessionId, goal.id) };
+    if (goal.approvedRevision)
+      return { ...goal, presented: this.revision(sessionId, goal.id, goal.approvedRevision) };
     if (goal.status !== 'preparing' || !goal.planId) return goal;
     const plan = this.store.record<PlanningRecord>(sessionId, 'planning', goal.planId);
     if (!plan || (plan.stage !== 'awaiting-approval' && plan.stage !== 'approved')) return goal;
@@ -553,6 +557,9 @@ export class GoalWorkflow {
     if (strategy.kind === 'conditional') {
       const condition = strategy.branches.find((branch) => branch.passKey === passKey)?.when;
       if (!condition) return 'ready';
+      const source =
+        plan.passIds?.[plan.passSpecs?.findIndex((spec) => spec.key === condition.passKey) ?? -1];
+      if (!source || !passAccepted(source)) return 'hold';
       const evidence = this.verificationResult(goal, plan, condition);
       return evidence === undefined ? 'hold' : evidence === condition.result ? 'ready' : 'skip';
     }
@@ -584,7 +591,14 @@ export class GoalWorkflow {
     if (next.status === 'blocked' && !blocker)
       throw new Error('A blocked Goal requires a concrete reason');
     const skipped = this.skippedPasses(goal, next.skippedPassIds);
-    if (next.status === goal.status && blocker === goal.blocker && skipped === goal.skippedPassIds)
+    const requestedMode =
+      next.status === 'pausing' ? (next.requestedMode ?? goal.requestedMode) : undefined;
+    if (
+      next.status === goal.status &&
+      blocker === goal.blocker &&
+      skipped === goal.skippedPassIds &&
+      requestedMode === goal.requestedMode
+    )
       return goal;
     return this.save({
       ...goal,
@@ -592,6 +606,7 @@ export class GoalWorkflow {
       version: goal.version + 1,
       blocker: terminal.has(next.status) ? undefined : blocker,
       skippedPassIds: skipped,
+      requestedMode,
     });
   }
 
