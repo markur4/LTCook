@@ -65,6 +65,7 @@ import type {
 import type { AcceptCatalogObservation } from './runtime-catalog-routes.js';
 import type { TeamRegistry } from './team-loader.js';
 import { BUG_HUNTER_AGENT_METADATA } from '../paseo-plugin/shared/bughunter.js';
+import { workflowAgentMetadataKey } from '../paseo-plugin/shared/workflow.js';
 import { WorkspacePreparationCache, type WorkspacePreparation } from './workspace-preparation.js';
 import {
   connectPaseoMaintenance,
@@ -1412,6 +1413,7 @@ export async function createPaseoAgentBackend(input: {
             input.api,
             {
               ...launch,
+              metadata: { [workflowAgentMetadataKey]: nativeAgentId },
               config: {
                 provider: options.codex.model ? `codex/${options.codex.model}` : 'codex',
                 ...(options.member.readOnly ? { options: { sandbox_mode: 'read-only' } } : {}),
@@ -1436,6 +1438,7 @@ export async function createPaseoAgentBackend(input: {
             env: agentEnv,
             metadata: {
               [RESOLVED_MODEL_METADATA_KEY]: model,
+              ...(!parent && !options.passId && { [workflowAgentMetadataKey]: nativeAgentId }),
               ...(options.teamId === bugHunterTeamId ? { [BUG_HUNTER_AGENT_METADATA]: true } : {}),
             },
           },

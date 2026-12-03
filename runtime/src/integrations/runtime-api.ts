@@ -44,7 +44,11 @@ import {
 } from './runtime-session-routes.js';
 import type { SessionActivation } from './session-activation.js';
 import type { ToolCatalog } from '../tools/catalog.js';
-import type { SessionWorktrees, WorktreeRequest } from './session-worktrees.js';
+import type { SessionWorktrees } from './session-worktrees.js';
+import {
+  WorkflowControlCommandSchema,
+  WorkflowControlStateSchema,
+} from '../paseo-plugin/shared/workflow.js';
 import { z } from 'zod';
 import type { ResolvedModel } from '../models/aliases.js';
 import type { ModelAliasSettings } from './model-alias-settings.js';
@@ -112,12 +116,14 @@ interface RuntimeApiServices {
   worktrees?: SessionWorktrees;
 }
 
-async function streamWorktrees(
+async function streamSessionState(
   worktrees: SessionWorktrees,
-  scope: WorktreeRequest,
   watchKey: string,
   response: ServerResponse,
   shutdown: AbortSignal,
+  read: (signal: AbortSignal) => Promise<unknown> | unknown,
+  fallback: object,
+  refreshInterval?: number,
 ): Promise<void> {
   const connection = new AbortController();
   const closed = () => connection.abort();
@@ -139,25 +145,16 @@ async function streamWorktrees(
     let lastFrame: string | undefined;
     while (!signal.aborted) {
       changed = false;
-      const snapshot = await worktrees
-        .read(scope, AbortSignal.any([signal, AbortSignal.timeout(3500)]))
+      const snapshot = await Promise.resolve()
+        .then(() => read(AbortSignal.any([signal, AbortSignal.timeout(3500)])))
         .catch(() => undefined);
       if (signal.aborted) break;
-      const frame = JSON.stringify(
-        snapshot ?? {
-          agentId: scope.agentId,
-          sessionId: watchKey,
-          original: scope.workspaceRoot,
-          resolution: { kind: 'unavailable', reason: 'Worktree resolution did not respond.' },
-          available: [],
-        },
-      );
+      const frame = JSON.stringify(snapshot ?? fallback);
       if (frame !== lastFrame) {
         lastFrame = frame;
         if (!response.write(`${frame}\n`)) await once(response, 'drain', { signal });
       }
       if (changed) continue;
-      // > Git inventory can change outside Core. Reconcile it while someone is observing.
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
@@ -165,7 +162,8 @@ async function streamWorktrees(
           resume = undefined;
           resolve();
         };
-        const timer = setTimeout(finish, 1200);
+        const timer =
+          refreshInterval === undefined ? undefined : setTimeout(finish, refreshInterval);
         signal.addEventListener('abort', finish, { once: true });
         resume = finish;
         if (signal.aborted || changed) finish();
@@ -178,6 +176,59 @@ async function streamWorktrees(
     response.off('close', closed);
     if (!response.destroyed) response.end();
   }
+}
+
+function readWorkflowState(
+  runtime: RuntimeController | undefined,
+  input: { nativeAgentId: string; workspaceRoot: string; sessionId?: string },
+) {
+  const sessionId = runtime?.managedSessionForAgent(input.nativeAgentId);
+  if (!runtime || !sessionId || (input.sessionId !== undefined && input.sessionId !== sessionId))
+    return;
+  const snapshot = runtime.snapshot(sessionId);
+  const leader = snapshot.members.find(
+    ({ member }) => member.key === snapshot.definition.leaderKey,
+  )?.binding;
+  if (
+    !snapshot.sessionMode ||
+    leader?.state !== 'bound' ||
+    leader.nativeAgentId !== input.nativeAgentId ||
+    leader.workspaceRoot !== canonicalWorkspace(input.workspaceRoot)
+  )
+    return;
+  const plan = snapshot.planning.find(({ id }) => id === snapshot.workflow?.planId);
+  const approval = snapshot.approvals.findLast(
+    ({ scope }) =>
+      scope.action === 'plan.execute' &&
+      scope.resourceId === plan?.id &&
+      scope.revision === plan?.revision,
+  );
+  return WorkflowControlStateSchema.parse({
+    sessionId,
+    leaderAgentId: input.nativeAgentId,
+    sessionMode: snapshot.sessionMode,
+    blockingDecisions: snapshot.decisions.filter(
+      ({ planId, blocking, answer }) => planId === plan?.id && blocking && answer === undefined,
+    ),
+    canRevise: plan?.stage === 'awaiting-approval' || plan?.stage === 'rejected',
+    presentationId: plan?.presentationId,
+    canContinue: plan?.stage === 'preparing' && plan.preparationOnly === true,
+    goal: snapshot.goal,
+    workflow: snapshot.workflow,
+    approval:
+      plan?.stage === 'approved'
+        ? approval?.decision === 'approved'
+          ? 'approved'
+          : 'revoked'
+        : plan?.stage === 'awaiting-approval'
+          ? 'pending'
+          : plan?.stage === 'rejected'
+            ? 'rejected'
+            : 'none',
+    activePasses: snapshot.passes.filter(
+      ({ id, status }) => status === 'running' && plan?.passIds?.includes(id),
+    ),
+  });
 }
 
 export class RuntimeApi {
@@ -484,6 +535,7 @@ export class RuntimeApi {
         '/v1/activity/subagent-lifecycle/list',
         '/v1/activity/subagent-lifecycle/archive',
         '/v1/session/worktrees',
+        '/v1/session/workflow-state',
         '/v1/runtime/stop',
         '/v1/diagnostics/paseo',
         '/v1/session-memory/observe',
@@ -838,10 +890,88 @@ export class RuntimeApi {
             this.runtime?.managedSessionForAgent?.(nativeAgentId) ??
             scope.sessionId ??
             nativeAgentId;
-          await streamWorktrees(service, scope, key, response, this.shutdownController.signal);
+          await streamSessionState(
+            service,
+            key,
+            response,
+            this.shutdownController.signal,
+            (signal) => service.read(scope, signal),
+            {
+              agentId: scope.agentId,
+              sessionId: key,
+              original: scope.workspaceRoot,
+              resolution: { kind: 'unavailable', reason: 'Worktree resolution did not respond.' },
+              available: [],
+            },
+            1200,
+          );
           return;
         }
         const snapshot = await service.read(scope, AbortSignal.timeout(3500));
+        response.writeHead(200).end(JSON.stringify(snapshot));
+        return;
+      }
+      if (request.url === '/v1/session/workflow-state') {
+        if (!isUser) {
+          response.writeHead(403).end('{}');
+          return;
+        }
+        const scope = worktreeRequest
+          .extend({ command: WorkflowControlCommandSchema.optional() })
+          .parse(parsed);
+        const runtime = this.runtime;
+        const read = () => readWorkflowState(this.runtime, scope);
+        let snapshot = read();
+        if (!snapshot) {
+          response.writeHead(404).end('{}');
+          return;
+        }
+        const { command } = scope;
+        if (command && runtime) {
+          if (scope.observe) throw new Error('Workflow observation cannot carry a command.');
+          const { session } = runtime.snapshot(snapshot.sessionId);
+          this.activation.register(session.workspaceRoot, session.id);
+          await runtime.openSession({
+            id: session.id,
+            teamSelection: session.teamId,
+            workspaceRoot: session.workspaceRoot,
+          });
+          snapshot = read();
+          if (runtime !== this.runtime || snapshot?.sessionId !== session.id)
+            throw new Error('The active LTCook Session binding changed.');
+          if ('planId' in command && command.planId && command.planId !== snapshot.workflow?.planId)
+            throw new Error('The active Plan changed. Refresh the workflow before retrying.');
+          const selectedGoal =
+            'goalId' in command
+              ? command.goalId
+              : command.type === 'planning.approve'
+                ? command.goal?.goalId
+                : undefined;
+          if (selectedGoal && selectedGoal !== snapshot.goal?.id)
+            throw new Error('The active Goal changed. Refresh the workflow before retrying.');
+          await runtime.execute(snapshot.sessionId, { kind: 'user' }, command);
+          response.writeHead(200).end(JSON.stringify(read() ?? { kind: 'unavailable' }));
+          return;
+        }
+        const service = this.services.worktrees;
+        if (scope.observe && service) {
+          await streamSessionState(
+            service,
+            snapshot.sessionId,
+            response,
+            this.shutdownController.signal,
+            () => {
+              const current = read();
+              return current && { kind: 'snapshot', snapshot: current };
+            },
+            { kind: 'unavailable' },
+          );
+          return;
+        }
+        if (scope.observe) {
+          response.writeHead(503).end('{}');
+          return;
+        }
         response.writeHead(200).end(JSON.stringify(snapshot));
         return;
       }

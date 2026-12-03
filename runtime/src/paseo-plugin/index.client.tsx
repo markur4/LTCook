@@ -45,6 +45,7 @@ import {
   TEAM_PANEL_ID,
   createActivityDefault,
 } from './client/explorer-panels';
+import { ModeComposerItem } from './client/components/ModeComposerItem';
 import { TeamComposerItem } from './client/components/TeamComposerItem';
 import { ModelComposerItem } from './client/components/ModelComposerItem';
 import { PastedTextComposerItem } from './client/components/PastedTextComposerItem';
@@ -277,6 +278,10 @@ export default function contribute(client: PluginClientContext) {
     client.addComposerItem({
       id: 'activity-default',
       Component: ({ host, layout }) => (layout.compact ? null : <ActivityDefault host={host} />),
+    }),
+    client.addComposerItem({
+      id: 'workflow-mode',
+      Component: (props) => <ModeComposerItem {...props} client={client} />,
     }),
     client.addComposerItem({ id: 'team-selector', Component: TeamComposerItem }),
     client.addComposerItem({

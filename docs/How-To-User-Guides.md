@@ -1048,6 +1048,20 @@ Codex use the same Core state. Native permission enforcement in this increment
 requires Linux. The CLI remains available for approval when a native dialog is
 interrupted.
 
+In a managed Paseo conversation, choose **LTCook Mode** in the message
+composer. Open **Tasks** to start a Design or Plan, register a Goal, and see
+the current Phase, Pass progress, blockers, and document links. In Design
+preparation, use **Continue to Plan** to keep the registered Design and
+checkout. **Review Plan** opens the exact stored presentation. After answering
+any outstanding questions, choose **Approve & Start Goal** to authorize the
+displayed revision and start the linked Goal. The approval covers all Passes
+listed in that revision.
+
+Use **Pause Goal** and **Resume Goal** in Tasks or Activity. Paseo shows the
+pause while admitted native work or delivery settles. The bundled web app
+places Goal status above the active conversation. Other clients can show it in
+the composer or Activity. Native provider permission controls remain available.
+
 `show` reads the presented Markdown and workflow state. Add `--json` for
 structured state.
 Adjutant writes the proposed Plan, then Leader investigates and finalizes the same

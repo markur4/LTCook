@@ -572,6 +572,11 @@ export class PlanningWorkflow {
       }
       case 'planning.continue': {
         this.user(actor);
+        if (
+          command.expectedPresentationId !== undefined &&
+          command.expectedPresentationId !== record.presentationId
+        )
+          throw new Error('The Plan presentation changed. Refresh the workflow before revising.');
         const verify = () => {
           if (JSON.stringify(this.get(sessionId, record.id)) !== JSON.stringify(record))
             throw new Error('Plan preparation changed while checking the native Session');
@@ -650,7 +655,13 @@ export class PlanningWorkflow {
       }
       case 'decision.answer': {
         this.user(actor);
-        return this.answer(sessionId, record.id, command.decisionId, command.answer);
+        return this.answer(
+          sessionId,
+          record.id,
+          command.decisionId,
+          command.answer,
+          command.expectedPrompt,
+        );
       }
       case 'planning.submit': {
         if (actor.kind !== 'agent')
@@ -783,11 +794,19 @@ export class PlanningWorkflow {
         throw new Error('Unsupported planning command');
     }
   }
-  private answer(sessionId: string, planId: string, decisionId: string, answer: string): Decision {
+  private answer(
+    sessionId: string,
+    planId: string,
+    decisionId: string,
+    answer: string,
+    expectedPrompt?: string,
+  ): Decision {
     const decision = this.decisions(sessionId).find(
       (item) => item.id === decisionId && item.planId === planId,
     );
     if (!decision) throw new Error('Decision is not registered to this Plan and Session');
+    if (expectedPrompt !== undefined && expectedPrompt !== decision.prompt)
+      throw new Error('The decision changed. Refresh the workflow before answering.');
     if (!answer.trim()) throw new Error('An explicit nonempty answer is required');
     if (decision.answer !== undefined) {
       if (decision.answer !== answer) throw new Error('Decision already has a different answer');

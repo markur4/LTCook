@@ -10,7 +10,9 @@ authorized preparation checkout, use the registered `agents/draft-pr/` paths
 for the working documents. Preserve the presented Plan revision. Record
 routine progress in the Tasks and Pass report.
 
-The authenticated user can start with `ltcook planning design --session SESSION
+In Paseo, the authenticated user can select Design or Plan in the LTCook Mode
+selector and use **Start Design** or **Start Plan**. The user can also start
+with `ltcook planning design --session SESSION
 --title TITLE` or enter Planning with `ltcook planning start --session SESSION
 --title TITLE`. When no Design exists, the Team prepares the minimum necessary
 Design. An existing registered Design path can be supplied with `--design`.
@@ -25,8 +27,8 @@ In managed Codex, call `planning.show` with the Plan ID and
 `workingDocument: "design"` or `workingDocument: "plan"` to read the assigned
 working document. Use `ltcook_workflow_document_write` with the returned path
 and digest when replacing its content. A new document has no previous digest.
-The authenticated user's CLI starts planning. Use the CLI or native dialogs to
-record decisions and approval.
+The user can answer registered decisions in Paseo's workflow panels or through
+the CLI and supported native dialogs.
 
 Adjutant prefills the Plan. Leader resolves feasibility and finalizes the work,
 including the exact repository and checkout scope, Pass sequence, and Task
@@ -34,7 +36,12 @@ dependencies. Cover intent, design, scope, implementation, verification and
 delivery. Resolve outstanding decisions and the runtime's mandatory question
 categories. Only the user's actual answers resolve decisions.
 
-Use the revision and presentation identity displayed by `ltcook planning show`
+In Paseo, use **Review Plan** to inspect the immutable Plan and its execution
+scope before approving. **Approve & Start Goal** also presents the linked Goal
+revision, strategy and required evidence.
+
+For CLI approval, use the revision and presentation identity displayed by
+`ltcook planning show`
 with `ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256
 --presentation ID`. The presented content and authorized Pass scope remain
 immutable.

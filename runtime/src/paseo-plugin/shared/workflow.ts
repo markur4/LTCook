@@ -1,4 +1,4 @@
-import { defineRpc } from '@getpaseo/plugin';
+import { defineRpc, defineSubscription } from '@getpaseo/plugin';
 import { z } from 'zod';
 
 const pullRequestUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/;
@@ -56,7 +56,8 @@ export type WorkflowSnapshot = z.infer<typeof WorkflowSnapshotSchema>;
 export const WorkflowDocumentRequestSchema = z.object({
   sessionId: z.string().min(1),
   leaderAgentId: z.string().min(1).optional(),
-  planId: z.string().min(1),
+  planId: z.string().min(1).optional(),
+  goalId: z.string().min(1).optional(),
   passId: z.string().min(1).optional(),
   document: z.enum(['goal', 'design', 'plan', 'tasks']),
   tasksScopeId,
@@ -70,4 +71,191 @@ export const workflowDocumentRpc = defineRpc({
   name: 'ltcook.team.workflow-document',
   input: WorkflowDocumentRequestSchema,
   output: WorkflowDocumentResultSchema,
+});
+
+export const workflowAgentMetadataKey = 'ltcook.workflowAgentId';
+const workflowId = z.string().min(1);
+const workflowRevision = z.string().regex(/^[a-f0-9]{64}$/);
+const controlVersion = z.number().int().nonnegative();
+const WorkflowDecisionSchema = z.object({
+  id: workflowId,
+  category: z.enum(['intent', 'breaking-changes', 'verification', 'other']),
+  prompt: z.string().min(1),
+});
+export type WorkflowDecision = z.infer<typeof WorkflowDecisionSchema>;
+
+const WorkflowPassScopeSchema = z.array(
+  z.object({
+    key: workflowId,
+    title: workflowId,
+    dependsOn: z.array(workflowId).optional(),
+    repositories: z.array(
+      z.object({
+        root: workflowId,
+        baseFromPass: workflowId.optional(),
+        checkout: z.object({
+          kind: z.enum(['create', 'adopt']),
+          path: workflowId,
+          branch: workflowId,
+          startRevision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+          targetBranch: workflowId,
+          signaturesRequired: z.boolean().optional(),
+        }),
+      }),
+    ),
+  }),
+);
+
+export const SessionModeSchema = z.enum(['chat', 'design', 'plan', 'goal']);
+export const WorkflowControlStateSchema = z.object({
+  sessionId: workflowId,
+  leaderAgentId: workflowId,
+  sessionMode: z.object({ mode: SessionModeSchema, revision: controlVersion }),
+  canContinue: z.boolean().optional(),
+  canRevise: z.boolean().optional(),
+  presentationId: workflowId.optional(),
+  blockingDecisions: z.array(WorkflowDecisionSchema).optional(),
+  approval: z.enum(['none', 'pending', 'approved', 'rejected', 'revoked']).optional(),
+  activePasses: z.array(z.object({ id: workflowId, title: z.string() })).optional(),
+  goal: z
+    .object({
+      id: workflowId,
+      title: z.string(),
+      version: controlVersion,
+      status: z.enum([
+        'preparing',
+        'pursuing',
+        'pausing',
+        'paused',
+        'blocked',
+        'completed',
+        'abandoned',
+      ]),
+      blocker: z.string().optional(),
+      planId: workflowId.optional(),
+      approvedRevision: workflowRevision.optional(),
+      presentedRevision: workflowRevision.optional(),
+    })
+    .optional(),
+  workflow: WorkflowSnapshotSchema.optional(),
+});
+export type WorkflowControlState = z.infer<typeof WorkflowControlStateSchema>;
+
+const focused = z.strictObject({ agentId: workflowId });
+export const workflowStateSubscription = defineSubscription({
+  name: 'ltcook.session.workflow-state',
+  input: focused,
+  event: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('snapshot'), snapshot: WorkflowControlStateSchema }),
+    z.object({ kind: z.literal('unavailable') }),
+  ]),
+});
+
+const planConsent = {
+  planId: workflowId,
+  presentationId: workflowId,
+  revision: workflowRevision,
+};
+const preparation = { title: workflowId, goalId: workflowId.optional() };
+export const WorkflowControlCommandSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('mode.set'),
+    mode: SessionModeSchema,
+    expectedRevision: controlVersion,
+  }),
+  z.strictObject({ type: z.literal('planning.design.start'), ...preparation }),
+  z.strictObject({ type: z.literal('planning.start'), ...preparation }),
+  z.strictObject({
+    type: z.literal('planning.continue'),
+    planId: workflowId,
+    expectedPresentationId: workflowId.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('decision.answer'),
+    planId: workflowId,
+    decisionId: workflowId,
+    expectedPrompt: workflowId,
+    answer: z.string().trim().min(1),
+  }),
+  z.strictObject({
+    type: z.literal('goal.register'),
+    title: workflowId,
+    markdown: z.string().min(1).optional(),
+    planId: workflowId.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('goal.control'),
+    goalId: workflowId,
+    expectedVersion: controlVersion,
+    action: z.enum(['pause', 'resume', 'abandon']),
+  }),
+  z.strictObject({
+    type: z.literal('planning.approve'),
+    ...planConsent,
+    goal: z
+      .strictObject({
+        goalId: workflowId,
+        revision: workflowRevision,
+        expectedVersion: controlVersion,
+      })
+      .optional(),
+  }),
+  z.strictObject({ type: z.literal('planning.reject'), ...planConsent }),
+  z.strictObject({
+    type: z.literal('goal.start'),
+    ...planConsent,
+    goalId: workflowId,
+    expectedVersion: controlVersion,
+    goalRevision: workflowRevision,
+  }),
+]);
+export type WorkflowControlCommand = z.infer<typeof WorkflowControlCommandSchema>;
+export const workflowControlRpc = defineRpc({
+  name: 'ltcook.session.workflow-control',
+  input: focused.extend({ command: WorkflowControlCommandSchema }),
+  output: WorkflowControlStateSchema,
+});
+
+const WorkflowGoalEvidenceSchema = z.object({
+  passKey: workflowId,
+  verification: workflowId,
+  result: z.enum(['passed', 'failed', 'inconclusive']),
+});
+export const WorkflowGoalPursuitSchema = z.object({
+  strategy: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('sequential') }),
+    z.object({
+      kind: z.literal('conditional'),
+      branches: z.array(z.object({ passKey: workflowId, when: WorkflowGoalEvidenceSchema })),
+    }),
+    z.object({
+      kind: z.literal('bounded'),
+      slots: z.array(workflowId),
+      until: WorkflowGoalEvidenceSchema,
+    }),
+  ]),
+  requiredEvidence: z.array(WorkflowGoalEvidenceSchema),
+});
+
+export const workflowReviewRpc = defineRpc({
+  name: 'ltcook.session.workflow-review',
+  input: focused.extend({ planId: workflowId }),
+  output: z.object({
+    ...planConsent,
+    markdown: z.string(),
+    passSpecs: WorkflowPassScopeSchema,
+    stage: z.enum(['awaiting-approval', 'approved']),
+    goal: z
+      .object({
+        ...WorkflowGoalPursuitSchema.shape,
+        id: workflowId,
+        title: z.string(),
+        revision: workflowRevision,
+        markdown: z.string(),
+        version: controlVersion,
+        approved: z.boolean(),
+      })
+      .optional(),
+    blockingDecisions: z.array(WorkflowDecisionSchema).optional(),
+  }),
 });
