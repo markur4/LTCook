@@ -195,6 +195,7 @@ test('authenticated host correlates exact question and identity; cancellation an
           decisionId: '',
           kind: 'approval',
           revision,
+          presentationId: presented.id,
         },
         `Approve Plan ${plan.id}?`,
       ) +

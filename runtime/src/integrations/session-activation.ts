@@ -16,6 +16,7 @@ interface WorkspaceSessionRequest {
   sessionId: string;
   teamSelection: string;
   leaderAgentId?: string;
+  codex?: { model?: string };
 }
 
 type ActivateWorkspace = (
@@ -205,7 +206,7 @@ export class SessionActivation {
     const activateWorkspace = this.activateWorkspace;
     if (!activateWorkspace) throw new Error('Runtime session activation is not ready');
 
-    const { sessionId, teamSelection, leaderAgentId, shellEnvironment } = request;
+    const { sessionId, teamSelection, leaderAgentId, shellEnvironment, codex } = request;
     const workspaceRoot = canonicalWorkspace(request.workspaceRoot);
     const registeredWorkspace = this.registeredWorkspace(sessionId);
     if (registeredWorkspace && registeredWorkspace !== workspaceRoot)
@@ -218,7 +219,7 @@ export class SessionActivation {
       const snapshot = runtime.snapshot(sessionId);
       if (snapshot.session.teamId !== selectedTeam()?.teamId)
         throw new Error('Session Team is immutable');
-      if (!leaderAgentId) {
+      if (!leaderAgentId && !codex) {
         this.registerIndexScope(sessionId, workspaceRoot);
         return { snapshot };
       }
@@ -236,6 +237,7 @@ export class SessionActivation {
           sessionId,
           teamSelection,
           ...(leaderAgentId ? { leaderAgentId } : {}),
+          ...(codex ? { codex } : {}),
           shellEnvironment: captureShellEnvironment(
             shellEnvironment ?? this.startupShellEnvironment,
           ),

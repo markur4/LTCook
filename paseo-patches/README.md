@@ -109,3 +109,17 @@ notification before Paseo deduplicates its timeline copy. Forwarding accepts the
 known warning shape and exports byte counts plus a validated native thread ID
 when present. The native ID identifies the observation only. It grants no
 checkout or instruction-source access.
+
+## Managed Codex workflow policy
+
+The pinned daemon loader also applies Core workflow permissions before a
+managed Codex thread or turn starts. It resolves the host-verified binding over
+the existing authenticated loopback API and checks the named filesystem profile
+reported by Codex. Managed sessions use the authorized checkout and scoped
+LTCook MCP binding. Provider shortcuts cannot start a second managed Goal or
+choose a broader native permission profile.
+
+The managed route requires a directly executable Linux Codex app-server with
+named permission profiles and their acknowledgement. The host rejects a
+managed admission if it cannot verify that policy. Unrelated native sessions
+continue through the pinned provider's ordinary route.

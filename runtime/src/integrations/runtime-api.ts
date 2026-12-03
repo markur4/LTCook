@@ -460,6 +460,7 @@ export class RuntimeApi {
       [
         '/v1/model/catalog',
         '/v1/tool-output-compression',
+        '/v1/workflow/native-policy',
         '/v1/model/resolve',
         '/v1/model/aliases/read',
         '/v1/model/aliases/edit',
@@ -625,6 +626,40 @@ export class RuntimeApi {
           : undefined;
       if (!actor) {
         response.writeHead(401).end('{"error":"unauthorized"}');
+        return;
+      }
+      if (request.url === '/v1/workflow/native-policy') {
+        const { nativeAgentId, workspaceRoot } = input;
+        const operation = 'operation' in parsed ? parsed.operation : undefined;
+        if (
+          typeof nativeAgentId !== 'string' ||
+          !nativeAgentId ||
+          typeof workspaceRoot !== 'string' ||
+          !workspaceRoot ||
+          (operation !== 'create' && operation !== 'resume' && operation !== 'turn')
+        ) {
+          response.writeHead(400).end('{"error":"Native agent, workspace and operation required"}');
+          return;
+        }
+        if (
+          actor.kind === 'agent' &&
+          (operation !== 'turn' ||
+            actor.nativeAgentId !== nativeAgentId ||
+            !this.runtime?.managedSessionForAgent(nativeAgentId))
+        ) {
+          response.writeHead(403).end('{"error":"Native agent has no managed Session"}');
+          return;
+        }
+        if (this.stopping || !this.runtime?.nativeWorkflowPolicy) {
+          response.writeHead(503).end('{"error":"Native workflow policy is unavailable"}');
+          return;
+        }
+        const policy = this.runtime.nativeWorkflowPolicy({
+          nativeAgentId,
+          workspaceRoot,
+          operation,
+        });
+        response.writeHead(200).end(JSON.stringify(policy));
         return;
       }
       if (request.url === '/v1/model/aliases/read' || request.url === '/v1/model/aliases/edit') {
@@ -849,13 +884,18 @@ export class RuntimeApi {
         const deliveryOnly =
           ('deliveryOnly' in parsed && parsed.deliveryOnly === true) ||
           Boolean(this.runtime?.managedSessionForAgent(input.nativeAgentId));
-        const workspaceFileAccess = !deliveryOnly && (provider === 'pi' || provider === 'codex');
+        const workflowManaged =
+          provider === 'codex' &&
+          this.runtime?.managedCodexAgent?.(input.nativeAgentId, input.workspaceRoot) === true;
+        const workspaceFileAccess =
+          !deliveryOnly && !workflowManaged && (provider === 'pi' || provider === 'codex');
         const token = await this.workspaceMcp.grant(
           input.nativeAgentId,
           input.workspaceRoot,
           workspaceFileAccess,
           workspaceFileAccess,
-          deliveryOnly,
+          deliveryOnly || workflowManaged,
+          workflowManaged,
         );
         const inspectGuidance = await this.workspaceMcp.inspectGuidance(token);
         response.writeHead(200).end(JSON.stringify({ token, inspectGuidance }));

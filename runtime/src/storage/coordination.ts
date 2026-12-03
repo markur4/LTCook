@@ -3,6 +3,7 @@ import Database from 'libsql';
 import process from 'node:process';
 import type {
   Approval,
+  PlanPresentation,
   PlanningRecord,
   Assignment,
   CoordinationApi,
@@ -103,17 +104,30 @@ export class CoordinationStore implements CoordinationApi {
   approvePlan(record: PlanningRecord): PlanningRecord {
     return this.transaction(() => {
       const current = this.record<PlanningRecord>(record.sessionId, 'planning', record.id);
-      if (record.revision && current?.stage === 'approved' && current.revision === record.revision)
+      if (
+        record.revision &&
+        current?.stage === 'approved' &&
+        current.revision === record.revision &&
+        current.presentationId === record.presentationId
+      )
         return current;
       if (
         !record.revision ||
         !current?.passSpecs?.length ||
         current.stage !== 'awaiting-approval' ||
-        current.revision !== record.revision
+        current.revision !== record.revision ||
+        current.presentationId !== record.presentationId
       ) {
         throw new Error('Only the current registered Plan revision can be approved');
       }
-      const passIds = current.passSpecs.map(
+      const presentation = this.record<PlanPresentation>(
+        record.sessionId,
+        'plan-revision',
+        current.presentationId ?? `${current.id}:${current.revision}`,
+      );
+      if (current.presentationId && presentation?.revision !== current.revision)
+        throw new Error('The immutable Plan presentation is unavailable');
+      const passIds = (presentation?.passSpecs ?? current.passSpecs).map(
         ({ title }) => this.createPass(record.sessionId, { title, planRef: record.id }).id,
       );
       this.createApproval(record.sessionId, {
@@ -123,6 +137,7 @@ export class CoordinationStore implements CoordinationApi {
       this.updatePass(record.sessionId, { passId: passIds[0]!, status: 'running' });
       return this.putRecord(record.sessionId, 'planning', {
         ...current,
+        passSpecs: presentation?.passSpecs ?? current.passSpecs,
         passIds,
         passId: passIds[0],
         stage: 'approved',

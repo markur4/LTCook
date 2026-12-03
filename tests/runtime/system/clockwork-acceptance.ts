@@ -553,6 +553,8 @@ try {
     {
       type: 'planning.approve',
       planId: plan.id,
+      presentationId: runtime.snapshot(sessionId).planning.find(({ id }) => id === plan.id)
+        ?.presentationId,
       revision: runtime.snapshot(sessionId).planning.find(({ id }) => id === plan.id)!.revision!,
     },
   );

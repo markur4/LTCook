@@ -31,6 +31,7 @@ entry to its issue.
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
    4. [Native Deliver and Run](#native-deliver-and-run)
+   5. [Native workflow Modes](#native-workflow-modes)
 2. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
    1. [P2 / E1 \[Code smell\] - *Give managed tool classification and bound-member lookup explicit owners*](#issue-96)
 3. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
@@ -73,6 +74,17 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 - **Observed while:** Qualifying routine delivery and verification workflows.
 - **Evidence:** [PR #182](https://github.com/markur4/LTCook/pull/182) qualifies Deliver for eligible managed preparation and execution. It records PR publication, merge, and checkout cleanup using the existing Core authority and journal.
 - **Remaining work:** [Run PR #147](https://github.com/markur4/LTCook/pull/147), Run's trusted gating evidence, release asset verification, and the remaining matched Agent Evals.
+
+## Native workflow Modes
+
+<a id="issue-187"></a>
+
+### P1 / E1 [Feature] - *Add native workflow Modes and Goal pursuit*
+
+- **Issue:** https://github.com/markur4/LTCook/issues/187
+- **Area:** Core, native Pi and Codex adapters, Deliver, and the bundled Paseo app.
+- **Pass order:** Native Mode and preparation controls, Goal pursuit, Goal
+  publication and Plan anchors, then the Paseo workflow controls.
 
 <br>
 

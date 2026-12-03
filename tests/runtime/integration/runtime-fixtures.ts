@@ -130,6 +130,8 @@ export function planApproval(
   return {
     type: 'planning.approve' as const,
     planId,
+    presentationId: runtime.snapshot(sessionId).planning.find(({ id }) => id === planId)
+      ?.presentationId,
     revision:
       runtime.snapshot(sessionId).planning.find(({ id }) => id === planId)?.revision ??
       '0'.repeat(64),

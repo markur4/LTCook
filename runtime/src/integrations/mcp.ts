@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isAbsolute } from 'node:path';
+import { Type } from 'typebox';
+import { Value } from 'typebox/value';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
@@ -26,6 +28,11 @@ import type { WebToolService } from '../tools/web.js';
 import { DELIVER_TOOL_NAME } from '../tools/deliver.js';
 import { readInspectGuidance } from './native-guidance.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
+import { AgentRuntimeCommandInputSchema, type RuntimeCommand } from '../workflow-api/commands.js';
+
+export type ManagedWorkspaceMcpOperation =
+  | { kind: 'command'; command: RuntimeCommand }
+  | { kind: 'write-document'; path: string; text: string; expectedDigest?: string };
 
 type Grant = {
   agentId: string;
@@ -35,6 +42,7 @@ type Grant = {
   repositorySearchAccess: boolean;
   inspectAccess: boolean;
   deliveryOnly: boolean;
+  workflowManaged: boolean;
   token: string;
   stopIndexing?: () => void;
 };
@@ -54,8 +62,30 @@ type RestartApproval = {
 };
 
 const MAX_BODY_BYTES = 128 * 1024;
+// > JSON can encode one UTF-8 byte in a document as a six-byte escape.
+const MAX_WORKFLOW_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_CONNECTIONS = 256;
 const RESTART_APPROVAL_TIMEOUT_MS = 90_000;
+const TEAM_TOOL: Tool = {
+  name: 'ltcook_team',
+  description:
+    'Submit a coordination command for the current LTCook Session. The runtime validates agent authority and Task scope.',
+  inputSchema: ToolSchema.shape.inputSchema.parse(AgentRuntimeCommandInputSchema),
+};
+const DocumentWriteInputSchema = Type.Object(
+  {
+    path: Type.String({ minLength: 1 }),
+    text: Type.String(),
+    expectedDigest: Type.Optional(Type.String({ pattern: '^[0-9a-f]{64}$' })),
+  },
+  { additionalProperties: false },
+);
+const DOCUMENT_WRITE_TOOL: Tool = {
+  name: 'ltcook_workflow_document_write',
+  description:
+    'Write permitted content to an exact registered preparation or validation path. For edits to existing documents, provide the expected content digest.',
+  inputSchema: ToolSchema.shape.inputSchema.parse(DocumentWriteInputSchema),
+};
 const RESTART_TOOL: Tool = {
   name: 'ltcook_restart',
   description:
@@ -97,6 +127,11 @@ export class WorkspaceMcp {
     private readonly resolveInspectEnabled?: (workspaceRoot: string) => Promise<boolean>,
     private readonly deliverSession?: (agentId: string) => string | undefined,
     private readonly inspectCue: () => string = readInspectGuidance,
+    private readonly invokeWorkflow?: (
+      agentId: string,
+      workspaceRoot: string,
+      operation: ManagedWorkspaceMcpOperation,
+    ) => Promise<Record<string, unknown>>,
   ) {
     this.descriptors = tools.definitions.map(({ name, description, inputSchema, outputSchema }) =>
       ToolSchema.parse({
@@ -117,10 +152,13 @@ export class WorkspaceMcp {
     workspaceFileAccess: boolean,
     repositorySearchAccess = false,
     deliveryOnly = false,
+    workflowManaged = false,
   ): Promise<string> {
     if (!isAbsolute(cwd)) throw new Error('MCP requires an absolute workspace directory.');
     const workspaceRoot = realpathSync(cwd);
     const workspaceIdentity = directoryIdentity(workspaceRoot);
+    if (workflowManaged && (workspaceFileAccess || repositorySearchAccess || !deliveryOnly))
+      throw new Error('Managed workflow MCP grants require restricted workspace access.');
     const inspectAccess =
       !deliveryOnly &&
       workspaceFileAccess &&
@@ -133,7 +171,8 @@ export class WorkspaceMcp {
       existing.workspaceFileAccess === workspaceFileAccess &&
       existing.repositorySearchAccess === repositorySearchAccess &&
       existing.inspectAccess === inspectAccess &&
-      existing.deliveryOnly === deliveryOnly
+      existing.deliveryOnly === deliveryOnly &&
+      existing.workflowManaged === workflowManaged
     ) {
       await this.activateIndex(existing);
       return existing.token;
@@ -147,6 +186,7 @@ export class WorkspaceMcp {
       repositorySearchAccess,
       inspectAccess,
       deliveryOnly,
+      workflowManaged,
       token: randomBytes(32).toString('base64url'),
     };
     this.grants.set(agentId, grant);
@@ -311,6 +351,21 @@ export class WorkspaceMcp {
     if (grant && (await this.inspectWorkspace(grant))) return this.inspectCue();
   }
 
+  private callWorkflowTool(grant: Grant, name: string, input: unknown) {
+    if (!grant.workflowManaged || !this.invokeWorkflow) throw new Error('Unknown LTCook tool.');
+    let operation: ManagedWorkspaceMcpOperation;
+    if (name === TEAM_TOOL.name) {
+      if (!Value.Check(AgentRuntimeCommandInputSchema, input))
+        throw new Error('An authorized LTCook agent command is required.');
+      operation = { kind: 'command', command: input.command };
+    } else {
+      if (!Value.Check(DocumentWriteInputSchema, input))
+        throw new Error('A registered path and document content are required.');
+      operation = { kind: 'write-document', ...input };
+    }
+    return this.invokeWorkflow(grant.agentId, grant.workspaceRoot, operation);
+  }
+
   private createConnection(grant: Grant, inspectAvailable: boolean): Connection {
     const id = randomUUID();
     const server = new Server(
@@ -341,6 +396,7 @@ export class WorkspaceMcp {
         if (name === DELIVER_TOOL_NAME) return connection.deliverAvailable;
         return allowsWorkspaceTool(grant, name);
       });
+      if (grant.workflowManaged && this.invokeWorkflow) tools.push(TEAM_TOOL, DOCUMENT_WRITE_TOOL);
       return {
         tools:
           !grant.deliveryOnly &&
@@ -354,7 +410,9 @@ export class WorkspaceMcp {
       try {
         this.assertWorkspaceGrant(grant);
         let output: Record<string, unknown>;
-        if (params.name === RESTART_TOOL.name) {
+        if (params.name === TEAM_TOOL.name || params.name === DOCUMENT_WRITE_TOOL.name) {
+          output = await this.callWorkflowTool(grant, params.name, params.arguments);
+        } else if (params.name === RESTART_TOOL.name) {
           if (grant.deliveryOnly) throw new Error('Unknown LTCook tool.');
           output = await this.approveRestart(params.arguments ?? {}, connection, requestId, signal);
         } else {
@@ -407,11 +465,12 @@ export class WorkspaceMcp {
     try {
       let body: unknown;
       if (request.method === 'POST') {
+        const limit = grant.workflowManaged ? MAX_WORKFLOW_BODY_BYTES : MAX_BODY_BYTES;
         const chunks: Buffer[] = [];
         let bytes = 0;
         for await (const chunk of request.iterator({ destroyOnReturn: false })) {
           bytes += chunk.length;
-          if (bytes > MAX_BODY_BYTES) {
+          if (bytes > limit) {
             request.resume();
             response.writeHead(413).end();
             return;

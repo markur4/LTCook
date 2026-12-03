@@ -57,6 +57,14 @@ const VerificationEntrySchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export const SessionModeSchema = Type.Union([
+  Type.Literal('chat'),
+  Type.Literal('design'),
+  Type.Literal('plan'),
+  Type.Literal('goal'),
+]);
+export type SessionMode = Static<typeof SessionModeSchema>;
+
 const planContext = { planId: Type.String({ minLength: 1 }) };
 const PassCheckoutIntentSchema = Type.Object(
   {
@@ -93,10 +101,28 @@ const PlanPassSpecSchema = Type.Object(
 export type PlanPassSpec = Static<typeof PlanPassSpecSchema>;
 /** The single command definition used by HTTP, native tools, and public types. */
 export const RuntimeCommandSchema = Type.Union([
+  Type.Object({ type: Type.Literal('mode.show') }, { additionalProperties: false }),
+  Type.Object(
+    {
+      type: Type.Literal('mode.set'),
+      mode: SessionModeSchema,
+      expectedRevision: Type.Integer({ minimum: 0 }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal('planning.design.start'),
+      title: Type.String({ minLength: 1 }),
+      checkout: Type.Optional(PassCheckoutIntentSchema),
+      validationPaths: Type.Optional(Type.Array(MinimumString, { maxItems: 100 })),
+    },
+    { additionalProperties: false },
+  ),
   Type.Object(
     {
       type: Type.Literal('planning.start'),
-      designPath: Type.String({ minLength: 1 }),
+      designPath: Type.Optional(Type.String({ minLength: 1 })),
       title: Type.String({ minLength: 1 }),
       checkout: Type.Optional(PassCheckoutIntentSchema),
       validationPaths: Type.Optional(Type.Array(MinimumString, { maxItems: 100 })),
@@ -136,6 +162,7 @@ export const RuntimeCommandSchema = Type.Union([
       type: Type.Literal('planning.approve'),
       ...planContext,
       revision: PlanRevisionSchema,
+      presentationId: Type.Optional(MinimumString),
     },
     { additionalProperties: false },
   ),
@@ -153,6 +180,7 @@ export const RuntimeCommandSchema = Type.Union([
       type: Type.Literal('planning.reject'),
       ...planContext,
       revision: Type.Optional(PlanRevisionSchema),
+      presentationId: Type.Optional(MinimumString),
     },
     { additionalProperties: false },
   ),
@@ -412,6 +440,8 @@ const AgentNonTaskCommandSchema = Type.Exclude(
   Type.Object({
     type: Type.Union([
       Type.Literal('planning.start'),
+      Type.Literal('mode.set'),
+      Type.Literal('planning.design.start'),
       Type.Literal('planning.continue'),
       Type.Literal('planning.abandon'),
       Type.Literal('pass.abandon'),

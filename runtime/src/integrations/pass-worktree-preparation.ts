@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import path from 'node:path';
@@ -40,24 +40,30 @@ export function hasGitCheckout(root: string): boolean {
   }
 }
 
-export function worktreeIdentity(checkout: string): string | undefined {
+function worktreeFilesystemIdentity(checkout: string) {
   try {
-    if (realpathSync(checkout) !== checkout) return;
-    const info = statSync(checkout, { bigint: true });
-    if (info.isDirectory()) return repositoryWorkspaceIdentity(info);
+    const info = lstatSync(checkout, { bigint: true });
+    if (!info.isDirectory() || realpathSync(checkout) !== checkout) return;
+    const current = lstatSync(checkout, { bigint: true });
+    if (
+      !current.isDirectory() ||
+      current.birthtimeNs !== info.birthtimeNs ||
+      repositoryWorkspaceIdentity(current) !== repositoryWorkspaceIdentity(info)
+    )
+      return;
+    const identity = repositoryWorkspaceIdentity(info);
+    return { identity, incarnation: `${identity}:${info.birthtimeNs}` };
   } catch {
     return;
   }
 }
 
+export function worktreeIdentity(checkout: string): string | undefined {
+  return worktreeFilesystemIdentity(checkout)?.identity;
+}
+
 export function worktreeIncarnation(checkout: string): string | undefined {
-  const identity = worktreeIdentity(checkout);
-  if (!identity) return;
-  try {
-    return `${identity}:${statSync(checkout, { bigint: true }).birthtimeNs}`;
-  } catch {
-    return;
-  }
+  return worktreeFilesystemIdentity(checkout)?.incarnation;
 }
 
 function git(
@@ -116,12 +122,17 @@ export async function inspectPassWorktree(
   const entry = entries.find(
     ({ path: checkout }) => path.relative(checkout, record.intent.path) === '',
   );
-  const identity =
+  const filesystem =
     entry && !entry.bare && !entry.prunable && entry.branch === record.intent.branch
-      ? worktreeIdentity(record.intent.path)
+      ? worktreeFilesystemIdentity(record.intent.path)
       : undefined;
-  const incarnation = identity ? worktreeIncarnation(record.intent.path) : undefined;
-  return { source, entries, entry, identity, incarnation };
+  return {
+    source,
+    entries,
+    entry,
+    identity: filesystem?.identity,
+    incarnation: filesystem?.incarnation,
+  };
 }
 
 export async function beginPassWorktree(

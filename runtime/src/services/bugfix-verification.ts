@@ -20,6 +20,25 @@ async function executable(candidates: string[]): Promise<string | undefined> {
   }
 }
 
+export async function linuxBubblewrap(): Promise<string | undefined> {
+  if (process.platform !== 'linux') return undefined;
+  return executable(['/usr/bin/bwrap']);
+}
+
+export function isolatedLinuxSandboxArgs(): string[] {
+  return [
+    '--die-with-parent',
+    '--new-session',
+    '--unshare-all',
+    '--proc',
+    '/proc',
+    '--dev',
+    '/dev',
+    '--tmpfs',
+    '/tmp',
+  ];
+}
+
 async function verificationRepository(directory: string, tree: string) {
   if (!/^[a-f0-9]{40}$/.test(tree))
     throw new Error('Verification requires a single supported candidate Git tree.');
@@ -75,7 +94,7 @@ export async function bugFixVerificationCommand(
   directory: string,
   tree: string,
 ): Promise<{ args: string[]; env: NodeJS.ProcessEnv; cleanup?: () => Promise<void> }> {
-  if (process.platform !== 'linux' || !(await executable(['/usr/bin/bwrap'])))
+  if (!(await linuxBubblewrap()))
     throw new Error('BugFix verification requires the supported Linux Bubblewrap sandbox.');
 
   const home = homedir();
@@ -108,20 +127,7 @@ export async function bugFixVerificationCommand(
   if (!just || !bun || !uv || !node)
     throw new Error('Could not locate the supported just, Bun, uv, and Node verification tools.');
 
-  const args = [
-    '--die-with-parent',
-    '--new-session',
-    '--unshare-all',
-    '--proc',
-    '/proc',
-    '--dev',
-    '/dev',
-    '--tmpfs',
-    '/tmp',
-    '--ro-bind',
-    directory,
-    directory,
-  ];
+  const args = [...isolatedLinuxSandboxArgs(), '--ro-bind', directory, directory];
   for (const systemPath of systemPaths) args.push('--ro-bind-try', systemPath, systemPath);
   for (const [name, binary] of Object.entries({ just, bun, uv, node }))
     args.push('--ro-bind', binary, `${toolDirectory}/${name}`);

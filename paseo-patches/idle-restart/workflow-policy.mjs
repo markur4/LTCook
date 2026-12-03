@@ -1,0 +1,283 @@
+import { randomUUID } from 'node:crypto';
+import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, sep } from 'node:path';
+
+const unavailable = 'LTCook could not establish safe managed Codex permissions.';
+const modes = new Set(['chat', 'design', 'plan', 'goal']);
+const sensitiveEnvironment = [
+  'LTCOOK_API_TOKEN',
+  'LTCOOK_RUNTIME_USER_TOKEN',
+  'LTCOOK_PASEO_PASSWORD',
+  'LTCOOK_SHELL_PROVENANCE',
+];
+
+const disabledFeatures = [
+  'goals',
+  'hooks',
+  'plugins',
+  'apps',
+  'browser_use',
+  'computer_use',
+  'js_repl',
+  'multi_agent',
+  'multi_agent_v2',
+  'shell_snapshot',
+  'request_permissions_tool',
+  'use_legacy_landlock',
+];
+
+function isWithin(root, target) {
+  const path = relative(root, target);
+  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
+}
+
+export async function readWorkflowPolicy(nativeAgentId, workspaceRoot, operation) {
+  if (!nativeAgentId) return null;
+  const endpoint = process.env.LTCOOK_RUNTIME_API_URL;
+  const token = process.env.LTCOOK_RUNTIME_USER_TOKEN;
+  if (!endpoint || !token) throw new Error(unavailable);
+  try {
+    const url = new URL('/v1/workflow/native-policy', endpoint);
+    if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname))
+      throw new Error(unavailable);
+    const result = await fetch(url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ nativeAgentId, workspaceRoot, operation }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!result.ok) throw new Error(unavailable);
+    const policy = await result.json();
+    if (policy?.managed === false) return null;
+    if (
+      policy?.managed !== true ||
+      typeof policy.sessionId !== 'string' ||
+      !policy.sessionId ||
+      !modes.has(policy.mode) ||
+      !Number.isSafeInteger(policy.revision) ||
+      policy.revision < 0 ||
+      !isAbsolute(workspaceRoot) ||
+      policy.workspaceRoot !== realpathSync(workspaceRoot) ||
+      typeof policy.execution !== 'boolean' ||
+      typeof policy.guidance !== 'string'
+    ) {
+      throw new Error(unavailable);
+    }
+    const workspace = statSync(policy.workspaceRoot, { bigint: true });
+    if (!workspace.isDirectory()) throw new Error(unavailable);
+    return { ...policy, workspaceIdentity: `${workspace.dev}:${workspace.ino}` };
+  } catch {
+    throw new Error(unavailable);
+  }
+}
+
+export function codexEnvironment(environment) {
+  return Object.fromEntries(
+    Object.entries(environment).filter(([name]) => !sensitiveEnvironment.includes(name)),
+  );
+}
+
+export function managedCodexLaunch(launchPrefix, policy) {
+  if (process.platform !== 'linux' || launchPrefix.args.length || !isAbsolute(launchPrefix.command))
+    throw new Error('Managed Codex requires a directly executable native Linux Codex binary.');
+  const executable = realpathSync(launchPrefix.command);
+  if (!statSync(executable).isFile() || isWithin(policy.workspaceRoot, executable))
+    throw new Error('Managed Codex requires a native Codex binary outside the assigned workspace.');
+  const id = `ltcook-${randomUUID()}`;
+  const profile = { read: `${id}-read`, write: `${id}-write` };
+  const args = [
+    ...disabledFeatures.flatMap((feature) => ['--disable', feature]),
+    '-c',
+    'allow_login_shell=false',
+    '-c',
+    'shell_environment_policy.inherit="none"',
+  ];
+  for (const [access, name] of Object.entries(profile)) {
+    args.push(
+      '-c',
+      `permissions.${name}.filesystem={ ":minimal" = "read", ":workspace_roots" = "${access}", ${JSON.stringify(executable)} = "read" }`,
+      '-c',
+      `permissions.${name}.network.enabled=false`,
+    );
+  }
+  return { args, profile };
+}
+
+export function assertManagedCodexConfig(initialized, config) {
+  const version =
+    typeof initialized?.userAgent === 'string'
+      ? initialized.userAgent.match(/^[^/]+\/(\d+)\.(\d+)\.(\d+)\b/)
+      : null;
+  if (
+    !version ||
+    (Number(version[1]) === 0 && Number(version[2]) < 171) ||
+    !config ||
+    disabledFeatures.some((name) => config.features?.[name] === true) ||
+    Object.keys(config.mcp_servers ?? {}).length ||
+    (config.default_permissions &&
+      ![':workspace', ':read-only'].includes(config.default_permissions))
+  ) {
+    throw new Error(
+      'Managed Codex requires named permissions and a host configuration without unmanaged MCP servers or custom default permissions.',
+    );
+  }
+}
+
+function sameBinding(open, current) {
+  return (
+    open?.sessionId === current?.sessionId &&
+    open?.workspaceRoot === current?.workspaceRoot &&
+    open?.workspaceIdentity === current?.workspaceIdentity
+  );
+}
+
+function samePolicy(previous, current) {
+  return (
+    sameBinding(previous, current) &&
+    previous?.revision === current?.revision &&
+    previous?.mode === current?.mode &&
+    previous?.execution === current?.execution &&
+    previous?.guidance === current?.guidance
+  );
+}
+
+export async function codexSessionPolicy(session, operation) {
+  const policy = await readWorkflowPolicy(session.agentId, session.config.cwd, operation);
+  if (!sameBinding(session.ltcookLaunchPolicy, policy))
+    throw new Error('Reopen the Codex conversation to apply its current LTCook binding.');
+  return policy;
+}
+
+function managedTurnParams(session, policy, params, profile, method) {
+  const setup = session.ltcookHostConfig;
+  if (
+    policy.execution &&
+    (session.currentMode === 'read-only' ||
+      session.providerOptions.sandbox_mode === 'read-only' ||
+      setup?.sandbox_mode === 'read-only' ||
+      setup?.default_permissions === ':read-only')
+  ) {
+    throw new Error('The active Codex permissions do not authorize workspace writes.');
+  }
+  const { config, ...remaining } = params;
+  delete remaining.sandbox;
+  delete remaining.sandboxPolicy;
+  const developerInstructions = [params.developerInstructions, policy.guidance]
+    .filter(Boolean)
+    .join('\n\n');
+  const workspaceTools = config?.mcp_servers?.ltcook_workspace;
+  const safeConfig = {
+    ...(config?.model_provider && { model_provider: config.model_provider }),
+    ...(config?.model_providers && { model_providers: config.model_providers }),
+    ...(config?.web_search && { web_search: config.web_search }),
+    ...(session.ltcookWorkspaceMcp && {
+      mcp_servers: {
+        ltcook_workspace: {
+          ...session.ltcookWorkspaceMcp,
+          enabled_tools: workspaceTools?.enabled_tools,
+          default_tools_approval_mode: workspaceTools?.default_tools_approval_mode,
+          tools: workspaceTools?.tools,
+        },
+      },
+    }),
+  };
+  const turn = method === 'turn/start';
+  const localEnvironment = {
+    environmentId: 'local',
+    cwd: policy.workspaceRoot,
+    runtimeWorkspaceRoots: [policy.workspaceRoot],
+  };
+  return {
+    ...remaining,
+    ...(turn
+      ? {
+          collaborationMode: {
+            mode: 'default',
+            settings: {
+              model: session.config.model,
+              reasoning_effort: session.config.thinkingOptionId ?? null,
+              developer_instructions: developerInstructions,
+            },
+          },
+        }
+      : { config: safeConfig }),
+    ...(method !== 'thread/resume' && { environments: [localEnvironment] }),
+    cwd: policy.workspaceRoot,
+    runtimeWorkspaceRoots: [policy.workspaceRoot],
+    approvalPolicy: 'never',
+    approvalsReviewer: 'user',
+    permissions: profile,
+    developerInstructions,
+  };
+}
+
+const forbiddenManagedRequests = new Set([
+  'thread/compact/start',
+  'thread/fork',
+  'thread/rollback',
+]);
+const turnRequests = new Set([
+  'thread/start',
+  'thread/resume',
+  'turn/start',
+  'turn/steer',
+  ...forbiddenManagedRequests,
+]);
+
+export function guardCodexRequests(session, client) {
+  const request = client.request.bind(client);
+  let activePolicy;
+  let scopedThreadId;
+  client.request = async (method, params, timeout) => {
+    const alternative =
+      method.startsWith('thread/goal/') ||
+      method.startsWith('command/exec') ||
+      method === 'thread/shellCommand';
+    if (!turnRequests.has(method) && !alternative) return request(method, params, timeout);
+    const policy = await codexSessionPolicy(
+      session,
+      method === 'thread/resume' ? 'resume' : 'turn',
+    );
+    if (!policy) return request(method, params, timeout);
+    if (alternative || forbiddenManagedRequests.has(method))
+      throw new Error('This Codex shortcut is unavailable in a managed LTCook conversation.');
+    if (method.startsWith('turn/') && (!scopedThreadId || params.threadId !== scopedThreadId))
+      throw new Error('The active Codex thread has no verified LTCook permission profile.');
+    if (method === 'turn/steer') {
+      if (!samePolicy(activePolicy, policy))
+        throw new Error('Start a fresh Codex turn to apply the current LTCook policy.');
+      return request(method, params, timeout);
+    }
+    const turn = method === 'turn/start';
+    const profile = session.ltcookPermissionProfiles?.[policy.execution && turn ? 'write' : 'read'];
+    if (!profile) throw new Error(unavailable);
+    const input = managedTurnParams(session, policy, params, profile, method);
+    if (turn) {
+      activePolicy = policy;
+      try {
+        return await request(method, input, timeout);
+      } catch (error) {
+        activePolicy = undefined;
+        // A missing acknowledgement can leave a turn running with sticky permissions.
+        await session.disposeClient();
+        throw error;
+      }
+    }
+    const result = await request(method, input, timeout);
+    if (
+      typeof result?.thread?.id !== 'string' ||
+      (method === 'thread/resume' && result.thread.id !== params.threadId) ||
+      result.activePermissionProfile?.id !== profile ||
+      result.approvalPolicy !== 'never' ||
+      result.cwd !== policy.workspaceRoot ||
+      result.runtimeWorkspaceRoots?.length !== 1 ||
+      result.runtimeWorkspaceRoots[0] !== policy.workspaceRoot
+    ) {
+      await session.disposeClient();
+      throw new Error(unavailable);
+    }
+    scopedThreadId = result.thread.id;
+    return result;
+  };
+}

@@ -223,7 +223,16 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
   const registeredFile = (kind: 'design' | 'plan') => {
     const file = plan[kind].path;
     const directory = path.dirname(file);
-    if (directory === path.join(source.documentsDirectory, kind === 'design' ? 'designs' : 'plans'))
+    const collection = path.join(
+      source.documentsDirectory,
+      kind === 'design' ? 'designs' : 'plans',
+    );
+    const canonicalName = kind === 'design' ? 'DESIGN.md' : 'PLAN.md';
+    if (
+      directory === collection ||
+      (/^[a-f0-9-]+$/.test(plan[kind].id) &&
+        file === path.join(collection, plan[kind].id, canonicalName))
+    )
       return localDocument(plan, file);
     if (
       checkoutIsReady(anchor) &&

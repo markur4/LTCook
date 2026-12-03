@@ -1,5 +1,6 @@
 export {
   RuntimeCommandSchema,
+  SessionModeSchema,
   RuntimeCommandInputSchema,
   AgentRuntimeCommandSchema,
   AgentRuntimeCommandInputSchema,
@@ -13,6 +14,7 @@ export type {
   PlanPassSpec,
   WorkStatus,
   TaskPhase,
+  SessionMode,
   RuntimeCommand,
   CreatePassInput,
   UpdatePassInput,
@@ -31,6 +33,7 @@ import type {
   PlanPassSpec,
   WorkStatus,
   TaskPhase,
+  SessionMode,
   RuntimeCommand,
   CreatePassInput,
   UpdatePassInput,
@@ -57,6 +60,25 @@ export interface Session {
   workspaceRoot: string;
   createdAt: string;
 }
+export interface SessionModeState {
+  mode: SessionMode;
+  revision: number;
+}
+export interface NativeWorkflowPolicyRequest {
+  nativeAgentId: string;
+  workspaceRoot: string;
+  operation: 'create' | 'resume' | 'turn';
+}
+export type NativeWorkflowPolicy =
+  | { managed: false }
+  | (SessionModeState & {
+      managed: true;
+      sessionId: string;
+      workspaceRoot: string;
+      execution: boolean;
+      guidance: string;
+    });
+
 export interface Pass {
   id: string;
   sessionId: string;
@@ -186,6 +208,7 @@ export interface CreateAgentOptions {
   teamInstanceId: string;
   teamId: string;
   workspaceRoot: string;
+  codex?: { model?: string };
 }
 export interface AgentBackend {
   list(): Promise<NativeAgent[]>;
@@ -269,6 +292,7 @@ export interface SessionSnapshot {
   planning: PlanningRecord[];
   decisions: Decision[];
   workflow?: NativeWorkflowSnapshot;
+  sessionMode?: SessionModeState;
   subagentHandoffs?: SubagentHandoff[];
 }
 export type RuntimeActor = { kind: 'user' } | { kind: 'agent'; nativeAgentId: string };
@@ -294,6 +318,8 @@ export type PassWorktreeResolution =
 export interface RuntimeController {
   readToolOutputEvidence(sessionId: string, key: string): unknown;
   recordToolOutputEvidence(sessionId: string, key: string, value: unknown): void;
+  managedCodexAgent?(nativeAgentId: string, workspaceRoot: string): boolean;
+  nativeWorkflowPolicy?(input: NativeWorkflowPolicyRequest): NativeWorkflowPolicy;
   managedSessionForAgent(nativeAgentId: string): string | undefined;
   isAgentBound(sessionId: string, nativeAgentId: string): boolean;
   resolvePassWorktree(
@@ -306,6 +332,7 @@ export interface RuntimeController {
     workspaceRoot: string;
     teamSelection?: string;
     leaderAgentId?: string;
+    codex?: CreateAgentOptions['codex'];
   }): Promise<SessionSnapshot>;
   teamCatalog(): import('../integrations/team-loader.js').TeamCatalogEntry[];
   listSessions(workspaceRoot: string, teamSelection?: string): Session[];
@@ -326,6 +353,7 @@ export interface RuntimeController {
     nativeAgentId: string,
     toolName: string,
     input: Record<string, unknown>,
+    nativeContext?: { cwd: string; policyRevision: number },
   ): ToolAuthorization;
   authorizeWorkspaceTool(
     sessionId: string,
@@ -426,8 +454,10 @@ export interface PlanningRecord {
   passSpecs?: PlanPassSpec[];
   passIds?: string[];
   presented?: PlanPresentation;
+  presentationId?: string;
 }
 export interface PlanPresentation {
+  id?: string;
   revision: string;
   markdown: string;
   passSpecs: PlanPassSpec[];
@@ -450,8 +480,10 @@ export interface DecisionPresentation {
   requestId: string;
   kind?: 'question' | 'approval';
   revision?: string;
+  presentationId?: string;
 }
 export interface ToolAuthorization {
+  workspaceRoot?: string;
   allowed: boolean;
   reason: string;
 }

@@ -3,6 +3,12 @@
 Use the `ltcook-planning` skill for registered documents, native decisions and
 preparation operations. Apply the relevant user and repository planning guidance.
 
+The authenticated user controls Session Mode. Chat permits discussion and
+investigation. Design and Plan authorize only their applicable working records
+and explicitly granted preparation operations. Phase, status, and approval
+are separate from Mode. An exact approval and current Task scope govern
+implementation.
+
 A Design describes what to implement, why, and whether it is feasible. A Plan
 describes how to implement the Design autonomously, including foreseeable
 prerequisites, dependencies, and Passes. Pass-Preparation covers Design and

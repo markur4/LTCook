@@ -1166,6 +1166,7 @@ export async function createPaseoAgentBackend(input: {
   thinking?: string;
   telemetry?: Telemetry;
   identity(agentId: string): AgentRpcIdentity;
+  reserveWorkflowAgent?(nativeAgentId: string, sessionId: string, workspaceRoot: string): void;
 }): Promise<
   AgentBackend & {
     resolveSelection(
@@ -1353,20 +1354,43 @@ export async function createPaseoAgentBackend(input: {
       );
       try {
         const nativeAgentId = randomUUID();
+        const title =
+          options.member.key === 'leader'
+            ? `${path.basename(options.workspaceRoot)} · ${options.teamId}`
+            : options.member.name;
+        const parent = options.parentAgentId ?? options.leaderAgentId;
+        const launch = {
+          agentId: nativeAgentId,
+          idempotencyKey: nativeAgentId,
+          cwd: options.workspaceRoot,
+          title,
+          ...(parent ? { parent } : {}),
+          labels: {
+            'ltcook.session': options.sessionId,
+            'ltcook.team-instance': options.teamInstanceId,
+            'ltcook.team': options.teamId,
+            'ltcook.member': options.member.key,
+          },
+        };
+        if (options.codex) {
+          if (!input.reserveWorkflowAgent)
+            throw new Error('Managed Codex requires a trusted workflow reservation.');
+          signal?.throwIfAborted();
+          input.reserveWorkflowAgent(nativeAgentId, options.sessionId, options.workspaceRoot);
+          const handle = await input.api.agents.create({
+            ...launch,
+            config: {
+              provider: options.codex.model ? `codex/${options.codex.model}` : 'codex',
+              ...(options.member.readOnly ? { options: { sandbox_mode: 'read-only' } } : {}),
+            },
+          });
+          return state(handle);
+        }
         const { env: agentEnv, model, mcpServers } = await prepare(options, nativeAgentId);
         signal?.throwIfAborted();
         const thinkingOptionId = piThinking(model.reasoning);
         const handle = await input.api.agents.create({
-          agentId: nativeAgentId,
-          idempotencyKey: nativeAgentId,
-          cwd: options.workspaceRoot,
-          title:
-            options.member.key === 'leader'
-              ? `${path.basename(options.workspaceRoot)} · ${options.teamId}`
-              : options.member.name,
-          ...((options.parentAgentId ?? options.leaderAgentId)
-            ? { parent: options.parentAgentId ?? options.leaderAgentId }
-            : {}),
+          ...launch,
           config: {
             provider: `pi/${model.provider}/${model.model}`,
             ...(thinkingOptionId ? { thinkingOptionId } : {}),
@@ -1376,12 +1400,6 @@ export async function createPaseoAgentBackend(input: {
           metadata: {
             [RESOLVED_MODEL_METADATA_KEY]: model,
             ...(options.teamId === bugHunterTeamId ? { [BUG_HUNTER_AGENT_METADATA]: true } : {}),
-          },
-          labels: {
-            'ltcook.session': options.sessionId,
-            'ltcook.team-instance': options.teamInstanceId,
-            'ltcook.team': options.teamId,
-            'ltcook.member': options.member.key,
           },
         });
         return state(handle);

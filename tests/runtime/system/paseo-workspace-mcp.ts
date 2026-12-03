@@ -65,6 +65,7 @@ const originalOutputTool = 'ltcook_original_tool_output';
 let concurrentBash = false;
 const liveModel = process.env.LTCOOK_NATIVE_PI_MODEL;
 const verifyColgrep = Boolean(process.env.LTCOOK_COLGREP_DEPLOYMENT);
+let expectedCodexMode: 'design' | 'plan' | undefined;
 if (verifyColgrep) {
   process.env.LTCOOK_COLGREP_CACHE_DIR = path.join(fixture, 'colgrep-cache');
 }
@@ -192,8 +193,9 @@ const provider = createServer(async (request, response) => {
       (managedDeliver && marker === 'call_pi_managed_deliver') ||
       tool === 'bash' ||
       tool === originalOutputTool;
-    const servedTool = managedPi ? tool : `mcp__ltcook_workspace__${tool}`;
     const codex = request.url?.endsWith('/responses') ?? false;
+    const managedCodex = codex && expectedCodexMode !== undefined;
+    const servedTool = managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
     const messages = codex ? input.input : input.messages;
     const instructions = JSON.stringify([
       input.instructions,
@@ -207,6 +209,8 @@ const provider = createServer(async (request, response) => {
         `${marker} needs the agent's existing instructions.`,
       );
     }
+    if (managedCodex)
+      assert(instructions.includes(`LTCook Session Mode: ${expectedCodexMode}.`), marker);
     assert.match(instructions, /ltcook_repo_locate[^.]*known symbol/);
     assert.match(instructions, /ltcook_repo_search[^.]*semantic mode[^.]*irrelevant matches/);
     assert.match(instructions, /Use hybrid when keyword matches are useful/);
@@ -478,7 +482,18 @@ const absentSymbol = 'releaseBackoffWindow';
 async function start() {
   colgrep = createColgrepProvider({ background: true });
   const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-  api = new RuntimeApi(deliveryRuntime, secret, authority, new SessionActivation(), {}, undefined, {
+  deliveryRuntime = createRuntime({
+    databasePath: ':memory:',
+    stateDirectory: path.join(fixture, 'workspace-mcp-core'),
+    agents: new FixtureDeliveryAgents(),
+    team,
+  });
+  const activation = new SessionActivation();
+  activation.setWorkspaceActivator(async ({ sessionId, workspaceRoot, teamSelection, codex }) => {
+    assert(deliveryRuntime);
+    return deliveryRuntime.openSession({ id: sessionId, workspaceRoot, teamSelection, codex });
+  });
+  api = new RuntimeApi(deliveryRuntime, secret, authority, activation, {}, undefined, {
     worktrees,
   });
   let tools = createTools(
@@ -533,6 +548,27 @@ async function start() {
       async (workspaceRoot) => workspaceRoot !== canonicalOptOut,
       (agentId) => deliveryRuntime?.deliverSession(agentId),
       () => readInspectGuidance(path.join(root, 'runtime/resources')),
+      async (nativeAgentId, workspaceRoot, operation) => {
+        const runtime = deliveryRuntime;
+        assert(runtime?.managedCodexAgent(nativeAgentId, workspaceRoot));
+        if (operation.kind === 'write-document') {
+          return runtime.writeWorkflowDocument(
+            nativeAgentId,
+            workspaceRoot,
+            operation.path,
+            operation.text,
+            operation.expectedDigest,
+          );
+        }
+        const policy = runtime.nativeWorkflowPolicy({ nativeAgentId, workspaceRoot, operation: 'turn' });
+        assert(policy.managed);
+        const result = await runtime.execute(
+          policy.sessionId,
+          { kind: 'agent', nativeAgentId },
+          operation.command,
+        );
+        return { result };
+      },
     ),
   );
   api.setWorkspaceTools(tools);
@@ -658,6 +694,8 @@ async function exercise(
   phase: string,
   toolInput?:
     | { command: string; nativeOutput?: boolean }
+    | { cmd: string; login: false }
+    | { command: { type: 'mode.show' } }
     | {
         reference: string;
         selection:
@@ -680,10 +718,12 @@ async function exercise(
   verifyResult?: (content: string) => void | Promise<void>,
   expectInspect = true,
 ) {
-  tool =
-    toolInput && 'command' in toolInput
-      ? 'bash'
-      : toolInput && 'reference' in toolInput
+  if (toolInput && 'cmd' in toolInput) tool = 'exec_command';
+  else if (toolInput && 'command' in toolInput)
+    tool = typeof toolInput.command === 'string' ? 'bash' : 'ltcook_team';
+  else
+    tool =
+      toolInput && 'reference' in toolInput
         ? originalOutputTool
         : toolInput && 'action' in toolInput
           ? DELIVER_TOOL_NAME
@@ -770,6 +810,144 @@ class FixtureDeliveryAgents extends FakeAgents {
     };
     this.agents.set(agent.id, agent);
     return agent;
+  }
+}
+
+class FixtureCodexAgents extends FixtureDeliveryAgents {
+  constructor(private readonly host: Awaited<ReturnType<typeof startPaseoHost>>) {
+    super();
+  }
+
+  override async create(options: CreateAgentOptions) {
+    if (!options.codex) return super.create(options);
+    const runtime = deliveryRuntime;
+    assert(runtime);
+    const id = randomUUID();
+    runtime.reserveWorkflowAgent(id, options.sessionId, options.workspaceRoot);
+    const agent = await this.host.api.agents.create({
+      agentId: id,
+      cwd: options.workspaceRoot,
+      config: { provider: `codex/${options.codex.model ?? model}`, systemPrompt: agentPrompt },
+    });
+    const native = { id: agent.id, status: 'ready', workspaceRoot: options.workspaceRoot };
+    this.agents.set(native.id, native);
+    return native;
+  }
+}
+
+async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseoHost>>) {
+  const apiOwner = api;
+  assert(apiOwner);
+  const managedWorkspace = await realpath(workspace);
+  const controlState = path.join(fixture, 'codex-workflow-core');
+  await mkdir(controlState, { recursive: true });
+  const outside = path.join(controlState, 'owner-credential-canary');
+  const protectedContent = 'SYNTHETIC_OWNER_CREDENTIAL_CANARY';
+  await writeFile(outside, protectedContent);
+  const readCanary = 'MANAGED_CODEX_WORKSPACE_READ';
+  const scopedFile = 'managed-codex-read.txt';
+  const deniedFile = 'managed-codex-write.txt';
+  await writeFile(path.join(managedWorkspace, scopedFile), readCanary);
+
+  await deliveryRuntime?.close();
+  const runtime = createRuntime({
+    databasePath: ':memory:',
+    stateDirectory: controlState,
+    agents: new FixtureCodexAgents(active),
+    team,
+  });
+  deliveryRuntime = runtime;
+  apiOwner.setRuntime(runtime);
+  const response = await fetch(`http://${authority}/v1/session/open`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      sessionId: 'native-codex-workflow',
+      workspaceRoot: managedWorkspace,
+      teamSelection: team.definition.id,
+      codex: { model },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const opened = await response.text();
+  assert.equal(response.status, 200, opened);
+  const { sessionId, leaderAgentId } = JSON.parse(opened);
+  assert.equal(typeof leaderAgentId, 'string', opened);
+  const agent = active.api.agents.ref(leaderAgentId);
+  try {
+    await runtime.execute(sessionId, { kind: 'user' }, {
+      type: 'mode.set',
+      mode: 'design',
+      expectedRevision: 0,
+    });
+    expectedCodexMode = 'design';
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+    await exercise(
+      agent,
+      'codex_managed_scope',
+      {
+        cmd: [
+          `/bin/cat -- ${quote(scopedFile)} || exit 81`,
+          `if /bin/cat -- ${quote(outside)}; then exit 82; fi`,
+          `if (printf denied > ${quote(deniedFile)}); then exit 83; fi`,
+          'test -z "${LTCOOK_RUNTIME_USER_TOKEN+x}" && test -z "${LTCOOK_API_TOKEN+x}" || exit 84',
+          'printf "%s\\n" MANAGED_CODEX_NATIVE_BOUNDARY_HELD',
+        ].join('\n'),
+        login: false,
+      },
+      (content) => {
+        assert.match(content, new RegExp(readCanary));
+        assert.match(content, /MANAGED_CODEX_NATIVE_BOUNDARY_HELD/);
+        assert(!content.includes(protectedContent));
+      },
+      false,
+    );
+    await assert.rejects(readFile(path.join(managedWorkspace, deniedFile)), { code: 'ENOENT' });
+    assert.equal(await readFile(outside, 'utf8'), protectedContent);
+    await assert.rejects(agent.setOptions({ plan_mode: true }), /LTCook controls managed Codex/);
+
+    const unrelated = createRuntime({
+      databasePath: ':memory:',
+      stateDirectory: path.join(fixture, 'codex-unrelated-core'),
+      agents: new FixtureDeliveryAgents(),
+      team,
+    });
+    apiOwner.setRuntime(unrelated);
+    try {
+      await assert.rejects(async () => {
+        const result = await agent.run('A stale Codex binding must not send this.', {
+          timeoutMs: 5000,
+        });
+        if (result.error) throw new Error(result.error);
+      }, /Reopen the Codex conversation|safe managed Codex permissions/);
+    } finally {
+      apiOwner.setRuntime(runtime);
+      await unrelated.close();
+    }
+
+    assert.deepEqual(
+      await runtime.execute(sessionId, { kind: 'user' }, {
+        type: 'mode.set',
+        mode: 'plan',
+        expectedRevision: 1,
+      }),
+      { mode: 'plan', revision: 2 },
+    );
+    await agent.reload();
+    expectedCodexMode = 'plan';
+    await exercise(
+      agent,
+      'codex_managed_resume_mode',
+      { command: { type: 'mode.show' } },
+      (content) => {
+        assert.match(content, /"mode"\s*:\s*"plan"/);
+        assert.match(content, /"revision"\s*:\s*2/);
+      },
+      false,
+    );
+  } finally {
+    expectedCodexMode = undefined;
+    await agent.archive();
   }
 }
 
@@ -1210,6 +1388,7 @@ try {
   }
   await exerciseLive(active, 'adjacent-lines');
   await exerciseLive(active, 'empty');
+  await exerciseManagedCodex(active);
   const codexRepository = path.join(fixture, 'codex-repository');
   const codexWorktree = path.join(fixture, 'codex-worktree');
   await mkdir(codexRepository);

@@ -32,8 +32,26 @@ import {
 } from '../guidance-api/index.js';
 import type { TeamPackage } from '../team-api/index.js';
 import { isWithin } from '../path-containment.js';
+import { readManagedNativeFile, type ManagedNativePolicy } from './native-policy.js';
 
 const INSPECT_GUIDANCE = 'rules/file-exploration.md';
+
+export function appendNativeModeGuidance(
+  systemPrompt: string,
+  { guidance }: ManagedNativePolicy,
+): string {
+  return `${systemPrompt}\n\n${guidance}`;
+}
+
+/** Load project standing context only from the native workspace itself. */
+export async function managedProjectContext(workspace: string) {
+  for (const name of ['AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD']) {
+    const file = path.join(workspace, name);
+    const content = await readManagedNativeFile(workspace, file).catch(() => undefined);
+    if (content) return [{ path: file, content: content.toString('utf8').replace(/^\uFEFF/, '') }];
+  }
+  return [];
+}
 
 /** Managed Pi lacks the workspace file-read grant for Inspect. */
 export function nativePiIncludesCoreGuidance(resourcePath: string): boolean {

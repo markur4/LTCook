@@ -508,6 +508,7 @@ def test_planning_shows_and_submits_exact_revision(tmp_path, monkeypatch):
                 "stage": "awaiting-approval",
                 "plan": {"path": str(document)},
                 "presented": {
+                    "id": "presented-version",
                     "revision": revision,
                     "markdown": "# Proposed Plan\n\nReview this content.\n",
                     "passSpecs": [
@@ -522,6 +523,7 @@ def test_planning_shows_and_submits_exact_revision(tmp_path, monkeypatch):
     result = RUNNER.invoke(app, ["planning", "show", *context], color=False)
     assert result.exit_code == 0, result.output
     assert revision in result.output
+    assert "Presentation: presented-version" in result.output
     assert "First Pass" in result.output
     assert "# Proposed Plan\n\nReview this content." in result.output
     assert "Unapproved mutation" not in result.output
@@ -532,13 +534,24 @@ def test_planning_shows_and_submits_exact_revision(tmp_path, monkeypatch):
     assert len(calls) == 1
 
     approved = RUNNER.invoke(
-        app, ["planning", "approve", *context, "--revision", revision], color=False
+        app,
+        [
+            "planning",
+            "approve",
+            *context,
+            "--revision",
+            revision,
+            "--presentation",
+            "presented-version",
+        ],
+        color=False,
     )
     assert approved.exit_code == 0, approved.output
     assert calls[-1] == {
         "type": "planning.approve",
         "planId": plan,
         "revision": revision,
+        "presentationId": "presented-version",
     }
 
 

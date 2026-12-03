@@ -29,12 +29,88 @@ afterEach(() => {
 });
 
 describe('authoritative planning workflow', () => {
+  test('persists authenticated Session Mode and rejects stale or agent transitions', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ltcook-session-mode-'));
+    temporaryDirectories.push(directory);
+    const workspaceRoot = join(directory, 'repo');
+    mkdirSync(workspaceRoot);
+    const agents = new FakeAgents();
+    const options = {
+      databasePath: join(directory, 'mode.sqlite'),
+      stateDirectory: join(directory, 'state'),
+      team,
+      agents,
+    };
+    const runtime = createRuntime(options);
+    const sessionId = 'mode-session';
+    try {
+      const session = await runtime.openSession({ id: sessionId, workspaceRoot });
+      expect(session.sessionMode).toEqual({ mode: 'chat', revision: 0 });
+      const nativeAgentId = session.members.find((member) => member.binding)?.binding
+        ?.nativeAgentId;
+      if (!nativeAgentId) throw new Error('Native fixture did not bind the Session Leader');
+      const setDesign = { type: 'mode.set', mode: 'design', expectedRevision: 0 } as const;
+      await expect(
+        runtime.execute(sessionId, { kind: 'agent', nativeAgentId }, setDesign),
+      ).rejects.toThrow('authenticated user');
+      await expect(runtime.execute(sessionId, { kind: 'user' }, setDesign)).resolves.toEqual({
+        mode: 'design',
+        revision: 1,
+      });
+      await expect(runtime.execute(sessionId, { kind: 'user' }, setDesign)).rejects.toThrow(
+        'changed',
+      );
+      expect(
+        runtime.nativeWorkflowPolicy({ nativeAgentId, workspaceRoot, operation: 'turn' }),
+      ).toMatchObject({
+        managed: true,
+        mode: 'design',
+        revision: 1,
+        execution: false,
+      });
+      expect(
+        runtime.authorizeTool(
+          sessionId,
+          nativeAgentId,
+          'bash',
+          {},
+          {
+            cwd: workspaceRoot,
+            policyRevision: 1,
+          },
+        ).allowed,
+      ).toBe(false);
+      expect(
+        runtime.authorizeTool(
+          sessionId,
+          nativeAgentId,
+          'read',
+          { path: join(directory, 'owner') },
+          {
+            cwd: workspaceRoot,
+            policyRevision: 1,
+          },
+        ).allowed,
+      ).toBe(false);
+    } finally {
+      await runtime.close();
+    }
+    const recovered = createRuntime(options);
+    try {
+      const snapshot = await recovered.openSession({ id: sessionId, workspaceRoot });
+      expect(snapshot.sessionMode).toEqual({ mode: 'design', revision: 1 });
+    } finally {
+      await recovered.close();
+    }
+  });
+
   async function fixture(
     selected = team,
     failSends = false,
     verifyArchive = false,
     gitBacked = false,
     prepareOnly = false,
+    entry: 'legacy' | 'direct' | 'design' = 'legacy',
   ) {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
     temporaryDirectories.push(directory);
@@ -88,13 +164,13 @@ describe('authoritative planning workflow', () => {
       stateDirectory,
       'documents/designs/Design-2026_11_14-16_00-framework.md',
     );
-    writeFileSync(designPath, '# Design\n');
+    if (entry === 'legacy') writeFileSync(designPath, '# Design\n');
     const plan = (await runtime.execute(
       snapshot.session.id,
       { kind: 'user' },
       {
-        type: 'planning.start',
-        designPath,
+        type: entry === 'design' ? 'planning.design.start' : 'planning.start',
+        ...(entry === 'legacy' ? { designPath } : {}),
         title: 'Framework',
         ...(prepareOnly && {
           prepareOnly: true,
@@ -136,6 +212,7 @@ describe('authoritative planning workflow', () => {
       'checkout' | 'passSpecs'
     > = {},
   ) {
+    if (!existsSync(f.plan.design.path)) writeFileSync(f.plan.design.path, '# Design\n');
     writeFileSync(f.plan.plan.path, '# Plan\n');
     const first = f.runtime
       .snapshot(f.snapshot.session.id)
@@ -151,12 +228,26 @@ describe('authoritative planning workflow', () => {
         evidence: f.plan.plan.path,
       },
     );
-    const record = f.runtime.snapshot(first.sessionId).planning.find(({ id }) => id === f.plan.id)!;
+    await finishFinalStage(f, coverageDisposition, scope);
+  }
+  async function finishFinalStage(
+    f: Awaited<ReturnType<typeof fixture>>,
+    coverageDisposition: 'Resolved' | 'Unresolved',
+    scope: Pick<
+      Extract<
+        import('../../../runtime/src/workflow-api/index.js').RuntimeCommand,
+        { type: 'planning.submit' }
+      >,
+      'checkout' | 'passSpecs'
+    >,
+  ) {
+    const sessionId = f.snapshot.session.id;
+    const record = f.runtime.snapshot(sessionId).planning.find(({ id }) => id === f.plan.id)!;
     const final = f.runtime
-      .snapshot(first.sessionId)
+      .snapshot(sessionId)
       .assignments.find((item) => item.id === record.assignmentId)!;
     await f.runtime.execute(
-      first.sessionId,
+      sessionId,
       { kind: 'agent', nativeAgentId: final.nativeAgentId },
       {
         type: 'planning.submit',
@@ -176,12 +267,14 @@ describe('authoritative planning workflow', () => {
     );
   }
   function approval(f: Awaited<ReturnType<typeof fixture>>) {
+    const record = f.runtime
+      .snapshot(f.snapshot.session.id)
+      .planning.find(({ id }) => id === f.plan.id);
     return {
       type: 'planning.approve' as const,
       planId: f.plan.id,
-      revision:
-        f.runtime.snapshot(f.snapshot.session.id).planning.find(({ id }) => id === f.plan.id)
-          ?.revision ?? '0'.repeat(64),
+      revision: record?.revision ?? '0'.repeat(64),
+      presentationId: record?.presentationId,
     };
   }
   async function answerMandatory(f: Awaited<ReturnType<typeof fixture>>) {
@@ -197,6 +290,159 @@ describe('authoritative planning workflow', () => {
         },
       );
   }
+  test('registers independent canonical documents for direct Plan entry', async () => {
+    const f = await fixture(team, false, false, false, false, 'direct');
+    const id = f.snapshot.session.id;
+    try {
+      expect(f.plan.plan.path).toBe(
+        join(f.stateDirectory, 'documents/plans', f.plan.plan.id, 'PLAN.md'),
+      );
+      expect(f.plan.design.path).toBe(
+        join(f.stateDirectory, 'documents/designs', f.plan.design.id, 'DESIGN.md'),
+      );
+      expect(f.plan.design.id).not.toBe(f.plan.plan.id);
+      await finishStages(f);
+      await answerMandatory(f);
+      const consent = approval(f);
+      const stored = await f.runtime.execute(
+        id,
+        { kind: 'user' },
+        { type: 'planning.show', planId: f.plan.id },
+      );
+      expect(stored).toMatchObject({
+        presented: { id: consent.presentationId, markdown: '# Plan\n' },
+      });
+      await expect(
+        f.runtime.execute(
+          id,
+          { kind: 'user' },
+          {
+            ...consent,
+            presentationId: 'different-presentation',
+          },
+        ),
+      ).rejects.toThrow('stale');
+      writeFileSync(f.plan.plan.path, '# Edited working Plan\n');
+      await expect(f.runtime.execute(id, { kind: 'user' }, consent)).rejects.toThrow(
+        'working Plan changed',
+      );
+      expect(f.runtime.snapshot(id).passes).toHaveLength(0);
+      writeFileSync(f.plan.plan.path, '# Plan\n');
+      await f.runtime.execute(
+        id,
+        { kind: 'user' },
+        { type: 'planning.continue', planId: f.plan.id },
+      );
+      await finishFinalStage(f, 'Resolved', {});
+      const currentConsent = approval(f);
+      expect(currentConsent.revision).toBe(consent.revision);
+      expect(currentConsent.presentationId).not.toBe(consent.presentationId);
+      await expect(f.runtime.execute(id, { kind: 'user' }, consent)).rejects.toThrow('stale');
+      const approved = await f.runtime.execute(id, { kind: 'user' }, currentConsent);
+      writeFileSync(f.plan.plan.path, '# Later working edits\n');
+      expect(await f.runtime.execute(id, { kind: 'user' }, currentConsent)).toEqual(approved);
+      expect(f.runtime.snapshot(id).passes).toHaveLength(1);
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
+  test('a Design registration continues in place and cannot be selected by another Session', async () => {
+    const f = await fixture(team, false, false, false, false, 'design');
+    const user = { kind: 'user' as const };
+    const first = f.snapshot.session.id;
+    try {
+      expect(f.plan.stage).toBe('preparing');
+      expect(f.plan.assignmentId).toBeUndefined();
+      const other = await f.runtime.openSession({
+        id: 'foreign-design',
+        workspaceRoot: f.original,
+      });
+      await expect(
+        f.runtime.execute(other.session.id, user, {
+          type: 'planning.start',
+          title: 'Foreign Design',
+          designPath: f.plan.design.path,
+        }),
+      ).rejects.toThrow('another Session');
+      writeFileSync(f.plan.design.path, '# Prepared Design\n');
+      const next = await f.runtime.execute(first, user, {
+        type: 'planning.continue',
+        planId: f.plan.id,
+      });
+      expect(next).toMatchObject({
+        id: f.plan.id,
+        design: f.plan.design,
+        plan: f.plan.plan,
+        stage: 'prefill',
+      });
+      expect(readFileSync(f.plan.design.path, 'utf8')).toBe('# Prepared Design\n');
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
+  test('adoption preserves a colliding destination and retries using the registered checkout', async () => {
+    const f = await fixture(team, false, false, true, false, 'design');
+    const id = f.snapshot.session.id;
+    const user = { kind: 'user' as const };
+    const checkoutPath = join(f.directory, 'adopted');
+    const startRevision = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: f.original,
+      encoding: 'utf8',
+    }).trim();
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: f.original });
+    git('worktree', 'add', '-b', 'adopted', checkoutPath, startRevision);
+    const destinationDirectory = join(checkoutPath, 'agents/draft-pr');
+    mkdirSync(destinationDirectory, { recursive: true });
+    const designTarget = join(destinationDirectory, 'DESIGN.md');
+    const planTarget = join(destinationDirectory, 'PLAN.md');
+    writeFileSync(f.plan.design.path, '# Registered Design\n');
+    writeFileSync(planTarget, '# Unrelated working file\n');
+    let runtime = f.runtime;
+    try {
+      await expect(
+        f.runtime.execute(id, user, {
+          type: 'planning.continue',
+          planId: f.plan.id,
+          checkout: {
+            kind: 'adopt',
+            path: checkoutPath,
+            branch: 'adopted',
+            startRevision,
+            targetBranch: 'main',
+          },
+        }),
+      ).rejects.toThrow('destination');
+      expect(readFileSync(planTarget, 'utf8')).toBe('# Unrelated working file\n');
+      expect(readFileSync(f.plan.design.path, 'utf8')).toBe('# Registered Design\n');
+      expect(readFileSync(designTarget, 'utf8')).toBe('# Registered Design\n');
+      expect(f.runtime.snapshot(id).planning[0]?.design.path).toBe(f.plan.design.path);
+      rmSync(planTarget);
+      await runtime.close();
+      runtime = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents: f.agents,
+        ried: f.ried,
+      });
+      await runtime.openSession({ id, workspaceRoot: f.original });
+      const continued = await runtime.execute(id, user, {
+        type: 'planning.continue',
+        planId: f.plan.id,
+      });
+      expect(continued).toMatchObject({
+        id: f.plan.id,
+        documentCheckout: checkoutPath,
+        design: { id: f.plan.design.id, path: designTarget },
+      });
+      expect(existsSync(f.plan.design.path)).toBe(false);
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test('publishes the full Plan only to its adopted preparation scope', async () => {
     const f = await fixture(team, false, false, true, true);
     const id = f.snapshot.session.id;
@@ -1102,7 +1348,7 @@ describe('authoritative planning workflow', () => {
       await f.runtime.execute(
         f.snapshot.session.id,
         { kind: 'user' },
-        { type: 'planning.reject', planId: f.plan.id },
+        { ...approval(f), type: 'planning.reject' },
       );
       expect(f.runtime.snapshot(f.snapshot.session.id).passes).toHaveLength(0);
     } finally {
