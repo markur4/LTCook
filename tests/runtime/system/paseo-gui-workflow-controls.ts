@@ -27,6 +27,7 @@ interface WorkflowControlsFixture {
   browser(...args: string[]): Promise<string>;
   clickButton(name: string): Promise<void>;
   openExplorerPanel(name: string): Promise<void>;
+  selectNewTabItem(addTab: string, name: string): Promise<void>;
   waitForComposer(title?: string): Promise<void>;
   tapNativeChoice(name: string): Promise<void>;
   setStage(name: string): void;
@@ -52,6 +53,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     browser,
     clickButton,
     openExplorerPanel,
+    selectNewTabItem,
     waitForComposer,
     tapNativeChoice,
     setStage,
@@ -366,11 +368,15 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   setStage('native-workflow-regular-codex-creation');
   await browser('find', 'role', 'button', 'click', '--name', 'New workspace', '--exact');
   await waitForComposer();
-  await browser('find', 'role', 'button', 'click', '--name', 'Select model');
-  await browser('click', '[role="dialog"] [aria-label="Back"]');
-  await browser('find', 'role', 'button', 'click', '--name', 'Codex');
-  await browser('find', 'text', 'GPT-5.4', 'click', '--exact');
-  await waitForComposer();
+  const selectCodex = async () => {
+    await browser('find', 'role', 'button', 'click', '--name', 'Select model');
+    if ((await browser('snapshot')).includes('textbox "Search models..."'))
+      await browser('click', '[role="dialog"] [aria-label="Back"]');
+    await browser('find', 'role', 'button', 'click', '--name', 'Codex');
+    await browser('find', 'role', 'button', 'click', '--name', 'GPT-6.2-Sol');
+    await waitForComposer();
+  };
+  await selectCodex();
   await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
   await clickButton('Create');
   await browser('wait', '--text', codex.reply);
@@ -388,6 +394,45 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     regular.runtimeInfo.sessionId,
   );
   assert.equal(codex.calls(), 3);
+
+  const newAgentTab = async () => {
+    const newTab =
+      '[data-testid="workspace-new-tab-button"]:not([data-testid="workspace-explorer-sidebar"] *)';
+    await browser('press', 'Escape');
+    await selectNewTabItem(newTab, 'Agent');
+    await waitForComposer();
+    await selectCodex();
+  };
+  await newAgentTab();
+  await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
+  await clickButton('Send message');
+  await browser('wait', '--text', codex.reply);
+  await browser('wait', '[aria-label="LTCook Mode: Chat"]');
+  const inExistingWorkspace = (await host.api.agents.list()).entries.find(
+    ({ agent }) =>
+      agent.workspaceId === regular.workspaceId &&
+      agent.id !== regular.id &&
+      agent.metadata?.['ltcook.codexCreation'] === 'managed',
+  )?.agent;
+  assert(inExistingWorkspace?.runtimeInfo?.sessionId);
+  assert.equal(runtime.managedSessionForAgent(inExistingWorkspace.id), inExistingWorkspace.id);
+  assert.equal(codex.calls(), 4);
+
+  await newAgentTab();
+  await clickButton('Codex conversation');
+  await browser('find', 'text', 'Unmanaged Codex', 'click', '--exact');
+  await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
+  await clickButton('Send message');
+  await browser('wait', '--text', codex.reply);
+  const optedOut = (await host.api.agents.list()).entries.find(
+    ({ agent }) =>
+      agent.workspaceId === regular.workspaceId &&
+      agent.metadata?.['ltcook.codexCreation'] === 'unmanaged',
+  )?.agent;
+  assert(optedOut?.runtimeInfo?.sessionId);
+  assert.equal(runtime.managedSessionForAgent(optedOut.id), undefined);
+  assert.doesNotMatch(await browser('snapshot'), /LTCook Mode:/);
+  assert.equal(codex.calls(), 5);
   console.log(
     JSON.stringify({
       result: 'passed',

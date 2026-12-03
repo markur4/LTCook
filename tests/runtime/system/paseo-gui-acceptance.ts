@@ -1248,6 +1248,7 @@ acceptance: try {
       browser,
       clickButton,
       openExplorerPanel,
+      selectNewTabItem,
       waitForComposer,
       tapNativeChoice,
       setStage(name) {

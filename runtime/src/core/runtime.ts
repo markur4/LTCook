@@ -5961,6 +5961,20 @@ Task to register: ${input.description}`,
   }
   private emit(event: RuntimeEvent): void {
     this.onEvent(event);
+    if (event.type !== 'worktree.changed') return;
+    const paths = this.store
+      .records<PassWorktreeRecord>(event.sessionId, passWorktreeRecords)
+      .map(({ intent }) => canonicalWorkspace(intent.path));
+    if (paths.length === 0) return;
+    for (const { id, workspaceRoot } of this.store.listSessions()) {
+      if (
+        id !== event.sessionId &&
+        this.store.record(id, 'native-provider', 'codex') &&
+        readSessionMode(this.store, id).mode === 'chat' &&
+        paths.some((checkout) => workspacesOverlap(workspaceRoot, checkout))
+      )
+        this.onEvent({ type: 'workflow.chat-access.changed', sessionId: id });
+    }
   }
   private assertOpen(): void {
     if (this.closed) throw new Error('Runtime is closed');

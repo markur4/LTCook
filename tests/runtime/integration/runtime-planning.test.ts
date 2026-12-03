@@ -120,8 +120,25 @@ describe('authoritative planning workflow', () => {
   test('a fresh native Codex binding recovers and serializes Chat writes with workflow claims', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-managed-chat-'));
     temporaryDirectories.push(directory);
-    const workspaceRoot = join(directory, 'repo');
-    mkdirSync(workspaceRoot);
+    const repository = join(directory, 'repo');
+    const workspaceRoot = join(directory, 'chat-worktree');
+    mkdirSync(repository);
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
+    git('init', '-b', 'main');
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--no-gpg-sign',
+      '--allow-empty',
+      '-m',
+      'Fixture',
+    );
+    const startRevision = git('rev-parse', 'HEAD');
+    git('worktree', 'add', '-b', 'chat-worktree', workspaceRoot, startRevision);
     const databasePath = join(directory, 'core.sqlite');
     const agents = new LifecycleAgents();
     const id = 'codex-new';
@@ -177,29 +194,38 @@ describe('authoritative planning workflow', () => {
       await expect(runtime.execute(id, { kind: 'user' }, design)).rejects.toThrow(
         'Chat turn to finish',
       );
-      const store = new Database(databasePath);
-      try {
-        expect(() =>
-          runtime.nativeWorkflowPolicy({ ...admit, chatTurn: { ...admit.chatTurn, id: 'later' } }),
-        ).toThrow('previous managed Codex Chat turn');
-        runtime.nativeWorkflowPolicy({ ...policy, chatTurn: { action: 'settle', id: turnId } });
-        store
-          .query('INSERT INTO workflow_records (session_id, kind, id, value) VALUES (?, ?, ?, ?)')
-          .run(
-            id,
-            'pass-worktree',
-            'claimed',
-            JSON.stringify({ id: 'claimed', state: 'ready', intent: { path: workspaceRoot } }),
-          );
-        expect(runtime.nativeWorkflowPolicy(admit)).toMatchObject({
-          managed: true,
-          execution: false,
-        });
-        expect(runtime.nativeWorkflowPolicy(admit)).not.toHaveProperty('chatWrite');
-        store.query('DELETE FROM workflow_records WHERE id = ?').run('claimed');
-      } finally {
-        store.close();
-      }
+      expect(() =>
+        runtime.nativeWorkflowPolicy({ ...admit, chatTurn: { ...admit.chatTurn, id: 'later' } }),
+      ).toThrow('previous managed Codex Chat turn');
+      const prepare = {
+        type: 'planning.design.start',
+        title: 'Claim the active checkout',
+        prepareOnly: true,
+        checkout: {
+          kind: 'adopt',
+          path: workspaceRoot,
+          branch: 'chat-worktree',
+          startRevision,
+          targetBranch: 'main',
+        },
+      } as const;
+      const planner = 'claim-while-chat-running';
+      await runtime.openSession({ id: planner, workspaceRoot: repository });
+      await expect(runtime.execute(planner, { kind: 'user' }, prepare)).rejects.toThrow(
+        'Chat turn in this checkout',
+      );
+      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({ chatWrite: true });
+      runtime.nativeWorkflowPolicy({ ...policy, chatTurn: { action: 'settle', id: turnId } });
+      const next = 'claim-after-chat-settled';
+      await runtime.openSession({ id: next, workspaceRoot: repository });
+      await expect(runtime.execute(next, { kind: 'user' }, prepare)).resolves.toMatchObject({
+        documentCheckout: workspaceRoot,
+      });
+      expect(runtime.nativeWorkflowPolicy(admit)).toMatchObject({
+        managed: true,
+        execution: false,
+      });
+      expect(runtime.nativeWorkflowPolicy(admit)).not.toHaveProperty('chatWrite');
       await expect(runtime.execute(id, { kind: 'user' }, design)).resolves.toEqual({
         mode: 'design',
         revision: 1,

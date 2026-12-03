@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { createHostClient } from '@getpaseo/client/node';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Value } from 'typebox/value';
@@ -1762,6 +1763,8 @@ try {
   const chatDocuments = path.join(chatRoot, 'agents', 'draft-pr');
   await mkdir(chatDocuments, { recursive: true });
   await writeFile(path.join(chatDocuments, 'PLAN.md'), 'Protected document');
+  const outsideChat = path.join(fixture, 'chat-outside.txt');
+  await writeFile(outsideChat, 'Original outside content');
   const regularChat = await active.api.agents.create({
     cwd: chatRoot,
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
@@ -1789,23 +1792,36 @@ try {
       {
         nativeTool: 'exec_command',
         input: {
-          cmd: "/bin/sh -c 'if (printf changed > agents/draft-pr/PLAN.md); then exit 1; fi; if (printf outside > ../outside.txt); then exit 1; fi'",
+          cmd: 'printf changed > agents/draft-pr/PLAN.md',
         },
       },
-      (text) => assert.match(text, /exited with code 0/),
+      (text) => assert.match(text, /read-only file system/i),
       false,
     );
     assert.equal(await readFile(path.join(chatDocuments, 'PLAN.md'), 'utf8'), 'Protected document');
-    await assert.rejects(readFile(path.join(fixture, 'outside.txt')), { code: 'ENOENT' });
-    await regularChat.setMode('read-only');
+    await exercise(
+      regularChat,
+      'codex_regular_chat_outside_checkout',
+      { nativeTool: 'exec_command', input: { cmd: 'printf outside > ../chat-outside.txt' } },
+      (text) => assert.match(text, /Process exited with code/),
+      false,
+    );
+    assert.equal(await readFile(outsideChat, 'utf8'), 'Original outside content');
+    const modeClient = createHostClient(active.listen, { clientId: 'native-permissions-fixture' });
+    try {
+      await modeClient.connect();
+      await modeClient.setAgentMode(regularChat.id, 'read-only');
+    } finally {
+      await modeClient.close();
+    }
     await exercise(
       regularChat,
       'codex_regular_chat_read_only',
       {
         nativeTool: 'exec_command',
-        input: { cmd: "/bin/sh -c 'if (printf changed > example.txt); then exit 1; fi'" },
+        input: { cmd: 'printf changed > example.txt' },
       },
-      (text) => assert.match(text, /exited with code 0/),
+      (text) => assert.match(text, /read-only file system/i),
       false,
     );
     assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');

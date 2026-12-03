@@ -288,7 +288,8 @@ export function guardCodexRequests(session, client) {
           try {
             await settle(turn);
           } catch {
-            // > Keep the admission until the next successful reconciliation or process exit.
+            // > Close the existing native process if Core could not acknowledge the receipt.
+            await session.disposeClient().catch(() => undefined);
           }
         }
       }

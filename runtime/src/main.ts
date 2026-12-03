@@ -617,6 +617,7 @@ async function run(): Promise<void> {
           [
             'worktree.changed',
             'workflow.mode.changed',
+            'workflow.chat-access.changed',
             'workflow.goal.changed',
             'planning.changed',
             'session.initialized',
