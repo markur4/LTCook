@@ -13,6 +13,7 @@ import { Console } from 'node:console';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
+import { isWithin } from '../path-containment.js';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -264,7 +265,11 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     (!process.env.LTCOOK_EVAL_ARM || evaluation !== undefined) &&
     process.env.LTCOOK_WORKSPACE_MCP === WORKSPACE_MCP_SERVER;
   const directPaseoTools = evaluation?.arm === 'B' || evaluation?.arm === 'C';
-  const mcpExtension = createMcpExtension();
+  const mcpExtension = createMcpExtension(
+    managedWorkflow
+      ? { loadConfig: () => ({ servers: [], errors: [], autoEnableCodemode: false }) }
+      : undefined,
+  );
   const authDir = process.env.LTCOOK_PI_AUTH_DIR;
   if (!authDir || !path.isAbsolute(authDir)) {
     throw new Error('LTCOOK_PI_AUTH_DIR must name the resolved absolute shared Pi auth directory.');
@@ -287,6 +292,19 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
   const resolvePaths = (values: string[] | undefined) =>
     values?.map((value) => absolutePath(value, cwd));
   const extensionPaths = resolvePaths(parsed.extensions);
+  const trustedPaseoExtension = process.env.LTCOOK_PASEO_TRUSTED_PI_EXTENSION;
+  const nativeExtensionPaths: string[] = [];
+  if (launchWorkspace && trustedPaseoExtension) {
+    const file = await realpath(trustedPaseoExtension);
+    if (
+      file !== trustedPaseoExtension ||
+      isWithin(launchWorkspace, file, true) ||
+      path.basename(file) !== 'paseo-integration.mjs' ||
+      !extensionPaths?.includes(file)
+    )
+      throw new Error('The managed Paseo integration needs its trusted temporary extension.');
+    nativeExtensionPaths.push(file);
+  }
   const skillPaths = resolvePaths(parsed.skills);
   const promptTemplatePaths = resolvePaths(parsed.promptTemplates);
   const themePaths = resolvePaths(parsed.themes);
@@ -426,8 +444,11 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       settingsManager,
       extensionFlagValues: parsed.unknownFlags,
       resourceLoaderOptions: {
-        additionalExtensionPaths:
-          bugScan || managedWorkflow
+        additionalExtensionPaths: managedWorkflow
+          ? managedMcp && mcpServers.length > 0
+            ? ['builtin:mcp', ...nativeExtensionPaths]
+            : nativeExtensionPaths
+          : bugScan
             ? undefined
             : directPaseoTools
               ? ['builtin:mcp', ...(extensionPaths ?? [])]

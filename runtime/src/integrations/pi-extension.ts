@@ -633,6 +633,20 @@ export default async function activate(
     if (process.platform !== 'linux')
       throw new Error('Managed native file operations require Linux descriptor-based path checks.');
     const file = literalNativeFile(cwd, input.path);
+    if (
+      toolName === 'read' &&
+      inspection?.().resources.some(
+        (resource) =>
+          resource.kind === 'skill' &&
+          resource.loaded &&
+          resource.applicable &&
+          resource.path === file,
+      )
+    ) {
+      const root = path.dirname(file);
+      assertNativeFileScope(root, file);
+      return { file, root };
+    }
     const root = await authorized(toolName, { ...input, path: file }, cwd, policy);
     if (!root) throw new Error('The runtime did not authorize a directory for this file.');
     assertNativeFileScope(root, file);

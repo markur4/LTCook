@@ -728,6 +728,38 @@ ${workspaceNamingAnchor}`,
       );
     },
   },
+  'dist/server/server/agent/providers/pi/agent.js': {
+    sha256: 'd5e929b72caf0dfdbd56e8fa76c14fe73c7e4aa3e1d52c900f62b8fafdd7c52a',
+    apply(source) {
+      for (const [anchor, environment, extension] of [
+        ['        env: input.launchContext?.env,\n        session:', 'input.launchContext?.env', 'input.paseoExtension'],
+        ['                env: launchContext?.env,\n                mcpConfigPath:', 'launchContext?.env', 'paseoExtension'],
+      ]) {
+        source = replaceOnce(
+          source,
+          anchor,
+          anchor.replace(
+            `env: ${environment},`,
+            `env: { ...${environment}, LTCOOK_PASEO_TRUSTED_PI_EXTENSION: ${extension}?.path },`,
+          ),
+        );
+      }
+      const mcpServers = '            mcpServers: mcp?.kind === "builtin" ? mcp.servers : undefined,';
+      for (const systemPrompt of [
+        'composeSystemPromptParts(config.systemPrompt, config.daemonAppendSystemPrompt)',
+        'composeSystemPromptParts(resumeConfig.config.systemPrompt, resumeConfig.config.daemonAppendSystemPrompt)',
+      ]) {
+        source = replaceOnce(
+          source,
+          `            systemPrompt: ${systemPrompt},\n${mcpServers}`,
+          `            systemPrompt: ${systemPrompt},
+            mcpServers: launchContext?.env?.LTCOOK_NATIVE_AGENT_ID && !launchContext.env.LTCOOK_EVAL_ARM
+                ? undefined : (mcp?.kind === "builtin" ? mcp.servers : undefined),`,
+        );
+      }
+      return source;
+    },
+  },
   'dist/server/server/agent/provider-snapshot-manager.js': {
     sha256: 'c53dcdc2281a3a3d7a4805c21c8be9976f1bf8bfb9e148a93eddbe5ea985ae35',
     apply(source, options) {

@@ -110,7 +110,7 @@ known warning shape and exports byte counts plus a validated native thread ID
 when present. The native ID identifies the observation only. It grants no
 checkout or instruction-source access.
 
-## Managed Codex workflow policy
+## Managed native workflow policy
 
 The pinned daemon loader also applies Core workflow permissions before a
 managed Codex thread or turn starts. It resolves the host-verified binding over
@@ -123,3 +123,9 @@ The managed route requires a directly executable Linux Codex app-server with
 named permission profiles and their acknowledgement. The host rejects a
 managed admission if it cannot verify that policy. Unrelated native sessions
 continue through the pinned provider's ordinary route.
+
+The loader marks Paseo's generated Pi integration extension when it opens or
+resumes a Session. Managed Pi admits that exact host-provided file outside
+the bound checkout. It retains the native timeline and history bridge while
+using LTCook's guarded tool routes. Managed MCP startup uses HTTP servers
+from the operator's Pi configuration.

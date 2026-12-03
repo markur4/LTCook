@@ -2128,6 +2128,9 @@ try {
   console.log(
     JSON.stringify({ result: 'passed', verifiedToolCalls: calls, verifiedRepositoryCases }),
   );
+} catch (error) {
+  console.log(JSON.stringify({ failedPhase: marker }));
+  throw error;
 } finally {
   await stop();
   provider.closeAllConnections();
