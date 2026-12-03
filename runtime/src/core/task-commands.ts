@@ -593,6 +593,11 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
       effects: ['schedule', 'checkout-heads', 'publication', 'worktree', 'reporting-subagent'],
       async run({ session, actor, identity, recordCommit }, command) {
         const sessionId = session.id;
+        const savedReview = () =>
+          command.assignmentId &&
+          deps.store
+            .listReviews(sessionId)
+            .some(({ assignmentId }) => assignmentId === command.assignmentId);
         let reviewedCheckout: PassWorktreeRecord | undefined;
         let reviewedHead: string | undefined;
         if (actor.kind === 'agent' && deps.checkoutRequired(session, command.passId)) {
@@ -621,16 +626,24 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
             (await deps.agents.inspect(actor.nativeAgentId))?.workspaceRoot !== verified.path
           )
             throw new Error('Review requires the verified Pass execution checkout');
-          if (command.outcome === 'accepted' && task?.reviewBatch !== 'intermediate') {
+          if (
+            command.outcome === 'accepted' &&
+            task?.reviewBatch !== 'intermediate' &&
+            !savedReview()
+          ) {
             reviewedCheckout = deps.checkoutRecord(sessionId, command.passId, task?.repositoryRoot);
             if (reviewedCheckout) {
-              reviewedHead = (
-                await inspectPassWorktree(
-                  verified.repositoryRoot ?? session.workspaceRoot,
-                  reviewedCheckout,
-                )
-              ).entry?.head;
-              if (!reviewedHead) throw new Error('Review checkout HEAD could not be verified');
+              const observed = await inspectPassWorktree(
+                verified.repositoryRoot ?? session.workspaceRoot,
+                reviewedCheckout,
+              );
+              if (
+                !observed.entry?.head ||
+                observed.identity !== reviewedCheckout.identity ||
+                observed.incarnation !== reviewedCheckout.incarnation
+              )
+                throw new Error('Review checkout HEAD could not be verified');
+              reviewedHead = observed.entry.head;
             }
           }
         }
@@ -648,6 +661,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
           )
             throw new Error('BugFix review must match its active verified tree');
         }
+        const recordAcceptedHead = reviewedCheckout && reviewedHead && !savedReview();
         const review = createReview(
           session,
           actor,
@@ -661,7 +675,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
             : command,
         );
         recordCommit({ command: 'review.create', reviewId: review.id });
-        if (reviewedCheckout && reviewedHead)
+        if (recordAcceptedHead && reviewedCheckout && reviewedHead)
           deps.recordReviewedHead(sessionId, reviewedCheckout, reviewedHead);
         if (actor.kind === 'agent' && session.teamId !== bugHunterTeamId)
           deps.memory?.finalize(actor.nativeAgentId);
