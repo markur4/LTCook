@@ -21,6 +21,7 @@ export function decisionTitle(context: DialogContext, prompt: string): string {
 export function formatPlanForApproval(plan: NonNullable<PlanningRecord['presented']>): string {
   return [
     `Plan revision: ${plan.revision}`,
+    ...(plan.id ? [`Presentation: ${plan.id}`] : []),
     `Pass scope:\n${JSON.stringify(plan.passSpecs, null, 2)}`,
     plan.markdown,
   ].join('\n\n');
@@ -70,7 +71,12 @@ export function connectPlanningDialogs(
           { kind: 'agent', nativeAgentId: event.agentId },
           { type: 'planning.show', planId: plan.id },
         )) as PlanningRecord;
-        if (!registered.presented || registered.presented.revision !== input.revision) return;
+        if (
+          !registered.presented ||
+          registered.presented.revision !== input.revision ||
+          registered.presented.id !== input.presentationId
+        )
+          return;
         prompt = `Approve Plan ${plan.id}?\n\n${formatPlanForApproval(registered.presented)}`;
       }
       if (!prompt || title.slice(end + 2) !== prompt) return;
@@ -95,6 +101,7 @@ export function connectPlanningDialogs(
         decisionId: input.decisionId,
         kind: input.kind,
         ...(typeof input.revision === 'string' && { revision: input.revision }),
+        ...(typeof input.presentationId === 'string' && { presentationId: input.presentationId }),
         nativeAgentId: event.agentId,
         requestId: event.request.id,
       };

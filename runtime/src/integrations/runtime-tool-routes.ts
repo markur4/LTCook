@@ -17,6 +17,8 @@ interface ToolRouteBody {
   toolName?: unknown;
   toolArgs?: unknown;
   input?: unknown;
+  cwd?: unknown;
+  policyRevision?: unknown;
 }
 
 interface ToolRouteServices {
@@ -145,11 +147,25 @@ const toolRoutes = {
       Array.isArray(input.input)
     )
       throw new Error('Bound agent, Session, toolName and input mapping required');
+    const { cwd, policyRevision } = input;
+    if (
+      (cwd !== undefined || policyRevision !== undefined) &&
+      (typeof cwd !== 'string' ||
+        !cwd ||
+        typeof policyRevision !== 'number' ||
+        !Number.isSafeInteger(policyRevision) ||
+        policyRevision < 0)
+    ) {
+      throw new Error('A managed native check requires cwd and policyRevision');
+    }
     const authorization = runtime.authorizeTool(
       input.sessionId,
       actor.nativeAgentId,
       input.toolName,
       input.input as Record<string, unknown>,
+      typeof cwd === 'string' && typeof policyRevision === 'number'
+        ? { cwd, policyRevision }
+        : undefined,
     );
     response.writeHead(200).end(JSON.stringify(authorization));
   },

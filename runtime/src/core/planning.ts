@@ -1,5 +1,5 @@
 import { allowsRestrictedTool } from '../tools/capabilities.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -18,13 +18,19 @@ import type {
 } from '../workflow-api/index.js';
 import type { GuidanceInspection } from '../guidance-api/index.js';
 import { CoordinationStore } from '../storage/coordination.js';
+import { worktreeIncarnation } from '../integrations/pass-worktree-preparation.js';
 import {
+  beginDocumentMove,
+  ensurePreparationDocuments,
   isValidationPath,
   planPresentation,
-  preparedDocument,
+  publishDocumentMove,
+  readDocumentBytes,
   readPlanMarkdown,
+  retireDocumentMove,
   safeDocument,
   sameCheckout,
+  type DocumentMove,
 } from './planning-documents.js';
 
 const topics = ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'] as const;
@@ -34,12 +40,30 @@ const mandatoryPrompts = {
   'breaking-changes': 'What breaking changes, compatibility, and migration decisions apply?',
   verification: 'What validation and potentially lengthy verification is authorized?',
 } as const;
+interface DocumentRelocation {
+  id: string;
+  planId: string;
+  checkout: string;
+  incarnation: string;
+  purpose: 'adopt' | 'retire';
+  preserveSource: boolean;
+  moves: DocumentMove[];
+  state: 'pending' | 'complete';
+}
+
+type StoredDecisionPresentation = DecisionPresentation & { id: string; presentationId?: string };
+
 export interface PlanningDependencies {
   executionAllowed?(sessionId: string, passId: string): boolean;
   stateDirectory: string;
   scheduleExecution(session: Session, record: PlanningRecord): Promise<void>;
   prepareCheckout?(session: Session, record: PlanningRecord): Promise<void>;
   preparationLeader?(session: Session): string;
+  selectPreparationMode?(
+    session: Session,
+    mode: 'design' | 'plan',
+    verify?: () => void,
+  ): Promise<unknown>;
   dispatch(
     session: Session,
     record: PlanningRecord,
@@ -75,71 +99,139 @@ export class PlanningWorkflow {
     if (actor.kind !== 'user')
       throw new Error('Only authenticated user responses may answer decisions or approve planning');
   }
-  private reference(filePath: string, kind: 'design' | 'plan'): DocumentReference {
+  private registerDocument(kind: 'design' | 'plan', bytes?: Buffer): DocumentReference {
+    const id = randomUUID();
     const parent = path.join(this.documentsDirectory, kind === 'design' ? 'designs' : 'plans');
-    const candidate = path.resolve(filePath);
-    if (
-      path.dirname(candidate) !== parent ||
-      !new RegExp(
-        `^${kind === 'design' ? 'Design' : 'Plan'}-\\d{4}_\\d{2}_\\d{2}-\\d{2}_\\d{2}-[a-z0-9][a-z0-9-]*\\.md$`,
-      ).test(path.basename(candidate))
-    )
-      throw new Error(`Document must use the timestamp naming convention in ${parent}`);
-    safeDocument(parent, candidate);
-    const now = new Date();
+    const directory = path.join(parent, id);
+    if (fs.realpathSync(parent) !== parent)
+      throw new Error('Registered document storage must not use a symbolic link');
+    fs.mkdirSync(directory, { mode: 0o700 });
+    const candidate = path.join(directory, `${kind.toUpperCase()}.md`);
+    if (bytes) fs.writeFileSync(candidate, bytes, { flag: 'wx', mode: 0o600 });
     return {
-      id: path.basename(candidate, '.md'),
+      id,
       kind,
       path: candidate,
-      createdAt: now.toISOString(),
+      createdAt: new Date().toISOString(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
   }
-  private planPath(title: string): string {
-    const now = new Date();
-    const pad = (v: number) => String(v).padStart(2, '0');
-    const stamp = `${now.getFullYear()}_${pad(now.getMonth() + 1)}_${pad(now.getDate())}-${pad(now.getHours())}_${pad(now.getMinutes())}`;
-    const slug = title
-      .toLowerCase()
-      .normalize('NFKD')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 70)
-      .replace(/-$/, '');
-    if (!slug) throw new Error('Plan title must contain an ASCII letter or number');
-    const candidate = path.join(this.documentsDirectory, 'plans', `Plan-${stamp}-${slug}.md`);
+  private priorDesign(sessionId: string, filePath: string): PlanningRecord | undefined {
+    const candidate = path.resolve(filePath);
+    for (const { id } of this.store.listSessions()) {
+      const record = this.list(id).find(({ design }) => design.path === candidate);
+      if (!record) continue;
+      if (id !== sessionId) throw new Error('Design is registered to another Session');
+      const adoption = this.relocation(sessionId, `adopt:${record.id}`);
+      if (adoption && candidate.startsWith(`${adoption.checkout}${path.sep}`))
+        this.checkRelocationCheckout(adoption.checkout, adoption.incarnation);
+      return record;
+    }
     if (
-      fs.existsSync(candidate) ||
-      this.store
-        .listSessions()
-        .some((s) => this.list(s.id).some((p) => p.id === path.basename(candidate, '.md')))
+      path.dirname(candidate) !== path.join(this.documentsDirectory, 'designs') ||
+      !/^Design-\d{4}_\d{2}_\d{2}-\d{2}_\d{2}-[a-z0-9][a-z0-9-]*\.md$/.test(
+        path.basename(candidate),
+      )
     )
-      throw new Error('Plan timestamp/title collision; choose a different concise title');
-    return candidate;
+      throw new Error(
+        'Design must be a registered Session document or a saved Design in runtime storage',
+      );
+    return undefined;
+  }
+  private registerMandatoryDecisions(record: PlanningRecord, prior?: PlanningRecord): void {
+    const decisions = this.decisions(record.sessionId);
+    for (const category of mandatory) {
+      if (
+        decisions.some(
+          (decision) => decision.planId === record.id && decision.category === category,
+        )
+      )
+        continue;
+      const answer =
+        prior &&
+        decisions.find(
+          (decision) =>
+            decision.planId === prior.id &&
+            decision.category === category &&
+            decision.answer !== undefined,
+        );
+      this.store.putRecord(record.sessionId, 'decision', {
+        id: randomUUID(),
+        sessionId: record.sessionId,
+        planId: record.id,
+        category,
+        prompt: mandatoryPrompts[category],
+        blocking: true,
+        ...(answer?.answer !== undefined
+          ? { answer: answer.answer, answeredAt: answer.answeredAt }
+          : {}),
+      });
+    }
   }
   presented(sessionId: string, planId: string): PlanPresentation | undefined {
     const record = this.get(sessionId, planId);
     if (!record.revision) return;
-    return this.store.record<PlanPresentation>(
+    const stored = this.store.record<PlanPresentation & { id: string }>(
       sessionId,
       'plan-revision',
-      `${planId}:${record.revision}`,
+      record.presentationId ?? `${planId}:${record.revision}`,
     );
+    if (!stored || stored.revision !== record.revision) return;
+    if (record.presentationId) return stored;
+    const { id: _legacyKey, ...presentation } = stored;
+    return presentation;
   }
   private projected(record: PlanningRecord): PlanningRecord {
     const presented = this.presented(record.sessionId, record.id);
     return presented ? { ...record, presented } : record;
   }
-  updateDocumentLocation(
+  private relocation(sessionId: string, id: string): DocumentRelocation | undefined {
+    return this.store.record<DocumentRelocation>(sessionId, 'document-relocation', id);
+  }
+  private saveRelocation(sessionId: string, relocation: DocumentRelocation): void {
+    this.store.putRecord(sessionId, 'document-relocation', relocation);
+  }
+  private checkRelocationCheckout(checkout: string, incarnation: string): void {
+    if (!incarnation || worktreeIncarnation(checkout) !== incarnation)
+      throw new Error('The registered document checkout changed identity');
+  }
+  private finishRelocation(sessionId: string, relocation: DocumentRelocation): void {
+    if (relocation.state === 'complete') return;
+    this.checkRelocationCheckout(relocation.checkout, relocation.incarnation);
+    const record = this.get(sessionId, relocation.planId);
+    for (const move of relocation.moves) {
+      const current = record[move.source.kind];
+      if (current.id !== move.source.id || ![move.source.path, move.target].includes(current.path))
+        throw new Error('Document relocation no longer owns its registered source');
+      publishDocumentMove(move, current.path === move.target, () =>
+        this.saveRelocation(sessionId, relocation),
+      );
+      this.checkRelocationCheckout(relocation.checkout, relocation.incarnation);
+      record[move.source.kind] = { ...current, path: move.target };
+    }
+    if (relocation.purpose === 'adopt') record.documentCheckout = relocation.checkout;
+    this.save(record);
+    for (const move of relocation.moves) {
+      this.checkRelocationCheckout(relocation.checkout, relocation.incarnation);
+      retireDocumentMove(move, relocation.preserveSource);
+    }
+    this.saveRelocation(sessionId, { ...relocation, state: 'complete' });
+  }
+  adoptCheckout(
     sessionId: string,
     planId: string,
-    kind: 'design' | 'plan',
-    reference: DocumentReference,
+    checkoutPath: string,
+    incarnation: string,
   ): void {
-    this.save({ ...this.get(sessionId, planId), [kind]: reference });
-  }
-  adoptCheckout(sessionId: string, planId: string, checkoutPath: string): void {
     const record = this.get(sessionId, planId);
+    const id = `adopt:${planId}`;
+    const existing = this.relocation(sessionId, id);
+    if (existing) {
+      if (existing.checkout !== checkoutPath || existing.incarnation !== incarnation)
+        throw new Error('The preparation checkout changed during document adoption');
+      this.finishRelocation(sessionId, existing);
+      return;
+    }
     if (record.documentCheckout === checkoutPath) return;
     if (record.stage !== 'preparing' || record.preparationCheckout?.path !== checkoutPath)
       throw new Error('Document adoption requires the authorized preparation checkout');
@@ -153,25 +245,80 @@ export class PlanningWorkflow {
               (other.design.path === record.design.path || other.documentCheckout === checkoutPath),
           ),
         )
-    ) {
+    )
       throw new Error('Preparation documents are already registered to another Plan');
+    this.checkRelocationCheckout(checkoutPath, incarnation);
+    const directory = ensurePreparationDocuments(checkoutPath, incarnation);
+    const relocation: DocumentRelocation = {
+      id,
+      planId,
+      checkout: checkoutPath,
+      incarnation,
+      purpose: 'adopt',
+      preserveSource: false,
+      moves: [record.design, record.plan].map((document) =>
+        beginDocumentMove(document, path.join(directory, `${document.kind.toUpperCase()}.md`)),
+      ),
+      state: 'pending',
+    };
+    this.saveRelocation(sessionId, relocation);
+    this.finishRelocation(sessionId, relocation);
+  }
+  ownsRetirementSource(
+    sessionId: string,
+    planId: string,
+    kind: 'design' | 'plan',
+    source: string,
+  ): boolean {
+    const record = this.get(sessionId, planId);
+    const relocation = this.relocation(sessionId, `retire:${planId}:${kind}`);
+    return (
+      record[kind].path === source ||
+      (relocation?.moves.some((move) => move.source.path === source) ?? false)
+    );
+  }
+  retireDocument(
+    sessionId: string,
+    planId: string,
+    kind: 'design' | 'plan',
+    directory: string,
+    preserveSource: boolean,
+    incarnation: string,
+  ): void {
+    const id = `retire:${planId}:${kind}`;
+    const existing = this.relocation(sessionId, id);
+    if (existing) {
+      if (existing.incarnation !== incarnation || existing.preserveSource !== preserveSource)
+        throw new Error('Document retirement no longer matches its checkpoint');
+      this.finishRelocation(sessionId, existing);
+      return;
     }
-    const agents = path.join(checkoutPath, 'agents');
-    const directory = path.join(agents, 'draft-pr');
-    for (const candidate of [checkoutPath, agents, directory]) {
-      if (!fs.existsSync(candidate)) fs.mkdirSync(candidate, { mode: 0o700 });
-      if (!fs.lstatSync(candidate).isDirectory() || fs.realpathSync(candidate) !== candidate)
-        throw new Error('Preparation document directory must not use a symbolic link');
-    }
-    const design = preparedDocument(record.design, directory, 'DESIGN.md');
-    const plan = preparedDocument(record.plan, directory, 'PLAN.md');
-    this.save({ ...record, design, plan, documentCheckout: checkoutPath });
-    for (const file of [record.design.path, record.plan.path]) {
-      if (fs.existsSync(file)) fs.unlinkSync(file);
-    }
+    const record = this.get(sessionId, planId);
+    const source = record[kind];
+    const checkout = path.dirname(path.dirname(path.dirname(source.path)));
+    const name = `${kind.toUpperCase()}.md`;
+    if (source.path !== path.join(checkout, 'agents', 'draft-pr', name))
+      throw new Error('Document retirement requires its registered Pass checkout location');
+    this.checkRelocationCheckout(checkout, incarnation);
+    const relocation: DocumentRelocation = {
+      id,
+      planId,
+      checkout,
+      incarnation,
+      purpose: 'retire',
+      preserveSource,
+      moves: [beginDocumentMove(source, path.join(directory, name))],
+      state: 'pending',
+    };
+    this.saveRelocation(sessionId, relocation);
+    this.finishRelocation(sessionId, relocation);
   }
   private async prepare(session: Session, record: PlanningRecord): Promise<PlanningRecord> {
-    if (record.preparationCheckout && !record.documentCheckout) {
+    const relocation = this.relocation(session.id, `adopt:${record.id}`);
+    if (
+      record.preparationCheckout &&
+      (!record.documentCheckout || relocation?.state === 'pending')
+    ) {
       if (!this.dependencies.prepareCheckout)
         throw new Error('The active runtime cannot prepare a Plan checkout');
       try {
@@ -197,7 +344,7 @@ export class PlanningWorkflow {
   private approvedSpecs(
     session: Session,
     record: PlanningRecord,
-    command: Extract<RuntimeCommand, { type: 'planning.submit' }>,
+    command: Pick<Extract<RuntimeCommand, { type: 'planning.submit' }>, 'checkout' | 'passSpecs'>,
   ): PlanPassSpec[] {
     const checkout = record.preparationCheckout ?? command.checkout;
     const passSpecs = command.passSpecs ?? [
@@ -261,11 +408,21 @@ export class PlanningWorkflow {
   }
   async execute(session: Session, actor: RuntimeActor, command: RuntimeCommand): Promise<unknown> {
     const sessionId = session.id;
-    if (command.type === 'planning.start') {
+    if (command.type === 'planning.start' || command.type === 'planning.design.start') {
       this.user(actor);
-      const design = this.reference(command.designPath, 'design');
-      if (!fs.existsSync(design.path)) throw new Error('Design document does not exist');
-      const plan = this.reference(this.planPath(command.title), 'plan');
+      if (!command.title.trim()) throw new Error('Preparation requires a title');
+      const designPath = command.type === 'planning.start' ? command.designPath : undefined;
+      const prepareOnly = command.type === 'planning.design.start' || command.prepareOnly === true;
+      const prior = designPath ? this.priorDesign(sessionId, designPath) : undefined;
+      if (prior?.stage === 'preparing') {
+        if (prepareOnly) throw new Error('This Design is already registered for preparation');
+        return this.execute(session, actor, {
+          type: 'planning.continue',
+          planId: prior.id,
+          checkout: command.checkout,
+          validationPaths: command.validationPaths,
+        });
+      }
       if (command.validationPaths?.length && !command.checkout)
         throw new Error('Preparation validation paths require an authorized checkout');
       if (
@@ -273,41 +430,28 @@ export class PlanningWorkflow {
         new Set(command.validationPaths ?? []).size !== (command.validationPaths?.length ?? 0)
       )
         throw new Error('Preparation validation paths must be distinct repository-relative files');
+      const designBytes = designPath ? readDocumentBytes(path.resolve(designPath)) : undefined;
+      if (designPath && !designBytes) throw new Error('Design document does not exist');
+      await this.dependencies.selectPreparationMode?.(session, prepareOnly ? 'design' : 'plan');
+      const design = this.registerDocument('design', designBytes);
+      const plan = this.registerDocument('plan');
       let record = this.save({
         id: plan.id,
         sessionId,
         title: command.title,
         design,
         plan,
-        stage: command.checkout || command.prepareOnly ? 'preparing' : 'prefill',
+        stage: command.checkout || prepareOnly ? 'preparing' : 'prefill',
         coverage: [],
         ...(command.checkout ? { preparationCheckout: command.checkout } : {}),
-        ...(command.prepareOnly ? { preparationOnly: true } : {}),
+        ...(prepareOnly ? { preparationOnly: true } : {}),
         ...(command.validationPaths?.length ? { validationPaths: command.validationPaths } : {}),
       });
-      // > Persist registration before the first externally visible dispatch.
-      for (const category of mandatory) {
-        const prior = this.decisions(sessionId).find(
-          (decision) =>
-            decision.category === category &&
-            decision.answer !== undefined &&
-            this.get(sessionId, decision.planId).design.path === design.path,
-        );
-        this.store.putRecord(sessionId, 'decision', {
-          id: randomUUID(),
-          sessionId,
-          planId: record.id,
-          category,
-          prompt: mandatoryPrompts[category],
-          blocking: true,
-          ...(prior?.answer !== undefined
-            ? { answer: prior.answer, answeredAt: prior.answeredAt }
-            : {}),
-        });
-      }
+      // > Persist registration and questions before the first externally visible dispatch.
+      this.registerMandatoryDecisions(record, prior);
       if (record.stage === 'preparing') {
         record = await this.prepare(session, record);
-        if (!command.prepareOnly) record = this.save({ ...record, stage: 'prefill' });
+        if (!prepareOnly) record = this.save({ ...record, stage: 'prefill' });
       }
       await this.advance(session, record);
       return this.get(sessionId, record.id);
@@ -354,13 +498,50 @@ export class PlanningWorkflow {
     if (!('planId' in command)) throw new Error('Unsupported planning command');
     const record = this.get(sessionId, command.planId);
     switch (command.type) {
-      case 'planning.show':
-        return this.projected(record);
+      case 'planning.show': {
+        const projected = this.projected(record);
+        if (!command.workingDocument) return projected;
+        if (!['preparing', 'prefill', 'finalize'].includes(record.stage))
+          throw new Error('Read the immutable presentation for a Plan outside preparation');
+        const relocation = this.relocation(sessionId, `adopt:${record.id}`);
+        if (relocation?.state === 'pending')
+          throw new Error('The preparation document location is being recovered');
+        const reference = record[command.workingDocument];
+        if (relocation && record.documentCheckout)
+          this.checkRelocationCheckout(relocation.checkout, relocation.incarnation);
+        if (
+          actor.kind === 'agent' &&
+          !this.authorizeBoundTool(
+            { ...session, workspaceRoot: record.documentCheckout ?? session.workspaceRoot },
+            actor.nativeAgentId,
+            'edit',
+            { path: reference.path },
+            false,
+          ).allowed
+        )
+          throw new Error('The working document requires a current preparation assignment');
+        const bytes = readDocumentBytes(reference.path);
+        return {
+          ...projected,
+          working: {
+            reference,
+            ...(bytes && {
+              markdown: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
+              digest: createHash('sha256').update(bytes).digest('hex'),
+            }),
+          },
+        };
+      }
       case 'planning.continue': {
         this.user(actor);
+        const verify = () => {
+          if (JSON.stringify(this.get(sessionId, record.id)) !== JSON.stringify(record))
+            throw new Error('Plan preparation changed while checking the native Session');
+        };
         if (record.stage !== 'preparing' && (command.checkout || command.validationPaths))
           throw new Error('Checkout authorization belongs to preparation');
         if (record.stage === 'rejected' || record.stage === 'awaiting-approval') {
+          await this.dependencies.selectPreparationMode?.(session, 'plan', verify);
           const next = this.save({
             ...record,
             stage: 'finalize',
@@ -385,6 +566,7 @@ export class PlanningWorkflow {
           (!checkout || validationPaths.some((file) => !isValidationPath(file)))
         )
           throw new Error('Preparation validations require authorized repository-relative files');
+        await this.dependencies.selectPreparationMode?.(session, 'plan', verify);
         const authorized = this.save({ ...record, preparationCheckout: checkout, validationPaths });
         const prepared = await this.prepare(session, authorized);
         const next = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
@@ -447,6 +629,8 @@ export class PlanningWorkflow {
           throw new Error('Planning result does not match the current stage assignment');
         if (!['prefill', 'finalize'].includes(record.stage))
           throw new Error('Plan has no active stage');
+        if (!readDocumentBytes(record.design.path)?.length)
+          throw new Error('Assigned Team must write a nonempty Design before submitting the Plan');
         const markdown = readPlanMarkdown(record);
         if (record.stage === 'finalize') {
           const coverage = command.coverage ?? [];
@@ -457,12 +641,13 @@ export class PlanningWorkflow {
             throw new Error('Final Plan must register all six coverage topics exactly once');
           record.coverage = coverage as PlanCoverage[];
           record.passSpecs = this.approvedSpecs(session, record, command);
-          const presentation = planPresentation(markdown, record.passSpecs);
-          this.store.putRecord(sessionId, 'plan-revision', {
-            id: `${record.id}:${presentation.revision}`,
-            ...presentation,
-          });
+          const presentation = {
+            ...planPresentation(markdown, record.passSpecs),
+            id: randomUUID(),
+          };
+          this.store.putRecord(sessionId, 'plan-revision', presentation);
           record.revision = presentation.revision;
+          record.presentationId = presentation.id;
           record.checkout = record.passSpecs[0]?.repositories[0]?.checkout;
         }
         this.save(record);
@@ -488,17 +673,25 @@ export class PlanningWorkflow {
           !['awaiting-approval', 'approved'].includes(record.stage)
         )
           throw new Error('Plan finalization must finish before approval');
+        const presentation = this.presented(sessionId, record.id);
         if (
-          (command.type === 'planning.approve' || command.revision !== undefined) &&
-          command.revision !== record.revision
+          (record.presentationId !== undefined &&
+            command.presentationId !== record.presentationId) ||
+          (command.presentationId !== undefined && command.presentationId !== presentation?.id) ||
+          ((command.type === 'planning.approve' ||
+            record.presentationId !== undefined ||
+            command.revision !== undefined) &&
+            command.revision !== record.revision)
         )
-          throw new Error('Plan approval response is stale');
+          throw new Error(
+            'Plan approval response is stale or does not identify the stored presentation',
+          );
         if (command.type === 'planning.reject') {
           if (record.stage !== 'awaiting-approval' && record.stage !== 'rejected')
             throw new Error('Only a Plan awaiting approval can be rejected');
           return this.projected(this.save({ ...record, stage: 'rejected' }));
         }
-        if (!record.revision || !this.presented(sessionId, record.id))
+        if (!record.revision || !presentation)
           throw new Error('An exact registered Plan revision is required');
         if (record.stage === 'approved') {
           await this.dependencies.scheduleExecution(session, record);
@@ -519,9 +712,16 @@ export class PlanningWorkflow {
           throw new Error('All mandatory question categories require recorded user answers');
         if (decisions.some((item) => item.blocking && item.answer === undefined))
           throw new Error('Blocking decisions remain unanswered');
+        const adoption = this.relocation(sessionId, `adopt:${record.id}`);
+        if (adoption && record.documentCheckout)
+          this.checkRelocationCheckout(adoption.checkout, adoption.incarnation);
+        const specs =
+          record.passSpecs && this.approvedSpecs(session, record, { passSpecs: record.passSpecs });
         if (
-          !record.passSpecs ||
-          planPresentation(readPlanMarkdown(record), record.passSpecs).revision !== record.revision
+          !specs ||
+          planPresentation(readPlanMarkdown(record), specs).revision !== presentation.revision ||
+          planPresentation(presentation.markdown, presentation.passSpecs).revision !==
+            presentation.revision
         )
           throw new Error(
             'The working Plan changed after presentation; register its new revision before approval',
@@ -564,6 +764,22 @@ export class PlanningWorkflow {
   }
   async recover(session: Session): Promise<void> {
     for (let record of this.list(session.id)) {
+      for (const kind of ['design', 'plan'] as const) {
+        const retirement = this.relocation(session.id, `retire:${record.id}:${kind}`);
+        if (retirement?.state !== 'pending') continue;
+        try {
+          this.finishRelocation(session.id, retirement);
+        } catch (error) {
+          this.save({
+            ...this.get(session.id, record.id),
+            preparationBlocker:
+              error instanceof Error ? error.message : 'Document retirement failed',
+          });
+        }
+        record = this.get(session.id, record.id);
+      }
+      if (['preparing', 'prefill', 'finalize'].includes(record.stage))
+        this.registerMandatoryDecisions(record);
       if (record.assignmentId && ['prefill', 'finalize'].includes(record.stage)) {
         const assignment = this.store.getAssignment(session.id, record.assignmentId);
         if (assignment.status === 'reported') {
@@ -592,7 +808,9 @@ export class PlanningWorkflow {
       if (
         record.stage !== 'awaiting-approval' ||
         !input.revision ||
-        input.revision !== record.revision
+        input.revision !== record.revision ||
+        input.presentationId !== record.presentationId ||
+        !this.presented(input.sessionId, record.id)
       )
         throw new Error('Plan is not ready for approval at this revision');
     } else if (
@@ -606,27 +824,43 @@ export class PlanningWorkflow {
       !bindings.some((item) => item.state === 'bound' && item.nativeAgentId === input.nativeAgentId)
     )
       throw new Error('Decision presentation has no bound native identity');
-    const existing = this.store
-      .records<DecisionPresentation & { id: string }>(input.sessionId, 'presentation')
-      .find((item) => item.id === input.requestId);
-    if (existing && JSON.stringify({ ...input, id: input.requestId }) !== JSON.stringify(existing))
+    const presentation: StoredDecisionPresentation = {
+      ...input,
+      id: input.requestId,
+    };
+    const existing = this.store.record<StoredDecisionPresentation>(
+      input.sessionId,
+      'presentation',
+      input.requestId,
+    );
+    if (existing && JSON.stringify(presentation) !== JSON.stringify(existing))
       throw new Error('Native request is already correlated to another decision');
-    this.store.putRecord(input.sessionId, 'presentation', { ...input, id: input.requestId });
+    this.store.putRecord(input.sessionId, 'presentation', presentation);
   }
   async resolve(
     session: Session,
     input: { nativeAgentId: string; requestId: string; answer?: string; cancelled?: boolean },
   ): Promise<void> {
     const presentation = this.store
-      .records<DecisionPresentation & { id: string }>(session.id, 'presentation')
+      .records<StoredDecisionPresentation>(session.id, 'presentation')
       .find((item) => item.id === input.requestId && item.nativeAgentId === input.nativeAgentId);
     if (!presentation) throw new Error('Native response does not match a registered presentation');
     if (input.cancelled || input.answer === undefined) return;
     if (presentation.kind === 'approval') {
+      if (
+        !this.store
+          .listBindings(session.id)
+          .some((entry) => entry.state === 'bound' && entry.nativeAgentId === input.nativeAgentId)
+      )
+        throw new Error('Plan approval response has no current bound native identity');
       if (input.answer !== 'yes' && input.answer !== 'no')
         throw new Error('Approval requires an explicit yes or no');
       if (!presentation.revision) throw new Error('Plan response has no registered revision');
-      const scope = { planId: presentation.planId, revision: presentation.revision };
+      const scope = {
+        planId: presentation.planId,
+        revision: presentation.revision,
+        presentationId: presentation.presentationId,
+      };
       await this.execute(
         session,
         { kind: 'user' },
@@ -644,7 +878,7 @@ export class PlanningWorkflow {
     if (!record) return false;
     const passIds = record.passIds ?? [];
     const index = passIds.indexOf(passId);
-    const specs = record.passSpecs ?? [];
+    const specs = this.presented(sessionId, record.id)?.passSpecs ?? record.passSpecs ?? [];
     const dependencies = specs[index]?.dependsOn;
     const requiredPasses =
       dependencies === undefined
@@ -686,10 +920,18 @@ export class PlanningWorkflow {
         const assignmentIds = new Set(
           this.store
             .listAssignments(sessionId)
-            .filter(
-              (assignment) =>
-                assignment.nativeAgentId === nativeAgentId && assignment.status !== 'reported',
-            )
+            .filter((assignment) => {
+              if (
+                assignment.nativeAgentId !== nativeAgentId ||
+                (assignment.status !== 'sending' && assignment.status !== 'sent')
+              )
+                return false;
+              const task = this.store.getTask(sessionId, assignment.taskId);
+              return (
+                (task.status === 'pending' || task.status === 'running') &&
+                (task.attempt ?? 1) === (assignment.attempt ?? 1)
+              );
+            })
             .map(({ id }) => id),
         );
         const leaderKey = this.store
@@ -698,7 +940,11 @@ export class PlanningWorkflow {
             (entry) => entry.nativeAgentId === nativeAgentId && entry.state === 'bound',
           )?.memberKey;
         for (const record of this.list(sessionId)) {
-          if (!['preparing', 'prefill', 'finalize'].includes(record.stage)) continue;
+          if (
+            !['preparing', 'prefill', 'finalize'].includes(record.stage) ||
+            this.relocation(sessionId, `adopt:${record.id}`)?.state === 'pending'
+          )
+            continue;
           const ownsPreparation =
             (record.stage === 'preparing' &&
               leaderKey !== undefined &&
@@ -709,7 +955,10 @@ export class PlanningWorkflow {
             (record.documentCheckout && record.documentCheckout !== session.workspaceRoot)
           )
             continue;
-          if ([record.plan.path, record.design.path].includes(candidate)) {
+          if (
+            (record.stage !== 'preparing' && record.plan.path === candidate) ||
+            record.design.path === candidate
+          ) {
             try {
               safeDocument(parent, candidate);
               return { allowed: true, reason: 'Assigned Plan preparation document' };
@@ -730,19 +979,6 @@ export class PlanningWorkflow {
                 return { allowed: false, reason: 'Validation path is unsafe' };
               }
             }
-          }
-        }
-        if (
-          parent === path.join(this.documentsDirectory, 'designs') &&
-          !this.store
-            .listSessions()
-            .some(({ id }) => this.list(id).some((record) => record.design.path === candidate))
-        ) {
-          try {
-            this.reference(candidate, parent.endsWith(`${path.sep}plans`) ? 'plan' : 'design');
-            return { allowed: true, reason: 'Team document directory' };
-          } catch {
-            return { allowed: false, reason: 'Document path is unsafe' };
           }
         }
       }

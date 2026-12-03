@@ -539,6 +539,31 @@ async function run(): Promise<void> {
       },
       (agentId) => runtime?.deliverSession(agentId),
       () => readInspectGuidance(path.join(appRoot, 'runtime', 'resources')),
+      async (nativeAgentId, workspaceRoot, operation) => {
+        if (!runtime || !runtime.managedCodexAgent(nativeAgentId, workspaceRoot))
+          throw new Error('The managed Codex binding is no longer available');
+        if (operation.kind === 'write-document') {
+          return runtime.writeWorkflowDocument(
+            nativeAgentId,
+            workspaceRoot,
+            operation.path,
+            operation.text,
+            operation.expectedDigest,
+          );
+        }
+        const policy = runtime.nativeWorkflowPolicy({
+          nativeAgentId,
+          workspaceRoot,
+          operation: 'turn',
+        });
+        if (!policy.managed) throw new Error('Managed Session policy is unavailable');
+        const result = await runtime.execute(
+          policy.sessionId,
+          { kind: 'agent', nativeAgentId },
+          operation.command,
+        );
+        return { result };
+      },
     );
     api.setWorkspaceTools(tools);
     api.setWorkspaceMcp(workspaceMcp);
@@ -547,6 +572,10 @@ async function run(): Promise<void> {
       api: host.api,
       listProviderSubagents: host.listProviderSubagents,
       memoryProvenanceSecret: apiToken,
+      reserveWorkflowAgent(nativeAgentId, sessionId, boundWorkspace) {
+        if (!runtime) throw new Error('Managed Session policy is unavailable');
+        runtime.reserveWorkflowAgent(nativeAgentId, sessionId, boundWorkspace);
+      },
       python,
       runtimeApiUrl: apiUrl,
       piHome,
@@ -975,6 +1004,7 @@ async function run(): Promise<void> {
           workspaceRoot: targetWorkspace,
           teamSelection: request.teamSelection,
           ...(request.leaderAgentId ? { leaderAgentId: request.leaderAgentId } : {}),
+          ...(request.codex ? { codex: request.codex } : {}),
         });
       } catch (error) {
         workspaceShellEnvironments.delete(request.sessionId);

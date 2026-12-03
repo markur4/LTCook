@@ -1,5 +1,11 @@
 import type { GuidanceInspection } from '../guidance-api/index.js';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import {
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
+  type ExtensionAPI,
+} from '@earendil-works/pi-coding-agent';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { setTimeout } from 'node:timers';
@@ -33,10 +39,18 @@ import {
 } from '../tools/workspace-tools.js';
 import { sessionMemoryDescription, sessionMemoryInput } from '../tools/session-memory.js';
 import { isWebTool, webDefinitions } from '../tools/web.js';
+import { nativeToolAllowed } from '../tools/capabilities.js';
 import { loadTeam } from './team-loader.js';
-import { nativeToolAllowed } from './native-policy.js';
+import {
+  activeNativeWorkflowPolicy,
+  assertNativeFileScope,
+  literalNativeFile,
+  managedFileOperations,
+  managedPiShell,
+  type ManagedNativePolicy,
+} from './native-policy.js';
 import { installPiToolOutputCompression } from './pi-tool-output.js';
-import { paseoEvaluationEnvironment } from './native-guidance.js';
+import { appendNativeModeGuidance, paseoEvaluationEnvironment } from './native-guidance.js';
 import { decisionTitle, formatPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
 
@@ -65,6 +79,88 @@ async function activateOptionalBrowser(pi: ExtensionAPI): Promise<void> {
       'Optional native browser extension failed to load; core chat and search remain available.',
     );
   }
+}
+
+/** Replace host filesystem operations while preserving Pi's native tool schemas and results. */
+type FileAuthorization = (
+  name: 'read' | 'write' | 'edit',
+  input: { path: string },
+  cwd: string,
+) => Promise<{ root: string; file: string }>;
+
+function guardedRead(
+  cwd: string,
+  authorize: FileAuthorization,
+  options?: Parameters<typeof createReadToolDefinition>[1],
+): ReturnType<typeof createReadToolDefinition> {
+  return {
+    ...createReadToolDefinition(cwd, options),
+    defaultActive: false,
+    async execute(id, input, signal, update, ctx) {
+      const { root, file } = await authorize('read', input, ctx.cwd);
+      const operations = managedFileOperations(root, file).read;
+      return createReadToolDefinition(ctx.cwd, { ...options, operations }).execute(
+        id,
+        { ...input, path: file },
+        signal,
+        update,
+        ctx,
+      );
+    },
+  };
+}
+
+function registerManagedPiFileTools(
+  pi: ExtensionAPI,
+  authorize: FileAuthorization,
+  read: ReturnType<typeof createReadToolDefinition>,
+): void {
+  const confirmWrite = async (
+    name: 'write' | 'edit',
+    input: { path: string },
+    cwd: string,
+    scope: { file: string; root: string },
+  ) => {
+    const current = await authorize(name, input, cwd);
+    if (current.file !== scope.file || current.root !== scope.root)
+      throw new Error('The native file grant changed before the mutation.');
+  };
+  const cwd = process.cwd();
+  pi.registerTool(read);
+  pi.registerTool({
+    ...createWriteToolDefinition(cwd),
+    defaultActive: false,
+    async execute(id, input, signal, update, ctx) {
+      const { root, file } = await authorize('write', input, ctx.cwd);
+      const operations = managedFileOperations(root, file, () =>
+        confirmWrite('write', input, ctx.cwd, { root, file }),
+      ).write;
+      return createWriteToolDefinition(ctx.cwd, { operations }).execute(
+        id,
+        { ...input, path: file },
+        signal,
+        update,
+        ctx,
+      );
+    },
+  });
+  pi.registerTool({
+    ...createEditToolDefinition(cwd),
+    defaultActive: false,
+    async execute(id, input, signal, update, ctx) {
+      const { root, file } = await authorize('edit', input, ctx.cwd);
+      const operations = managedFileOperations(root, file, () =>
+        confirmWrite('edit', input, ctx.cwd, { root, file }),
+      ).edit;
+      return createEditToolDefinition(ctx.cwd, { operations }).execute(
+        id,
+        { ...input, path: file },
+        signal,
+        update,
+        ctx,
+      );
+    },
+  });
 }
 
 export default async function activate(
@@ -110,6 +206,7 @@ export default async function activate(
         pathname === '/v1/ried' ? 30000 : timeoutMs,
       ) as NonNullable<Parameters<typeof fetch>[1]>['signal'],
       method: 'POST',
+      redirect: 'error',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId, nativeAgentId, ...payload }),
     });
@@ -117,6 +214,51 @@ export default async function activate(
   const hostedEvaluation = evaluation
     ? readPaseoHostedModel(process.env.LTCOOK_EVAL_HOSTED)
     : undefined;
+  const managedWorkflow = !evaluation && !bugScan;
+  const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
+  const policyError = 'LTCook workflow policy is unavailable or has changed. Start a new turn.';
+  let turnPolicy: ManagedNativePolicy | undefined;
+  const readPolicy = async (cwd: string) =>
+    activeNativeWorkflowPolicy(
+      await rpc('/v1/workflow/native-policy', { workspaceRoot: cwd, operation: 'turn' }),
+      sessionId,
+      cwd,
+    );
+  const currentPolicy = async (cwd: string) => {
+    const policy = await readPolicy(cwd);
+    if (
+      turnPolicy &&
+      (policy.revision !== turnPolicy.revision ||
+        policy.mode !== turnPolicy.mode ||
+        policy.execution !== turnPolicy.execution ||
+        policy.workspaceRoot !== turnPolicy.workspaceRoot)
+    )
+      throw new Error(policyError);
+    return policy;
+  };
+  const authorized = async (
+    toolName: string,
+    input: Record<string, unknown>,
+    cwd?: string,
+    policy?: ManagedNativePolicy,
+  ) => {
+    const response = await rpc('/v1/tool/authorize', {
+      toolName,
+      input,
+      ...(policy && { cwd, policyRevision: policy.revision }),
+    });
+    if (!response.ok) throw new Error(`Runtime authorization unavailable (${response.status}).`);
+    const value: unknown = await response.json();
+    if (!value || typeof value !== 'object' || !('allowed' in value) || value.allowed !== true)
+      throw new Error(
+        value && typeof value === 'object' && 'reason' in value && typeof value.reason === 'string'
+          ? value.reason
+          : 'Runtime denied tool execution.',
+      );
+    return 'workspaceRoot' in value && typeof value.workspaceRoot === 'string'
+      ? value.workspaceRoot
+      : undefined;
+  };
   const memoryEnabled = !evaluation && !bugScan;
   if (memoryEnabled) {
     pi.on('session_before_compact', () => {
@@ -387,9 +529,13 @@ export default async function activate(
     };
     void publish();
   });
-  pi.on('input', async (_event, context) => {
+  pi.on('input', async (event, context) => {
     try {
       await publishGuidance(true);
+      if (managedWorkflow) {
+        if (event.streamingBehavior) await currentPolicy(context.cwd);
+        else await readPolicy(context.cwd);
+      }
     } catch {
       // > Pi reports before_agent_start exceptions and continues; handled input stops this prompt.
       context.ui.notify(
@@ -400,7 +546,19 @@ export default async function activate(
     }
     return undefined;
   });
-  pi.on('before_agent_start', async (event) => {
+  pi.on('before_agent_start', async (event, context) => {
+    if (managedWorkflow) {
+      turnPolicy = undefined;
+      try {
+        await publishGuidance(true);
+        turnPolicy = await readPolicy(context.cwd);
+        return { systemPrompt: appendNativeModeGuidance(event.systemPrompt, turnPolicy) };
+      } catch {
+        context.abort();
+        context.ui.notify(policyError, 'error');
+        return;
+      }
+    }
     await publishGuidance(true);
     if (!evaluation) return;
     try {
@@ -434,14 +592,91 @@ export default async function activate(
       throw new Error(reason);
     }
   });
-  const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
+  const shell = managedPiShell(async (cwd, command) => {
+    const policy = await currentPolicy(cwd);
+    if (member.readOnly || !policy.execution)
+      throw new Error('Native shell commands require an active approved Pass checkout.');
+    await authorized('bash', { command }, cwd, policy);
+    return policy;
+  });
+  // > RPC user commands have a distinct SDK hook and do not emit tool_call.
+  pi.on('user_bash', () => {
+    if (managedWorkflow) return { operations: shell };
+    if (bugScan || evaluation || member.readOnly)
+      throw new Error('Direct shell execution is unavailable in this LTCook Session.');
+  });
+  if (managedWorkflow) {
+    pi.on('before_provider_request', async (_event, context) => {
+      try {
+        if (!turnPolicy) throw new Error(policyError);
+        await currentPolicy(context.cwd);
+      } catch {
+        context.abort();
+        context.ui.notify(policyError, 'error');
+      }
+    });
+    pi.on('agent_settled', () => {
+      turnPolicy = undefined;
+    });
+  }
+  const shellOptions =
+    managedWorkflow && outputSources?.bash
+      ? () => ({ operations: shell, exposeSessionEnvironment: false })
+      : outputSources?.bash;
+
+  const authorizeFile = async (
+    toolName: string,
+    input: Record<string, unknown>,
+    cwd: string,
+    policy: ManagedNativePolicy,
+  ) => {
+    if (process.platform !== 'linux')
+      throw new Error('Managed native file operations require Linux descriptor-based path checks.');
+    const file = literalNativeFile(cwd, input.path);
+    if (
+      toolName === 'read' &&
+      inspection?.().resources.some(
+        (resource) =>
+          resource.kind === 'skill' &&
+          resource.loaded &&
+          resource.applicable &&
+          resource.path === file,
+      )
+    ) {
+      const root = path.dirname(file);
+      assertNativeFileScope(root, file);
+      return { file, root };
+    }
+    const root = await authorized(toolName, { ...input, path: file }, cwd, policy);
+    if (!root) throw new Error('The runtime did not authorize a directory for this file.');
+    assertNativeFileScope(root, file);
+    return { file, root };
+  };
+  const authorizeNativeFile: FileAuthorization = async (name, input, cwd) => {
+    if (!nativeToolAllowed(member.readOnly, name))
+      throw new Error('This team member is restricted to read-only exploration.');
+    return authorizeFile(name, input, cwd, await currentPolicy(cwd));
+  };
+  const read = (cwd: string) => guardedRead(cwd, authorizeNativeFile, outputSources?.read?.());
+  if (managedWorkflow) registerManagedPiFileTools(pi, authorizeNativeFile, read(process.cwd()));
   const outputCompression =
     outputSources &&
     !bugScan &&
     !member.readOnly &&
     process.env.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false'
-      ? installPiToolOutputCompression(pi, rpc, outputSources)
+      ? installPiToolOutputCompression(pi, rpc, {
+          ...outputSources,
+          bash: shellOptions,
+          ...(managedWorkflow && outputSources.read ? { readDefinition: read } : {}),
+        })
       : undefined;
+  if (managedWorkflow && shellOptions && !outputCompression)
+    pi.registerTool({
+      ...createBashToolDefinition(process.cwd(), shellOptions()),
+      defaultActive: false,
+    });
+  const operatorMcpPrefixes = catalog?.servers.map(({ name }) => `mcp__${name}__`) ?? [];
+
   pi.on('tool_call', async (event, ctx) => {
     if (passWorktree && path.resolve(ctx.cwd) !== passWorktree)
       return { block: true, reason: 'The native session is outside its assigned Pass checkout.' };
@@ -454,44 +689,61 @@ export default async function activate(
       };
     if (!nativeToolAllowed(member.readOnly, event.toolName))
       return { block: true, reason: 'This team member is restricted to read-only exploration.' };
-    // > Repository and web tools use their existing invocation-time authorization.
-    if (isWebTool(event.toolName) || isRepositoryTool(event.toolName)) return;
+    const fileTool = ['read', 'write', 'edit'].includes(event.toolName);
     try {
-      const mutatesPath = event.toolName === 'write' || event.toolName === 'edit';
-      if (mutatesPath && 'path' in event.input && typeof event.input.path === 'string') {
-        const file = event.input.path;
-        // > Pi rewrites these aliases after the policy hook. Authorize a literal path.
+      if (managedWorkflow) {
+        const policy = await currentPolicy(ctx.cwd);
+        if (fileTool) {
+          await authorizeFile(event.toolName, event.input, ctx.cwd, policy);
+          if (!event.parentToolCallId)
+            outputCompression?.admitted(event.toolCallId, event.toolName, event.input);
+          return;
+        }
+        if (event.toolName === 'bash') {
+          if (!shellOptions || !policy.execution)
+            throw new Error('Native shell commands require an active approved Pass checkout.');
+        } else if (operatorMcpPrefixes.some((prefix) => event.toolName.startsWith(prefix))) {
+          if (!policy.execution)
+            throw new Error('Operator MCP tools require an active approved Pass checkout.');
+        } else if (
+          event.toolName !== 'ltcook_team' &&
+          event.toolName !== DELIVER_TOOL_NAME &&
+          event.toolName !== SESSION_MEMORY_TOOL_NAME &&
+          event.toolName !== 'ltcook_original_tool_output' &&
+          event.toolName !== 'ltcook_ried' &&
+          !isRepositoryTool(event.toolName) &&
+          !isWebTool(event.toolName)
+        )
+          throw new Error('This native tool is unavailable under managed workflow policy.');
+        await authorized(event.toolName, event.input, ctx.cwd, policy);
+      } else {
+        // > Repository and web tools use their existing invocation-time authorization.
+        if (isWebTool(event.toolName) || isRepositoryTool(event.toolName)) return;
+        const mutates = event.toolName === 'write' || event.toolName === 'edit';
+        const file = 'path' in event.input ? event.input.path : undefined;
         if (
-          /^(@|~(?:\/|\\|$)|file:\/\/)/.test(file) ||
-          /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(file) ||
-          (process.platform === 'win32' && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(file))
+          mutates &&
+          typeof file === 'string' &&
+          (/^(@|~(?:\/|\\|$)|file:\/\/)/.test(file) ||
+            /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(file) ||
+            (process.platform === 'win32' && /^\/(?:mnt\/|cygdrive\/)?[a-z](?:\/|$)/i.test(file)))
         )
           return { block: true, reason: 'Use a literal path for a managed file edit.' };
+        const input =
+          (mutates || (bugScan && event.toolName === 'read')) &&
+          typeof file === 'string' &&
+          !(bugScan && /^[@~]/.test(file)) &&
+          !path.isAbsolute(file)
+            ? { ...event.input, path: path.resolve(ctx.cwd, file) }
+            : event.input;
+        await authorized(event.toolName, input);
       }
-      // > Native new/resume may change cwd; authorize exactly the path the tool will use.
-      const input =
-        (mutatesPath || (bugScan && event.toolName === 'read')) &&
-        'path' in event.input &&
-        typeof event.input.path === 'string' &&
-        !(bugScan && /^[@~]/.test(event.input.path)) &&
-        !path.isAbsolute(event.input.path)
-          ? { ...event.input, path: path.resolve(ctx.cwd, event.input.path) }
-          : event.input;
-      const response = await rpc('/v1/tool/authorize', {
-        toolName: event.toolName,
-        input,
-      });
-      if (!response.ok)
-        return { block: true, reason: `Runtime authorization unavailable (${response.status}).` };
-      const authorization = (await response.json()) as { allowed?: boolean; reason?: string };
-      if (authorization.allowed !== true)
-        return { block: true, reason: authorization.reason ?? 'Runtime denied tool execution.' };
       if (!event.parentToolCallId)
         outputCompression?.admitted(event.toolCallId, event.toolName, event.input);
-    } catch {
+    } catch (error) {
       return {
         block: true,
-        reason: 'Runtime authorization unavailable; tool execution is blocked.',
+        reason: error instanceof Error ? error.message : 'Runtime authorization unavailable.',
       };
     }
     return undefined;
@@ -589,6 +841,7 @@ export default async function activate(
               decisionId: '',
               kind: 'approval',
               revision: value.presented.revision,
+              presentationId: value.presented.id,
             },
             `Approve Plan ${command.planId}?`,
           ),
@@ -635,10 +888,11 @@ export default async function activate(
         return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
       },
     });
-    function canUseDeliver(action: 'status' | 'recover') {
+    function canUseDeliver(action: 'status' | 'recover', cwd: string) {
       return rpc('/v1/tool/authorize', {
         toolName: DELIVER_TOOL_NAME,
         input: { action },
+        ...(turnPolicy && { cwd, policyRevision: turnPolicy.revision }),
       })
         .then(async (reply) => {
           if (!reply.ok) return false;
@@ -652,9 +906,12 @@ export default async function activate(
         })
         .catch(() => false);
     }
-    pi.on('before_agent_start', async () => {
+    pi.on('before_agent_start', async (_event, context) => {
       const current = pi.getActiveTools().filter((name) => name !== DELIVER_TOOL_NAME);
-      const allowed = (await canUseDeliver('status')) || (await canUseDeliver('recover'));
+      const allowed =
+        (!managedWorkflow || turnPolicy !== undefined) &&
+        ((await canUseDeliver('status', context.cwd)) ||
+          (await canUseDeliver('recover', context.cwd)));
       pi.setActiveTools(allowed ? [...current, DELIVER_TOOL_NAME] : current);
     });
   }
@@ -726,7 +983,7 @@ export default async function activate(
       },
     });
   }
-  if (!bugScan) await activateOptionalBrowser(pi);
+  if (!bugScan && !managedWorkflow) await activateOptionalBrowser(pi);
   if (catalog && !evaluation && !bugScan) {
     const ltcookNames = new Set([
       'ltcook_team',

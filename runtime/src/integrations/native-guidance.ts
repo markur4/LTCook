@@ -32,8 +32,46 @@ import {
 } from '../guidance-api/index.js';
 import type { TeamPackage } from '../team-api/index.js';
 import { isWithin } from '../path-containment.js';
+import {
+  REPO_LOCATE_TOOL_NAME,
+  WORKTREE_TOOL_NAME,
+  REPO_SEARCH_TOOL_NAME,
+} from '../tools/workspace-tools.js';
+import { readManagedNativeFile, type ManagedNativePolicy } from './native-policy.js';
+
+export const workspaceDiscoveryGuidance =
+  `When LTCook workspace tools are available, prefer ${REPO_LOCATE_TOOL_NAME} with a known symbol to find its definition, callers, or tests. ` +
+  'For multi-file investigations, call Locate trace with the question and up to four independent leads, such as behaviors, symbols, routes, or settings. Use its numbered evidence and check only specific gaps. ' +
+  `Use ${REPO_SEARCH_TOOL_NAME} in semantic mode when common words produce irrelevant matches. Use hybrid when keyword matches are useful alongside semantic results. Discover these tools through tool search if needed. ` +
+  'For a conceptual Locate query use mode: "semantic" to retrieve by meaning only. For a trace set trace.mode to "semantic" to generate semantic leads, or set mode on each lead to mix semantic evidence with exact identifiers and literal strings intentionally. ' +
+  'Use filter.includePaths or filter.excludePaths with workspace-relative globs to scope discovery. Prefer filter.includeText and filter.excludeText for literal content such as "__main__"; use regex filters when literal text cannot express the rule. RIED accepts path rules only on supported discovery operations. ' +
+  'Batch independent symbols with symbols. Open an enclosing source block with Locate location {path, line}, or use follow: true for one local connection. ' +
+  'Use native search for quick literal checks. If ranked retrieval is unavailable or indexing, report the evidence gap. Use native search and file reads when they fit the requested evidence. ' +
+  'When RIED is available and you need to find a repository procedure, use the ltcook_ried workflows section. Prefer evidenced repository workflows for tests, lint, builds, environment setup, and releases within the current approval. ' +
+  'When LTCook web tools are available, prefer ltcook_web_search for web searches and ltcook_web_fetch to read sources. Use ltcook_web_content to continue reading stored results. Search reports sources, snippets, and engine issues; check source content and use another available tool when a needed capability is missing or evidence is incomplete. Follow higher-priority tool and source requirements. ' +
+  `For unmanaged sessions whose native directory does not identify the checkout, ${WORKTREE_TOOL_NAME} can report the checkout to Changes.`;
 
 const INSPECT_GUIDANCE = 'rules/file-exploration.md';
+
+export function appendNativeModeGuidance(
+  systemPrompt: string,
+  { guidance }: ManagedNativePolicy,
+): string {
+  const workspaceGuidance = systemPrompt.includes(workspaceDiscoveryGuidance)
+    ? ''
+    : workspaceDiscoveryGuidance;
+  return [systemPrompt, workspaceGuidance, guidance].filter(Boolean).join('\n\n');
+}
+
+/** Load project standing context only from the native workspace itself. */
+export async function managedProjectContext(workspace: string) {
+  for (const name of ['AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD']) {
+    const file = path.join(workspace, name);
+    const content = await readManagedNativeFile(workspace, file).catch(() => undefined);
+    if (content) return [{ path: file, content: content.toString('utf8').replace(/^\uFEFF/, '') }];
+  }
+  return [];
+}
 
 /** Managed Pi lacks the workspace file-read grant for Inspect. */
 export function nativePiIncludesCoreGuidance(resourcePath: string): boolean {

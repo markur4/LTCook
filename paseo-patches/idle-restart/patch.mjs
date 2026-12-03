@@ -48,12 +48,164 @@ ${source}`;
 }
 
 function importDiagnostics(source, options) {
-  const diagnosticsUrl = options.diagnosticsUrl ?? new URL(
-    '../../runtime/src/paseo-plugin/shared/paseo-diagnostic-forwarding.mjs',
-    options.gateUrl,
-  ).href;
+  const diagnosticsUrl =
+    options.diagnosticsUrl ??
+    new URL(
+      '../../runtime/src/paseo-plugin/shared/paseo-diagnostic-forwarding.mjs',
+      options.gateUrl,
+    ).href;
   return `import { paseoDaemonDiagnostics } from ${JSON.stringify(diagnosticsUrl)};
 ${source}`;
+}
+
+function patchCodex(source, options) {
+  for (const [declaration, cwd, operation] of [
+    [
+      '        const sessionConfig = { ...config, provider: CODEX_PROVIDER };',
+      'sessionConfig.cwd',
+      'create',
+    ],
+    [
+      '            cwd: overrides?.cwd ?? storedConfig.cwd ?? process.cwd(),\n        };',
+      'merged.cwd',
+      'resume',
+    ],
+  ]) {
+    const anchor = declaration + '\n        const goalsEnabled = await this.resolveGoalsEnabled();';
+    const end = source.indexOf('        return session;', source.indexOf(anchor));
+    if (source.indexOf(anchor) === -1 || end === -1) {
+      throw new Error('Unexpected Codex session launch in LTCook policy patch');
+    }
+    const body = source.slice(source.indexOf(anchor), end);
+    let updated = replaceOnce(
+      body,
+      anchor,
+      `${declaration}
+        const ltcookPolicy = await readWorkflowPolicy(launchContext?.agentId, ${cwd}, "${operation}");
+        const goalsEnabled = !ltcookPolicy && await this.resolveGoalsEnabled();`,
+    );
+    updated = replaceOnce(
+      updated,
+      '            goalsEnabled,',
+      `            goalsEnabled,
+            ltcookPolicy,`,
+    );
+    updated = replaceOnce(
+      updated,
+      '        await session.connect();',
+      `        session.ltcookLaunchPolicy = ltcookPolicy;
+        if (ltcookPolicy) {
+            session.ltcookPermissionProfiles = spawn.ltcookPermissionProfiles;
+            const mcp = launchContext?.mcpServerOwners?.ltcook_workspace === "ltcook"
+                ? launchContext.mcpServers?.ltcook_workspace : undefined;
+            if (mcp?.type === "http") session.ltcookWorkspaceMcp = toCodexMcpConfig(mcp);
+            session.setPlanMode(false);
+        }
+        await session.connect();`,
+    );
+    source = replaceOnce(source, body, updated);
+  }
+  source = replaceOnce(
+    source,
+    '        const args = [...launchPrefix.args, "app-server"];',
+    `        const args = [...launchPrefix.args, "app-server"];
+        const ltcookLaunch = options.ltcookPolicy ? managedCodexLaunch(launchPrefix, options.ltcookPolicy) : null;
+        if (ltcookLaunch) args.push(...ltcookLaunch.args);`,
+  );
+  source = replaceOnce(
+    source,
+    `        return () => {
+            this.logger.trace({
+                agentId: options.agentId,
+                provider: CODEX_PROVIDER,`,
+    `        const spawn = () => {
+            this.logger.trace({
+                agentId: options.agentId,
+                provider: CODEX_PROVIDER,`,
+  );
+  source = replaceOnce(
+    source,
+    `            assertChildWithPipes(child);
+            return child;
+        };
+    }
+    async startAppServer`,
+    `            assertChildWithPipes(child);
+            return child;
+        };
+        spawn.ltcookPermissionProfiles = ltcookLaunch?.profile;
+        return spawn;
+    }
+    async startAppServer`,
+  );
+  source = replaceOnce(
+    source,
+    '                    baseEnv: options.environment,',
+    '                    baseEnv: codexEnvironment(options.environment),',
+  );
+  source = addAtOpening(
+    source,
+    '    async establishConnection()',
+    `        await codexSessionPolicy(this, this.currentThreadId ? "resume" : "create");`,
+  );
+  source = replaceOnce(
+    source,
+    '            this.threadRollbackAvailable = codexServerHasThreadRollback(toObjectRecord(initialized)?.userAgent);',
+    `            guardCodexRequests(this, client);
+            if (this.ltcookLaunchPolicy) {
+                this.ltcookHostConfig = managedCodexConfig(initialized, await client.request("config/read", {
+                    cwd: this.config.cwd, includeLayers: true,
+                }));
+            }
+            this.threadRollbackAvailable = codexServerHasThreadRollback(toObjectRecord(initialized)?.userAgent);`,
+  );
+  source = addAtOpening(
+    source,
+    '    async setMode(modeId)',
+    `        if (await codexSessionPolicy(this, "turn")) {
+            throw new Error("LTCook controls managed Codex permissions.");
+        }`,
+  );
+  source = addAtOpening(
+    source,
+    '    async applyOptions(options)',
+    `        if (Object.keys(options).some((name) => name !== "service_tier") &&
+            await codexSessionPolicy(this, "turn")) {
+            throw new Error("LTCook controls managed Codex permissions and Modes.");
+        }`,
+  );
+  source = replaceOnce(
+    source,
+    '            return this.handlePlanPermissionResponse({ requestId, response, pending, pendingRequest });',
+    `            if (await codexSessionPolicy(this, "turn")) {
+                throw new Error("Use LTCook Plan approval for a managed Codex conversation.");
+            }
+            return this.handlePlanPermissionResponse({ requestId, response, pending, pendingRequest });`,
+  );
+  source = addAtOpening(
+    source,
+    '    async executeCompactCommand()',
+    `        if (await codexSessionPolicy(this, "turn")) {
+            return "Start a fresh turn to continue a managed LTCook conversation.";
+        }`,
+  );
+  source = addAtOpening(
+    source,
+    '    async executeGoalSubcommand(subcommand)',
+    `        if (await codexSessionPolicy(this, "turn")) {
+            return "Use LTCook Goal Mode for this managed conversation.";
+        }`,
+  );
+  source = addAtOpening(
+    source,
+    '    async revertConversation(input)',
+    `        if (await codexSessionPolicy(this, "turn")) {
+            throw new Error("Codex rewind is unavailable in a managed LTCook conversation.");
+        }`,
+  );
+  const workflowPolicyUrl =
+    options.workflowPolicyUrl ?? new URL('./workflow-policy.mjs', options.gateUrl).href;
+  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, managedCodexLaunch, managedCodexConfig, guardCodexRequests } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
 }
 
 function patchAgentManager(source, options) {
@@ -547,36 +699,81 @@ ${workspaceNamingAnchor}`,
     sha256: '5792cedb1e4e7cfebcf6bb206209fc5354ee23e8f90a0cca6355ff03de8feba8',
     apply(source, options) {
       const anchor = '        if (durationMs >= SLOW_REQUEST_THRESHOLD_MS) {';
-      return importDiagnostics(replaceOnce(
-        source,
-        anchor,
-        `${anchor}
+      return importDiagnostics(
+        replaceOnce(
+          source,
+          anchor,
+          `${anchor}
             paseoDaemonDiagnostics.slowHandler(message.message.type, Math.round(durationMs), message.message.requestId);`,
-      ), options);
+        ),
+        options,
+      );
     },
   },
   'dist/server/server/agent/providers/codex-app-server-agent.js': {
     sha256: '399af7ff55536be3e818def9cd75717e9e50006147c54c7b7a013702bac60e73',
     apply(source, options) {
       const anchor = '    handleWarningNotification(parsed) {';
-      return importDiagnostics(replaceOnce(
-        source,
-        anchor,
-        `${anchor}
+      return importDiagnostics(
+        patchCodex(
+          replaceOnce(
+            source,
+            anchor,
+            `${anchor}
         paseoDaemonDiagnostics.instructionBudget(parsed.message, parsed.threadId);`,
-      ), options);
+          ),
+          options,
+        ),
+        options,
+      );
+    },
+  },
+  'dist/server/server/agent/providers/pi/agent.js': {
+    sha256: 'd5e929b72caf0dfdbd56e8fa76c14fe73c7e4aa3e1d52c900f62b8fafdd7c52a',
+    apply(source) {
+      for (const [anchor, environment, extension] of [
+        ['        env: input.launchContext?.env,\n        session:', 'input.launchContext?.env', 'input.paseoExtension'],
+        ['                env: launchContext?.env,\n                mcpConfigPath:', 'launchContext?.env', 'paseoExtension'],
+      ]) {
+        source = replaceOnce(
+          source,
+          anchor,
+          anchor.replace(
+            `env: ${environment},`,
+            `env: { ...${environment}, LTCOOK_PASEO_TRUSTED_PI_EXTENSION: ${extension}?.path },`,
+          ),
+        );
+      }
+      const mcpServers = '            mcpServers: mcp?.kind === "builtin" ? mcp.servers : undefined,';
+      for (const systemPrompt of [
+        'composeSystemPromptParts(config.systemPrompt, config.daemonAppendSystemPrompt)',
+        'composeSystemPromptParts(resumeConfig.config.systemPrompt, resumeConfig.config.daemonAppendSystemPrompt)',
+      ]) {
+        source = replaceOnce(
+          source,
+          `            systemPrompt: ${systemPrompt},\n${mcpServers}`,
+          `            systemPrompt: ${systemPrompt},
+            mcpServers: launchContext?.env?.LTCOOK_NATIVE_AGENT_ID && !launchContext.env.LTCOOK_EVAL_ARM
+                ? undefined : (mcp?.kind === "builtin" ? mcp.servers : undefined),`,
+        );
+      }
+      return source;
     },
   },
   'dist/server/server/agent/provider-snapshot-manager.js': {
     sha256: 'c53dcdc2281a3a3d7a4805c21c8be9976f1bf8bfb9e148a93eddbe5ea985ae35',
     apply(source, options) {
-      const anchor = '                this.logger.warn({ err: error, provider, target: catalogOptions }, "Failed to refresh provider snapshot");';
-      return importDiagnostics(replaceOnce(
-        source,
-        anchor,
-        `${anchor}
+      const anchor =
+        '                this.logger.warn({ err: error, provider, target: catalogOptions }, "Failed to refresh provider snapshot");';
+      return importDiagnostics(
+        replaceOnce(
+          source,
+          anchor,
+          `${anchor}
                 paseoDaemonDiagnostics.copilotMissing(provider, error, false);`,
-      ), options);
+        ),
+        options,
+      );
     },
   },
   'dist/server/server/session.js': {
@@ -629,7 +826,8 @@ ${workspaceNamingAnchor}`,
         '                    metadata: updated.metadata,',
         '                    metadata: workspaceNamingMetadata(updated.metadata),',
       );
-      const delivery = '        void pending.catch((error) => this.sessionLogger.warn({ err: error }, "Failed to emit source frame"));';
+      const delivery =
+        '        void pending.catch((error) => this.sessionLogger.warn({ err: error }, "Failed to emit source frame"));';
       source = replaceOnce(
         source,
         delivery,
@@ -638,15 +836,30 @@ ${workspaceNamingAnchor}`,
             paseoDaemonDiagnostics.sourceDelivery();
         });`,
       );
-      const launchScope = '        let createdAgentId = null;\n        try {\n            const requestedCwd = resolve(config.cwd);';
-      source = replaceOnce(source, launchScope, launchScope.replace('        try {', '        let diagnosticWorkspaceId;\n        try {'));
+      const launchScope =
+        '        let createdAgentId = null;\n        try {\n            const requestedCwd = resolve(config.cwd);';
+      source = replaceOnce(
+        source,
+        launchScope,
+        launchScope.replace('        try {', '        let diagnosticWorkspaceId;\n        try {'),
+      );
       const launch = '            const resolvedCwd = resolve(resolvedIntent.config.cwd);';
-      source = replaceOnce(source, launch, `            diagnosticWorkspaceId = resolvedIntent.intent.workspaceId;
-${launch}`);
-      const created = '            createdAgentId = snapshot.id;\n            // `snapshot` predates the initial prompt;';
-      source = replaceOnce(source, created, `            paseoDaemonDiagnostics.copilotLaunched(snapshot.provider, diagnosticWorkspaceId);
-${created}`);
-      const launchFailure = '            await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({';
+      source = replaceOnce(
+        source,
+        launch,
+        `            diagnosticWorkspaceId = resolvedIntent.intent.workspaceId;
+${launch}`,
+      );
+      const created =
+        '            createdAgentId = snapshot.id;\n            // `snapshot` predates the initial prompt;';
+      source = replaceOnce(
+        source,
+        created,
+        `            paseoDaemonDiagnostics.copilotLaunched(snapshot.provider, diagnosticWorkspaceId);
+${created}`,
+      );
+      const launchFailure =
+        '            await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({';
       source = replaceOnce(
         source,
         launchFailure,

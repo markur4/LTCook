@@ -28,6 +28,7 @@ const core = path.join(checkout, 'runtime/resources');
 const teamSelection = 'default-minimal';
 const fixtureAgent = 'tool-selection-fixture';
 const runFile = promisify(execFile);
+const nativeFileAndShellTools = new Set(['read', 'write', 'edit', 'bash']);
 
 export type ToolSelectionTool = {
   name: string;
@@ -189,6 +190,7 @@ if (import.meta.main) {
   await activateManagedPi({
     on() {},
     registerTool({ name, description, parameters }: Parameters<ExtensionAPI['registerTool']>[0]) {
+      if (nativeFileAndShellTools.has(name)) return;
       tools.push(ToolSchema.parse({ name, description, inputSchema: parameters }));
     },
   } as unknown as ExtensionAPI);

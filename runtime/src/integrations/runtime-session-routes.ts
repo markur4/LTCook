@@ -95,6 +95,18 @@ function authenticatedSnapshot(
 const sessionRoutes = {
   async [SESSION_OPEN_PATH](input, response, _actor, { runtime, activation }) {
     const { workspaceRoot, sessionId, teamSelection, leaderAgentId, shellEnvironment } = input;
+    const codex = 'codex' in input ? input.codex : undefined;
+    if (
+      codex !== undefined &&
+      (!codex ||
+        typeof codex !== 'object' ||
+        Array.isArray(codex) ||
+        leaderAgentId !== undefined ||
+        Object.keys(codex).some((key) => key !== 'model') ||
+        ('model' in codex && (typeof codex.model !== 'string' || !codex.model)))
+    ) {
+      throw new Error('Invalid managed Codex Session configuration');
+    }
     if (
       typeof workspaceRoot !== 'string' ||
       !workspaceRoot ||
@@ -121,6 +133,9 @@ const sessionRoutes = {
       teamSelection,
       leaderAgentId,
       shellEnvironment: shellEnvironment as Record<string, string> | undefined,
+      ...(codex
+        ? { codex: { model: 'model' in codex ? (codex.model as string) : undefined } }
+        : {}),
     });
     if ('conflict' in result) {
       response.writeHead(409).end(JSON.stringify({ error: result.conflict }));
@@ -286,7 +301,9 @@ const sessionRoutes = {
       throw new Error('sessionId and a valid runtime command are required');
     const metadataRecovery =
       actor.kind === 'user' &&
-      ['planning.show', 'planning.questions', 'decision.answer'].includes(input.command.type);
+      ['mode.show', 'planning.show', 'planning.questions', 'decision.answer'].includes(
+        input.command.type,
+      );
     const snapshot = runtime.snapshot(input.sessionId);
     if (metadataRecovery && activation.registeredWorkspace(input.sessionId) === undefined)
       activation.register(snapshot.session.workspaceRoot, input.sessionId);

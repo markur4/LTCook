@@ -4,6 +4,7 @@ import {
   NativeGuidanceError,
   capturePaseoInstructions,
   coreGuidanceDirectory,
+  managedProjectContext,
   readInspectGuidance,
   readPaseoInstructionEvaluation,
 } from './native-guidance.js';
@@ -11,6 +12,8 @@ import { loadTeam } from './team-loader.js';
 import { Console } from 'node:console';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+import { isWithin } from '../path-containment.js';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -230,6 +233,8 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     );
   const cwd = process.cwd();
   const bugScan = managed && process.env.LTCOOK_TEAM_ID === bugHunterTeamId;
+  const managedWorkflow = managed && !bugScan && !process.env.LTCOOK_EVAL_ARM;
+  const launchWorkspace = managedWorkflow ? await realpath(cwd) : undefined;
   const budgetIdentity = bugScan
     ? {
         endpoint: process.env.LTCOOK_RUNTIME_API_URL,
@@ -238,7 +243,21 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         nativeAgentId: process.env.LTCOOK_NATIVE_AGENT_ID,
       }
     : undefined;
-  const mcpServers = bugScan ? [] : loadMcpServerConfigs(mcpConfigPaths, cwd);
+  const agentDir = absolutePath(getAgentDir());
+  const operatorMcpConfig = path.join(agentDir, 'mcp.json');
+  const mcpServers = bugScan
+    ? []
+    : managedWorkflow
+      ? loadMcpServerConfigs(existsSync(operatorMcpConfig) ? [operatorMcpConfig] : [], cwd).filter(
+          ({ config }) =>
+            config !== null &&
+            typeof config === 'object' &&
+            'url' in config &&
+            typeof config.url === 'string' &&
+            /^https?:\/\//.test(config.url) &&
+            !('command' in config),
+        )
+      : loadMcpServerConfigs(mcpConfigPaths, cwd);
   const injectedWorkspaceTools =
     !managed &&
     !parsed.noExtensions &&
@@ -246,14 +265,21 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     (!process.env.LTCOOK_EVAL_ARM || evaluation !== undefined) &&
     process.env.LTCOOK_WORKSPACE_MCP === WORKSPACE_MCP_SERVER;
   const directPaseoTools = evaluation?.arm === 'B' || evaluation?.arm === 'C';
-  const mcpExtension = createMcpExtension();
-  const agentDir = absolutePath(getAgentDir());
+  const mcpExtension = createMcpExtension(
+    managedWorkflow
+      ? { loadConfig: () => ({ servers: [], errors: [], autoEnableCodemode: false }) }
+      : undefined,
+  );
   const authDir = process.env.LTCOOK_PI_AUTH_DIR;
   if (!authDir || !path.isAbsolute(authDir)) {
     throw new Error('LTCOOK_PI_AUTH_DIR must name the resolved absolute shared Pi auth directory.');
   }
   const authPath = path.join(authDir, 'auth.json');
-  const startupSettings = SettingsManager.create(cwd, agentDir);
+  const startupSettings = SettingsManager.create(
+    cwd,
+    agentDir,
+    managedWorkflow ? { projectTrusted: false } : undefined,
+  );
   const configuredSessionDir =
     parsed.sessionDir ?? process.env.PI_CODING_AGENT_SESSION_DIR ?? startupSettings.getSessionDir();
   const sessionDir = configuredSessionDir ? absolutePath(configuredSessionDir, cwd) : undefined;
@@ -266,6 +292,19 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
   const resolvePaths = (values: string[] | undefined) =>
     values?.map((value) => absolutePath(value, cwd));
   const extensionPaths = resolvePaths(parsed.extensions);
+  const trustedPaseoExtension = process.env.LTCOOK_PASEO_TRUSTED_PI_EXTENSION;
+  const nativeExtensionPaths: string[] = [];
+  if (launchWorkspace && trustedPaseoExtension) {
+    const file = await realpath(trustedPaseoExtension);
+    if (
+      file !== trustedPaseoExtension ||
+      isWithin(launchWorkspace, file, true) ||
+      path.basename(file) !== 'paseo-integration.mjs' ||
+      !extensionPaths?.includes(file)
+    )
+      throw new Error('The managed Paseo integration needs its trusted temporary extension.');
+    nativeExtensionPaths.push(file);
+  }
   const skillPaths = resolvePaths(parsed.skills);
   const promptTemplatePaths = resolvePaths(parsed.promptTemplates);
   const themePaths = resolvePaths(parsed.themes);
@@ -276,6 +315,9 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     sessionManager,
     sessionStartEvent,
   }) => {
+    if (launchWorkspace && (await realpath(cwd)) !== launchWorkspace)
+      throw new Error('The managed native Session cannot switch its bound workspace.');
+    const projectContext = managedWorkflow ? await managedProjectContext(cwd) : undefined;
     const team = managed ? await loadTeam(process.env.LTCOOK_TEAM ?? '') : undefined;
     const guidance = team
       ? new NativeGuidance(
@@ -291,11 +333,12 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         )
       : undefined;
     // > Recreate cwd-bound resources on native new/resume/fork, retaining the shared auth path.
-    const projectTrusted = process.env.LTCOOK_EVAL_ARM
-      ? true
-      : (parsed.projectTrustOverride ??
-        trustStore.get(cwd) ??
-        !hasTrustRequiringProjectResources(cwd));
+    const projectTrusted =
+      !managedWorkflow &&
+      (Boolean(process.env.LTCOOK_EVAL_ARM) ||
+        (parsed.projectTrustOverride ??
+          trustStore.get(cwd) ??
+          !hasTrustRequiringProjectResources(cwd)));
     const inspectWorkspace =
       !managed &&
       !injectedWorkspaceTools &&
@@ -401,14 +444,24 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       settingsManager,
       extensionFlagValues: parsed.unknownFlags,
       resourceLoaderOptions: {
-        additionalExtensionPaths: bugScan
-          ? undefined
-          : directPaseoTools
-            ? ['builtin:mcp', ...(extensionPaths ?? [])]
-            : extensionPaths,
-        additionalSkillPaths: [...(skillPaths ?? []), ...(guidance?.skillPaths ?? [])],
+        additionalExtensionPaths: managedWorkflow
+          ? managedMcp && mcpServers.length > 0
+            ? ['builtin:mcp', ...nativeExtensionPaths]
+            : nativeExtensionPaths
+          : bugScan
+            ? undefined
+            : directPaseoTools
+              ? ['builtin:mcp', ...(extensionPaths ?? [])]
+              : extensionPaths,
+        additionalSkillPaths: [
+          ...(managedWorkflow ? [] : (skillPaths ?? [])),
+          ...(guidance?.skillPaths ?? []),
+        ],
         skillsOverride: guidance?.skillsOverride,
-        agentsFilesOverride: guidance?.agentsFilesOverride,
+        agentsFilesOverride:
+          projectContext && guidance
+            ? () => guidance.agentsFilesOverride({ agentsFiles: projectContext })
+            : guidance?.agentsFilesOverride,
         additionalPromptTemplatePaths: promptTemplatePaths,
         additionalThemePaths: themePaths,
         extensionFactories: [
@@ -461,7 +514,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                         pi,
                         () => guidance!.inspection,
                         { nativeSessionId: sessionManager.getSessionId(), servers: mcpServers },
-                        compressionEnabled
+                        !parsed.noTools
                           ? {
                               ...(builtinSelected('bash') && {
                                 bash: () => ({
@@ -493,12 +546,15 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
             ? [paseoMcpExtension]
             : []),
         ],
-        noExtensions: bugScan || Boolean(process.env.LTCOOK_EVAL_ARM) || parsed.noExtensions,
-        disabledBuiltinExtensions: bugScan || parsed.noMcp ? ['mcp'] : undefined,
-        noSkills: parsed.noSkills,
-        noPromptTemplates: parsed.noPromptTemplates,
+        // > Keep the trusted LTCook factory while preventing project code and native Goal loops.
+        noExtensions:
+          bugScan || managedWorkflow || Boolean(process.env.LTCOOK_EVAL_ARM) || parsed.noExtensions,
+        disabledBuiltinExtensions:
+          bugScan || (managedWorkflow && !managedMcp) || parsed.noMcp ? ['mcp'] : undefined,
+        noSkills: managedWorkflow || parsed.noSkills,
+        noPromptTemplates: managedWorkflow || parsed.noPromptTemplates,
         noThemes: parsed.noThemes,
-        noContextFiles: parsed.noContextFiles,
+        noContextFiles: managedWorkflow || parsed.noContextFiles,
         systemPrompt: parsed.systemPrompt,
         appendSystemPrompt: inspectWorkspace
           ? [...(parsed.appendSystemPrompt ?? []), readInspectGuidance()]
@@ -662,6 +718,13 @@ export async function runPiLauncher(argv: string[]): Promise<void> {
   );
   const parsed = parseArgs(normalized);
   if (parsed.mode !== 'rpc' || parsed.help || parsed.version || parsed.listModels !== undefined) {
+    if (
+      process.env.LTCOOK_NATIVE_AGENT_ID &&
+      !parsed.help &&
+      !parsed.version &&
+      parsed.listModels === undefined
+    )
+      throw new Error('Managed LTCook sessions require the guarded native RPC transport.');
     await runNativeCli(normalized);
     return;
   }

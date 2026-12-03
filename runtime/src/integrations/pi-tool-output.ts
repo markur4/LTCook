@@ -163,6 +163,7 @@ export function registerMcpOutputTool<T extends TSchema, D, S>(
 export type PiOutputSources = {
   bash?: () => BashToolOptions;
   read?: () => ReadToolOptions;
+  readDefinition?: (cwd: string) => ReturnType<typeof createReadToolDefinition>;
   mcp: Set<string>;
 };
 
@@ -196,13 +197,13 @@ export function installPiToolOutputCompression(
       }
     }
     const read = sources.read;
-    if (read && isBuiltin('read')) {
-      const definition = createReadToolDefinition(ctx.cwd, read());
+    const definition =
+      sources.readDefinition?.(ctx.cwd) ??
+      (read && isBuiltin('read') ? createReadToolDefinition(ctx.cwd, read()) : undefined);
+    if (definition) {
       const decorated = withNativeOutput({
         ...definition,
         defaultActive: false,
-        execute: (id, args, signal, update, toolCtx) =>
-          createReadToolDefinition(toolCtx.cwd, read()).execute(id, args, signal, update, toolCtx),
       });
       if (decorated) {
         pi.registerTool(decorated);

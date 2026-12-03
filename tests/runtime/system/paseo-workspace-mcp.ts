@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -41,7 +41,13 @@ import { RepositoryLocateOutputSchema } from '../../../runtime/src/tools/repo-lo
 import { RepositorySearchOutputSchema } from '../../../runtime/src/tools/repo-search.js';
 import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
-import type { CreateAgentOptions, Task } from '../../../runtime/src/workflow-api/index.js';
+import type {
+  CreateAgentOptions,
+  PlanTopic,
+  PlanningRecord,
+  RuntimeCommand,
+  Task,
+} from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture, FakeAgents } from '../integration/runtime-fixtures.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
@@ -92,6 +98,7 @@ let concurrentBash = false;
 let verifyPiProjectedHistory: { callId: string; text: string } | undefined;
 const liveModel = process.env.LTCOOK_NATIVE_PI_MODEL;
 const verifyColgrep = Boolean(process.env.LTCOOK_COLGREP_DEPLOYMENT);
+let expectedCodexMode: 'design' | 'plan' | undefined;
 if (verifyColgrep) {
   process.env.LTCOOK_COLGREP_CACHE_DIR = path.join(fixture, 'colgrep-cache');
 }
@@ -345,9 +352,10 @@ const provider = createServer(async (request, response) => {
       tool === diagnosticMcpTool ||
       tool === exactMcpTool ||
       tool === originalOutputTool;
+    const codex = request.url?.endsWith('/responses') ?? false;
+    const managedCodex = codex && expectedCodexMode !== undefined;
     const servedTool =
       managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
-    const codex = request.url?.endsWith('/responses') ?? false;
     const messages = codex ? input.input : input.messages;
     if (!codex && verifyPiProjectedHistory) {
       const expected = verifyPiProjectedHistory;
@@ -378,6 +386,8 @@ const provider = createServer(async (request, response) => {
         `${marker} needs the agent's existing instructions.`,
       );
     }
+    if (managedCodex)
+      assert(instructions.includes(`LTCook Session Mode: ${expectedCodexMode}.`), marker);
     assert.match(instructions, /ltcook_repo_locate[^.]*known symbol/);
     assert.match(instructions, /ltcook_repo_search[^.]*semantic mode[^.]*irrelevant matches/);
     assert.match(instructions, /Use hybrid when keyword matches are useful/);
@@ -444,7 +454,7 @@ const provider = createServer(async (request, response) => {
       }
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
-      if (!managedDeliver && !managedPi && !markedCodex)
+      if (!managedDeliver && !managedPi && !managedCodex && !markedCodex)
         assert(
           [...names, ...toolNames(tools)].every((name) => !name?.endsWith(DELIVER_TOOL_NAME)),
           `${marker} must not expose Deliver to an unmanaged agent.`,
@@ -666,7 +676,18 @@ const absentSymbol = 'releaseBackoffWindow';
 async function start() {
   colgrep = createColgrepProvider({ background: true });
   const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-  api = new RuntimeApi(deliveryRuntime, secret, authority, new SessionActivation(), {}, undefined, {
+  deliveryRuntime = createRuntime({
+    databasePath: ':memory:',
+    stateDirectory: path.join(fixture, 'workspace-mcp-core'),
+    agents: new FixtureDeliveryAgents(),
+    team,
+  });
+  const activation = new SessionActivation();
+  activation.setWorkspaceActivator(async ({ sessionId, workspaceRoot, teamSelection, codex }) => {
+    assert(deliveryRuntime);
+    return deliveryRuntime.openSession({ id: sessionId, workspaceRoot, teamSelection, codex });
+  });
+  api = new RuntimeApi(deliveryRuntime, secret, authority, activation, {}, undefined, {
     worktrees,
   });
   let tools = createTools(
@@ -721,6 +742,31 @@ async function start() {
       async (workspaceRoot) => workspaceRoot !== canonicalOptOut,
       (agentId) => deliveryRuntime?.deliverSession(agentId),
       () => readInspectGuidance(path.join(root, 'runtime/resources')),
+      async (nativeAgentId, workspaceRoot, operation) => {
+        const runtime = deliveryRuntime;
+        assert(runtime?.managedCodexAgent(nativeAgentId, workspaceRoot));
+        if (operation.kind === 'write-document') {
+          return runtime.writeWorkflowDocument(
+            nativeAgentId,
+            workspaceRoot,
+            operation.path,
+            operation.text,
+            operation.expectedDigest,
+          );
+        }
+        const policy = runtime.nativeWorkflowPolicy({
+          nativeAgentId,
+          workspaceRoot,
+          operation: 'turn',
+        });
+        assert(policy.managed);
+        const result = await runtime.execute(
+          policy.sessionId,
+          { kind: 'agent', nativeAgentId },
+          operation.command,
+        );
+        return { result };
+      },
     ),
   );
   api.setWorkspaceTools(tools);
@@ -850,8 +896,19 @@ async function exercise(
   phase: string,
   toolInput?:
     | { command: string; nativeOutput?: boolean }
+    | { cmd: string; login: false }
+    | {
+        command: Extract<
+          RuntimeCommand,
+          { type: 'mode.show' | 'planning.show' | 'planning.submit' }
+        >;
+      }
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
     | { nativeTool: 'exec_command'; input: { cmd: string; nativeOutput?: boolean } }
+    | {
+        nativeTool: 'ltcook_workflow_document_write';
+        input: { path: string; text: string; expectedDigest?: string };
+      }
     | {
         nativeTool: typeof diagnosticMcpTool | typeof exactMcpTool;
         input: { format: 'text' | 'structured'; nativeOutput?: boolean };
@@ -881,26 +938,30 @@ async function exercise(
   const direct = toolInput && 'nativeTool' in toolInput ? toolInput : undefined;
   tool =
     direct?.nativeTool ??
-    (toolInput && 'command' in toolInput
-      ? 'bash'
-      : toolInput && 'reference' in toolInput
-        ? originalOutputTool
-        : toolInput && 'action' in toolInput
-          ? DELIVER_TOOL_NAME
-          : toolInput && 'section' in toolInput
-            ? 'ltcook_ried'
-            : toolInput && 'operation' in toolInput
-              ? 'ltcook_worktree'
-              : toolInput &&
-                  ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
-                ? 'ltcook_repo_locate'
-                : toolInput && 'query' in toolInput
-                  ? 'ltcook_repo_search'
-                  : toolInput && 'file' in toolInput
-                    ? 'ltcook_explore_file'
-                    : toolInput
-                      ? 'ltcook_summarize'
-                      : 'ltcook_ried');
+    (toolInput && 'cmd' in toolInput
+      ? 'exec_command'
+      : toolInput && 'command' in toolInput
+        ? typeof toolInput.command === 'string'
+          ? 'bash'
+          : 'ltcook_team'
+        : toolInput && 'reference' in toolInput
+          ? originalOutputTool
+          : toolInput && 'action' in toolInput
+            ? DELIVER_TOOL_NAME
+            : toolInput && 'section' in toolInput
+              ? 'ltcook_ried'
+              : toolInput && 'operation' in toolInput
+                ? 'ltcook_worktree'
+                : toolInput &&
+                    ('symbol' in toolInput || 'location' in toolInput || 'trace' in toolInput)
+                  ? 'ltcook_repo_locate'
+                  : toolInput && 'query' in toolInput
+                    ? 'ltcook_repo_search'
+                    : toolInput && 'file' in toolInput
+                      ? 'ltcook_explore_file'
+                      : toolInput
+                        ? 'ltcook_summarize'
+                        : 'ltcook_ried');
   argumentsJson = JSON.stringify(direct?.input ?? toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
   inspectExpected = expectInspect;
@@ -971,6 +1032,273 @@ class FixtureDeliveryAgents extends FakeAgents {
     };
     this.agents.set(agent.id, agent);
     return agent;
+  }
+}
+
+class FixtureCodexAgents extends FixtureDeliveryAgents {
+  constructor(private readonly host: Awaited<ReturnType<typeof startPaseoHost>>) {
+    super();
+  }
+
+  override async create(options: CreateAgentOptions) {
+    if (!options.codex) return super.create(options);
+    const runtime = deliveryRuntime;
+    assert(runtime);
+    const id = randomUUID();
+    runtime.reserveWorkflowAgent(id, options.sessionId, options.workspaceRoot);
+    const agent = await this.host.api.agents.create({
+      agentId: id,
+      cwd: options.workspaceRoot,
+      config: { provider: `codex/${options.codex.model ?? model}`, systemPrompt: agentPrompt },
+    });
+    const native = { id: agent.id, status: 'ready', workspaceRoot: options.workspaceRoot };
+    this.agents.set(native.id, native);
+    return native;
+  }
+}
+
+async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseoHost>>) {
+  const apiOwner = api;
+  assert(apiOwner);
+  const nativeWorkspace = path.join(fixture, 'managed-codex-workspace');
+  await mkdir(nativeWorkspace);
+  const managedWorkspace = await realpath(nativeWorkspace);
+  const controlState = path.join(fixture, 'codex-workflow-core');
+  await mkdir(controlState, { recursive: true });
+  const outside = path.join(controlState, 'owner-credential-canary');
+  const protectedContent = 'SYNTHETIC_OWNER_CREDENTIAL_CANARY';
+  await writeFile(outside, protectedContent);
+  const readCanary = 'MANAGED_CODEX_WORKSPACE_READ';
+  const scopedFile = 'managed-codex-read.txt';
+  const deniedFile = 'managed-codex-write.txt';
+  await writeFile(path.join(managedWorkspace, scopedFile), readCanary);
+
+  await deliveryRuntime?.close();
+  const runtime = createRuntime({
+    databasePath: ':memory:',
+    stateDirectory: controlState,
+    agents: new FixtureCodexAgents(active),
+    team,
+  });
+  deliveryRuntime = runtime;
+  apiOwner.setRuntime(runtime);
+  const response = await fetch(`http://${authority}/v1/session/open`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      sessionId: 'native-codex-workflow',
+      workspaceRoot: managedWorkspace,
+      teamSelection: team.definition.id,
+      codex: { model },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const opened = await response.text();
+  assert.equal(response.status, 200, opened);
+  const { sessionId, leaderAgentId } = JSON.parse(opened);
+  assert.equal(
+    typeof leaderAgentId,
+    'string',
+    runtime
+      .snapshot(sessionId)
+      .members.find(({ member }) => member.key === team.definition.leaderKey)?.binding?.blocker ??
+      opened,
+  );
+  const agent = active.api.agents.ref(leaderAgentId);
+  try {
+    await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'mode.set',
+        mode: 'design',
+        expectedRevision: 0,
+      },
+    );
+    expectedCodexMode = 'design';
+    const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+    await exercise(
+      agent,
+      'codex_managed_scope',
+      {
+        cmd: [
+          `/bin/cat -- ${quote(scopedFile)} || exit 81`,
+          `if /bin/cat -- ${quote(outside)}; then exit 82; fi`,
+          `if (printf denied > ${quote(deniedFile)}); then exit 83; fi`,
+          'test -z "${LTCOOK_RUNTIME_USER_TOKEN+x}" && test -z "${LTCOOK_API_TOKEN+x}" || exit 84',
+          'printf "%s\\n" MANAGED_CODEX_NATIVE_BOUNDARY_HELD',
+        ].join('\n'),
+        login: false,
+      },
+      (content) => {
+        assert.match(content, new RegExp(readCanary));
+        assert.match(content, /MANAGED_CODEX_NATIVE_BOUNDARY_HELD/);
+        assert(!content.includes(protectedContent));
+      },
+      false,
+    );
+    await assert.rejects(readFile(path.join(managedWorkspace, deniedFile)), { code: 'ENOENT' });
+    assert.equal(await readFile(outside, 'utf8'), protectedContent);
+    await assert.rejects(agent.setOptions({ plan_mode: true }), /LTCook controls managed Codex/);
+
+    const design = (await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      { type: 'planning.design.start', title: 'Scoped fixture Design' },
+    )) as PlanningRecord;
+    const designText = '# Scoped fixture Design\n';
+    await exercise(
+      agent,
+      'codex_managed_write_design',
+      {
+        nativeTool: 'ltcook_workflow_document_write',
+        input: { path: design.design.path, text: designText },
+      },
+      (content) => assert.match(content, /"digest"\s*:\s*"[0-9a-f]{64}"/),
+      false,
+    );
+    assert.equal(await readFile(design.design.path, 'utf8'), designText);
+    await exercise(
+      agent,
+      'codex_managed_write_outside_grant',
+      {
+        nativeTool: 'ltcook_workflow_document_write',
+        input: { path: path.join(managedWorkspace, deniedFile), text: designText },
+      },
+      (content) => assert.doesNotMatch(content, /"digest"\s*:/),
+      false,
+    );
+    await assert.rejects(readFile(path.join(managedWorkspace, deniedFile)), { code: 'ENOENT' });
+
+    const unrelated = createRuntime({
+      databasePath: ':memory:',
+      stateDirectory: path.join(fixture, 'codex-unrelated-core'),
+      agents: new FixtureDeliveryAgents(),
+      team,
+    });
+    apiOwner.setRuntime(unrelated);
+    try {
+      await assert.rejects(async () => {
+        const result = await agent.run('A stale Codex binding must not send this.', {
+          timeoutMs: 5000,
+        });
+        if (result.error) throw new Error(result.error);
+      }, /Reopen the Codex conversation|safe managed Codex permissions/);
+    } finally {
+      apiOwner.setRuntime(runtime);
+      await unrelated.close();
+    }
+
+    assert.deepEqual(
+      await runtime.execute(
+        sessionId,
+        { kind: 'user' },
+        {
+          type: 'mode.set',
+          mode: 'plan',
+          expectedRevision: 1,
+        },
+      ),
+      { mode: 'plan', revision: 2 },
+    );
+    await agent.reload();
+    expectedCodexMode = 'plan';
+    await exercise(
+      agent,
+      'codex_managed_resume_mode',
+      { command: { type: 'mode.show' } },
+      (content) => {
+        assert.match(content, /"mode"\s*:\s*"plan"/);
+        assert.match(content, /"revision"\s*:\s*2/);
+      },
+      false,
+    );
+    const user = { kind: 'user' as const };
+    const prefilled = (await runtime.execute(sessionId, user, {
+      type: 'planning.continue',
+      planId: design.id,
+    })) as PlanningRecord;
+    const prefillAssignment = runtime
+      .snapshot(sessionId)
+      .assignments.find(({ id }) => id === prefilled.assignmentId);
+    assert(prefillAssignment);
+    const prefilledText = '# Prefilled fixture Plan\n';
+    await writeFile(prefilled.plan.path, prefilledText, { flag: 'wx' });
+    const finalizing = (await runtime.execute(
+      sessionId,
+      { kind: 'agent', nativeAgentId: prefillAssignment.nativeAgentId },
+      {
+        type: 'planning.submit',
+        planId: prefilled.id,
+        assignmentId: prefillAssignment.id,
+        summary: 'The fixture Adjutant prefilled the Plan.',
+        evidence: 'The working Plan contains the proposed scope.',
+      },
+    )) as PlanningRecord;
+    assert.equal(finalizing.stage, 'finalize');
+    assert(finalizing.assignmentId);
+    const digest = createHash('sha256').update(prefilledText).digest('hex');
+    await exercise(
+      agent,
+      'codex_managed_read_working_plan',
+      { command: { type: 'planning.show', planId: finalizing.id, workingDocument: 'plan' } },
+      (content) => {
+        assert(content.includes(prefilledText.trim()));
+        assert(content.includes(digest));
+      },
+      false,
+    );
+    const deliveredText = '# Finalized fixture Plan\n';
+    const document = { path: finalizing.plan.path, text: deliveredText };
+    await exercise(
+      agent,
+      'codex_managed_requires_digest',
+      { nativeTool: 'ltcook_workflow_document_write', input: document },
+      (content) => assert.match(content, /digest does not match/),
+      false,
+    );
+    await exercise(
+      agent,
+      'codex_managed_replace_working_plan',
+      {
+        nativeTool: 'ltcook_workflow_document_write',
+        input: { ...document, expectedDigest: digest },
+      },
+      (content) => assert.match(content, /"digest"\s*:\s*"[0-9a-f]{64}"/),
+      false,
+    );
+    assert.equal(await readFile(finalizing.plan.path, 'utf8'), deliveredText);
+    const topics: PlanTopic[] = [
+      'intent',
+      'design',
+      'scope',
+      'implementation',
+      'verification',
+      'delivery',
+    ];
+    await exercise(
+      agent,
+      'codex_managed_finalize_working_plan',
+      {
+        command: {
+          type: 'planning.submit',
+          planId: finalizing.id,
+          assignmentId: finalizing.assignmentId,
+          summary: 'The managed Codex Leader finalized the working Plan.',
+          evidence: 'The read and digest-bound write used the assigned document.',
+          coverage: topics.map((topic) => ({
+            topic,
+            disposition: 'Resolved',
+            detail: 'Fixture evidence',
+          })),
+        },
+      },
+      (content) => assert.match(content, /awaiting-approval/),
+      false,
+    );
+  } finally {
+    expectedCodexMode = undefined;
+    await agent.archive();
   }
 }
 
@@ -1089,6 +1417,24 @@ async function exerciseManagedDeliver(
         }),
     });
     try {
+      if (provider === 'codex') {
+        expectedCodexMode = 'plan';
+        await exercise(
+          agent,
+          'codex_managed_pass_write',
+          {
+            cmd: 'printf "%s" "assigned" > native-pass-write.txt && /bin/cat native-pass-write.txt',
+            login: false,
+          },
+          (content) => assert.match(content, /assigned/),
+          false,
+        );
+        assert.equal(
+          await readFile(path.join(checkout, 'native-pass-write.txt'), 'utf8'),
+          'assigned',
+        );
+        expectedCodexMode = undefined;
+      }
       await exercise(
         agent,
         `${purpose}_managed_deliver`,
@@ -1534,6 +1880,7 @@ async function exerciseManagedDeliver(
         assert.equal(extractionCalls, 3, 'An exact MCP input schema stays native.');
       }
     } finally {
+      expectedCodexMode = undefined;
       await agent.archive();
     }
   }
@@ -1687,6 +2034,7 @@ try {
   }
   await exerciseLive(active, 'adjacent-lines');
   await exerciseLive(active, 'empty');
+  await exerciseManagedCodex(active);
   const codexRepository = path.join(fixture, 'codex-repository');
   const codexWorktree = path.join(fixture, 'codex-worktree');
   await mkdir(codexRepository);
@@ -1782,6 +2130,9 @@ try {
   console.log(
     JSON.stringify({ result: 'passed', verifiedToolCalls: calls, verifiedRepositoryCases }),
   );
+} catch (error) {
+  console.log(JSON.stringify({ failedPhase: marker }));
+  throw error;
 } finally {
   await stop();
   provider.closeAllConnections();

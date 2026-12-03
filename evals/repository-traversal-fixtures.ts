@@ -26,7 +26,8 @@ const cases = [
         value: 'codex',
         path: 'runtime/src/integrations/runtime-api.ts',
         lines: [
-          "const workspaceFileAccess = !deliveryOnly && (provider === 'pi' || provider === 'codex');",
+          'const workspaceFileAccess =',
+          "!deliveryOnly && !workflowManaged && (provider === 'pi' || provider === 'codex');",
         ],
       },
       {

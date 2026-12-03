@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
@@ -30,6 +31,8 @@ import {
   safeDocument,
   sameCheckout,
 } from './planning-documents.js';
+import { changeSessionMode, readSessionMode, sessionModeGuidance } from './workflow-mode.js';
+import { writeDocumentMarkdown } from './planning-documents.js';
 import { PassScheduler } from './pass-scheduler.js';
 import { SubagentLifecycle } from './subagent-lifecycle.js';
 import { projectSessionSnapshot } from './session-snapshot.js';
@@ -48,6 +51,10 @@ import type { WorkType } from '../team-api/index.js';
 import type {
   AgentBackend,
   Assignment,
+  NativeWorkflowPolicy,
+  CreateAgentOptions,
+  NativeWorkflowPolicyRequest,
+  SessionMode,
   NativeAgent,
   NativeBinding,
   Report,
@@ -182,6 +189,10 @@ export class RuntimeController implements RuntimeControllerContract {
   private readonly agents: AgentBackend;
   private readonly onEvent: (event: RuntimeEvent) => void;
   private readonly sessions = new Map<string, Session>();
+  private readonly workflowLaunches = new Map<
+    string,
+    { sessionId: string; workspaceRoot: string }
+  >();
   private readonly nativeById = new Map<string, NativeAgent>();
   private closed = false;
   private readonly planning: PlanningWorkflow;
@@ -251,8 +262,17 @@ export class RuntimeController implements RuntimeControllerContract {
           session.workspaceRoot,
           checkout,
         );
-        this.planning.adoptCheckout(session.id, record.id, checkout.path);
+        const ready = this.checkoutRecord(session.id, this.preparationCheckoutId(record.id));
+        if (!ready?.incarnation) throw new Error('The prepared checkout identity is unavailable');
+        this.planning.adoptCheckout(session.id, record.id, checkout.path, ready.incarnation);
       },
+      selectPreparationMode: (session, mode, verify) =>
+        this.selectSessionMode(
+          session,
+          mode,
+          readSessionMode(this.store, session.id).revision,
+          verify,
+        ),
     });
     this.scheduler = new PassScheduler(this.store, {
       isClosed: () => this.closed,
@@ -1250,11 +1270,26 @@ export class RuntimeController implements RuntimeControllerContract {
       ['report', 'REPORT.md'],
     ] as const) {
       const source = path.join(current, filename);
-      if (!existsSync(source)) continue;
       const registered = kind === 'design' || kind === 'plan';
-      const reference = registered && plan && plan[kind].path === source ? plan[kind] : undefined;
-      const retired = preparedDocument(
-        reference ?? {
+      if (
+        registered &&
+        plan &&
+        this.planning.ownsRetirementSource(plan.sessionId, plan.id, kind, source)
+      ) {
+        if (!checkout.incarnation) throw new Error('The checkout identity is unavailable');
+        this.planning.retireDocument(
+          plan.sessionId,
+          plan.id,
+          kind,
+          directory,
+          trackedDocuments.has(filename),
+          checkout.incarnation,
+        );
+        continue;
+      }
+      if (!existsSync(source)) continue;
+      preparedDocument(
+        {
           id: filename,
           kind: 'plan',
           path: source,
@@ -1264,8 +1299,6 @@ export class RuntimeController implements RuntimeControllerContract {
         directory,
         filename,
       );
-      if (reference && plan && registered)
-        this.planning.updateDocumentLocation(plan.sessionId, plan.id, kind, retired);
       if (!trackedDocuments.has(filename)) unlinkSync(source);
     }
   }
@@ -1391,6 +1424,158 @@ export class RuntimeController implements RuntimeControllerContract {
           this.passAgents(id).some((binding) => binding.nativeAgentId === nativeAgentId) ||
           this.store.listBindings(id).some((binding) => binding.nativeAgentId === nativeAgentId),
       )?.id;
+  }
+
+  reserveWorkflowAgent(nativeAgentId: string, sessionId: string, workspaceRoot: string): void {
+    this.session(sessionId);
+    this.assertNativeWorkflowWorkspace(workspaceRoot);
+    this.workflowLaunches.set(nativeAgentId, { sessionId, workspaceRoot });
+  }
+
+  managedCodexAgent(nativeAgentId: string, workspaceRoot: string): boolean {
+    const launch = this.workflowLaunches.get(nativeAgentId);
+    if (launch) return launch.workspaceRoot === canonicalWorkspace(workspaceRoot);
+    const sessionId = this.managedSessionForAgent(nativeAgentId);
+    if (!sessionId || !this.store.record(sessionId, 'native-provider', 'codex')) return false;
+    const binding = this.boundAgent(sessionId, nativeAgentId);
+    return Boolean(
+      binding?.memberKey === this.teamFor(sessionId).definition.leaderKey &&
+      binding.workspaceRoot === canonicalWorkspace(workspaceRoot),
+    );
+  }
+
+  private codexForMember(session: Session, memberKey: string): CreateAgentOptions['codex'] {
+    if (memberKey === this.teamFor(session).definition.leaderKey)
+      return this.store.record<CreateAgentOptions['codex']>(session.id, 'native-provider', 'codex');
+  }
+
+  private assertNativeWorkflowWorkspace(workspaceRoot: string) {
+    if (canonicalWorkspace(workspaceRoot) !== workspaceRoot)
+      throw new Error('A managed native workspace requires its canonical path');
+    const configHome = process.env.XDG_CONFIG_HOME ?? path.join(homedir(), '.config');
+    const protectedRoots = [
+      this.options.stateDirectory,
+      process.env.LTCOOK_RUNTIME_STATE_DIR,
+      process.env.LTCOOK_DEPLOYMENT_DIR,
+      process.env.LTCOOK_CONFIG_DIR,
+      process.env.LTCOOK_PI_AUTH_DIR,
+      process.env.PI_CODING_AGENT_DIR,
+      process.env.LTCOOK_SERVICE_CONFIG_DIR,
+      path.join(configHome, 'ltcook'),
+      process.env.CODEX_HOME ?? path.join(homedir(), '.codex'),
+      process.env.PASEO_HOME ?? path.join(homedir(), '.paseo'),
+    ].filter((value): value is string => Boolean(value));
+    if (
+      protectedRoots.some((root) => {
+        const absolute = path.resolve(root);
+        return isWithin(workspaceRoot, absolute, true) || isWithin(absolute, workspaceRoot, true);
+      })
+    )
+      throw new Error('The native workspace overlaps a protected control directory');
+  }
+
+  nativeWorkflowPolicy(input: NativeWorkflowPolicyRequest): NativeWorkflowPolicy {
+    this.assertOpen();
+    const launch = this.workflowLaunches.get(input.nativeAgentId);
+    const sessionId = this.managedSessionForAgent(input.nativeAgentId) ?? launch?.sessionId;
+    if (!sessionId) return { managed: false };
+    const session = this.session(sessionId);
+    if (session.teamId === bugHunterTeamId || sessionId === this.evaluationSessionId)
+      return { managed: false };
+    const workspaceRoot = canonicalWorkspace(input.workspaceRoot);
+    this.assertNativeWorkflowWorkspace(workspaceRoot);
+    const sessionMode = readSessionMode(this.store, sessionId);
+    const binding = this.boundAgent(sessionId, input.nativeAgentId);
+    if (!binding) {
+      if (input.operation !== 'create' || launch?.workspaceRoot !== workspaceRoot)
+        throw new Error('The managed native agent has no verified Session binding');
+      return {
+        managed: true,
+        sessionId,
+        ...sessionMode,
+        workspaceRoot,
+        execution: false,
+        guidance: sessionModeGuidance(sessionMode.mode, false),
+      };
+    }
+    if (binding.workspaceRoot !== workspaceRoot)
+      throw new Error('The native workspace changed after binding');
+    const scoped = this.passAgents(sessionId).find(
+      (candidate) => candidate.nativeAgentId === input.nativeAgentId,
+    );
+    let execution = false;
+    if (scoped) {
+      const checkout = this.checkoutRecord(sessionId, scoped.passId, scoped.repositoryRoot);
+      if (
+        checkout?.state !== 'ready' ||
+        checkout.intent.path !== workspaceRoot ||
+        !checkout.incarnation ||
+        worktreeIncarnation(workspaceRoot) !== checkout.incarnation
+      )
+        throw new Error('The authenticated Pass checkout is unavailable');
+      execution =
+        !this.member(session, binding.memberKey).readOnly &&
+        this.scheduler.isActiveExecutionPass(sessionId, scoped.passId) &&
+        this.store.listAssignments(sessionId).some((assignment) => {
+          if (
+            assignment.nativeAgentId !== input.nativeAgentId ||
+            (assignment.status !== 'sending' && assignment.status !== 'sent')
+          )
+            return false;
+          const task = this.store.getTask(sessionId, assignment.taskId);
+          return (
+            task.passId === scoped.passId &&
+            task.workType === 'task.execute' &&
+            task.status === 'running' &&
+            (task.repositoryRoot === undefined || task.repositoryRoot === scoped.repositoryRoot) &&
+            (task.attempt ?? 1) === (assignment.attempt ?? 1) &&
+            taskGateBlockers(this.store, sessionId, task).length === 0
+          );
+        });
+    }
+    return {
+      managed: true,
+      sessionId,
+      ...sessionMode,
+      workspaceRoot,
+      execution,
+      guidance: sessionModeGuidance(sessionMode.mode, execution),
+    };
+  }
+
+  writeWorkflowDocument(
+    nativeAgentId: string,
+    workspaceRoot: string,
+    file: string,
+    text: string,
+    expectedDigest?: string,
+  ): { digest: string } {
+    const policy = this.nativeWorkflowPolicy({ nativeAgentId, workspaceRoot, operation: 'turn' });
+    if (!policy.managed || !path.isAbsolute(file) || path.normalize(file) !== file)
+      throw new Error('A managed, canonical document path is required');
+    if (policy.mode === 'chat')
+      throw new Error('Select a preparation Mode to edit registered workflow documents');
+    const session = this.session(policy.sessionId);
+    const auth = this.authorizeToolCall(policy.sessionId, nativeAgentId, 'edit', { path: file });
+    if (!auth.allowed) throw new Error(auth.reason);
+    if (!this.preparationFileAllowed(session, nativeAgentId, auth.workspaceRoot, file))
+      throw new Error('This command requires an exact preparation write grant');
+    return writeDocumentMarkdown(file, text, expectedDigest);
+  }
+
+  private preparationFileAllowed(
+    session: Session,
+    nativeAgentId: string,
+    workspaceRoot: string,
+    file: string,
+  ) {
+    return this.planning.authorizeBoundTool(
+      { ...session, workspaceRoot },
+      nativeAgentId,
+      'edit',
+      { path: file },
+      false,
+    ).allowed;
   }
 
   private executionPlan(sessionId: string, passId: string): PlanningRecord | undefined {
@@ -1781,8 +1966,10 @@ export class RuntimeController implements RuntimeControllerContract {
     };
     this.store.putRecord(session.id, passAgentRecords, binding);
     try {
+      const codex = this.codexForMember(session, memberKey);
       const native = await this.agents.create({
         member: this.member(session, memberKey),
+        ...(codex ? { codex: { model: codex.model } } : {}),
         sessionId: session.id,
         teamId: session.teamId,
         teamInstanceId: session.teamInstanceId,
@@ -1797,6 +1984,7 @@ export class RuntimeController implements RuntimeControllerContract {
         nativeAgentId: native.id,
         state: native.workspaceRoot === checkout.path ? ('bound' as const) : ('uncertain' as const),
       });
+      this.workflowLaunches.delete(native.id);
       this.emit({ type: 'worktree.changed', sessionId: session.id });
       if (updated.state === 'bound') return updated;
     } catch {
@@ -2688,6 +2876,7 @@ Task to register: ${input.description}`,
     workspaceRoot: string;
     teamSelection?: string;
     leaderAgentId?: string;
+    codex?: CreateAgentOptions['codex'];
   }): Promise<SessionSnapshot> {
     this.assertOpen();
     if (this.evaluationSessionId && input.id !== this.evaluationSessionId)
@@ -2710,6 +2899,16 @@ Task to register: ${input.description}`,
       });
     this.assertSessionSelection(session, input.workspaceRoot);
     if (session.teamId !== selected.definition.id) throw new Error('Session Team is immutable');
+    if (input.codex) {
+      this.assertNativeWorkflowWorkspace(session.workspaceRoot);
+      if (input.leaderAgentId || session.teamId === bugHunterTeamId || this.evaluationSessionId)
+        throw new Error('The requested Session cannot use a managed Codex Leader');
+      const saved = this.store.record<{ model?: string }>(session.id, 'native-provider', 'codex');
+      if (existing && (!saved || saved.model !== input.codex.model))
+        throw new Error('The Session Leader provider is already fixed');
+      if (!saved)
+        this.store.putRecord(session.id, 'native-provider', { id: 'codex', ...input.codex });
+    }
     this.sessions.set(session.id, session);
     if (!existing) this.emit({ type: 'session.created', sessionId: session.id });
     if (input.leaderAgentId) {
@@ -2799,7 +2998,11 @@ Task to register: ${input.description}`,
   snapshot(sessionId: string): SessionSnapshot {
     const snapshot = this.sessionSnapshot(sessionId);
     const workflow = this.resolveSessionWorkflow(snapshot)?.snapshot;
-    return workflow ? { ...snapshot, workflow } : snapshot;
+    return {
+      ...snapshot,
+      sessionMode: readSessionMode(this.store, sessionId),
+      ...(workflow ? { workflow } : {}),
+    };
   }
 
   workflowDocument(
@@ -2872,6 +3075,7 @@ Task to register: ${input.description}`,
       command.type !== 'guidance.loaded' &&
       command.type !== 'guidance.inspect' &&
       command.type !== 'planning.show' &&
+      command.type !== 'mode.show' &&
       command.type !== 'planning.questions' &&
       this.initializedSessions.has(sessionId)
     )
@@ -2994,6 +3198,44 @@ Task to register: ${input.description}`,
     }
   }
 
+  private async selectSessionMode(
+    session: Session,
+    mode: SessionMode,
+    expectedRevision: number,
+    verify?: () => void,
+  ) {
+    const current = readSessionMode(this.store, session.id);
+    const leader = this.leaderBinding(session);
+    if (current.revision !== expectedRevision)
+      throw new Error('Session Mode changed. Refresh the Session before retrying.');
+    if (current.mode !== mode && leader?.nativeAgentId) {
+      const id = leader.nativeAgentId;
+      const idle = this.agents.inspectLifecycle
+        ? await this.agents.inspectLifecycle(id).then(
+            (native) =>
+              native.id === id &&
+              (native.state === 'present' || native.state === 'closed') &&
+              native.workspaceRoot === leader.workspaceRoot &&
+              !native.pendingWork,
+            () => false,
+          )
+        : await this.agents.inspect(id).then(
+            (native) =>
+              native?.id === id && ['ready', 'idle', 'closed', 'error'].includes(native.status),
+            () => false,
+          );
+      if (!idle || this.leaderBinding(session)?.nativeAgentId !== id)
+        throw new Error(
+          'Wait for the native Leader to reach an idle boundary before changing Mode',
+        );
+    }
+    verify?.();
+    const selected = changeSessionMode(this.store, session.id, mode, expectedRevision);
+    if (selected.revision !== current.revision)
+      this.emit({ type: 'workflow.mode.changed', sessionId: session.id });
+    return selected;
+  }
+
   private async executeCommand(
     sessionId: string,
     actor: RuntimeActor,
@@ -3050,6 +3292,8 @@ Task to register: ${input.description}`,
     if (
       (actor.kind === 'agent' ||
         command.type === 'planning.start' ||
+        command.type === 'planning.design.start' ||
+        command.type === 'mode.set' ||
         command.type === 'planning.approve') &&
       !this.initializedSessions.has(sessionId)
     )
@@ -3070,6 +3314,13 @@ Task to register: ${input.description}`,
       (command.type.startsWith('planning.') || command.type.startsWith('decision.'))
     )
       throw new Error('Interactive planning and user decisions are outside evaluation coverage');
+    if (command.type === 'mode.show') return readSessionMode(this.store, sessionId);
+    if (command.type === 'mode.set') {
+      if (actor.kind !== 'user')
+        throw new Error('Mode transitions require authenticated user authority');
+      if (command.mode === 'goal') throw new Error('Goal pursuit is unavailable on this runtime');
+      return this.selectSessionMode(session, command.mode, command.expectedRevision);
+    }
     if (
       command.type.startsWith('planning.') ||
       command.type.startsWith('decision.') ||
@@ -3997,8 +4248,10 @@ Task to register: ${input.description}`,
       state: 'creating',
     });
     try {
+      const codex = this.codexForMember(session, memberKey);
       const native = await this.agents.create({
         member,
+        ...(codex ? { codex: { model: codex.model } } : {}),
         sessionId: session.id,
         teamInstanceId: session.teamInstanceId,
         teamId: session.teamId,
@@ -4023,6 +4276,7 @@ Task to register: ${input.description}`,
         workspaceRoot: session.workspaceRoot,
         state: 'bound',
       });
+      this.workflowLaunches.delete(native.id);
       return created;
     } catch (error) {
       const uncertain = this.store.putBinding({
@@ -4433,7 +4687,7 @@ Task to register: ${input.description}`,
       this.store.listTasks(session.id).find((task) => task.requestId === requestId) ??
       this.store.createTask(session.id, {
         title: `${workType}: ${record.title}`,
-        description: `Read Design ${record.design.path}; ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}. Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. RIED summary: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh`,
+        description: `Read the registered Design at ${record.design.path}, or create the minimum necessary Design there if absent; ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}. Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. RIED summary: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh`,
         acceptance:
           'Team-authored Plan with all six coverage topics; required user decisions are persisted',
         workType: 'design',
@@ -4462,10 +4716,103 @@ Task to register: ${input.description}`,
     nativeAgentId: string,
     toolName: string,
     input: Record<string, unknown>,
+    nativeContext?: { cwd: string; policyRevision: number },
   ): ToolAuthorization {
-    const { allowed, reason } = this.authorizeToolCall(sessionId, nativeAgentId, toolName, input);
-    return { allowed, reason };
+    const authorization = this.authorizeToolCall(sessionId, nativeAgentId, toolName, input);
+    if (!nativeContext || !authorization.allowed)
+      return { allowed: authorization.allowed, reason: authorization.reason };
+
+    let policy: NativeWorkflowPolicy;
+    try {
+      policy = this.nativeWorkflowPolicy({
+        nativeAgentId,
+        workspaceRoot: nativeContext.cwd,
+        operation: 'turn',
+      });
+    } catch (error) {
+      return {
+        allowed: false,
+        reason: error instanceof Error ? error.message : 'Native policy is unavailable',
+      };
+    }
+    if (!policy.managed) return { allowed: true, reason: authorization.reason };
+    if (policy.sessionId !== sessionId || policy.revision !== nativeContext.policyRevision)
+      return { allowed: false, reason: 'The Session Mode changed before tool execution' };
+    if (toolName === 'bash' && !policy.execution)
+      return { allowed: false, reason: 'Shell execution requires a current approved assignment' };
+    const modifiesFile = toolName === 'write' || toolName === 'edit';
+    const session = this.session(sessionId);
+    if (modifiesFile && !policy.execution) {
+      if (policy.mode === 'chat')
+        return { allowed: false, reason: 'Select a preparation Mode to edit registered files' };
+      if (
+        typeof input.path !== 'string' ||
+        !this.preparationFileAllowed(
+          session,
+          nativeAgentId,
+          authorization.workspaceRoot,
+          input.path,
+        )
+      )
+        return {
+          allowed: false,
+          reason: 'An exact preparation grant or active assignment is required',
+        };
+    }
+
+    if (toolName === 'read') {
+      if (typeof input.path !== 'string' || !path.isAbsolute(input.path))
+        return { allowed: false, reason: 'Use an absolute, verified native read path' };
+      if (!isWithin(policy.workspaceRoot, input.path)) {
+        const plan = this.planning
+          .list(sessionId)
+          .find((record) => record.design.path === input.path || record.plan.path === input.path);
+        if (!plan) {
+          const validation = this.authorizeToolCall(sessionId, nativeAgentId, 'edit', input);
+          if (
+            validation.allowed &&
+            this.preparationFileAllowed(
+              session,
+              nativeAgentId,
+              validation.workspaceRoot,
+              input.path,
+            )
+          )
+            return {
+              allowed: true,
+              reason: 'Registered validation path',
+              workspaceRoot: validation.workspaceRoot,
+            };
+          return { allowed: false, reason: 'The read path is outside the authorized workspace' };
+        }
+        if (plan.documentCheckout) {
+          const checkout = this.checkoutRecord(sessionId, this.preparationCheckoutId(plan.id));
+          if (
+            !checkout?.incarnation ||
+            checkout.intent.path !== plan.documentCheckout ||
+            worktreeIncarnation(plan.documentCheckout) !== checkout.incarnation
+          )
+            return { allowed: false, reason: 'The registered document checkout changed' };
+        }
+        const root = path.dirname(input.path);
+        try {
+          safeDocument(root, input.path);
+          return { allowed: true, reason: 'Registered workflow document', workspaceRoot: root };
+        } catch {
+          return { allowed: false, reason: 'The registered document identity changed' };
+        }
+      }
+      return { allowed: true, reason: authorization.reason, workspaceRoot: policy.workspaceRoot };
+    }
+    const workspaceRoot =
+      modifiesFile &&
+      typeof input.path === 'string' &&
+      !isWithin(authorization.workspaceRoot, input.path)
+        ? path.dirname(input.path)
+        : authorization.workspaceRoot;
+    return { allowed: true, reason: authorization.reason, workspaceRoot };
   }
+
   authorizeWorkspaceTool(
     sessionId: string,
     nativeAgentId: string,

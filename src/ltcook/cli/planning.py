@@ -5,10 +5,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Annotated
+from urllib.error import URLError
 
 import typer
 
-from ltcook._runtime_client import RuntimeClientError, send_runtime_command
+from ltcook._runtime_client import (
+    RuntimeClientError,
+    open_runtime_request,
+    send_runtime_command,
+)
 from ltcook.launch import resolve_launch
 
 planning_cli = typer.Typer(no_args_is_help=True)
@@ -54,15 +59,43 @@ def _command(session: str, command: dict[str, object]) -> None:
     typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 
+@planning_cli.command("open-codex")
+def open_codex(
+    session: Session,
+    workspace: Annotated[
+        Path, typer.Option("--workspace", help="Managed repository workspace.")
+    ],
+    team: Annotated[str, typer.Option("--team")] = "default",
+    model: Annotated[str | None, typer.Option("--model")] = None,
+) -> None:
+    """Open a Session with an authenticated managed Codex Leader."""
+    request = {
+        "sessionId": session,
+        "workspaceRoot": str(workspace.expanduser().resolve()),
+        "teamSelection": team,
+        "codex": {"model": model} if model else {},
+    }
+    try:
+        environment = resolve_launch(None).environment
+        with open_runtime_request(
+            environment, "/v1/session/open", request, timeout=30
+        ) as reply:
+            result = json.load(reply)
+    except (RuntimeClientError, ValueError, URLError) as error:
+        raise typer.BadParameter(str(error)) from error
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+
+
 @planning_cli.command("start")
 def start(
     session: Session,
-    design: Annotated[
-        Path, typer.Option("--design", help="Existing Design Markdown path.")
-    ],
     title: Annotated[
         str, typer.Option("--title", help="Concise title for the new Plan.")
     ],
+    design: Annotated[
+        Path | None,
+        typer.Option("--design", help="Optional registered Design Markdown path."),
+    ] = None,
     checkout: Checkout = None,
     prepare_only: Annotated[
         bool,
@@ -75,9 +108,10 @@ def start(
     """Register preparation or start Planning for an explicit Design."""
     command: dict[str, object] = {
         "type": "planning.start",
-        "designPath": str(design.expanduser().resolve()),
         "title": title,
     }
+    if design is not None:
+        command["designPath"] = str(design.expanduser().resolve())
     if checkout is not None:
         command["checkout"] = _checkout_intent(checkout)
     if prepare_only:
@@ -85,6 +119,42 @@ def start(
     if validation_paths:
         command["validationPaths"] = validation_paths
     _command(session, command)
+
+
+@planning_cli.command("design")
+def start_design(
+    session: Session,
+    title: Annotated[str, typer.Option("--title", help="Title for the Design.")],
+    checkout: Checkout = None,
+    validation_paths: ValidationPaths = None,
+) -> None:
+    """Register a Design for Pass-Preparation."""
+    command: dict[str, object] = {"type": "planning.design.start", "title": title}
+    if checkout is not None:
+        command["checkout"] = _checkout_intent(checkout)
+    if validation_paths:
+        command["validationPaths"] = validation_paths
+    _command(session, command)
+
+
+@planning_cli.command("mode")
+def mode(
+    session: Session,
+    selected: Annotated[
+        str | None, typer.Option("--set", help="Select Chat, Design or Plan.")
+    ] = None,
+    revision: Annotated[int | None, typer.Option("--expected-revision", min=0)] = None,
+) -> None:
+    """Show or change the authenticated Session Mode."""
+    if selected is None:
+        _command(session, {"type": "mode.show"})
+        return
+    if revision is None:
+        raise typer.BadParameter("--expected-revision is required when changing Mode.")
+    _command(
+        session,
+        {"type": "mode.set", "mode": selected.lower(), "expectedRevision": revision},
+    )
 
 
 @planning_cli.command("continue")
@@ -146,8 +216,14 @@ def show(
             or not isinstance(scope, list)
         ):
             raise typer.BadParameter("The runtime returned an invalid Plan revision.")
+        presentation_id = presented.get("id")
+        reference = (
+            f"Presentation: {presentation_id}\n"
+            if isinstance(presentation_id, str)
+            else ""
+        )
         typer.echo(
-            f"{plan} [{stage}]\nPlan revision: {revision}\n\n"
+            f"{plan} [{stage}]\nPlan revision: {revision}\n{reference}\n"
             f"Pass scope:\n{json.dumps(scope, ensure_ascii=False, indent=2)}\n\n{markdown}"
         )
         return
@@ -205,11 +281,20 @@ def approve(
     revision: Annotated[
         str, typer.Option("--revision", help="Exact revision shown by planning show.")
     ],
+    presentation_id: Annotated[
+        str | None,
+        typer.Option("--presentation", help="ID of the displayed Plan presentation."),
+    ] = None,
 ) -> None:
     """Approve execution of the displayed Plan revision."""
-    _command(
-        session, {"type": "planning.approve", "planId": plan, "revision": revision}
-    )
+    command: dict[str, object] = {
+        "type": "planning.approve",
+        "planId": plan,
+        "revision": revision,
+    }
+    if presentation_id is not None:
+        command["presentationId"] = presentation_id
+    _command(session, command)
 
 
 @planning_cli.command("reject")
@@ -220,11 +305,17 @@ def reject(
         str | None,
         typer.Option("--revision", help="Exact revision shown by planning show."),
     ] = None,
+    presentation_id: Annotated[
+        str | None,
+        typer.Option("--presentation", help="ID of the displayed Plan presentation."),
+    ] = None,
 ) -> None:
     """Reject execution of the registered Plan revision."""
     command: dict[str, object] = {"type": "planning.reject", "planId": plan}
     if revision is not None:
         command["revision"] = revision
+    if presentation_id is not None:
+        command["presentationId"] = presentation_id
     _command(session, command)
 
 

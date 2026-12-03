@@ -10,12 +10,21 @@ authorized preparation checkout, use the registered `agents/draft-pr/` paths
 for the working documents. Preserve the presented Plan revision. Record
 routine progress in the Tasks and Pass report.
 
-The actual user can start planning with
-`ltcook planning start --session SESSION --design ABSOLUTE_DESIGN_PATH --title TITLE`.
+The authenticated user can start with `ltcook planning design --session SESSION
+--title TITLE` or enter Planning with `ltcook planning start --session SESSION
+--title TITLE`. When no Design exists, the Team prepares the minimum necessary
+Design. An existing registered Design path can be supplied with `--design`.
+Use `ltcook planning mode --session SESSION` to see the current Mode and revision.
+Changing Mode requires the expected revision and grants no implementation
+authority.
 Use the returned Plan ID for `ltcook planning show` and `ltcook planning questions`.
 Authorized preparation may include an exact checkout and explicitly scoped
 validation file paths. Use `ltcook planning continue` to continue preparation
 or revise a presented Plan. Agents use their bound `ltcook_team` operations.
+In managed Codex, call `planning.show` with the Plan ID and
+`workingDocument: "design"` or `workingDocument: "plan"` to read the assigned
+working document. Use `ltcook_workflow_document_write` with the returned path
+and digest when replacing its content. A new document has no previous digest.
 The authenticated user's CLI starts planning. Use the CLI or native dialogs to
 record decisions and approval.
 
@@ -25,8 +34,10 @@ dependencies. Cover intent, design, scope, implementation, verification and
 delivery. Resolve outstanding decisions and the runtime's mandatory question
 categories. Only the user's actual answers resolve decisions.
 
-Use the revision displayed by `ltcook planning show` with
-`ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256`.
+Use the revision and presentation identity displayed by `ltcook planning show`
+with `ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256
+--presentation ID`. The presented content and authorized Pass scope remain
+immutable.
 Approval authorizes the agreed Passes together. Leader registers the Tasks for
 each eligible Pass, and Core dispatches them through the selected Team's
 assignment and review contract. Declare cleanup after its integration Task and
