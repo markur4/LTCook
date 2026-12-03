@@ -5,7 +5,9 @@
 - **Goal** — Reduce tokens, tool calls, repeated operational reasoning, and recovery effort while preserving native execution authority.
 - **Tracking** — [LTCook issue #168](https://github.com/markur4/LTCook/issues/168).
 - **Prior investigation** — [Native interception findings](output-interception/Findings.md) and [historical checklist](output-interception/TODO.md).
-- **Active Pass** — [Agent-owned development workflows plan](agent-owned/PLAN.md) and [checklist](agent-owned/TODO.md).
+- **Delivered Pass** — [Agent-owned development workflows plan](agent-owned/PLAN.md) and [checklist](agent-owned/TODO.md).
+
+This is a historical record of the completed Goal.
 
 ## Table of contents
 
@@ -341,12 +343,11 @@ The initial routing for otherwise eligible text is:
 
 # Delivery and recovery
 
-Maintain this file at `docs/plans/dev-workflows/Goal-Plan.md`. The Pass sections
-above carry the common scope and acceptance for the single approval. At the
-start of each Pass, maintain its `PLAN.md` and `TODO.md` together with one active
-checklist. Record actual verification, findings, decisions, blockers, remaining
-work, and links to the issue and reviewed PR here as stages advance. Preserve
-historical Pass evidence before retiring its active checklist.
+This Goal Plan preserves the scope and acceptance of the original approval.
+Its linked Pass records and pull requests preserve verification, findings,
+decisions, blockers, and follow-ups. For current work, follow the
+[contribution workflow](../../../CONTRIBUTING.md#working-conventions) for the
+location of working Plans and Tasks.
 
 Use one branch, worktree and draft PR per changed repository per Pass. The root
 owns Task coordination, scope, verification, Git integration and scoped commits.
