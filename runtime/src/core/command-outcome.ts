@@ -1,3 +1,5 @@
+import { redactDiagnosticText } from '../diagnostics/telemetry.js';
+
 type StoredCommand =
   | 'approval.create'
   | 'decision.answer'
@@ -49,9 +51,13 @@ export class CommittedCommandError extends Error {
     readonly receipt: CommandReceipt,
     cause: unknown,
   ) {
-    super('The command was saved, but follow-up work failed. Refresh its current state.', {
-      cause,
-    });
+    const detail = cause instanceof Error ? redactDiagnosticText(cause.message).trim() : '';
+    super(
+      detail
+        ? `The command was saved, but follow-up work failed. ${detail.slice(0, 1000)}`
+        : 'The command was saved, but follow-up work failed. Refresh its current state.',
+      { cause },
+    );
     this.name = 'CommittedCommandError';
   }
 }

@@ -279,15 +279,15 @@ describe('RuntimeController coordination', () => {
     const runtime = createRuntime({ databasePath: ':memory:', team, agents: new FakeAgents() });
     try {
       const sessionId = (await runtime.openSession({ workspaceRoot: '/workspace' })).session.id;
-      const failure = new Error('injected scheduling rejection');
+      const failure = new Error('injected scheduling rejection; token=example-private-token');
       const scheduler = spyOn(PassScheduler.prototype, 'schedule').mockImplementationOnce(
         async () => {
           throw failure;
         },
       );
       try {
-        await expect(
-          runtime.execute(
+        const outcome = await runtime
+          .execute(
             sessionId,
             { kind: 'user' },
             {
@@ -297,16 +297,19 @@ describe('RuntimeController coordination', () => {
               description: 'Inspect the fixture',
               acceptance: 'Record a result',
             },
-          ),
-        ).rejects.toMatchObject({
+          )
+          .catch((error: unknown) => error);
+        const tasks = runtime.snapshot(sessionId).tasks;
+        expect(tasks).toMatchObject([{ title: 'Find the saved Task' }]);
+        expect(outcome).toMatchObject({
           kind: 'committed-follow-up-failed',
-          receipt: { command: 'task.create', recordId: expect.any(String) },
+          receipt: { command: 'task.create', recordId: tasks[0]?.id },
+          message: expect.stringContaining('injected scheduling rejection; token=<redacted>'),
           cause: failure,
         });
       } finally {
         scheduler.mockRestore();
       }
-      expect(runtime.snapshot(sessionId).tasks).toMatchObject([{ title: 'Find the saved Task' }]);
     } finally {
       await runtime.close();
     }
