@@ -155,10 +155,11 @@ const provider = createHttpServer(async (request, response) => {
         body.includes(catalogCodexPrompt),
         'The native Responses request carries the fixture prompt',
       );
-      assert(
-        body.includes(catalogRuntimeInstruction),
-        'The actual native Codex request includes injected guidance that Catalog cannot inspect',
-      );
+      if (!workflowOnly)
+        assert(
+          body.includes(catalogRuntimeInstruction),
+          'The actual native Codex request includes injected guidance that Catalog cannot inspect',
+        );
       catalogCodexCalls++;
       const id = 'response_catalog_comparison';
       const item = {
@@ -288,12 +289,16 @@ await writeFile(
     'env_key = "LTCOOK_TEST_MODEL_KEY"',
     'wire_api = "responses"',
     'requires_openai_auth = false',
-    `[mcp_servers.${catalogMcpServer}]`,
-    `url = "http://127.0.0.1:${providerAddress.port}/catalog-mcp-witness"`,
-    'enabled = false',
-    '[[skills.config]]',
-    `path = ${JSON.stringify(disabledSkillDocument)}`,
-    'enabled = false',
+    ...(workflowOnly
+      ? []
+      : [
+          `[mcp_servers.${catalogMcpServer}]`,
+          `url = "http://127.0.0.1:${providerAddress.port}/catalog-mcp-witness"`,
+          'enabled = false',
+          '[[skills.config]]',
+          `path = ${JSON.stringify(disabledSkillDocument)}`,
+          'enabled = false',
+        ]),
   ].join('\n') + '\n',
 );
 await writeFile(
@@ -1480,12 +1485,22 @@ acceptance: try {
     });
     const codexId = managed.members.find(({ member }) => member.key === 'leader')?.binding
       ?.nativeAgentId;
-    assert(codexId, 'The fixture launches a real managed Codex Leader');
+    assert(
+      codexId,
+      managed.members.find(({ member }) => member.key === 'leader')?.binding?.blocker ??
+        'The fixture launches a real managed Codex Leader',
+    );
     const plain = await host.api.agents.create({
       cwd: plainWorkspace,
       title: 'Unmanaged Codex control fixture',
       config: { provider: `codex/${codexConfig.model}` },
     });
+    for (const agent of [plain, host.api.agents.ref(codexId)]) {
+      const turn = await agent.run(catalogCodexPrompt, { timeoutMs: 35_000 });
+      if (providerError) throw providerError;
+      assert.equal(turn.status, 'idle', turn.error ?? 'The offline Codex fixture did not finish.');
+    }
+    assert.equal(catalogCodexCalls, 2);
     const { serverId } = (await (await fetch(`http://${host.listen}/api/status`)).json()) as {
       serverId: string;
     };
@@ -1502,16 +1517,30 @@ acceptance: try {
     };
     await browser('set', 'viewport', '1440', '1000');
     await openAgent(plain.id);
-    await browser('wait', '--text', 'Unmanaged Codex control fixture');
+    await browser('wait', '--text', catalogCodexReply);
     await showNativeFeatures();
     const unmanagedComposer = await browser('snapshot');
-    assert.match(unmanagedComposer, /(?:button|switch) "Plan"/);
+    assert.match(
+      unmanagedComposer,
+      /(?:button|switch) "(?:Plan|Toggle plan mode)"|agent-feature-plan_mode/,
+    );
     assert.doesNotMatch(unmanagedComposer, /LTCook Mode:/);
     await openAgent(codexId);
     await browser('wait', '[aria-label="LTCook Mode: Chat"]');
     await showNativeFeatures();
-    assert.doesNotMatch(await browser('snapshot'), /(?:button|switch) "Plan"/);
+    assert.doesNotMatch(
+      await browser('snapshot'),
+      /(?:button|switch) "(?:Plan|Toggle plan mode)"|agent-feature-plan_mode/,
+    );
     assert.equal(runtime.snapshot(managed.session.id).sessionMode.mode, 'chat');
+    await browser('press', 'Escape');
+    await clickButton('LTCook Mode: Chat');
+    await browser('find', 'text', 'Design', 'click', '--exact');
+    await waitForState(
+      'Codex Design Mode',
+      () => runtime!.snapshot(managed.session.id).sessionMode.mode === 'design',
+    );
+    await browser('wait', '[aria-label="LTCook Mode: Design"]');
     console.log(
       JSON.stringify({
         result: 'passed',
@@ -2827,6 +2856,7 @@ acceptance: try {
       documents: { ...workflow.documents, plan: localDocument },
       pullRequest,
     };
+    worktrees.changed(mobileSession.id);
     await showWorkflowTasks();
     await browser('wait', '--text', 'Plan approval pending');
     await viewWorkflowDocument('Plan', 'Published Plan revision for approval');
@@ -2846,6 +2876,7 @@ acceptance: try {
         tasks: localDocument,
       },
     };
+    worktrees.changed(mobileSession.id);
     await showWorkflowTasks();
     await browser('wait', '--text', 'Pass 2 of 2');
     await browser('wait', '--text', '3 of 5 Tasks completed');
