@@ -31,23 +31,21 @@ entry to its issue.
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
    4. [Native Deliver and Run](#native-deliver-and-run)
-2. [Planned Pass 1 — Managed tool authorization](#planned-pass-1--managed-tool-authorization)
-   1. [P2 / E1 \[Code smell\] - *Give managed tool classification and bound-member lookup explicit owners*](#issue-96)
-3. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
+2. [Planned Pass 2 — Runtime composition and coordination](#planned-pass-2--runtime-composition-and-coordination)
    1. [P3 / E1 \[Code smell\] - *Separate runtime composition, transport and coordination*](#issue-97)
    2. [P3 / E2 \[Code smell\] - *Give LTCook Services and container deployment distinct homes*](#issue-95)
-4. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
+3. [Planned Pass 3 — Session Memory and model contracts](#planned-pass-3--session-memory-and-model-contracts)
    1. [P3 / E3 \[Code smell\] - *Clarify model contract and documentation ownership*](#issue-100)
-5. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
+4. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
-6. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
+5. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
    1. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#issue-103)
    2. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
-7. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
+6. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
    1. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
-8. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+7. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
-9. [Deferred](#deferred)
+8. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
 
 <br>
@@ -63,6 +61,9 @@ entry to its issue.
 
 The [CSC report](code-smells.md) has the findings and verification evidence. The Explorer prerequisite shipped in [PR #62](https://github.com/markur4/LTCook/pull/62), and async workspace preparation shipped in [PR #75](https://github.com/markur4/LTCook/pull/75), recorded in [issue #99](https://github.com/markur4/LTCook/issues/99).
 
+Production-profile Session Memory recovery coverage (CSC-03 and CSC-07)
+remains independent of the runtime composition work.
+
 ## Native Deliver and Run
 
 <a id="issue-144"></a>
@@ -73,27 +74,6 @@ The [CSC report](code-smells.md) has the findings and verification evidence. The
 - **Observed while:** Qualifying routine delivery and verification workflows.
 - **Evidence:** [PR #182](https://github.com/markur4/LTCook/pull/182) qualifies Deliver for eligible managed preparation and execution. It records PR publication, merge, and checkout cleanup using the existing Core authority and journal.
 - **Remaining work:** [Run PR #147](https://github.com/markur4/LTCook/pull/147), Run's trusted gating evidence, release asset verification, and the remaining matched Agent Evals.
-
-<br>
-
----
-
-<br>
-
-# Planned Pass 1 — Managed tool authorization
-
-Independent production-profile Session Memory recovery coverage (CSC-03 and CSC-07) can proceed alongside this Pass. Preserve the existing recovery baseline.
-
-<a id="issue-96"></a>
-
-## P2 / E1 [Code smell] - *Give managed tool classification and bound-member lookup explicit owners*
-- **Issue:** https://github.com/markur4/LTCook/issues/96
-- **Area:** `runtime/src/tools`, `runtime/src/core`, `runtime/src/integrations/native-policy.ts`, and `runtime/src/integrations/runtime-api.ts`.
-- **Observed while:** Reviewing managed authorization across native tool invocation.
-- **Why not fixed now:** Explorer delivery and subsequent Memory work have separate scope.
-- **Evidence:** Tool classification and bound-member lookup have an explicit targeted path. The native precheck still handles identities absent from the Pi call hook.
-- **Context:** Keep role, Pass approval, workspace grants and Memory peer scope separate. CSC-01/05/06A.
-- **Suggested next step:** Verify the scoped authority boundary before [runtime decomposition](https://github.com/markur4/LTCook/issues/97) and Memory extraction.
 
 <br>
 

@@ -13,7 +13,7 @@ import type {
   CreateAgentOptions,
   Task,
 } from '../../../runtime/src/workflow-api/index.js';
-import { CoordinationStore } from '../../../runtime/src/storage/coordination.js';
+import { CoordinationStore, passAgentRecords } from '../../../runtime/src/storage/coordination.js';
 import team from '@ltcook/team-default-minimal';
 import {
   Gate,
@@ -105,6 +105,63 @@ test('idle runtime starts and shuts down without creating sessions or agents', a
   expect(agents.creates).toBe(agentsAfterActivation);
   await runtime.close();
 });
+test('native execution distinguishes current, stale and ambiguous Session bindings', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ltcook-native-binding-'));
+  temporaryDirectories.push(directory);
+  const databasePath = join(directory, 'coordination.sqlite');
+  const store = new CoordinationStore(databasePath);
+  const first = store.createSession({ teamId: team.definition.id, workspaceRoot: directory });
+  const second = store.createSession({ teamId: team.definition.id, workspaceRoot: directory });
+  const regular = store.putBinding({
+    sessionId: first.id,
+    teamId: first.teamId,
+    memberKey: team.definition.leaderKey,
+    workspaceRoot: directory,
+    nativeAgentId: 'native-leader',
+    state: 'bound',
+  });
+  const stale = store.putRecord(first.id, passAgentRecords, {
+    ...regular,
+    id: 'stale-pass-binding',
+    passId: 'stale-pass',
+    nativeAgentId: 'old-native-agent',
+    state: 'closed',
+  });
+  store.putRecord(first.id, passAgentRecords, {
+    ...stale,
+    id: 'ambiguous-pass-binding',
+    nativeAgentId: 'ambiguous-native-agent',
+    state: 'bound',
+  });
+  store.putBinding({
+    ...regular,
+    sessionId: second.id,
+    nativeAgentId: 'ambiguous-native-agent',
+  });
+  store.close();
+
+  const runtime = createRuntime({ databasePath, team, agents: new FakeAgents() });
+  try {
+    expect(runtime.managedSessionForAgent('native-leader')).toBe(first.id);
+    expect(runtime.isAgentBound(first.id, 'native-leader')).toBe(true);
+    expect(runtime.isAgentBound(second.id, 'native-leader')).toBe(false);
+    expect(runtime.managedSessionForAgent('old-native-agent')).toBe(first.id);
+    expect(runtime.isAgentBound(first.id, 'old-native-agent')).toBe(false);
+    expect(runtime.isAgentBound(first.id, 'ambiguous-native-agent')).toBe(false);
+    expect(runtime.isAgentBound(second.id, 'ambiguous-native-agent')).toBe(false);
+    expect(runtime.deliverSession('ambiguous-native-agent')).toBeUndefined();
+    expect(() =>
+      runtime.nativeWorkflowPolicy({
+        nativeAgentId: 'ambiguous-native-agent',
+        workspaceRoot: directory,
+        operation: 'turn',
+      }),
+    ).toThrow('ambiguous Session bindings');
+  } finally {
+    await runtime.close();
+  }
+});
+
 test('retries requested-session initialization after transient failure', async () => {
   const agents = new FakeAgents();
   agents.failLists = 1;
