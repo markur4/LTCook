@@ -1,3 +1,4 @@
+import { commandFailureResult } from '../core/command-outcome.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -448,8 +449,14 @@ export class WorkspaceMcp {
           structuredContent: output,
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'LTCook tool failed.';
-        return { isError: true, content: [{ type: 'text', text: message }] };
+        const outcome = params.name === TEAM_TOOL.name ? commandFailureResult(error) : undefined;
+        const message =
+          outcome?.error ?? (error instanceof Error ? error.message : 'LTCook tool failed.');
+        return {
+          isError: true,
+          content: [{ type: 'text', text: message }],
+          ...(outcome && { structuredContent: outcome }),
+        };
       }
     });
     return connection;

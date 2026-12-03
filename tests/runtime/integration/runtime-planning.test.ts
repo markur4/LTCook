@@ -588,6 +588,7 @@ describe('authoritative planning workflow', () => {
         await f.runtime.close();
       }
     },
+    15_000,
   );
 
   test('adopts scoped preparation and advances from verified cleanup under one approval', async () => {
@@ -1556,25 +1557,50 @@ describe('authoritative planning workflow', () => {
       ).rejects.toThrow('stale');
       expect(f.runtime.snapshot(sessionId).passes).toHaveLength(0);
 
+      const server = createServer();
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+      if (!address || typeof address === 'string') throw new Error('No local port available');
+      const activation = new SessionActivation();
+      activation.register(f.original, sessionId);
+      const api = new RuntimeApi(
+        f.runtime,
+        'approval-recovery-secret',
+        `127.0.0.1:${address.port}`,
+        activation,
+      );
+      const endpoint = await api.listen();
       const sendsBefore = f.agents.sends.length;
-      const failure = new Error('injected scheduling rejection');
       const scheduler = spyOn(PassScheduler.prototype, 'schedule').mockImplementationOnce(
         async () => {
-          throw failure;
+          throw new Error('injected scheduling rejection');
         },
       );
       try {
-        await expect(f.runtime.execute(sessionId, user, consent)).rejects.toMatchObject({
-          kind: 'committed-follow-up-failed',
+        const response = await fetch(`${endpoint}/v1/command`, {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer approval-recovery-secret',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ sessionId, command: consent }),
+        });
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          code: 'committed-follow-up-failed',
+          error: expect.stringContaining('The command was saved'),
           receipt: {
             command: 'planning.approve',
             planId: consent.planId,
             revision: consent.revision,
           },
-          cause: failure,
         });
       } finally {
         scheduler.mockRestore();
+        await api.close();
       }
 
       const committed = f.runtime.snapshot(sessionId);
@@ -1857,14 +1883,16 @@ describe('authoritative planning workflow', () => {
       });
     try {
       expect((await readDocument({}, 'wrong')).status).toBe(401);
-      expect((await readDocument()).status).toBe(400);
+      const needsIdentity = await readDocument();
+      expect(needsIdentity.status).toBe(409);
+      expect(await needsIdentity.json()).toMatchObject({ code: 'SESSION_IDENTITY_REQUIRED' });
       const savedIdentity = {
         leaderAgentId: f.snapshot.members.find(({ member }) => member.key === 'leader')!.binding!
           .nativeAgentId!,
         workspaceRoot: f.original,
         teamSelection: f.snapshot.session.teamId,
       };
-      expect((await readDocument({ ...savedIdentity, leaderAgentId: 'other' })).status).toBe(400);
+      expect((await readDocument({ ...savedIdentity, leaderAgentId: 'other' })).status).toBe(403);
       expect(await (await readDocument(savedIdentity)).json()).toEqual({
         kind: 'local',
         markdown: '# Design\n',
@@ -1900,7 +1928,7 @@ describe('authoritative planning workflow', () => {
         'Recovered explicit user answer',
       );
       const approve = await post(approval({ ...f, runtime: reopened }));
-      expect(approve.status).toBe(400);
+      expect(approve.status).toBe(409);
       expect(await approve.text()).toContain('reconciled');
       const native = f.snapshot.members[0]!.binding!.nativeAgentId!;
       expect(

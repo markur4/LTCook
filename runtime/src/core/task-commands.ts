@@ -1,3 +1,4 @@
+import { ReviewStateConflictError } from '../storage/coordination.js';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type {
   PlanningRecord,
@@ -7,7 +8,11 @@ import type {
   TeamPackage,
 } from '../workflow-api/index.js';
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
-import { recordStoredCommand, type CommandReceipt } from './command-outcome.js';
+import {
+  CommandRejectedError,
+  recordStoredCommand,
+  type CommandReceipt,
+} from './command-outcome.js';
 import { taskGateBlockers } from './task-gates.js';
 import {
   inspectPassWorktree,
@@ -158,7 +163,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
   ) {
     const sessionId = session.id;
     if (actor.kind !== 'agent' || identity === undefined)
-      throw new Error('Review requires a bound agent');
+      throw new CommandRejectedError('forbidden', 'Review requires a bound agent');
     const reviewPolicy = deps.teamFor(sessionId).definition.reviewPolicy;
     const selfReview =
       reviewPolicy.mode === 'self' &&
@@ -170,7 +175,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
       (!reviewPolicy.reviewerKeys.includes(identity.memberKey) ||
         identity.memberKey === deps.teamFor(sessionId).definition.leaderKey)
     )
-      throw new Error('This member is not an independent reviewer');
+      throw new CommandRejectedError('forbidden', 'This member is not an independent reviewer');
     const passTasks = deps.store
       .listTasks(sessionId)
       .filter((task) => task.passId === command.passId);
@@ -189,9 +194,15 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
       if (!assignment || command.revision === undefined)
         throw new Error('Scheduled review requires its assignmentId and current Pass revision');
       if (assignment.taskId !== gate.id || assignment.nativeAgentId !== actor.nativeAgentId)
-        throw new Error('Only the assigned Pass reviewer may submit this review');
+        throw new CommandRejectedError(
+          'forbidden',
+          'Only the assigned Pass reviewer may submit this review',
+        );
       if (command.outcome === 'accepted' && taskGateBlockers(deps.store, sessionId, gate).length)
-        throw new Error('Pass review has unmet dependencies or approval gates');
+        throw new CommandRejectedError(
+          'state-conflict',
+          'Pass review has unmet dependencies or approval gates',
+        );
       if (
         gate.reviewBatch === undefined &&
         passTasks.some(
@@ -223,11 +234,17 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
       if (assignedToPass)
         throw new Error('A member assigned to this Pass cannot independently review it');
     }
-    return deps.store.createReview(sessionId, {
-      ...command,
-      nativeAgentId: actor.nativeAgentId,
-      kind: selfReview ? 'self' : 'independent',
-    });
+    try {
+      return deps.store.createReview(sessionId, {
+        ...command,
+        nativeAgentId: actor.nativeAgentId,
+        kind: selfReview ? 'self' : 'independent',
+      });
+    } catch (error) {
+      if (error instanceof ReviewStateConflictError)
+        throw new CommandRejectedError('state-conflict', error.message);
+      throw error;
+    }
   }
 
   return {
@@ -625,7 +642,10 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
               ) ||
             (await deps.agents.inspect(actor.nativeAgentId))?.workspaceRoot !== verified.path
           )
-            throw new Error('Review requires the verified Pass execution checkout');
+            throw new CommandRejectedError(
+              'state-conflict',
+              'Review requires the verified Pass execution checkout',
+            );
           if (
             command.outcome === 'accepted' &&
             task?.reviewBatch !== 'intermediate' &&
@@ -642,7 +662,10 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
                 observed.identity !== reviewedCheckout.identity ||
                 observed.incarnation !== reviewedCheckout.incarnation
               )
-                throw new Error('Review checkout HEAD could not be verified');
+                throw new CommandRejectedError(
+                  'state-conflict',
+                  'Review checkout HEAD could not be verified',
+                );
               reviewedHead = observed.entry.head;
             }
           }

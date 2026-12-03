@@ -404,7 +404,7 @@ describe('Paseo Team RPC', () => {
       requests.push({ url, body });
       if (mode === 'missing')
         return Response.json(
-          { error: 'No session found for workspace', code: 'SESSION_NOT_FOUND' },
+          { error: 'No session found', code: 'SESSION_NOT_FOUND' },
           { status: 404 },
         );
       if (mode === 'wrong-session')
@@ -553,7 +553,10 @@ describe('Paseo Team RPC', () => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       requests.push({ url: String(input), body });
       if (!body.leaderAgentId)
-        return Response.json({ error: 'Session is not active in this runtime' }, { status: 400 });
+        return Response.json(
+          { code: 'SESSION_IDENTITY_REQUIRED', error: 'Session is not active in this runtime' },
+          { status: 409 },
+        );
       expect(body).toEqual(identity);
       return Response.json({
         session: { id: identity.sessionId, teamId: 'team-id' },

@@ -41,6 +41,15 @@ import {
   workspaceServicesRpc,
 } from '../paseo-plugin/shared/workspace-services.js';
 
+import {
+  subagentLifecycleArchiveRequest,
+  subagentLifecycleListRequest,
+  subagentLifecycleResponse,
+} from '../paseo-plugin/shared/activity.js';
+import type { BugFixAuthorization } from '../core/bugfix-authorization.js';
+import type { createBugHunterIssueReporter } from '../services/bughunter-issues.js';
+import type { RuntimeActor, RuntimeController } from '../workflow-api/index.js';
+
 export interface ActivityServices {
   preferences: ActivityPreferences;
   colgrep: ReturnType<typeof createColgrepProvider>;
@@ -546,4 +555,101 @@ export function handleActivityRoute(
   dependencies: ActivityDependencies,
 ): void | Promise<void> {
   return activityRoutes[route](parsed, response, dependencies);
+}
+
+export interface BugFixRoutes {
+  service: BugFixService;
+  authorization: BugFixAuthorization;
+  issueReporter: ReturnType<typeof createBugHunterIssueReporter>;
+}
+
+export async function handleBugFixAuthorization(
+  parsed: object,
+  response: ServerResponse,
+  actor: RuntimeActor,
+  {
+    bugFix,
+    bugScan,
+    shutdown,
+  }: { bugFix?: BugFixRoutes; bugScan?: BugScanService; shutdown: AbortSignal },
+) {
+  if (!bugFix) {
+    response.writeHead(403).end('{"error":"BugFix requires Dev mode and a verified repository."}');
+    return;
+  }
+  const operation = z
+    .discriminatedUnion('operation', [
+      z.strictObject({ operation: z.literal('status') }),
+      z.strictObject({ operation: z.literal('grant'), grant: z.unknown() }),
+      z.strictObject({ operation: z.literal('revoke') }),
+      z.strictObject({ operation: z.literal('prohibit'), prohibition: z.unknown() }),
+      z.strictObject({ operation: z.literal('clear-prohibition'), id: z.string().min(1) }),
+      z.strictObject({
+        operation: z.literal('publish-issue'),
+        issue: z.strictObject({
+          id: z.string().min(1).max(128),
+          title: z.string().min(1).max(256),
+          body: z.string().min(1).max(16_384),
+        }),
+      }),
+    ])
+    .parse(parsed);
+  const authorization = bugFix.authorization;
+  switch (operation.operation) {
+    case 'grant':
+      authorization.grant(actor, operation.grant);
+      break;
+    case 'revoke':
+      authorization.revoke(actor);
+      break;
+    case 'prohibit':
+      authorization.prohibit(actor, operation.prohibition);
+      break;
+    case 'clear-prohibition':
+      authorization.clearProhibition(actor, operation.id);
+      break;
+    case 'publish-issue':
+      await bugFix.issueReporter.publish(operation.issue, {
+        signal: AbortSignal.any([shutdown, AbortSignal.timeout(30_000)]),
+      });
+      break;
+  }
+  response.writeHead(200).end(
+    JSON.stringify({
+      grant: authorization.current() ?? null,
+      prohibitions: authorization.listProhibitions(),
+      batches: bugFix.service.list(),
+      issues: bugFix.issueReporter.list(),
+      findings:
+        bugScan?.list().flatMap((hunt) =>
+          hunt.findings.map((finding, index) => ({
+            id: `${hunt.id}:${index + 1}`,
+            confidence: finding.confidence,
+            cause: finding.cause,
+            technicalDebt: finding.technicalDebt,
+          })),
+        ) ?? [],
+    }),
+  );
+}
+
+export async function handleSubagentLifecycle(
+  parsed: object,
+  response: ServerResponse,
+  archive: boolean,
+  runtime: Pick<RuntimeController, 'activitySubagents'>,
+  subagentWorkspace?: (parentAgentId: string) => Promise<string | null>,
+) {
+  const input = archive
+    ? subagentLifecycleArchiveRequest.parse(parsed)
+    : { ...subagentLifecycleListRequest.parse(parsed), agentIds: undefined };
+  if (archive && (await subagentWorkspace?.(input.parentAgentId)) !== input.workspaceId) {
+    response.writeHead(403).end('{"error":"The coordinator workspace could not be verified"}');
+    return;
+  }
+  const members = await runtime.activitySubagents(
+    input.parentAgentId,
+    archive ? { agents: input.agentIds } : undefined,
+  );
+  response.writeHead(200).end(JSON.stringify(subagentLifecycleResponse.parse({ members })));
 }

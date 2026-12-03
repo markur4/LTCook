@@ -5,10 +5,18 @@ import {
   catalogDetailRequestSchema,
   catalogSnapshotRequestSchema,
 } from '../paseo-plugin/shared/catalog.js';
-import type { CatalogService } from '../services/catalog/service.js';
+import { CatalogSelectionError, type CatalogService } from '../services/catalog/service.js';
 
-const routes = ['/v1/catalog/snapshot', '/v1/catalog/detail', '/v1/catalog/observe'] as const;
-type CatalogRoute = (typeof routes)[number];
+const routes = {
+  '/v1/catalog/snapshot': { method: 'POST', authority: 'user' },
+  '/v1/catalog/detail': { method: 'POST', authority: 'user' },
+  '/v1/catalog/observe': { method: 'POST', authority: 'agent' },
+} as const;
+type CatalogRoute = keyof typeof routes;
+
+export function catalogRoutePolicy(route: CatalogRoute) {
+  return routes[route];
+}
 
 const observationRequest = z.strictObject({
   sessionId: z.string().min(1).max(256),
@@ -23,7 +31,7 @@ export type AcceptCatalogObservation = (
 ) => Promise<boolean>;
 
 export function isCatalogRoute(path: string | undefined): path is CatalogRoute {
-  return routes.some((route) => route === path);
+  return path !== undefined && Object.hasOwn(routes, path);
 }
 
 export async function handleCatalogRoute(
@@ -51,16 +59,22 @@ export async function handleCatalogRoute(
     return;
   }
   response.setHeader('cache-control', 'no-store');
-  if (route === '/v1/catalog/snapshot') {
-    const { scope, refresh, snapshotId } = catalogSnapshotRequestSchema.parse(body);
-    const snapshot = snapshotId
-      ? await service.retainedSnapshot(scope, snapshotId)
-      : await service.snapshot(scope, refresh);
-    response.writeHead(200).end(JSON.stringify(snapshot));
-    return;
+  try {
+    if (route === '/v1/catalog/snapshot') {
+      const { scope, refresh, snapshotId } = catalogSnapshotRequestSchema.parse(body);
+      const snapshot = snapshotId
+        ? await service.retainedSnapshot(scope, snapshotId)
+        : await service.snapshot(scope, refresh);
+      response.writeHead(200).end(JSON.stringify(snapshot));
+      return;
+    }
+    const { snapshotId, entryId, supportingFile } = catalogDetailRequestSchema.parse(body);
+    response
+      .writeHead(200)
+      .end(JSON.stringify(await service.detail(snapshotId, entryId, supportingFile)));
+  } catch (error) {
+    if (!(error instanceof CatalogSelectionError)) throw error;
+    const status = { forbidden: 403, stale: 409, unavailable: 503 }[error.kind];
+    response.writeHead(status).end(JSON.stringify({ error: error.message }));
   }
-  const { snapshotId, entryId, supportingFile } = catalogDetailRequestSchema.parse(body);
-  response
-    .writeHead(200)
-    .end(JSON.stringify(await service.detail(snapshotId, entryId, supportingFile)));
 }

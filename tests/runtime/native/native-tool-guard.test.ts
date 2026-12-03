@@ -946,3 +946,57 @@ runtime.session.dispose();`;
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('Pi preserves saved and uncertain Core command outcomes as tool errors', async () => {
+  const saved = {
+    code: 'committed-follow-up-failed',
+    error: 'The command was saved, but follow-up work failed.',
+    receipt: { command: 'report.create', reportId: 'report', assignmentId: 'assignment' },
+  };
+  const uncertain = {
+    code: 'external-outcome-uncertain',
+    error: 'Native delivery may have happened. Check before retrying.',
+    command: 'team.message',
+  };
+  let reply = saved as typeof saved | typeof uncertain;
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: () => Response.json(reply, { status: 409 }),
+  });
+  const tools = new Map<string, Parameters<ExtensionAPI['registerTool']>[0]>();
+  const pi = {
+    on() {},
+    registerTool(tool: Parameters<ExtensionAPI['registerTool']>[0]) {
+      tools.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI;
+  Object.assign(process.env, {
+    LTCOOK_NATIVE_AGENT_ID: 'native',
+    LTCOOK_SESSION_ID: 'session',
+    LTCOOK_TEAM_INSTANCE_ID: 'team-instance',
+    LTCOOK_TEAM_ID: '@ltcook/team-default',
+    LTCOOK_MEMBER_KEY: 'leader',
+    LTCOOK_RUNTIME_API_URL: `http://127.0.0.1:${server.port}`,
+    LTCOOK_AGENT_API_TOKEN: 'fixture',
+    LTCOOK_TEAM: '@ltcook/team-default',
+  });
+  try {
+    await activate(pi);
+    const tool = tools.get('ltcook_team');
+    if (!tool) throw new Error('Pi did not register the managed coordination tool');
+    const run = (command: object) =>
+      tool.execute('tool-call', { command }, undefined, undefined, {} as never);
+    expect(
+      await run({ type: 'report.create', assignmentId: 'assignment', summary: 'Complete' }),
+    ).toEqual({ content: [{ type: 'text', text: saved.error }], details: saved, isError: true });
+    reply = uncertain;
+    expect(await run({ type: 'team.message', memberKey: 'peer', message: 'Continue' })).toEqual({
+      content: [{ type: 'text', text: uncertain.error }],
+      details: uncertain,
+      isError: true,
+    });
+  } finally {
+    server.stop(true);
+  }
+});

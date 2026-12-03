@@ -9,25 +9,17 @@ import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
-import { DELIVER_TOOL_NAME, type DeliverResult } from './tools/deliver.js';
+import type { DeliverResult } from './tools/deliver.js';
 import { managedDeliverTool } from './integrations/deliver-runtime.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
 import { readInspectGuidance } from './integrations/native-guidance.js';
-import { INSPECT_TOOL_NAME } from './tools/workspace-tools.js';
 import { ActivityPreferences } from './integrations/activity-preferences.js';
 import { verifyDeployedBuild } from './integrations/deployed-build.js';
 import { PaseoWorkspaceServices } from './integrations/paseo-workspace-services.js';
 import { SessionWorktrees } from './integrations/session-worktrees.js';
 import { createColgrepProvider } from './repository/providers/colgrep.js';
-import type { RepositoryWorkspace } from './repository/workspace.js';
-import { InstructionAuditService } from './services/instruction-audit/service.js';
-import { InstructionAuditState } from './services/instruction-audit/state.js';
-import { continuousAuditLimitsFromEnvironment } from './services/instruction-audit/scheduler.js';
-import {
-  resolveAuditWorkspaceSources,
-  resolveInstructionSources,
-} from './services/instruction-audit/sources.js';
+import { startPaseoInstructionAudit } from './integrations/paseo-instruction-audit.js';
 import { createPaseoCatalog } from './integrations/paseo.js';
 import {
   repositoryIndexDiagnosticEvent,
@@ -44,11 +36,7 @@ import { PastedDocuments } from './session-memory/pasted-documents.js';
 import { catalogModelAliases, resolveModel } from './models/aliases.js';
 import { createModelAliasSettings } from './integrations/model-alias-settings.js';
 import { redactDiagnosticText, Telemetry } from './diagnostics/telemetry.js';
-import { cleanSourceRevision, startBugScan } from './services/bugscan-integration.js';
-import { startBugFix } from './services/bugfix-integration.js';
-import { BugFixGitSafetyError } from './services/bugfix-delivery.js';
-import type { BugHunterIssueEntry } from './services/bughunter-issues.js';
-import { reserveBugHunterModelRequest } from './services/bughunter-model-usage.js';
+import { cleanSourceRevision, startBugHunter } from './services/bugscan-integration.js';
 const EX_TEMPFAIL = 75;
 const restartResult = z.looseObject({ state: z.string(), message: z.string() });
 function isListenAddressInUse(error: unknown): boolean {
@@ -191,14 +179,12 @@ async function run(): Promise<void> {
   let apiListening = false;
   let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   let evals: EvalRunService | undefined;
-  let instructionAudit: InstructionAuditService | undefined;
-  let disconnectAuditObservers: (() => void) | undefined;
+  let instructionAudit: Awaited<ReturnType<typeof startPaseoInstructionAudit>> | undefined;
   let memory: ConversationRecords | undefined;
   let workspaceServices: PaseoWorkspaceServices | undefined;
   let repositoryIndex: RepositoryIndexService | undefined;
-  let bugScan: Awaited<ReturnType<typeof startBugScan>> | undefined;
-  let bugFix: Awaited<ReturnType<typeof startBugFix>> | undefined;
-  let bugScanTimer: ReturnType<typeof setInterval> | undefined;
+  let bugHunterStartup: ReturnType<typeof startBugHunter> | undefined;
+  let bugHunter: Awaited<ReturnType<typeof startBugHunter>>;
   let initialSnapshot: SessionSnapshot | undefined;
   let stopping = false;
   const nativePreparation = new AbortController();
@@ -237,12 +223,9 @@ async function run(): Promise<void> {
         }),
       );
       if (workspaceServices) await attempt(() => workspaceServices!.close());
-      if (bugScanTimer !== undefined) clearInterval(bugScanTimer);
-      if (bugFix) await attempt(() => bugFix!.service.close());
-      if (bugScan) await attempt(() => bugScan!.service.close());
+      if (bugHunterStartup) await attempt(async () => (await bugHunterStartup)?.close());
       if (repositoryIndex) await attempt(() => repositoryIndex!.close());
       if (memory) await attempt(() => memory!.close());
-      disconnectAuditObservers?.();
       if (instructionAudit) await attempt(() => instructionAudit!.close());
       if (runtime) await attempt(() => runtime!.close());
       if (evals) await attempt(() => evals!.close());
@@ -348,7 +331,7 @@ async function run(): Promise<void> {
     const colgrep = createColgrepProvider({
       background: true,
       onIndexDiagnostic: (diagnostic) => {
-        bugFix?.observeIndexDiagnostic(diagnostic);
+        bugHunter?.observeIndexDiagnostic(diagnostic);
         void telemetry
           .record(repositoryIndexDiagnosticEvent(diagnostic))
           .catch((error: unknown) => {
@@ -612,7 +595,7 @@ async function run(): Promise<void> {
         )
           workspaceMcp.refreshDeliverAvailability();
         if (event.type === 'session.created' || event.type === 'worktree.changed')
-          instructionAudit?.workspaceChanged();
+          instructionAudit?.audit.workspaceChanged();
         if (
           [
             'worktree.changed',
@@ -657,7 +640,7 @@ async function run(): Promise<void> {
     };
     api.setRuntime(runtimeController);
     runtimeController.recoverSubagentCleanup();
-    const { catalog, acceptObservation, resolveAuditSession } = createPaseoCatalog({
+    const catalogOptions = {
       api: nativeApi,
       runtime: runtimeController,
       appRoot,
@@ -665,323 +648,56 @@ async function run(): Promise<void> {
       tools,
       teamSelection,
       environment: process.env,
-    });
-    api.setCatalog(catalog, acceptObservation);
+    };
+    const catalogBinding = createPaseoCatalog(catalogOptions);
+    api.setCatalog(catalogBinding.catalog, catalogBinding.acceptObservation);
     try {
-      instructionAudit = new InstructionAuditService({
-        session: resolveAuditSession,
-        globalSources: () =>
-          resolveInstructionSources({
-            appRoot,
-            environment: process.env,
-            teams,
-            selectTeam: () => false,
-          }),
-        captureCatalog: (scope, source) => catalog.auditCapture(scope, source),
-        state: new InstructionAuditState(path.join(stateDirectory, 'instruction-audit.json')),
-        continuous: continuousAuditLimitsFromEnvironment(process.env),
+      instructionAudit = await startPaseoInstructionAudit({
+        ...catalogOptions,
+        ...catalogBinding,
+        backend,
+        stateDirectory,
+        telemetry,
+        restartAvailable: Boolean(requestRestart),
         foregroundAllowed: () => runtimeController.canStartBackgroundInference(),
-        environment: process.env,
-        tools: new Set([
-          ...tools.definitions
-            .map(({ name }) => name)
-            .filter((name) => name !== INSPECT_TOOL_NAME && name !== DELIVER_TOOL_NAME),
-          'ltcook_team',
-          ...(requestRestart ? ['ltcook_restart'] : []),
-        ]),
-        record: (event) => telemetry.record(event),
-        async workspace(id) {
-          const native = await nativeApi.workspaces.ref(id).refresh();
-          const directory = native?.workspaceDirectory ?? native?.projectRootPath;
-          if (!directory || native?.internal || native?.archivingAt) return;
-          return resolveAuditWorkspaceSources({
-            id,
-            directory,
-            appRoot,
-            environment: process.env,
-            teams,
-            listTeamIds: (root) =>
-              new Set(runtimeController.listSessions(root).map(({ teamId }) => teamId)),
-            teamSelection,
-          });
-        },
       });
-      api.setInstructionAudit(instructionAudit);
-      instructionAudit.start();
-      const auditEvents = new AbortController();
-      const detachAgents = backend.subscribeLifecycle?.((agentId) => {
-        catalog.invalidate({ kind: 'agent', agentId });
-        instructionAudit?.foregroundChanged();
-      });
-      const detachWorkspaces = nativeApi.workspaces.subscribe((event) => {
-        catalog.invalidate();
-        if (event?.kind === 'upsert') instructionAudit?.workspaceChanged(event.workspace.id);
-        else instructionAudit?.workspaceChanged();
-      });
-      void nativeApi.workspaces.list({ subscribe: {} }).then(
-        ({ subscription }) => {
-          if (auditEvents.signal.aborted) void subscription?.release().catch(() => undefined);
-          else
-            auditEvents.signal.addEventListener(
-              'abort',
-              () => {
-                void subscription?.release().catch(() => undefined);
-              },
-              { once: true },
-            );
-        },
-        (error) => {
-          if (!auditEvents.signal.aborted)
-            void telemetry.log('warn', 'instruction-audit.workspace-events-unavailable', {
-              message: safeErrorMessage(error),
-            });
-        },
-      );
-      disconnectAuditObservers = () => {
-        detachAgents?.();
-        detachWorkspaces();
-        auditEvents.abort();
-      };
+      if (stopping) {
+        await instructionAudit.close();
+        return;
+      }
+      api.setInstructionAudit(instructionAudit.audit);
     } catch (error) {
       await telemetry.log('warn', 'instruction-audit.unavailable', {
         message: safeErrorMessage(error),
       });
     }
-    if (process.env.LTCOOK_BUGHUNTER_ENABLED === 'true') {
-      try {
-        const editableCheckout = process.env.LTCOOK_INTERNAL_EDITABLE_CHECKOUT || undefined;
-        const mode = z.enum(['user', 'dev']).parse(process.env.LTCOOK_BUGHUNTER_MODE ?? 'user');
-        if (editableCheckout && !path.isAbsolute(editableCheckout))
-          throw new Error('The registered editable checkout path must be absolute.');
-        const activeMinutes = Number(process.env.LTCOOK_BUGHUNTER_ACTIVE_MINUTES ?? 45);
-        const budgetMs = z
-          .number()
-          .int()
-          .positive()
-          .max(2_147_483_647)
-          .parse(activeMinutes * 60_000);
-        const manualModelRequests = z
-          .number()
-          .int()
-          .positive()
-          .parse(Number(process.env.LTCOOK_BUGHUNTER_MANUAL_MODEL_REQUESTS ?? 12));
-        const bugHunterStateDirectory = await fs.realpath(stateDirectory);
-        const readPublishedIndex = async (workspace: RepositoryWorkspace) => {
-          const status = await colgrep.readStatus(workspace);
-          return status.availability === 'ready' ? status.generation : undefined;
-        };
-        let checkingAdmission = false;
-        let admitting = false;
-        let admissionBlocker: string | undefined;
-        const canStartBugHunterWork = () => admitting && preferences.enabled('bughunter');
-        const repairRunning = () => bugFix?.service.hasActive() ?? false;
-        const requestAdmission = () => {
-          if (stopping || checkingAdmission || !preferences.enabled('bughunter')) return;
-          checkingAdmission = true;
-          admissionBlocker = 'Checking foreground agent activity.';
-          void runtimeController
-            .canStartBackgroundInference()
-            .then(
-              (allowed) => {
-                admissionBlocker = allowed ? undefined : 'Foreground agent work is active.';
-                if (!allowed || stopping || !preferences.enabled('bughunter')) return;
-                admitting = true;
-                try {
-                  bugScan?.service.admit();
-                  if (!bugScan?.service.hasActive()) bugFix?.poll();
-                } finally {
-                  admitting = false;
-                }
-              },
-              () => {
-                admissionBlocker = 'Foreground agent inventory is unavailable.';
-              },
-            )
-            .catch(() => {
-              admissionBlocker = 'BugHunter could not advance its execution queue.';
-            })
-            .finally(() => {
-              checkingAdmission = false;
-            });
-        };
-        bugScan = await startBugScan({
-          runtime: runtimeController,
-          logPath: path.resolve(logs),
-          stateDirectory: bugHunterStateDirectory,
-          configuredWorkspace: editableCheckout,
-          currentBuildIdentity: runningBuildIdentity,
-          budgetMs,
-          canStartAutomatic: () => preferences.enabled('bughunter'),
-          canStartHunt: () => canStartBugHunterWork() && !repairRunning(),
-          requestAdmission,
-          readPublishedIndex,
-          admissionBlocker: () => {
-            if (!preferences.enabled('bughunter')) return 'BugHunter is disabled.';
-            if (repairRunning()) return 'A BugFix run is active.';
-            return admissionBlocker;
-          },
-          resolveSessionWorkspace: (id) => {
-            const current = activation.registeredWorkspace(id);
-            if (current) return current;
-            try {
-              return runtimeController.snapshot(id).session.workspaceRoot;
-            } catch {
-              return undefined;
-            }
-          },
-        });
-        const scanScope = bugScan.scope;
-        const issuePublications = editableCheckout
-          ? runtimeController.bugHunterRecords<BugHunterIssueEntry[]>(
-              scanScope,
-              'issue-publication',
-            )
-          : undefined;
-        api.setBugScan(
-          bugScan.service,
-          bugScan.scope,
-          editableCheckout !== undefined,
-          (scope, hunts) => runtimeController.bugHunterConversations(scope, hunts),
-          mode,
-          issuePublications?.load,
-        );
-        const modelUsage = runtimeController.bugHunterRecords<Record<string, number>>(
-          scanScope,
-          'model-requests',
-        );
-        api.setBugHunterModelGate((sessionId, agentId) => {
-          if (!preferences.enabled('bughunter')) return false;
-          const scope = runtimeController.bugHunterModelScope(sessionId, agentId);
-          if (!scope || scope.workspaceRoot !== scanScope) return false;
-          const activeFix = bugFix?.service
-            .list()
-            .find(({ huntId, status }) => huntId === scope.huntId && status === 'running');
-          const grant = bugFix?.authorization.current();
-          if (activeFix && grant?.revision !== activeFix.grantRevision) return false;
-          return reserveBugHunterModelRequest(
-            modelUsage,
-            scope.huntId,
-            grant?.maxModelRequests ?? manualModelRequests,
-          );
-        });
-        if (mode === 'dev' && editableCheckout) {
-          try {
-            bugFix = await startBugFix({
-              runtime: runtimeController,
-              bugScan: bugScan.service,
-              workspaceRoot: scanScope,
-              stateDirectory: bugHunterStateDirectory,
-              budgetMs,
-              canStart: canStartBugHunterWork,
-              readPublishedIndex,
-              runningBuild: sourceRevision
-                ? { identity: runningBuildIdentity, sourceRevision }
-                : undefined,
-              // > This target has no server-side protection for the reviewed base revision.
-              qualified: () => false,
-            });
-            api.setBugFix(bugFix);
-          } catch (error) {
-            api.setBugFixSetupBlocker(
-              error instanceof BugFixGitSafetyError
-                ? error.message
-                : 'BugFix could not verify the registered LTCook repository. See diagnostics for details.',
-            );
-            await telemetry
-              .record({
-                code: 'bugfix.setup-blocked',
-                component: 'bugfix',
-                severity: 'warn',
-                outcome: 'blocked',
-                message: 'BugFix could not bind the authorized repository.',
-                cause: error,
-              })
-              .catch(() => {});
-          }
-        }
-        let readingDiagnostics = false;
-        let urgentPending = false;
-        let checkingAssets = false;
-        let nextAssetCheckAt = 0;
-        const checkAssets = () => {
-          if (checkingAssets || Date.now() < nextAssetCheckAt || !preferences.enabled('bughunter'))
-            return;
-          checkingAssets = true;
-          nextAssetCheckAt = Date.now() + 60_000;
-          const signal = AbortSignal.any([nativePreparation.signal, AbortSignal.timeout(60_000)]);
-          void colgrep
-            .verifyAssets(signal)
-            .then(async (valid) => {
-              if (stopping || !preferences.enabled('bughunter')) return;
-              if (valid) {
-                nextAssetCheckAt = Date.now() + 5 * 60_000;
-                colgrep.indexService.assetsVerified();
-              }
-              await telemetry.record({
-                component: 'repository-index',
-                source: 'ltcook',
-                code: valid
-                  ? 'repository-index.assets-verified'
-                  : 'repository-index.assets-invalid',
-                severity: valid ? 'info' : 'error',
-                outcome: valid ? 'success' : 'failure',
-                operation: 'repository-index.assets',
-                context: { assetCheck: 'current' },
-              });
-              urgentPending = true;
-              poll();
-            })
-            .catch(() => {
-              // > A cancelled or incomplete check supplies no recovery or failure evidence.
-            })
-            .finally(() => {
-              checkingAssets = false;
-              nextAssetCheckAt = Math.max(nextAssetCheckAt, Date.now() + 15_000);
-            });
-        };
-        const poll = () => {
-          if (readingDiagnostics || stopping) return;
-          urgentPending = false;
-          readingDiagnostics = true;
-          checkAssets();
-          void bugScan?.service
-            .ingest()
-            .catch((error: unknown) =>
-              telemetry.record({
-                code: 'bugscan.intake-failed',
-                component: 'bugscan',
-                severity: 'error',
-                outcome: 'failure',
-                message: 'BugScan diagnostic intake could not advance.',
-                cause: error,
-              }),
-            )
-            .catch(() => {})
-            .finally(() => {
-              readingDiagnostics = false;
-              // > Repairs can become eligible even when intake found no new hunt.
-              requestAdmission();
-              if (urgentPending) poll();
-            });
-        };
-        telemetry.onUrgentDiagnostic = () => {
-          urgentPending = true;
-          poll();
-        };
-        poll();
-        bugScanTimer = setInterval(poll, 15_000);
-      } catch (error) {
-        await telemetry
-          .record({
-            code: 'bugscan.setup-blocked',
-            component: 'bugscan',
-            severity: 'warn',
-            outcome: 'blocked',
-            message: 'BugScan could not start for the configured scope.',
-            cause: error,
-          })
-          .catch(() => {});
-      }
+    bugHunterStartup = startBugHunter({
+      runtime: runtimeController,
+      telemetry,
+      colgrep,
+      preferences,
+      registeredWorkspace: (id) => activation.registeredWorkspace(id),
+      environment: process.env,
+      logs: path.resolve(logs),
+      stateDirectory,
+      runningBuildIdentity,
+      sourceRevision,
+      signal: nativePreparation.signal,
+    });
+    bugHunter = await bugHunterStartup;
+    if (stopping) return;
+    if (bugHunter) {
+      api.setBugScan(
+        bugHunter.scan.service,
+        bugHunter.scan.scope,
+        bugHunter.hasEditableCheckout,
+        (scope, hunts) => runtimeController.bugHunterConversations(scope, hunts),
+        bugHunter.mode,
+        bugHunter.readIssuePublications,
+      );
+      api.setBugHunterModelGate(bugHunter.allowModelRequest);
+      if (bugHunter.fix) api.setBugFix(bugHunter.fix);
+      if (bugHunter.fixSetupBlocker) api.setBugFixSetupBlocker(bugHunter.fixSetupBlocker);
     }
     if (workspaceRoot && sessionId) {
       workspaceShellEnvironments.set(sessionId, captureShellEnvironment(process.env));

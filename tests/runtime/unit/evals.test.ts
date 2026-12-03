@@ -483,7 +483,7 @@ test('Current Setup preserves allowed caller overrides while rejecting credentia
     );
     expect((await start({ environmentOverrides: { LTCOOK_TEAM: 'missing' } })).status).toBe(400);
     expect((await start({ sessionId: 'leader-b', environmentOverrides: overrides })).status).toBe(
-      400,
+      409,
     );
     expect((await start({ environmentOverrides: overrides }, 'wrong-token')).status).toBe(401);
     expect(observed).toHaveLength(2);

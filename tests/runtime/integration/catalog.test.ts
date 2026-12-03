@@ -148,7 +148,7 @@ test('operator routes enforce authentication and disclose no historical source a
       },
       token,
     );
-    expect(wrongScope.status).toBe(400);
+    expect(wrongScope.status).toBe(403);
     expect(await wrongScope.json()).toMatchObject({
       error: expect.stringContaining('another scope'),
     });

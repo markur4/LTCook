@@ -1,3 +1,4 @@
+import { CommandRejectedError } from './command-outcome.js';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -88,7 +89,11 @@ export class NativeWorkflowAuthority {
 
   managedSessionForAgent(nativeAgentId: string): string | undefined {
     const sessions = this.store.sessionsForNativeAgent(nativeAgentId);
-    if (sessions.length > 1) throw new Error('The native agent has ambiguous Session bindings');
+    if (sessions.length > 1)
+      throw new CommandRejectedError(
+        'state-conflict',
+        'The native agent has ambiguous Session bindings',
+      );
     return sessions[0];
   }
 
@@ -112,7 +117,10 @@ export class NativeWorkflowAuthority {
 
   assertWorkspace(workspaceRoot: string) {
     if (canonicalWorkspace(workspaceRoot) !== workspaceRoot)
-      throw new Error('A managed native workspace requires its canonical path');
+      throw new CommandRejectedError(
+        'invalid-request',
+        'A managed native workspace requires its canonical path',
+      );
     const configHome = process.env.XDG_CONFIG_HOME ?? path.join(homedir(), '.config');
     const protectedRoots = [
       this.dependencies.stateDirectory,
@@ -132,7 +140,10 @@ export class NativeWorkflowAuthority {
         return isWithin(workspaceRoot, absolute, true) || isWithin(absolute, workspaceRoot, true);
       })
     )
-      throw new Error('The native workspace overlaps a protected control directory');
+      throw new CommandRejectedError(
+        'forbidden',
+        'The native workspace overlaps a protected control directory',
+      );
   }
 
   private activeChatTurn(turn: ChatTurn): boolean {
@@ -156,7 +167,10 @@ export class NativeWorkflowAuthority {
           ),
       );
     if (conflict)
-      throw new Error('Wait for the managed Codex Chat turn in this checkout to finish');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Wait for the managed Codex Chat turn in this checkout to finish',
+      );
   }
 
   policy(input: NativeWorkflowPolicyRequest): NativeWorkflowPolicy {
@@ -176,14 +190,19 @@ export class NativeWorkflowAuthority {
         this.store.putRecord(sessionId, chatTurnRecords, { ...existing, process: undefined });
       return policy;
     }
-    if (request.revision !== policy.revision) throw new Error('The active LTCook Mode changed');
+    if (request.revision !== policy.revision)
+      throw new CommandRejectedError('state-conflict', 'The active LTCook Mode changed');
     if (!policy.chatWrite) return policy;
     if (existing && this.activeChatTurn(existing)) {
       if (existing.turnId === request.id && existing.process?.pid === request.pid) return policy;
-      throw new Error('A previous managed Codex Chat turn has yet to finish');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'A previous managed Codex Chat turn has yet to finish',
+      );
     }
     const started = processStart(request.pid);
-    if (!started) throw new Error('The Codex app server is unavailable');
+    if (!started)
+      throw new CommandRejectedError('unavailable', 'The Codex app server is unavailable');
     // > The positive decision and admission are synchronous with Core checkout claims.
     this.store.putRecord(sessionId, chatTurnRecords, {
       id: input.nativeAgentId,
@@ -208,7 +227,10 @@ export class NativeWorkflowAuthority {
     const sessionMode = readSessionMode(this.store, sessionId);
     if (!binding) {
       if (input.operation !== 'create' || launch?.workspaceRoot !== workspaceRoot)
-        throw new Error('The managed native agent has no verified Session binding');
+        throw new CommandRejectedError(
+          'forbidden',
+          'The managed native agent has no verified Session binding',
+        );
       return {
         managed: true,
         sessionId,
@@ -219,7 +241,10 @@ export class NativeWorkflowAuthority {
       };
     }
     if (binding.workspaceRoot !== workspaceRoot)
-      throw new Error('The native workspace changed after binding');
+      throw new CommandRejectedError(
+        'state-conflict',
+        'The native workspace changed after binding',
+      );
     const scoped = 'passId' in binding ? binding : undefined;
     let execution = false;
     if (scoped) {
@@ -230,7 +255,10 @@ export class NativeWorkflowAuthority {
         !checkout.incarnation ||
         worktreeIncarnation(workspaceRoot) !== checkout.incarnation
       )
-        throw new Error('The authenticated Pass checkout is unavailable');
+        throw new CommandRejectedError(
+          'state-conflict',
+          'The authenticated Pass checkout is unavailable',
+        );
       execution =
         this.dependencies.isInitialized(sessionId) &&
         !this.dependencies.isReadOnly(session, binding.memberKey) &&

@@ -87,3 +87,27 @@ export class UncertainCommandError extends Error {
     this.name = 'UncertainCommandError';
   }
 }
+
+export class CommandRejectedError extends Error {
+  constructor(
+    readonly kind: 'invalid-request' | 'forbidden' | 'state-conflict' | 'unavailable',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function commandFailureResult(error: unknown) {
+  if (
+    error instanceof CommittedCommandError ||
+    error instanceof UncertainCommandError ||
+    error instanceof CommandRejectedError
+  ) {
+    return {
+      code: error.kind,
+      error: redactDiagnosticText(error.message).slice(0, 1200),
+      ...(error instanceof CommittedCommandError && { receipt: error.receipt }),
+      ...(error instanceof UncertainCommandError && { command: error.command }),
+    } as const;
+  }
+}
