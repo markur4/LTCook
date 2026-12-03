@@ -541,7 +541,9 @@ export class ManagedDelivery {
     const pass = this.store.getPass(binding.sessionId, binding.passId);
     const task = this.store.getTask(binding.sessionId, binding.taskId);
     const incompleteTasks = taskGateBlockers(this.store, binding.sessionId, task).length;
-    const team = this.dependencies.teamFor(binding.sessionId).definition.reviewPolicy;
+    const requirement =
+      pass.reviewRequirement ??
+      this.dependencies.teamFor(binding.sessionId).definition.reviewPolicy;
     const gate = this.deliveryReviewTask(binding.sessionId, pass.id, binding.repositoryRoot);
     const multiple =
       (this.checkouts.passSpec(binding.sessionId, pass.id)?.repositories.length ?? 0) > 1;
@@ -561,8 +563,10 @@ export class ManagedDelivery {
     );
     const candidateMatches = checkout?.reviewedHead === head;
     const reviewAccepted =
-      (!team.required && !gate) ||
-      (gate?.status === 'completed' && review?.outcome === 'accepted' && review.kind === team.mode);
+      (!requirement.required && !gate) ||
+      (gate?.status === 'completed' &&
+        review?.outcome === 'accepted' &&
+        review.kind === requirement.mode);
     return {
       passed:
         incompleteTasks === 0 &&

@@ -164,16 +164,15 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
     const sessionId = session.id;
     if (actor.kind !== 'agent' || identity === undefined)
       throw new CommandRejectedError('forbidden', 'Review requires a bound agent');
-    const reviewPolicy = deps.teamFor(sessionId).definition.reviewPolicy;
-    const selfReview =
-      reviewPolicy.mode === 'self' &&
-      identity.memberKey === deps.teamFor(sessionId).definition.leaderKey;
-    if (reviewPolicy.mode === 'self' && !selfReview)
+    const { leaderKey, reviewPolicy } = deps.teamFor(sessionId).definition;
+    const requirement =
+      deps.store.getPass(sessionId, command.passId).reviewRequirement ?? reviewPolicy;
+    const selfReview = requirement.mode === 'self' && identity.memberKey === leaderKey;
+    if (requirement.mode === 'self' && !selfReview)
       throw new Error('This team permits leader self-inspection only');
     if (
-      reviewPolicy.mode === 'independent' &&
-      (!reviewPolicy.reviewerKeys.includes(identity.memberKey) ||
-        identity.memberKey === deps.teamFor(sessionId).definition.leaderKey)
+      requirement.mode === 'independent' &&
+      (!reviewPolicy.reviewerKeys.includes(identity.memberKey) || identity.memberKey === leaderKey)
     )
       throw new CommandRejectedError('forbidden', 'This member is not an independent reviewer');
     const passTasks = deps.store
@@ -215,7 +214,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
       )
         throw new Error('Pass review requires all non-review Tasks to be completed');
     }
-    if (reviewPolicy.mode === 'independent') {
+    if (requirement.mode === 'independent') {
       const assignments = deps.store.listAssignments(sessionId);
       const assignedToPass = deps.store
         .listTasks(sessionId)
@@ -295,7 +294,9 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
               assigneeKey: deps.teamFor(sessionId).definition.leaderKey,
             });
           if (command.phase === 'review' && !command.reviewBatch) {
-            const policy = deps.teamFor(sessionId).definition.reviewPolicy;
+            const policy =
+              deps.store.getPass(sessionId, command.passId).reviewRequirement ??
+              deps.teamFor(sessionId).definition.reviewPolicy;
             if (policy.mode !== 'self')
               throw new Error('Core registers the independent Pass-wide review gate');
             const tasks = deps.store

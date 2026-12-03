@@ -146,7 +146,8 @@ export class PassScheduler {
           reviewComplete = false;
           continue;
         }
-        const policy = this.dependencies.teamFor(session).definition.reviewPolicy;
+        const policy =
+          pass.reviewRequirement ?? this.dependencies.teamFor(session).definition.reviewPolicy;
         if (!gate && policy.required) {
           const evidence = this.dependencies.reviewEvidence?.(session, pass);
           if (
@@ -237,8 +238,10 @@ export class PassScheduler {
           review.assignmentId !== undefined &&
           assignments.has(review.assignmentId),
       );
-    if (latest?.outcome !== 'accepted') return false;
     const pass = this.store.getPass(session.id, task.passId);
+    const requirement =
+      pass.reviewRequirement ?? this.dependencies.teamFor(session).definition.reviewPolicy;
+    if (latest?.outcome !== 'accepted' || latest.kind !== requirement.mode) return false;
     const repositories = this.dependencies.reviewRepositories?.(session, pass) ?? [];
     if (repositories.length <= 1 && latest.revision !== pass.revision) return false;
     if (repositories.length > 0 && this.dependencies.reviewedCheckoutCurrent)
@@ -258,7 +261,9 @@ export class PassScheduler {
         isFinalReview(item) &&
         (!multiple || item.repositoryRoot === task.repositoryRoot),
     );
-    if (!gate) return !this.dependencies.teamFor(session).definition.reviewPolicy.required;
+    const requirement =
+      pass.reviewRequirement ?? this.dependencies.teamFor(session).definition.reviewPolicy;
+    if (!gate) return !requirement.required;
     return (
       gate.status === 'completed' &&
       (await this.currentReviewAccepted(session, gate)) === true &&
@@ -350,17 +355,19 @@ export class PassScheduler {
       .filter((item) => item.taskId === task.id && (item.attempt ?? 1) === (task.attempt ?? 1))
       .at(-1);
     if (previous && previous.status !== 'pending') return;
-    const policy = this.dependencies.teamFor(session).definition.reviewPolicy;
+    const team = this.dependencies.teamFor(session);
+    const { leaderKey, reviewPolicy } = team.definition;
+    const pass = this.store.getPass(session.id, task.passId);
+    const requirement = pass.reviewRequirement ?? reviewPolicy;
     const review = task.phase === 'review';
     const preservePassRevision = this.preservesPassRevision(session, task);
-    const eligible = this.dependencies.teamFor(session).definition.members.filter((member) => {
+    const eligible = team.definition.members.filter((member) => {
       if (!member.workTypes.includes('task.execute')) return false;
       if (!review) return true;
-      if (policy.mode === 'self')
-        return member.key === this.dependencies.teamFor(session).definition.leaderKey;
+      if (requirement.mode === 'self') return member.key === leaderKey;
       return (
-        policy.reviewerKeys.includes(member.key) &&
-        member.key !== this.dependencies.teamFor(session).definition.leaderKey &&
+        reviewPolicy.reviewerKeys.includes(member.key) &&
+        member.key !== leaderKey &&
         !assignments.some(
           (assignment) =>
             assignment.memberKey === member.key &&
@@ -374,14 +381,14 @@ export class PassScheduler {
     if (!selected) {
       selected = review
         ? (eligible.find((member) => member.lifetime === 'persistent')?.key ?? eligible[0]?.key)
-        : ((await this.dependencies.teamFor(session).selectAssignee?.(
+        : ((await team.selectAssignee?.(
             Object.freeze({
               workType: 'task.execute',
               sessionId: session.id,
               workspaceRoot: session.workspaceRoot,
             }),
             Object.freeze(eligible.map((member) => Object.freeze({ ...member }))),
-          )) ?? this.dependencies.teamFor(session).definition.routing['task.execute']);
+          )) ?? team.definition.routing['task.execute']);
       if (!selected) return;
       if (!eligible.some((member) => member.key === selected))
         throw new Error(

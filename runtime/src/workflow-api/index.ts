@@ -13,6 +13,7 @@ export type { TeamDefinition, TeamMember, TeamPackage, ModelAlias } from '../tea
 /** Public, versioned contract shared by native hosts and interchangeable teams. */
 export type {
   PassCheckoutIntent,
+  PassReviewRequirement,
   PlanPassSpec,
   WorkStatus,
   TaskPhase,
@@ -34,6 +35,7 @@ export type {
 } from './commands.js';
 import type {
   PassCheckoutIntent,
+  PassReviewRequirement,
   PlanPassSpec,
   WorkStatus,
   TaskPhase,
@@ -99,6 +101,7 @@ export interface Pass {
   status: WorkStatus;
   revision: number;
   planRef?: string;
+  reviewRequirement?: PassReviewRequirement;
   createdAt: string;
 }
 export interface Task {

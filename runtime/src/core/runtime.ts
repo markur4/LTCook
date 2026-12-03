@@ -229,6 +229,24 @@ export class RuntimeController implements RuntimeControllerContract {
       dispatch: (session, record, stage) => this.dispatchPlanning(session, record, stage),
       scheduleExecution: (session) => this.scheduler.schedule(session),
       preparationLeader: (session) => this.teamFor(session).definition.leaderKey,
+      reviewRequirement: (session, requested) => {
+        const { reviewPolicy, leaderKey, members } = this.teamFor(session).definition;
+        const { mode, required } = requested ?? reviewPolicy;
+        if (
+          mode === 'independent' &&
+          !members.some(
+            (member) =>
+              member.key !== leaderKey &&
+              reviewPolicy.reviewerKeys.includes(member.key) &&
+              member.workTypes.includes('task.execute'),
+          )
+        )
+          throw new CommandRejectedError(
+            'state-conflict',
+            'This Session has no eligible independent reviewer for the planned Pass',
+          );
+        return { mode, required };
+      },
       prepareCheckout: async (session, record) => {
         const checkout = record.preparationCheckout;
         if (!checkout) return;

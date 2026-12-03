@@ -265,10 +265,10 @@ export class NativeMemberLifecycle {
       });
       return;
     }
-    if (
-      task.phase === 'integration' &&
-      !this.dependencies.teamFor(session).definition.reviewPolicy.required
-    ) {
+    const reviewRequirement =
+      this.store.getPass(session.id, task.passId).reviewRequirement ??
+      this.dependencies.teamFor(session).definition.reviewPolicy;
+    if (task.phase === 'integration' && !reviewRequirement.required) {
       const record = this.dependencies.checkoutRecord(
         session.id,
         task.passId,

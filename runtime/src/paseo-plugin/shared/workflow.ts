@@ -90,6 +90,9 @@ const WorkflowPassScopeSchema = z.array(
     key: workflowId,
     title: workflowId,
     dependsOn: z.array(workflowId).optional(),
+    reviewRequirement: z
+      .object({ mode: z.enum(['independent', 'self']), required: z.boolean() })
+      .optional(),
     repositories: z.array(
       z.object({
         root: workflowId,
