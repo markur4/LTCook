@@ -1319,6 +1319,10 @@ acceptance: try {
       await browser('get', 'text', review),
       /Execution scope[\s\S]*Verify the authorized Goal/,
     );
+    assert.match(
+      await browser('get', 'text', review),
+      /Goal pursuit strategy and required evidence[\s\S]*sequential/,
+    );
     const labels = {
       intent: 'Intent',
       'breaking-changes': 'Breaking changes',
@@ -1432,9 +1436,7 @@ acceptance: try {
     await browser('wait', indicator);
     assert.match(await browser('get', 'text', indicator), /Goal paused/);
     await browser('click', `${indicator} [aria-label="Goal paused"]`);
-    const resume = `${card} [aria-label="Resume Goal"]`;
-    await browser('wait', resume);
-    await browser('click', resume);
+    await tapNativeChoice('Resume Goal');
     await waitForState(
       'resumed Goal',
       () => runtime!.snapshot(leaderId).goal?.status === 'pursuing',

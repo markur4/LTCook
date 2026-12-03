@@ -341,6 +341,19 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
                 Goal revision {review.goal.revision.slice(0, 12)}
               </Label>
               <Markdown>{review.goal.markdown}</Markdown>
+              <Label theme={theme} heading>
+                Goal pursuit strategy and required evidence
+              </Label>
+              <Text selectable style={{ color: theme.colors.foreground, fontFamily: 'monospace' }}>
+                {JSON.stringify(
+                  {
+                    strategy: review.goal.strategy,
+                    requiredEvidence: review.goal.requiredEvidence,
+                  },
+                  null,
+                  2,
+                )}
+              </Text>
             </>
           )}
           {blockers.map((decision) => (

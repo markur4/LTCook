@@ -45,6 +45,7 @@ import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/pa
 import { readSkillDocument } from './server/skill-documents';
 import {
   workflowAgentMetadataKey,
+  WorkflowGoalPursuitSchema,
   workflowControlRpc,
   WorkflowControlStateSchema,
   workflowDocumentRpc,
@@ -332,7 +333,10 @@ const workflowGoalDocument = z.object({
   planId: z.string().optional(),
   approvedRevision: z.string().optional(),
   working: z.object({ markdown: z.string().optional() }).optional(),
-  presented: z.object({ markdown: z.string(), revision: z.string() }).optional(),
+  presented: WorkflowGoalPursuitSchema.extend({
+    markdown: z.string(),
+    revision: z.string(),
+  }).optional(),
 });
 
 async function readWorkflowGoal(sessionId: string, goalId: string) {

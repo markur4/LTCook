@@ -216,6 +216,27 @@ export const workflowControlRpc = defineRpc({
   output: WorkflowControlStateSchema,
 });
 
+const WorkflowGoalEvidenceSchema = z.object({
+  passKey: workflowId,
+  verification: workflowId,
+  result: z.enum(['passed', 'failed', 'inconclusive']),
+});
+export const WorkflowGoalPursuitSchema = z.object({
+  strategy: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('sequential') }),
+    z.object({
+      kind: z.literal('conditional'),
+      branches: z.array(z.object({ passKey: workflowId, when: WorkflowGoalEvidenceSchema })),
+    }),
+    z.object({
+      kind: z.literal('bounded'),
+      slots: z.array(workflowId),
+      until: WorkflowGoalEvidenceSchema,
+    }),
+  ]),
+  requiredEvidence: z.array(WorkflowGoalEvidenceSchema),
+});
+
 export const workflowReviewRpc = defineRpc({
   name: 'ltcook.session.workflow-review',
   input: focused.extend({ planId: workflowId }),
@@ -226,6 +247,7 @@ export const workflowReviewRpc = defineRpc({
     stage: z.enum(['awaiting-approval', 'approved']),
     goal: z
       .object({
+        ...WorkflowGoalPursuitSchema.shape,
         id: workflowId,
         title: z.string(),
         revision: workflowRevision,
