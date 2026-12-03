@@ -5,6 +5,8 @@ All notable changes to `ltcook` will be documented in this file.
 > [!IMPORTANT]
 > Follow the [changelog rules in CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
+
+
 <br>
 
 ---
@@ -584,6 +586,7 @@ All notable changes to `ltcook` will be documented in this file.
 - Fixed missing `ltcook_ried` in standalone LTCook Pi chats; native Pi workspace
   changes now rebind inventory while reusing the existing scanner and AppRC cache.
 
+
 ### 🔒 Security
 
 <br>
@@ -591,3 +594,4 @@ All notable changes to `ltcook` will be documented in this file.
 ---
 
 <br>
+
