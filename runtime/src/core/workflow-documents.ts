@@ -171,9 +171,20 @@ export function workflowAnchorCheckout(
   plan: PlanningRecord,
   checkouts: PassWorktreeRecord[],
   preparationId: string,
+  skippedPassIds: readonly string[] = [],
 ): PassWorktreeRecord | undefined {
-  const firstRepoPass = plan.passSpecs?.findIndex(({ repositories }) => repositories.length) ?? -1;
-  const firstPass = planPassIds(plan)[Math.max(firstRepoPass, 0)];
+  const passIds = planPassIds(plan);
+  const firstRepoPass =
+    plan.passSpecs?.findIndex(
+      ({ repositories }, index) =>
+        repositories.length && !skippedPassIds.includes(passIds[index] ?? ''),
+    ) ?? -1;
+  const firstPass =
+    firstRepoPass >= 0
+      ? passIds[firstRepoPass]
+      : plan.passSpecs === undefined
+        ? passIds[0]
+        : undefined;
   const firstRepository = plan.passSpecs?.[firstRepoPass]?.repositories[0]?.root;
   const firstPassScopes = firstPass
     ? checkouts.filter((checkout) => checkout.passId === firstPass)
@@ -183,7 +194,7 @@ export function workflowAnchorCheckout(
       (checkout) =>
         checkout.deliveryScopeId === preparationId &&
         checkout.passId &&
-        planPassIds(plan).includes(checkout.passId),
+        passIds.includes(checkout.passId),
     ) ??
     checkouts.find(({ id }) => id === preparationId) ??
     firstPassScopes.find((checkout) => checkout.repositoryRoot === firstRepository)
@@ -256,7 +267,7 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
         : leaderCheckout;
   const preparationId = ports.preparationId(plan.id);
   const prepCheckout = ports.checkouts.find(({ id }) => id === preparationId);
-  const anchor = workflowAnchorCheckout(plan, ports.checkouts, preparationId);
+  const anchor = workflowAnchorCheckout(plan, ports.checkouts, preparationId, goal?.skippedPassIds);
   const anchorRemote = publishedRecords(anchor, ports);
   const passRemote = publishedRecords(pass ? passCheckout : prepCheckout, ports);
 

@@ -24,6 +24,7 @@ export type {
 } from './deliver-publication.js';
 
 class PrivatePublicationRequired extends Error {}
+class PublicLinkRequired extends Error {}
 
 export interface DeliverRemoteScope {
   cwd: string;
@@ -588,16 +589,27 @@ export function createDeliverRemote(options: RemoteOptions) {
     observeOnly: boolean,
   ): Promise<DeliverRemoteResult> {
     let acknowledged = previous;
-    const requirePrivate = async () => {
+    const linkedRepositories = new Set(
+      request.kind === 'index'
+        ? [...request.markdown.matchAll(/https:\/\/github\.com\/([\w-]+\/[\w.-]+)/gi)]
+            .map((match) => match[1]!.toLowerCase())
+            .filter((name) => name !== scope.repository.toLowerCase() && !/\/\.{1,2}$/.test(name))
+        : [],
+    );
+    const requireAudience = async () => {
       if (
         request.kind === 'document' &&
         request.requirePrivateRepository &&
         (await repositoryVisibility(scope)) !== true
       )
         throw new PrivatePublicationRequired();
+      for (const repository of linkedRepositories) {
+        if ((await repositoryVisibility({ ...scope, repository })) !== false)
+          throw new PublicLinkRequired();
+      }
     };
     try {
-      await requirePrivate();
+      await requireAudience();
       const pr = await readPullRequest(scope);
       if (!pr) return blocked('REMOTE_PR_NOT_OBSERVED');
       const result = await reconcileDeliverPublication(
@@ -642,7 +654,7 @@ export function createDeliverRemote(options: RemoteOptions) {
           async write(endpoint, method, data, state) {
             const args = [...repoApi(scope, endpoint), '--method', method];
             const send = async (input: string[]) => {
-              await requirePrivate();
+              await requireAudience();
               const reply = await mutate(scope, 'publish', 'gh', input, { publication: state });
               if (reply?.code === 0 && reply.stdout) return JSON.parse(reply.stdout) as unknown;
             };
@@ -671,7 +683,9 @@ export function createDeliverRemote(options: RemoteOptions) {
       return {
         ...(error instanceof PrivatePublicationRequired
           ? blocked('REMOTE_PUBLICATION_PRIVATE_REPOSITORY_REQUIRED')
-          : unknown('REMOTE_PUBLICATION_UNCONFIRMED')),
+          : error instanceof PublicLinkRequired
+            ? blocked('REMOTE_PUBLICATION_PUBLIC_LINK_REQUIRED')
+            : unknown('REMOTE_PUBLICATION_UNCONFIRMED')),
         ...(acknowledged && { publication: acknowledged }),
       };
     }

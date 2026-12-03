@@ -47,6 +47,7 @@ export interface DeliverBinding {
 
 export type DeliverMutation = {
   step: string;
+  operationId?: string;
   head?: string;
   paths?: readonly string[];
   publication?: DeliverPublicationRequest;
@@ -431,7 +432,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
         context,
         actionName,
         binding,
-        mutation,
+        { ...mutation, ...(active && { operationId: active.id }) },
         input.deliveryScopeId,
       );
       signal.throwIfAborted();

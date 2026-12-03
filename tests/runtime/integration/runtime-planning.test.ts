@@ -12,6 +12,7 @@ import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import {
   readWorkflowDocument,
   resolveWorkflow,
+  workflowAnchorCheckout,
 } from '../../../runtime/src/core/workflow-documents.js';
 import { worktreeIncarnation } from '../../../runtime/src/integrations/pass-worktree-preparation.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
@@ -863,7 +864,7 @@ describe('authoritative planning workflow', () => {
         expect(f.runtime.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
           markdown: '# Plan\n',
           revision: approved.revision,
-          ...(managedGoal && { requirePrivateRepository: true }),
+          requirePrivateRepository: true,
         });
         expect(f.runtime.deliverPublicationDocument(secondary, readPlan, signal)).toBeUndefined();
         if (managedGoal) {
@@ -937,6 +938,12 @@ describe('authoritative planning workflow', () => {
       expect(
         f.runtime.deliverPublicationDocument(binding, { ...publish, body: 'replacement' }, signal),
       ).toBeUndefined();
+      const request = {
+        kind: 'document',
+        document: 'goal',
+        markdown: immutable.markdown,
+        revision,
+      } as const;
       const deliveryRecord = {
         id: 'interrupted-document-publication',
         action: 'publish-document',
@@ -950,7 +957,7 @@ describe('authoritative planning workflow', () => {
         baseRevision: binding.baseRevision,
         targetBranch: binding.targetBranch,
         startedAt: '2026-12-03T12:00:00Z',
-        checkpoint: { step: 'published' },
+        checkpoint: { step: 'published', publicationRequest: request },
       } as const;
       f.runtime.saveDeliverRecord(binding, { ...deliveryRecord, outcome: { status: 'pending' } });
       await f.runtime.execute(id, user, {
@@ -963,6 +970,31 @@ describe('authoritative planning workflow', () => {
         status: 'pausing',
         blocker: expect.stringContaining(deliveryRecord.id),
       });
+      expect(() =>
+        f.runtime.deliverBinding(
+          id,
+          leaderId,
+          'publish-document',
+          {
+            step: 'publication-pending',
+            publication: request,
+          },
+          binding.scopeId,
+        ),
+      ).toThrow('Goal pause holds new publication operations');
+      expect(
+        f.runtime.deliverBinding(
+          id,
+          leaderId,
+          'publish-document',
+          {
+            step: 'publication-pending',
+            publication: request,
+            operationId: deliveryRecord.id,
+          },
+          binding.scopeId,
+        ).scopeId,
+      ).toBe(binding.scopeId);
       f.runtime.saveDeliverRecord(binding, { ...deliveryRecord, outcome: { status: 'success' } });
       await f.runtime.execute(id, user, {
         type: 'mode.set',
@@ -1324,6 +1356,18 @@ describe('authoritative planning workflow', () => {
         planAnchorPullRequest: pullRequest,
         documents: { plan: { kind: 'published', url: publishedPlan } },
       });
+      const laterCheckout = {
+        id: next!,
+        passId: next,
+        repositoryRoot: f.original,
+        repository: 'repository-identity',
+        remoteRepository: 'owner/fixture',
+        intent: { ...checkout, path: nextPath },
+        state: 'released' as const,
+      };
+      expect(
+        workflowAnchorCheckout(retained.planning[0]!, [laterCheckout], scopeId, [first!]),
+      ).toBe(laterCheckout);
       expect(readWorkflowDocument(retired!.documents.plan)).toEqual({
         kind: 'published',
         url: publishedPlan,

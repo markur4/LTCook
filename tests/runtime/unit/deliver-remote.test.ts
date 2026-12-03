@@ -584,6 +584,26 @@ test('enforces repository privacy immediately before a guarded document write', 
   expect(steps).toHaveLength(0);
 });
 
+test('requires a cross-repository index link to remain public through writes and recovery', async () => {
+  const steps: Step[] = [
+    ['repos/other/project', ok('{"private":false}')],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', ok('{"body":"Human-written context."}')],
+    ['repos/other/project', ok('{"private":true}')],
+    ['repos/other/project', ok('{"private":true}')],
+  ];
+  const repo = backend(steps);
+  const request = {
+    kind: 'index',
+    markdown: '[Pass](https://github.com/other/project/pull/42)',
+  } as const;
+  const blocked = { status: 'blocked', code: 'REMOTE_PUBLICATION_PUBLIC_LINK_REQUIRED' };
+  expect(await repo.service.publish(scope, request)).toMatchObject(blocked);
+  expect(await repo.service.observePublication(scope, request)).toMatchObject(blocked);
+  expect(repo.mutations).toEqual([]);
+  expect(steps).toHaveLength(0);
+});
+
 test('updates only the managed description section and reads back after a lost reply', async () => {
   const start = '<!-- ltcook-deliver-managed:index:start -->';
   const end = '<!-- ltcook-deliver-managed:index:end -->';
