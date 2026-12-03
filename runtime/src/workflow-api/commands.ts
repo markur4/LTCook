@@ -150,7 +150,11 @@ export const RuntimeCommandSchema = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { type: Type.Literal('planning.show'), ...planContext },
+    {
+      type: Type.Literal('planning.show'),
+      ...planContext,
+      workingDocument: Type.Optional(Type.Union([Type.Literal('design'), Type.Literal('plan')])),
+    },
     { additionalProperties: false },
   ),
   Type.Object(

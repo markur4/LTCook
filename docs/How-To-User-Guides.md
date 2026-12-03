@@ -1050,7 +1050,7 @@ inspect `questions` and answer explicitly through the authenticated CLI:
 ```shell
 ltcook planning answer --session SESSION --plan PLAN_ID --decision DECISION_ID --answer 'Use clean breaking changes'
 ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256 --presentation PRESENTATION_ID
-ltcook planning reject --session SESSION --plan PLAN_ID
+ltcook planning reject --session SESSION --plan PLAN_ID --revision SHA256 --presentation PRESENTATION_ID
 ```
 
 Copy the revision and presentation ID from `show` when approving. Approval requires

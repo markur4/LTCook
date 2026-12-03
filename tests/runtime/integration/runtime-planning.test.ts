@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import {
   readWorkflowDocument,
@@ -53,6 +54,17 @@ describe('authoritative planning workflow', () => {
       await expect(
         runtime.execute(sessionId, { kind: 'agent', nativeAgentId }, setDesign),
       ).rejects.toThrow('authenticated user');
+      await expect(
+        runtime.execute(
+          sessionId,
+          { kind: 'user' },
+          { type: 'planning.continue', planId: 'missing' },
+        ),
+      ).rejects.toThrow('not registered');
+      expect(runtime.snapshot(sessionId).sessionMode).toEqual({ mode: 'chat', revision: 0 });
+      agents.agents.set(nativeAgentId, { id: nativeAgentId, status: 'running' });
+      await expect(runtime.execute(sessionId, { kind: 'user' }, setDesign)).rejects.toThrow('idle');
+      agents.agents.set(nativeAgentId, { id: nativeAgentId, status: 'ready' });
       await expect(runtime.execute(sessionId, { kind: 'user' }, setDesign)).resolves.toEqual({
         mode: 'design',
         revision: 1,
@@ -338,6 +350,20 @@ describe('authoritative planning workflow', () => {
       expect(currentConsent.revision).toBe(consent.revision);
       expect(currentConsent.presentationId).not.toBe(consent.presentationId);
       await expect(f.runtime.execute(id, { kind: 'user' }, consent)).rejects.toThrow('stale');
+      const leaderId = f.snapshot.members[0]?.binding?.nativeAgentId;
+      if (!leaderId) throw new Error('The fixture Leader is required for native approval.');
+      expect(() =>
+        f.runtime.bindDecisionPresentation({
+          sessionId: id,
+          planId: f.plan.id,
+          decisionId: '',
+          requestId: 'stale-native-dialog',
+          nativeAgentId: leaderId,
+          kind: 'approval',
+          revision: consent.revision,
+          presentationId: consent.presentationId,
+        }),
+      ).toThrow('not ready');
       const approved = await f.runtime.execute(id, { kind: 'user' }, currentConsent);
       writeFileSync(f.plan.plan.path, '# Later working edits\n');
       expect(await f.runtime.execute(id, { kind: 'user' }, currentConsent)).toEqual(approved);
@@ -554,6 +580,15 @@ describe('authoritative planning workflow', () => {
         f.runtime.authorizeWorkspaceTool(id, leaderId, 'edit', { path: 'validation.txt' }),
       ).toMatchObject({ allowed: true, workspaceRoot: checkout.path });
       expect(
+        f.runtime.authorizeTool(
+          id,
+          leaderId,
+          'read',
+          { path: join(checkout.path, 'validation.txt') },
+          { cwd: f.original, policyRevision: f.runtime.snapshot(id).sessionMode.revision },
+        ),
+      ).toMatchObject({ allowed: true, workspaceRoot: checkout.path });
+      expect(
         f.runtime.authorizeTool(id, leaderId, 'write', { path: 'unapproved.txt' }).allowed,
       ).toBe(false);
       expect(f.runtime.authorizeTool(id, leaderId, 'bash', { command: 'git add .' }).allowed).toBe(
@@ -651,6 +686,45 @@ describe('authoritative planning workflow', () => {
         taskId: handoff.id,
         status: 'completed',
       });
+      const active = f.runtime
+        .snapshot(id)
+        .assignments.find(({ taskId }) => taskId === implementation.id);
+      if (!active) throw new Error('Checkout-bound implementation assignment is required.');
+      const nativeRequest = {
+        nativeAgentId: active.nativeAgentId,
+        workspaceRoot: checkout.path,
+        operation: 'turn',
+      } as const;
+      const nativeExecution = () => f.runtime.nativeWorkflowPolicy(nativeRequest);
+      expect(nativeExecution()).toMatchObject({ managed: true, execution: true });
+      const records = new Database(f.databasePath);
+      const assignmentStatus = records.query('UPDATE assignments SET status = ? WHERE id = ?');
+      const assignmentAttempt = records.query('UPDATE assignments SET attempt = ? WHERE id = ?');
+      const taskStatus = records.query('UPDATE tasks SET status = ? WHERE id = ?');
+      try {
+        assignmentStatus.run('uncertain', active.id);
+        expect(nativeExecution()).toMatchObject({ managed: true, execution: false });
+        assignmentStatus.run(active.status, active.id);
+        assignmentAttempt.run((active.attempt ?? 1) + 1, active.id);
+        expect(nativeExecution()).toMatchObject({ managed: true, execution: false });
+        assignmentAttempt.run(active.attempt ?? 1, active.id);
+        taskStatus.run('cancelled', implementation.id);
+        expect(nativeExecution()).toMatchObject({ managed: true, execution: false });
+        expect(
+          f.runtime.authorizeTool(
+            id,
+            active.nativeAgentId,
+            'edit',
+            { path: join(checkout.path, 'source.ts') },
+            { cwd: checkout.path, policyRevision: f.runtime.snapshot(id).sessionMode.revision },
+          ).allowed,
+        ).toBe(false);
+      } finally {
+        assignmentStatus.run(active.status, active.id);
+        assignmentAttempt.run(active.attempt ?? 1, active.id);
+        taskStatus.run('running', implementation.id);
+        records.close();
+      }
       git(
         '-C',
         checkout.path,

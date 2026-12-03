@@ -181,7 +181,7 @@ export function writeDocumentMarkdown(
   return withDocumentDirectory(path.dirname(file), (directory) => {
     const target = path.join(directory, path.basename(file));
     const current = snapshotDocument(target)?.snapshot;
-    if (expectedDigest !== undefined && expectedDigest !== current?.digest)
+    if (expectedDigest !== current?.digest)
       throw new Error('Document digest does not match the previous revision');
     const temporary = path.join(directory, `.ltcook-document-${randomUUID()}`);
     fs.writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 });

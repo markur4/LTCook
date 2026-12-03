@@ -33,6 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Managed Pi and Codex Sessions now share persistent Chat, Design, and Plan
+  Modes. Core enforces scoped preparation and Pass permissions, registers
+  Design and Plan documents across worktree changes, and binds approval to
+  the exact presentation.
+
 - Tool Output Compression reduces eligible managed Pi Bash results, whole
   diagnostic log reads and direct text-only MCP results in model context.
   The agent can request native output per invocation or retrieve retained

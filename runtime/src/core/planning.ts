@@ -1,5 +1,5 @@
 import { allowsRestrictedTool } from '../tools/capabilities.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -59,6 +59,11 @@ export interface PlanningDependencies {
   scheduleExecution(session: Session, record: PlanningRecord): Promise<void>;
   prepareCheckout?(session: Session, record: PlanningRecord): Promise<void>;
   preparationLeader?(session: Session): string;
+  selectPreparationMode?(
+    session: Session,
+    mode: 'design' | 'plan',
+    verify?: () => void,
+  ): Promise<unknown>;
   dispatch(
     session: Session,
     record: PlanningRecord,
@@ -427,6 +432,7 @@ export class PlanningWorkflow {
         throw new Error('Preparation validation paths must be distinct repository-relative files');
       const designBytes = designPath ? readDocumentBytes(path.resolve(designPath)) : undefined;
       if (designPath && !designBytes) throw new Error('Design document does not exist');
+      await this.dependencies.selectPreparationMode?.(session, prepareOnly ? 'design' : 'plan');
       const design = this.registerDocument('design', designBytes);
       const plan = this.registerDocument('plan');
       let record = this.save({
@@ -492,13 +498,50 @@ export class PlanningWorkflow {
     if (!('planId' in command)) throw new Error('Unsupported planning command');
     const record = this.get(sessionId, command.planId);
     switch (command.type) {
-      case 'planning.show':
-        return this.projected(record);
+      case 'planning.show': {
+        const projected = this.projected(record);
+        if (!command.workingDocument) return projected;
+        if (!['preparing', 'prefill', 'finalize'].includes(record.stage))
+          throw new Error('Read the immutable presentation for a Plan outside preparation');
+        const relocation = this.relocation(sessionId, `adopt:${record.id}`);
+        if (relocation?.state === 'pending')
+          throw new Error('The preparation document location is being recovered');
+        const reference = record[command.workingDocument];
+        if (relocation && record.documentCheckout)
+          this.checkRelocationCheckout(relocation.checkout, relocation.incarnation);
+        if (
+          actor.kind === 'agent' &&
+          !this.authorizeBoundTool(
+            { ...session, workspaceRoot: record.documentCheckout ?? session.workspaceRoot },
+            actor.nativeAgentId,
+            'edit',
+            { path: reference.path },
+            false,
+          ).allowed
+        )
+          throw new Error('The working document requires a current preparation assignment');
+        const bytes = readDocumentBytes(reference.path);
+        return {
+          ...projected,
+          working: {
+            reference,
+            ...(bytes && {
+              markdown: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
+              digest: createHash('sha256').update(bytes).digest('hex'),
+            }),
+          },
+        };
+      }
       case 'planning.continue': {
         this.user(actor);
+        const verify = () => {
+          if (JSON.stringify(this.get(sessionId, record.id)) !== JSON.stringify(record))
+            throw new Error('Plan preparation changed while checking the native Session');
+        };
         if (record.stage !== 'preparing' && (command.checkout || command.validationPaths))
           throw new Error('Checkout authorization belongs to preparation');
         if (record.stage === 'rejected' || record.stage === 'awaiting-approval') {
+          await this.dependencies.selectPreparationMode?.(session, 'plan', verify);
           const next = this.save({
             ...record,
             stage: 'finalize',
@@ -523,6 +566,7 @@ export class PlanningWorkflow {
           (!checkout || validationPaths.some((file) => !isValidationPath(file)))
         )
           throw new Error('Preparation validations require authorized repository-relative files');
+        await this.dependencies.selectPreparationMode?.(session, 'plan', verify);
         const authorized = this.save({ ...record, preparationCheckout: checkout, validationPaths });
         const prepared = await this.prepare(session, authorized);
         const next = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
@@ -765,6 +809,7 @@ export class PlanningWorkflow {
         record.stage !== 'awaiting-approval' ||
         !input.revision ||
         input.revision !== record.revision ||
+        input.presentationId !== record.presentationId ||
         !this.presented(input.sessionId, record.id)
       )
         throw new Error('Plan is not ready for approval at this revision');
@@ -782,7 +827,6 @@ export class PlanningWorkflow {
     const presentation: StoredDecisionPresentation = {
       ...input,
       id: input.requestId,
-      ...(input.kind === 'approval' ? { presentationId: record.presentationId } : {}),
     };
     const existing = this.store.record<StoredDecisionPresentation>(
       input.sessionId,
@@ -876,10 +920,18 @@ export class PlanningWorkflow {
         const assignmentIds = new Set(
           this.store
             .listAssignments(sessionId)
-            .filter(
-              (assignment) =>
-                assignment.nativeAgentId === nativeAgentId && assignment.status !== 'reported',
-            )
+            .filter((assignment) => {
+              if (
+                assignment.nativeAgentId !== nativeAgentId ||
+                (assignment.status !== 'sending' && assignment.status !== 'sent')
+              )
+                return false;
+              const task = this.store.getTask(sessionId, assignment.taskId);
+              return (
+                (task.status === 'pending' || task.status === 'running') &&
+                (task.attempt ?? 1) === (assignment.attempt ?? 1)
+              );
+            })
             .map(({ id }) => id),
         );
         const leaderKey = this.store

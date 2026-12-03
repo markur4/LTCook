@@ -11,7 +11,10 @@ import {
   guardBugHunterModelRuntime,
   guardEvaluationModelRuntime,
 } from '../../../runtime/src/integrations/pi-rpc.js';
-import { managedProjectContext } from '../../../runtime/src/integrations/native-guidance.js';
+import {
+  managedProjectContext,
+  workspaceDiscoveryGuidance,
+} from '../../../runtime/src/integrations/native-guidance.js';
 import { managedPiShell } from '../../../runtime/src/integrations/native-policy.js';
 import { bugHunterTeamId } from '../../../runtime/src/services/bughunter-team.js';
 import {
@@ -327,7 +330,7 @@ test.skipIf(process.platform !== 'linux')(
         }),
       ).toBe(true);
       expect(await startTurn()).toEqual({
-        systemPrompt: 'Standing guidance.\n\nCurrent Mode is design.',
+        systemPrompt: `Standing guidance.\n\n${workspaceDiscoveryGuidance}\n\nCurrent Mode is design.`,
       });
       expect(await call('write', { path: 'Plan.md' })).toMatchObject({
         block: true,
@@ -361,7 +364,7 @@ test.skipIf(process.platform !== 'linux')(
       mode = 'plan';
       expect(await call('read', { path: 'Plan.md' })).toMatchObject({ block: true });
       expect(await startTurn()).toEqual({
-        systemPrompt: 'Standing guidance.\n\nCurrent Mode is plan.',
+        systemPrompt: `Standing guidance.\n\n${workspaceDiscoveryGuidance}\n\nCurrent Mode is plan.`,
       });
       expect(await call('read', { path: 'Plan.md' })).toBeUndefined();
       workspaceRoot = path.dirname(cwd);
@@ -746,7 +749,9 @@ test('evaluation standing context requires matching authenticated runtime scope 
       };
       const result = await beforeStart();
       if (!evaluation) {
-        expect(result).toEqual({ systemPrompt: `${originalPrompt}\n\nChat` });
+        expect(result).toEqual({
+          systemPrompt: `${originalPrompt}\n\n${workspaceDiscoveryGuidance}\n\nChat`,
+        });
         expect(observed).toEqual([]);
         continue;
       }

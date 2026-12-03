@@ -301,7 +301,9 @@ const sessionRoutes = {
       throw new Error('sessionId and a valid runtime command are required');
     const metadataRecovery =
       actor.kind === 'user' &&
-      ['planning.show', 'planning.questions', 'decision.answer'].includes(input.command.type);
+      ['mode.show', 'planning.show', 'planning.questions', 'decision.answer'].includes(
+        input.command.type,
+      );
     const snapshot = runtime.snapshot(input.sessionId);
     if (metadataRecovery && activation.registeredWorkspace(input.sessionId) === undefined)
       activation.register(snapshot.session.workspaceRoot, input.sessionId);

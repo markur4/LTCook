@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -43,7 +43,9 @@ import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
 import type {
   CreateAgentOptions,
+  PlanTopic,
   PlanningRecord,
+  RuntimeCommand,
   Task,
 } from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture, FakeAgents } from '../integration/runtime-fixtures.js';
@@ -438,7 +440,7 @@ const provider = createServer(async (request, response) => {
       }
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
-      if (!managedDeliver && !managedPi && !markedCodex)
+      if (!managedDeliver && !managedPi && !managedCodex && !markedCodex)
         assert(
           [...names, ...toolNames(tools)].every((name) => !name?.endsWith(DELIVER_TOOL_NAME)),
           `${marker} must not expose Deliver to an unmanaged agent.`,
@@ -881,12 +883,17 @@ async function exercise(
   toolInput?:
     | { command: string; nativeOutput?: boolean }
     | { cmd: string; login: false }
-    | { command: { type: 'mode.show' } }
+    | {
+        command: Extract<
+          RuntimeCommand,
+          { type: 'mode.show' | 'planning.show' | 'planning.submit' }
+        >;
+      }
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
     | { nativeTool: 'exec_command'; input: { cmd: string; nativeOutput?: boolean } }
     | {
         nativeTool: 'ltcook_workflow_document_write';
-        input: { path: string; text: string };
+        input: { path: string; text: string; expectedDigest?: string };
       }
     | {
         nativeTool: typeof diagnosticMcpTool | typeof exactMcpTool;
@@ -1190,6 +1197,89 @@ async function exerciseManagedCodex(active: Awaited<ReturnType<typeof startPaseo
       },
       false,
     );
+    const user = { kind: 'user' as const };
+    const prefilled = (await runtime.execute(sessionId, user, {
+      type: 'planning.continue',
+      planId: design.id,
+    })) as PlanningRecord;
+    const prefillAssignment = runtime
+      .snapshot(sessionId)
+      .assignments.find(({ id }) => id === prefilled.assignmentId);
+    assert(prefillAssignment);
+    const prefilledText = '# Prefilled fixture Plan\n';
+    await writeFile(prefilled.plan.path, prefilledText, { flag: 'wx' });
+    const finalizing = (await runtime.execute(
+      sessionId,
+      { kind: 'agent', nativeAgentId: prefillAssignment.nativeAgentId },
+      {
+        type: 'planning.submit',
+        planId: prefilled.id,
+        assignmentId: prefillAssignment.id,
+        summary: 'The fixture Adjutant prefilled the Plan.',
+        evidence: 'The working Plan contains the proposed scope.',
+      },
+    )) as PlanningRecord;
+    assert.equal(finalizing.stage, 'finalize');
+    assert(finalizing.assignmentId);
+    const digest = createHash('sha256').update(prefilledText).digest('hex');
+    await exercise(
+      agent,
+      'codex_managed_read_working_plan',
+      { command: { type: 'planning.show', planId: finalizing.id, workingDocument: 'plan' } },
+      (content) => {
+        assert(content.includes(prefilledText.trim()));
+        assert(content.includes(digest));
+      },
+      false,
+    );
+    const deliveredText = '# Finalized fixture Plan\n';
+    const document = { path: finalizing.plan.path, text: deliveredText };
+    await exercise(
+      agent,
+      'codex_managed_requires_digest',
+      { nativeTool: 'ltcook_workflow_document_write', input: document },
+      (content) => assert.match(content, /digest does not match/),
+      false,
+    );
+    await exercise(
+      agent,
+      'codex_managed_replace_working_plan',
+      {
+        nativeTool: 'ltcook_workflow_document_write',
+        input: { ...document, expectedDigest: digest },
+      },
+      (content) => assert.match(content, /"digest"\s*:\s*"[0-9a-f]{64}"/),
+      false,
+    );
+    assert.equal(await readFile(finalizing.plan.path, 'utf8'), deliveredText);
+    const topics: PlanTopic[] = [
+      'intent',
+      'design',
+      'scope',
+      'implementation',
+      'verification',
+      'delivery',
+    ];
+    await exercise(
+      agent,
+      'codex_managed_finalize_working_plan',
+      {
+        command: {
+          type: 'planning.submit',
+          planId: finalizing.id,
+          assignmentId: finalizing.assignmentId,
+          summary: 'The managed Codex Leader finalized the working Plan.',
+          evidence: 'The read and digest-bound write used the assigned document.',
+          coverage: topics.map((topic) => ({
+            topic,
+            disposition: 'Resolved',
+            detail: 'Fixture evidence',
+          })),
+        },
+      },
+      (content) => assert.match(content, /awaiting-approval/),
+      false,
+    );
   } finally {
     expectedCodexMode = undefined;
     await agent.archive();
@@ -1294,6 +1384,24 @@ async function exerciseManagedDeliver(
         }),
     });
     try {
+      if (provider === 'codex') {
+        expectedCodexMode = 'plan';
+        await exercise(
+          agent,
+          'codex_managed_pass_write',
+          {
+            cmd: 'printf "%s" "assigned" > native-pass-write.txt && /bin/cat native-pass-write.txt',
+            login: false,
+          },
+          (content) => assert.match(content, /assigned/),
+          false,
+        );
+        assert.equal(
+          await readFile(path.join(checkout, 'native-pass-write.txt'), 'utf8'),
+          'assigned',
+        );
+        expectedCodexMode = undefined;
+      }
       await exercise(
         agent,
         `${provider}_managed_deliver`,
@@ -1655,6 +1763,7 @@ async function exerciseManagedDeliver(
         assert.equal(extractionCalls, 3, 'An exact MCP input schema stays native.');
       }
     } finally {
+      expectedCodexMode = undefined;
       await agent.archive();
     }
   }

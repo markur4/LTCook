@@ -21,6 +21,10 @@ Use the returned Plan ID for `ltcook planning show` and `ltcook planning questio
 Authorized preparation may include an exact checkout and explicitly scoped
 validation file paths. Use `ltcook planning continue` to continue preparation
 or revise a presented Plan. Agents use their bound `ltcook_team` operations.
+In managed Codex, call `planning.show` with the Plan ID and
+`workingDocument: "design"` or `workingDocument: "plan"` to read the assigned
+working document. Use `ltcook_workflow_document_write` with the returned path
+and digest when replacing its content. A new document has no previous digest.
 The authenticated user's CLI starts planning. Use the CLI or native dialogs to
 record decisions and approval.
 
