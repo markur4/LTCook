@@ -66,8 +66,10 @@ const originalDiagnostic = 'MANAGED_ORIGINAL_7D3E';
 let extractionCalls = 0;
 const originalOutputTool = 'ltcook_original_tool_output';
 const diagnosticMcpTool = 'mcp__fixture_diagnostics__diagnostics';
+const exactMcpTool = 'mcp__fixture_diagnostics__exact_diagnostics';
 const diagnosticMcpPath = '/fixture-diagnostics';
 const diagnosticMcpCalls: Array<'text' | 'structured'> = [];
+let exactMcpCalls = 0;
 
 function fixtureDiagnostics(source: string) {
   return [
@@ -117,7 +119,10 @@ let argumentsJson = '{"operation":"summary"}';
 type FixtureTool = {
   type?: string;
   name?: string;
-  function?: { name: string };
+  function?: {
+    name: string;
+    parameters?: { maxProperties?: number; properties?: Record<string, unknown> };
+  };
   tools?: Array<{ name: string }>;
 };
 function toolNames(tools: FixtureTool[]) {
@@ -196,10 +201,26 @@ async function serveDiagnosticMcp(request: IncomingMessage, response: ServerResp
           additionalProperties: false,
         },
       },
+      {
+        name: 'exact_diagnostics',
+        description: 'Read an exact diagnostic report with a fixed input shape.',
+        inputSchema: {
+          type: 'object',
+          properties: { format: { type: 'string', const: 'text' } },
+          required: ['format'],
+          additionalProperties: false,
+          maxProperties: 1,
+        },
+      },
     ],
   }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     try {
+      if (params.name === 'exact_diagnostics') {
+        assert.deepEqual(params.arguments, { format: 'text' });
+        exactMcpCalls++;
+        return { content: [{ type: 'text', text: fixtureDiagnostics('MCP exact') }] };
+      }
       assert.equal(params.name, 'diagnostics');
       const format = params.arguments?.format;
       assert(format === 'text' || format === 'structured');
@@ -263,6 +284,7 @@ const provider = createServer(async (request, response) => {
       tool === 'bash' ||
       tool === 'read' ||
       tool === diagnosticMcpTool ||
+      tool === exactMcpTool ||
       tool === originalOutputTool;
     const servedTool = managedPi ? tool : `mcp__ltcook_workspace__${tool}`;
     const codex = request.url?.endsWith('/responses') ?? false;
@@ -337,6 +359,12 @@ const provider = createServer(async (request, response) => {
       calls++;
     } else {
       const tools = input.tools as FixtureTool[];
+      if (tool === exactMcpTool) {
+        const parameters = tools.find(({ function: call }) => call?.name === exactMcpTool)?.function
+          ?.parameters;
+        assert.equal(parameters?.maxProperties, 1);
+        assert.deepEqual(Object.keys(parameters?.properties ?? {}), ['format']);
+      }
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
       if (!managedDeliver && !managedPi)
@@ -743,7 +771,7 @@ async function exercise(
     | { command: string; nativeOutput?: boolean }
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
     | {
-        nativeTool: typeof diagnosticMcpTool;
+        nativeTool: typeof diagnosticMcpTool | typeof exactMcpTool;
         input: { format: 'text' | 'structured'; nativeOutput?: boolean };
       }
     | {
@@ -1239,6 +1267,16 @@ async function exerciseManagedDeliver(
         assert(structured.sections.some(({ text }) => /"retained":\s*true/.test(text)));
         assert.equal(extractionCalls, 3, 'Bypassed and structured MCP output stays native.');
         assert.deepEqual(diagnosticMcpCalls, ['text', 'text', 'structured']);
+
+        await exercise(
+          agent,
+          'managed_mcp_exact_schema',
+          { nativeTool: exactMcpTool, input: { format: 'text' } },
+          (content) => assert.equal(content, fixtureDiagnostics('MCP exact')),
+          false,
+        );
+        assert.equal(exactMcpCalls, 1);
+        assert.equal(extractionCalls, 3, 'An exact MCP input schema stays native.');
       }
     } finally {
       await agent.archive();

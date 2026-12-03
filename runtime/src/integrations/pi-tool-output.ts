@@ -100,6 +100,24 @@ const objectToolSchema = z.object({
   properties: z.record(z.string(), z.unknown()),
 });
 
+// > Other root keywords can constrain the added property or its relation to native arguments.
+const extensibleObjectKeywords = new Set([
+  '$schema',
+  '$defs',
+  'definitions',
+  'type',
+  'properties',
+  'required',
+  'additionalProperties',
+  'title',
+  'description',
+  'default',
+  'examples',
+  'deprecated',
+  'readOnly',
+  'writeOnly',
+]);
+
 function withNativeOutput<T extends TSchema, D, S>(
   definition: ToolDefinition<T, D, S>,
 ): ToolDefinition<T, D, S> | undefined {
@@ -107,7 +125,8 @@ function withNativeOutput<T extends TSchema, D, S>(
   if (
     !schema.success ||
     Object.hasOwn(schema.data.properties, 'nativeOutput') ||
-    definition.prepareArguments
+    definition.prepareArguments ||
+    Object.keys(definition.parameters).some((keyword) => !extensibleObjectKeywords.has(keyword))
   )
     return undefined;
   return {
@@ -155,31 +174,41 @@ export function installPiToolOutputCompression(
   const admitted = new Map<string, { tool: string; bypass: boolean }>();
   const pending = new Map<string, Receipt>();
   const eligible = new Map<string, { exit?: number }>();
+  const decoratedBuiltins = new Set<string>();
 
-  const bash = sources.bash;
-  if (bash) {
-    const definition = createBashToolDefinition(process.cwd(), bash());
-    pi.registerTool(
-      withNativeOutput({
+  pi.on('session_start', (_event, ctx) => {
+    const tools = pi.getAllTools();
+    const isBuiltin = (name: string) =>
+      tools.some((tool) => tool.name === name && tool.sourceInfo.path === `builtin:${name}`);
+    const bash = sources.bash;
+    if (bash && isBuiltin('bash')) {
+      const definition = createBashToolDefinition(ctx.cwd, bash());
+      const decorated = withNativeOutput({
         ...definition,
         defaultActive: false,
-        execute: (id, args, signal, update, ctx) =>
-          createBashToolDefinition(ctx.cwd, bash()).execute(id, args, signal, update, ctx),
-      })!,
-    );
-  }
-  const read = sources.read;
-  if (read) {
-    const definition = createReadToolDefinition(process.cwd(), read());
-    pi.registerTool(
-      withNativeOutput({
+        execute: (id, args, signal, update, toolCtx) =>
+          createBashToolDefinition(toolCtx.cwd, bash()).execute(id, args, signal, update, toolCtx),
+      });
+      if (decorated) {
+        pi.registerTool(decorated);
+        decoratedBuiltins.add('bash');
+      }
+    }
+    const read = sources.read;
+    if (read && isBuiltin('read')) {
+      const definition = createReadToolDefinition(ctx.cwd, read());
+      const decorated = withNativeOutput({
         ...definition,
         defaultActive: false,
-        execute: (id, args, signal, update, ctx) =>
-          createReadToolDefinition(ctx.cwd, read()).execute(id, args, signal, update, ctx),
-      })!,
-    );
-  }
+        execute: (id, args, signal, update, toolCtx) =>
+          createReadToolDefinition(toolCtx.cwd, read()).execute(id, args, signal, update, toolCtx),
+      });
+      if (decorated) {
+        pi.registerTool(decorated);
+        decoratedBuiltins.add('read');
+      }
+    }
+  });
 
   const identity = (ctx: ExtensionContext) => ({
     cwd: ctx.cwd,
@@ -383,12 +412,11 @@ export function installPiToolOutputCompression(
     admitted(callId: string, tool: string, input: Record<string, unknown>) {
       const log =
         tool === 'read' &&
-        sources.read &&
         typeof input.path === 'string' &&
         diagnosticLog(input.path) &&
         input.offset === undefined &&
         input.limit === undefined;
-      if ((tool === 'bash' && sources.bash) || log || sources.mcp.has(tool))
+      if (((tool === 'bash' || log) && decoratedBuiltins.has(tool)) || sources.mcp.has(tool))
         admitted.set(callId, { tool, bypass: input.nativeOutput === true });
     },
   };

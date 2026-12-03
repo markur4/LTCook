@@ -56,6 +56,8 @@ const requestSchema = z.discriminatedUnion('action', [
 function nativeAvailableText(item: TimelineItem | undefined): string | undefined {
   if (item?.type !== 'tool_call' || (item.status !== 'completed' && item.status !== 'failed'))
     return;
+  // > Pi assigns nested calls parent/sequence IDs. Paseo retains the ID without a parent field.
+  if (item.callId.includes('/')) return;
   const { name, detail } = item;
   if (name === 'bash' && detail.type === 'shell') return detail.output;
   if (

@@ -39,6 +39,8 @@ import { installPiToolOutputCompression } from './pi-tool-output.js';
 import { paseoEvaluationEnvironment } from './native-guidance.js';
 import { decisionTitle, formatPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
+
+export { registerMcpOutputTool } from './pi-tool-output.js';
 import { EVAL_MODEL, EVALUATION_EXECUTION_CONTEXT } from '../evals/setup.js';
 import { ollamaCoordinationPayload } from '../evals/ollama-schema.js';
 import {

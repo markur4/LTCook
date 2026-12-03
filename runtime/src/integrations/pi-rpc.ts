@@ -8,7 +8,6 @@ import {
   readPaseoInstructionEvaluation,
 } from './native-guidance.js';
 import { loadTeam } from './team-loader.js';
-import { registerMcpOutputTool } from './pi-tool-output.js';
 import { Console } from 'node:console';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -95,6 +94,14 @@ function loadMcpServerConfigs(
     }
   }
   return servers;
+}
+
+async function loadNativeExtension() {
+  const file = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    import.meta.url.endsWith('.ts') ? 'pi-extension.ts' : 'pi-extension.js',
+  );
+  return (await import(pathToFileURL(file).href)) as typeof import('./pi-extension.js');
 }
 
 async function sessionManagerFor(
@@ -307,7 +314,16 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       !bugScan &&
       !parsed.noTools &&
       process.env.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false';
-    const projectMcp = compressionEnabled && !parsed.noMcp && !process.env.LTCOOK_EVAL_ARM;
+    const managedMcp =
+      writableMember &&
+      !bugScan &&
+      !parsed.noTools &&
+      !parsed.noMcp &&
+      !process.env.LTCOOK_EVAL_ARM;
+    const decorateMcpTool =
+      managedMcp && compressionEnabled
+        ? (await loadNativeExtension()).registerMcpOutputTool
+        : undefined;
     const mcpOutputTools = new Set<string>();
     const builtinSelected = (name: string) =>
       !parsed.noBuiltinTools &&
@@ -387,7 +403,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       resourceLoaderOptions: {
         additionalExtensionPaths: bugScan
           ? undefined
-          : directPaseoTools || projectMcp
+          : directPaseoTools
             ? ['builtin:mcp', ...(extensionPaths ?? [])]
             : extensionPaths,
         additionalSkillPaths: [...(skillPaths ?? []), ...(guidance?.skillPaths ?? [])],
@@ -396,21 +412,18 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         additionalPromptTemplatePaths: promptTemplatePaths,
         additionalThemePaths: themePaths,
         extensionFactories: [
-          ...(injectedWorkspaceTools || directPaseoTools || projectMcp
+          ...(injectedWorkspaceTools || directPaseoTools || managedMcp
             ? [
                 {
                   name: 'mcp',
                   builtin: true as const,
+                  replaceable: true,
                   factory: (pi: Parameters<ExtensionFactory>[0]) =>
                     mcpExtension({
                       ...pi,
-                      registerTool: projectMcp
+                      registerTool: decorateMcpTool
                         ? (definition) =>
-                            registerMcpOutputTool(
-                              pi.registerTool.bind(pi),
-                              mcpOutputTools,
-                              definition,
-                            )
+                            decorateMcpTool(pi.registerTool.bind(pi), mcpOutputTools, definition)
                         : pi.registerTool.bind(pi),
                       getMcpServers: () =>
                         pi.getMcpServers().map((server) =>
@@ -437,18 +450,12 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                 {
                   name: 'ltcook-native',
                   factory: async (pi: Parameters<ExtensionFactory>[0]) => {
-                    const extensionFile = path.join(
-                      path.dirname(fileURLToPath(import.meta.url)),
-                      import.meta.url.endsWith('.ts') ? 'pi-extension.ts' : 'pi-extension.js',
-                    );
                     const {
                       default: activate,
                       activateStandaloneInspect,
                       activateStandaloneRied,
                       activateStandaloneRepoSearch,
-                    } = (await import(
-                      pathToFileURL(extensionFile).href
-                    )) as typeof import('./pi-extension.js');
+                    } = await loadNativeExtension();
                     if (managed) {
                       await activate(
                         pi,
