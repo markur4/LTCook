@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PaseoApi } from '@getpaseo/client';
+import { countCharacters, estimateTokens } from '@ltcook/model-contracts';
 import { z } from 'zod';
 import { canonicalWorkspace } from '../core/workspace.js';
 import { isOpenAiProvider, assertOfficialEndpoint } from './codex-auth.js';
@@ -26,8 +27,9 @@ const requestSchema = z.discriminatedUnion('action', [
     completedAt: z.number().safe().nonnegative(),
     text: z.string().max(64_000),
     bypass: z.boolean(),
-    provider: z.string(),
-    providerEndpoint: z.string(),
+    provider: z.string().min(1).max(128),
+    model: z.string().min(1).max(256),
+    providerEndpoint: z.string().min(1).max(2048),
   }),
   source.extend({ action: z.literal('access') }),
   source.extend({
@@ -35,6 +37,7 @@ const requestSchema = z.discriminatedUnion('action', [
     location,
     details: ToolOutputCompressionDetailsSchema.omit({ originalText: true }).extend({
       text: z.string().max(5000).optional(),
+      confirmation: z.literal('committed').optional(),
     }),
   }),
   location.extend({
@@ -137,6 +140,7 @@ export function createToolOutputRuntime(
       if (
         !agent ||
         agent.archivedAt ||
+        (agent.provider !== 'pi' && agent.provider !== 'ltcook') ||
         (agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId) !==
           request.nativeSessionId ||
         (resolved.kind !== 'original' && resolved.kind !== 'assigned') ||
@@ -155,25 +159,36 @@ export function createToolOutputRuntime(
           projection: 'canonical',
           limit: 8,
         });
+        if (page.epoch !== occurrence.epoch || page.gap || page.error) return undefined;
+        const entry = page.entries.find(
+          (entry) => entry.seqEnd === occurrence.position && entry.turnId === occurrence.turnId,
+        );
+        const item = entry?.item;
         if (
-          page.epoch !== occurrence.epoch ||
-          page.gap ||
-          page.error ||
-          !page.entries.some(
-            (entry) =>
-              entry.seqEnd === occurrence.position &&
-              entry.turnId === occurrence.turnId &&
-              entry.item.type === 'tool_call' &&
-              entry.item.callId === occurrence.id &&
-              entry.item.status !== 'running',
-          )
+          item?.type !== 'tool_call' ||
+          item.name !== 'bash' ||
+          item.callId !== occurrence.id ||
+          (item.status !== 'completed' && item.status !== 'failed') ||
+          item.detail.type !== 'shell' ||
+          item.detail.output === undefined
         )
           return undefined;
-        runtime.recordToolOutputEvidence(
-          sessionId,
-          evidenceKey(agent.id, request.location),
-          request.details,
-        );
+        const details = request.details;
+        const originalTokens = estimateTokens(countCharacters(item.detail.output));
+        if (details.status === 'compressed') {
+          if (!details.text || details.confirmation !== 'committed') return undefined;
+          if (estimateTokens(countCharacters(details.text)) >= originalTokens) return undefined;
+        } else if (details.text !== undefined || details.confirmation !== undefined) {
+          return undefined;
+        }
+        runtime.recordToolOutputEvidence(sessionId, evidenceKey(agent.id, request.location), {
+          ...details,
+          originalTokens,
+          projectedTokens:
+            details.text === undefined
+              ? originalTokens
+              : estimateTokens(countCharacters(details.text)),
+        });
         return { recorded: true };
       }
 
@@ -188,14 +203,23 @@ export function createToolOutputRuntime(
       const calls = page.entries.filter(
         (entry) =>
           entry.item.type === 'tool_call' &&
+          entry.item.name === 'bash' &&
           entry.item.callId === request.callId &&
-          entry.item.status !== 'running' &&
+          (entry.item.status === 'completed' || entry.item.status === 'failed') &&
           turnId &&
           entry.turnId === turnId &&
           Math.abs(timelineTime(entry.timestamp) - request.completedAt) <= 5000,
       );
       if (calls.length !== 1) return undefined;
       const call = calls[0]!;
+      // > The agent bearer scopes the caller. Native Paseo state independently establishes
+      // > which result can be disclosed. Incomplete native timeline text stays native.
+      if (
+        call.item.type !== 'tool_call' ||
+        call.item.detail.type !== 'shell' ||
+        call.item.detail.output !== request.text
+      )
+        return undefined;
       const occurrence = timelineAnchor(
         call.item,
         page.epoch,
@@ -207,10 +231,14 @@ export function createToolOutputRuntime(
 
       // Reuse the current provider's disclosure boundary. Local and different
       // provider agents cannot send their original output to the host extractor.
+      const observedModel = page.agent.runtimeInfo?.model;
       const decision = await extractor.project({
-        text: request.text,
+        text: call.item.detail.output,
         partition: request.provider,
-        authorized: !request.bypass && permitsProvider(request.provider, request.providerEndpoint),
+        authorized:
+          !request.bypass &&
+          observedModel === `${request.provider}/${request.model}` &&
+          permitsProvider(request.provider, request.providerEndpoint),
         signal,
       });
       return {

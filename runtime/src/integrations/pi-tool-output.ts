@@ -30,6 +30,7 @@ const decision = z.object({
 const receipt = z.object({
   target: z.string(),
   cwd: z.string(),
+  nativeSessionId: z.string(),
   location,
   evidence: ToolOutputCompressionDetailsSchema,
 });
@@ -56,7 +57,7 @@ function boundedOutput(
   const selected = new Set<number>();
   if (selection.mode === 'search') {
     const context = selection.context ?? 2;
-    for (let index = 0; index < lines.length && selected.size < 100; index++) {
+    for (let index = 0; index < lines.length; index++) {
       if (!lines[index]!.includes(selection.literal)) continue;
       for (
         let ordinal = Math.max(0, index - context);
@@ -157,7 +158,12 @@ export function installPiToolOutputCompression(
           receipt.safeParse(entry.data).data?.target === args.reference,
       );
       const saved = record?.type === 'custom' ? receipt.safeParse(record.data).data : undefined;
-      if (!saved || saved.cwd !== ctx.cwd || saved.evidence.status !== 'compressed')
+      if (
+        !saved ||
+        saved.cwd !== ctx.cwd ||
+        saved.nativeSessionId !== ctx.sessionManager.getSessionId() ||
+        saved.evidence.status !== 'compressed'
+      )
         return textReply('Original output reference is unavailable in this agent session.');
       const target = branch.find(({ id }) => id === args.reference);
       if (!target || target.type !== 'message' || target.message.role !== 'toolResult')
@@ -207,6 +213,7 @@ export function installPiToolOutputCompression(
             text: content.text,
             bypass,
             provider: ctx.model.provider,
+            model: ctx.model.id,
             providerEndpoint: ctx.model.baseUrl,
           },
           20_000,
@@ -239,7 +246,7 @@ export function installPiToolOutputCompression(
           evidence.text = projection;
           evidence.confirmation = 'committed';
         }
-        const saved = { target, cwd: ctx.cwd, location, evidence };
+        const saved = { target, ...identity(ctx), location, evidence };
         pending.set(target, saved);
         return {
           entry: { type: 'custom' as const, customType: recordType, data: saved },

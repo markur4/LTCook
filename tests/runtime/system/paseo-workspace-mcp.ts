@@ -113,7 +113,7 @@ let marker = '';
 let inspectExpected = true;
 let calls = 0;
 let providerError: unknown;
-let verifyRepositoryResult: ((content: string) => void) | undefined;
+let verifyRepositoryResult: ((content: string) => void | Promise<void>) | undefined;
 const verifiedRepositoryCases: string[] = [];
 
 function verifyRetryEvidence(content: string) {
@@ -251,7 +251,7 @@ const provider = createServer(async (request, response) => {
           ? output.map((item: { text?: string }) => item.text ?? '').join('\n')
           : output;
         assert.equal(typeof content, 'string', `${marker} needs tool text.`);
-        verifyRepositoryResult(content);
+        await verifyRepositoryResult(content);
         verifiedRepositoryCases.push(marker.slice('call_'.length));
       } else {
         const returned = JSON.stringify(result);
@@ -658,7 +658,13 @@ async function exercise(
   phase: string,
   toolInput?:
     | { command: string; nativeOutput?: boolean }
-    | { reference: string; selection: { mode: 'range'; start: number; end: number } }
+    | {
+        reference: string;
+        selection:
+          | { mode: 'range'; start: number; end: number }
+          | { mode: 'search'; literal: string; context: number }
+          | { mode: 'full' };
+      }
     | { path: string }
     | { action: 'status' }
     | { operation: 'section'; section: 'workflows' }
@@ -671,7 +677,7 @@ async function exercise(
     | { trace: { question: string; mode: 'semantic' } }
     | { query: string; mode?: 'exact' | 'semantic'; filter?: RepositoryFilterInput }
     | { operation: 'use' | 'release'; path: string },
-  verifyResult?: (content: string) => void,
+  verifyResult?: (content: string) => void | Promise<void>,
   expectInspect = true,
 ) {
   tool =
@@ -886,12 +892,56 @@ async function exerciseManagedDeliver(
             agent,
             `managed_shell_${phase}`,
             { command: 'bash ./bound-output.sh' },
-            (content) => {
+            async (content) => {
               assert.match(content, /Native exit code: 0/);
               assert(content.includes(keptDiagnostic));
               assert(!content.includes(originalDiagnostic));
               reference = content.match(/reference ([^)]+)\)/)?.[1] ?? '';
               assert(reference && reference !== previousReference);
+              if (phase !== 'miss') return;
+
+              // > Check the actual admission route while its native occurrence is current.
+              const { entries, agent: current } = await agent.timeline.refetch({
+                direction: 'tail',
+                projection: 'canonical',
+                limit: 16,
+              });
+              const entry = entries.find(
+                ({ item }) => item.type === 'tool_call' && item.callId === marker,
+              );
+              const nativeSessionId = current?.runtimeInfo?.sessionId;
+              assert(nativeSessionId && entry?.item.type === 'tool_call');
+              assert(entry.item.detail.type === 'shell' && entry.item.detail.output);
+              const source = {
+                action: 'project',
+                sessionId,
+                nativeAgentId: agent.id,
+                nativeSessionId,
+                cwd: checkout,
+                callId: marker,
+                completedAt: timelineTime(entry.timestamp),
+                text: entry.item.detail.output,
+                bypass: false,
+                provider: 'fixture',
+                providerEndpoint: endpoint,
+                model,
+              };
+              const post = (body: typeof source) =>
+                fetch(`http://${authority}/v1/tool-output-compression`, {
+                  method: 'POST',
+                  headers: {
+                    authorization: `Bearer ${agentBearer(secret, agent.id)}`,
+                    'content-type': 'application/json',
+                  },
+                  body: JSON.stringify(body),
+                });
+              const unrelated = await post({ ...source, text: `unrelated\n${source.text}` });
+              assert.equal(unrelated.status, 403);
+              const wrongModel = await post({ ...source, model: 'not-the-native-model' });
+              assert.equal(wrongModel.status, 200);
+              const { decision } = await wrongModel.json();
+              assert.equal(decision.reason, 'not-authorized');
+              assert.equal(decision.metrics, undefined);
             },
             false,
           );
@@ -918,6 +968,35 @@ async function exerciseManagedDeliver(
           (content) => {
             assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m);
             assert(!content.includes(keptDiagnostic));
+          },
+          false,
+        );
+        await exercise(
+          agent,
+          'managed_shell_literal_retrieval',
+          { reference, selection: { mode: 'search', literal: originalDiagnostic, context: 1 } },
+          (content) => {
+            assert.match(content, /^1: MANAGED_DIAGNOSTIC_96BA$/m);
+            assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m);
+            assert.match(
+              content,
+              /^3: completed ordinary fixture step 1 with diagnostics available$/m,
+            );
+            assert.doesNotMatch(content, /^4: /m);
+          },
+          false,
+        );
+        await exercise(
+          agent,
+          'managed_shell_full_retrieval',
+          { reference, selection: { mode: 'full' } },
+          (content) => {
+            assert.match(content, /^1: MANAGED_DIAGNOSTIC_96BA$/m);
+            assert.match(
+              content,
+              /^172: completed ordinary fixture step 170 with diagnostics available$/m,
+            );
+            assert(!content.includes('Retrieval clipped'));
           },
           false,
         );
