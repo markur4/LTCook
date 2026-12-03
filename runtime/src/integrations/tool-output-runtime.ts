@@ -9,7 +9,6 @@ import {
   ToolOutputCompressionDetailsSchema,
 } from '../paseo-plugin/shared/activity.js';
 import {
-  findActivityOccurrence,
   timelineAnchor,
   timelineTime,
   type TimelineItem,
@@ -227,9 +226,39 @@ export function createToolOutputRuntime(
     }: Pick<NonNullable<Awaited<ReturnType<typeof codexScope>>>, 'handle' | 'agent'>,
     evidence: z.infer<typeof codexEvidence>,
   ) {
-    const entry = await findActivityOccurrence(handle, agent, evidence.occurrence);
-    const original = codexNativeText(entry?.item);
-    if (original !== undefined && digest(original) === evidence.nativeHash) return original;
+    const { occurrence } = evidence;
+    const page = await handle.timeline
+      .refetch({
+        direction: 'after',
+        cursor: { epoch: occurrence.epoch, seq: Math.max(0, occurrence.position - 1) },
+        projection: 'canonical',
+        limit: 8,
+      })
+      .catch(() => undefined);
+    if (
+      !page?.agent ||
+      page.agent.id !== agent.id ||
+      page.agent.workspaceId !== agent.workspaceId ||
+      page.agent.archivedAt ||
+      page.epoch !== occurrence.epoch ||
+      page.reset ||
+      page.gap ||
+      page.staleCursor ||
+      page.error
+    )
+      return { status: 'unavailable' as const };
+    const exact = page.entries.filter(
+      (entry) =>
+        entry.seqEnd === occurrence.position &&
+        entry.turnId === occurrence.turnId &&
+        entry.item.type === 'tool_call' &&
+        entry.item.callId === occurrence.id,
+    );
+    if (!exact.length) return { status: 'expired' as const };
+    const text = exact.length === 1 ? codexNativeText(exact[0]?.item) : undefined;
+    if (text === undefined || digest(text) !== evidence.nativeHash)
+      return { status: 'unavailable' as const };
+    return { status: 'retained' as const, text };
   }
 
   return {
@@ -263,7 +292,7 @@ export function createToolOutputRuntime(
         )
           return;
         const original = await readCodexOriginal(scope, value);
-        if (original === undefined) return;
+        if (original.status !== 'retained') return;
         runtime.recordToolOutputEvidence(request.sessionId, request.reference, {
           ...value,
           details: { ...value.details, text: request.text, confirmation: 'committed' },
@@ -391,7 +420,6 @@ Original available via ${originalOutputToolName} (reference ${reference}).`
       if (
         !scope ||
         !saved.success ||
-        saved.data.details.confirmation !== 'committed' ||
         saved.data.agentId !== agentId ||
         saved.data.workspaceId !== scope.agent.workspaceId ||
         saved.data.nativeSessionId !== scope.thread ||
@@ -400,9 +428,14 @@ Original available via ${originalOutputToolName} (reference ${reference}).`
         return 'Original output reference is unavailable in this agent session.';
       const original = await readCodexOriginal(scope, saved.data);
       signal.throwIfAborted();
-      return original === undefined
-        ? 'Original output reference has expired from native retention.'
-        : boundedOutput(original, selection);
+      switch (original.status) {
+        case 'retained':
+          return boundedOutput(original.text, selection);
+        case 'expired':
+          return 'Original output reference has expired from native retention.';
+        case 'unavailable':
+          return 'Original output is currently unavailable from native retention.';
+      }
     },
     async handle(
       runtime: AuthorizationRuntime,
@@ -431,7 +464,7 @@ Original available via ${originalOutputToolName} (reference ${reference}).`
         );
         return {
           ...codex.data.details,
-          retention: original === undefined ? 'expired' : 'retained',
+          retention: original.status,
         };
       }
 

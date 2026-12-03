@@ -1,12 +1,43 @@
+diff --git a/codex-rs/core/src/client.rs b/codex-rs/core/src/client.rs
+index 21060f2..c7ca94f 100644
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1388,6 +1388,23 @@ impl ModelClient {
+             .await
+     }
+
++    pub(crate) async fn output_projection_subscription_auth(&self) -> Option<CodexAuth> {
++        let setup = self.current_client_setup(ClientRouting::Workspace).await.ok()?;
++        let auth = setup.auth?;
++        if !matches!(auth, CodexAuth::Chatgpt(_) | CodexAuth::ChatgptAuthTokens(_))
++            || !self.uses_codex_backend(Some(&auth))
++            || auth.is_fedramp_account()
++            || setup.auth_owner.as_ref().is_none_or(|owner| !owner.is_current())
++            || !matches!(
++                setup.api_provider.base_url.trim_end_matches('/'),
++                "https://chatgpt.com/backend-api/codex" | "https://chatgpt.com/backend-api"
++            )
++        {
++            return None;
++        }
++        Some(auth)
++    }
++
+     async fn provider_client_setup(
+         &self,
+         routing: ClientRouting,
 diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
-index 8852fc7..1c909ba 100644
+index 8852fc7..7b0d7c3 100644
 --- a/codex-rs/core/src/session/mod.rs
 +++ b/codex-rs/core/src/session/mod.rs
-@@ -4222,6 +4222,19 @@ impl Session {
+@@ -4222,6 +4222,22 @@ impl Session {
          {
              mark_thread_memory_mode_polluted_if_external_context(self, turn_context, item).await;
          }
-+        if persisted && std::env::var_os("LTCOOK_CODEX_OUTPUT_PROJECTION_TOKEN").is_some() {
++        if persisted
++            && self.live_thread().is_some()
++            && std::env::var_os("LTCOOK_CODEX_OUTPUT_PROJECTION_TOKEN").is_some()
++        {
 +            for item in &response_items {
 +                if matches!(item, ResponseItem::FunctionCallOutput { .. })
 +                    && self.state.lock().await.history.raw_items().rev().take(64).any(|recorded| recorded == item)
@@ -190,10 +221,10 @@ index 3bded55..f359ec6 100644
  pub(crate) mod router;
 diff --git a/codex-rs/core/src/tools/output_projection.rs b/codex-rs/core/src/tools/output_projection.rs
 new file mode 100644
-index 0000000..3cff8dd
+index 0000000..a22d90e
 --- /dev/null
 +++ b/codex-rs/core/src/tools/output_projection.rs
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,323 @@
 +//! Optional loopback projection of completed native command output for model history.
 +
 +use std::time::Duration;
@@ -213,6 +244,7 @@ index 0000000..3cff8dd
 +use url::Host;
 +use url::Url;
 +
++use crate::client::ModelClient;
 +use crate::session::step_context::StepContext;
 +use crate::tools::context::ToolPayload;
 +use crate::tools::registry::AnyToolResult;
@@ -339,6 +371,7 @@ index 0000000..3cff8dd
 +        native: NativeOutput,
 +        native_session_id: ThreadId,
 +        step_context: &StepContext,
++        model_client: &ModelClient,
 +        item: &mut ResponseItem,
 +        cancellation: &CancellationToken,
 +    ) {
@@ -373,7 +406,7 @@ index 0000000..3cff8dd
 +            _ = cancellation.cancelled() => None,
 +            response = tokio::time::timeout(REQUEST_TIMEOUT, async {
 +                if self.managed {
-+                    let principal = managed_subscription_principal(step_context).await?;
++                    let principal = managed_subscription_principal(step_context, model_client).await?;
 +                    return self.request(&json!({
 +                        "version": VERSION,
 +                        "action": "project",
@@ -434,24 +467,17 @@ index 0000000..3cff8dd
 +}
 +
 +/// A managed callback can disclose text only for the current built-in subscription request.
-+async fn managed_subscription_principal(step: &StepContext) -> Option<Value> {
++async fn managed_subscription_principal(
++    step: &StepContext,
++    model_client: &ModelClient,
++) -> Option<Value> {
 +    let turn = &step.turn;
 +    if turn.config.model_provider_id != "openai"
 +        || turn.config.chatgpt_base_url.trim_end_matches('/') != "https://chatgpt.com/backend-api"
-+        || !turn.provider.info().is_openai()
 +    {
 +        return None;
 +    }
-+    let auth = turn.provider.auth().await?;
-+    if !auth.is_chatgpt_auth() || auth.is_fedramp_account() {
-+        return None;
-+    }
-+    let provider = turn.provider.api_provider_for_auth(Some(&auth)).ok()?;
-+    if provider.base_url.trim_end_matches('/') != "https://chatgpt.com/backend-api/codex"
-+        && provider.base_url.trim_end_matches('/') != "https://chatgpt.com/backend-api"
-+    {
-+        return None;
-+    }
++    let auth = model_client.output_projection_subscription_auth().await?;
 +    let token = auth.get_token().ok()?;
 +    let payload = token.split('.').nth(1)?;
 +    if payload.len() > 32_000 {
@@ -523,7 +549,7 @@ index 0000000..3cff8dd
 +    (!value.trim().is_empty() && value.len() <= max_bytes).then_some(value)
 +}
 diff --git a/codex-rs/core/src/tools/parallel.rs b/codex-rs/core/src/tools/parallel.rs
-index d5f3fcd..a125b8a 100644
+index d5f3fcd..41ab758 100644
 --- a/codex-rs/core/src/tools/parallel.rs
 +++ b/codex-rs/core/src/tools/parallel.rs
 @@ -21,6 +21,8 @@ use crate::tools::context::SharedTurnDiffTracker;
@@ -535,7 +561,7 @@ index d5f3fcd..a125b8a 100644
  use crate::tools::registry::AnyToolResult;
  use crate::tools::registry::ToolArgumentDiffConsumer;
  use crate::tools::router::ToolCall;
-@@ -123,9 +125,18 @@ impl ToolCallRuntime {
+@@ -123,9 +125,19 @@ impl ToolCallRuntime {
      #[instrument(level = "trace", skip_all)]
      pub(crate) fn handle_tool_call(
          self,
@@ -549,13 +575,14 @@ index d5f3fcd..a125b8a 100644
 +                    endpoint,
 +                    self.session.thread_id,
 +                    Arc::clone(&self.step_context),
++                    self.session.services.model_client.clone(),
 +                    cancellation_token.clone(),
 +                )
 +            });
          let error_call = call.clone();
          let source = call.direct_source();
          let file_backed_tool_audio = self
-@@ -157,7 +168,26 @@ impl ToolCallRuntime {
+@@ -157,7 +169,27 @@ impl ToolCallRuntime {
                      {
                          call.set_tool_result_metadata(ToolResultMetadata::new(metadata));
                      }
@@ -565,7 +592,7 @@ index d5f3fcd..a125b8a 100644
 +                        .and_then(|_| NativeOutput::from_result(&result));
 +                    let mut response = result.into_response(file_backed_tool_audio);
 +                    if let (
-+                        Some((endpoint, session_id, step_context, cancellation)),
++                        Some((endpoint, session_id, step_context, model_client, cancellation)),
 +                        Some(native),
 +                    ) = (projection, native)
 +                    {
@@ -574,6 +601,7 @@ index d5f3fcd..a125b8a 100644
 +                                native,
 +                                session_id,
 +                                &step_context,
++                                &model_client,
 +                                &mut response.item,
 +                                &cancellation,
 +                            )

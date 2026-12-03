@@ -277,7 +277,7 @@ test('rejects a mismatched native subscription before using a warmed cache', asy
   expect(completions).toBe(1);
 });
 
-test('managed Codex exposes only an exact committed native occurrence to the bound agent', async () => {
+test('managed Codex scopes retrieval and acknowledges only exact committed output', async () => {
   const agentId = 'agent-1';
   const sessionId = 'session-1';
   const nativeSessionId = 'codex-thread-1';
@@ -309,12 +309,18 @@ test('managed Codex exposes only an exact committed native occurrence to the bou
     },
   ];
   let retention = true;
+  let staleCursor = false;
   const host = {
     agents: {
       ref: () => ({
         refresh: async () => ({ agent }),
         timeline: {
-          refetch: async () => ({ agent, epoch: 'epoch-1', entries: retention ? entries : [] }),
+          refetch: async () => ({
+            agent,
+            epoch: 'epoch-1',
+            entries: retention ? entries : [],
+            staleCursor,
+          }),
         },
       }),
     },
@@ -368,7 +374,7 @@ test('managed Codex exposes only an exact committed native occurrence to the bou
     selection: { mode: 'search' as const, literal: 'WARN', context: 0 },
   };
   expect(await runtime.retrieveCodex(authority, agentId, cwd, request, signal)).toContain(
-    'unavailable',
+    '2: WARN líné 2: café',
   );
   const commit = { ...scope, action: 'commit', reference };
   expect(
@@ -389,6 +395,11 @@ test('managed Codex exposes only an exact committed native occurrence to the bou
   expect(await runtime.retrieveCodex(authority, 'another-agent', cwd, request, signal)).toContain(
     'unavailable',
   );
+  staleCursor = true;
+  expect(await runtime.retrieveCodex(authority, agentId, cwd, request, signal)).toContain(
+    'currently unavailable',
+  );
+  staleCursor = false;
   retention = false;
   expect(await runtime.retrieveCodex(authority, agentId, cwd, request, signal)).toContain(
     'expired',
