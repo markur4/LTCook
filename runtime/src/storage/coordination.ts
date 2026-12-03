@@ -209,7 +209,14 @@ export class CoordinationStore implements CoordinationApi {
       this.database
         .prepare('INSERT INTO owner (singleton, pid, token) VALUES (1, ?, ?)')
         .run(process.pid, this.ownerToken);
-      this.database.exec('COMMIT');
+      this.database.exec(`
+        CREATE INDEX IF NOT EXISTS bindings_native_agent_session
+          ON bindings(native_agent_id, session_id);
+        CREATE INDEX IF NOT EXISTS pass_bindings_native_agent_session
+          ON workflow_records(json_extract(value, '$.nativeAgentId'), session_id)
+          WHERE kind = '${passAgentRecords}';
+        COMMIT;
+      `);
     } catch (error) {
       this.database.exec('ROLLBACK');
       this.database.close();
@@ -1033,9 +1040,9 @@ export class CoordinationStore implements CoordinationApi {
   }
   passBindingsForAgent(sessionId: string, nativeAgentId: string): PassAgentBinding[] {
     return this.rows<{ value: string }>(
-      "SELECT value FROM workflow_records WHERE session_id = ? AND kind = ? AND json_extract(value, '$.nativeAgentId') = ?",
+      `SELECT value FROM workflow_records
+       WHERE session_id = ? AND kind = '${passAgentRecords}' AND json_extract(value, '$.nativeAgentId') = ?`,
       sessionId,
-      passAgentRecords,
       nativeAgentId,
     ).map(({ value }) => JSON.parse(value) as PassAgentBinding);
   }
@@ -1043,11 +1050,11 @@ export class CoordinationStore implements CoordinationApi {
     return this.rows<{ sessionId: string }>(
       `SELECT id AS sessionId FROM sessions WHERE id = ?
        UNION SELECT session_id FROM bindings WHERE native_agent_id = ?
-       UNION SELECT session_id FROM workflow_records WHERE kind = ? AND json_extract(value, '$.nativeAgentId') = ?
+       UNION SELECT session_id FROM workflow_records
+         WHERE kind = '${passAgentRecords}' AND json_extract(value, '$.nativeAgentId') = ?
        LIMIT 2`,
       nativeAgentId,
       nativeAgentId,
-      passAgentRecords,
       nativeAgentId,
     ).map(({ sessionId }) => sessionId);
   }

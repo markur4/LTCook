@@ -798,8 +798,8 @@ export class RuntimeController implements RuntimeControllerContract {
   }
 
   deliverSession(nativeAgentId: string): string | undefined {
-    const sessionId = this.managedSessionForAgent(nativeAgentId);
-    if (!sessionId) return undefined;
+    const [sessionId, otherSession] = this.store.sessionsForNativeAgent(nativeAgentId);
+    if (!sessionId || otherSession) return undefined;
     try {
       this.deliverBinding(sessionId, nativeAgentId, 'status');
       return sessionId;
@@ -1688,6 +1688,7 @@ export class RuntimeController implements RuntimeControllerContract {
       )
         throw new Error('The authenticated Pass checkout is unavailable');
       execution =
+        this.initializedSessions.has(sessionId) &&
         !this.member(session, binding.memberKey).readOnly &&
         this.scheduler.isActiveExecutionPass(sessionId, scoped.passId) &&
         this.store.listAssignments(sessionId).some((assignment) => {
