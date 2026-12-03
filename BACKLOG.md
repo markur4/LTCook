@@ -76,6 +76,8 @@ The earlier CSC coordination [#196](https://github.com/markur4/LTCook/pull/196) 
 <a id="planned-pass-3--session-memory-and-model-contracts"></a>
 <a id="p3--e3-code-smell---clarify-model-contract-and-documentation-ownership"></a>
 <a id="issue-100"></a>
+<a id="issue-187"></a>
+<a id="native-workflow-modes"></a>
 
 Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCook/pull/132) superseded the old production Memory decomposition and [#76](https://github.com/markur4/LTCook/pull/76), [#178](https://github.com/markur4/LTCook/pull/178) delivered model ownership (#100). [#192](https://github.com/markur4/LTCook/pull/192) and [#193](https://github.com/markur4/LTCook/pull/193) are merged. See [code-smells.md](code-smells.md) for all historical finding dispositions.
 

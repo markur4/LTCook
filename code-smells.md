@@ -266,7 +266,6 @@ The first coordination export ended during CSC-17; CSC-18 is reconstructed from 
 | CSC-06B, CSC-06C | See the measured workloads below. [#75](https://github.com/markur4/LTCook/pull/75) delivered the async preparation fix. |
 | CSC-08 | Neutral contracts and routing shipped in [#76](https://github.com/markur4/LTCook/pull/76) and the editor in [#178](https://github.com/markur4/LTCook/pull/178). |
 | CSC-10 | Core [#189](https://github.com/markur4/LTCook/pull/189), Goal [#190](https://github.com/markur4/LTCook/pull/190), and Deliver [#191](https://github.com/markur4/LTCook/pull/191) merged. Paseo [#193](https://github.com/markur4/LTCook/pull/193) merged. |
-
 | CSC-14, CSC-18 | [#201](https://github.com/markur4/LTCook/pull/201) delivered container separation and system scenario organization; [#200](https://github.com/markur4/LTCook/pull/200) extracted Goal/native workspace suites. |
 
 The [historical implementation record](https://github.com/markur4/LTCook/blob/5e414b83da08f32389ad69c2cdc08d24f4fae91d/code-smells.md#implementation-evidence)
