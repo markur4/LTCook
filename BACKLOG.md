@@ -4,19 +4,15 @@ Use this file to organize actionable, issue-backed work into planned Passes in
 execution order. Keep full issue details in GitHub and link every actionable
 entry to its issue.
 
-
 <br>
 
 > [!CAUTION]
-> This is git-tracked: Never record secrets, absolute paths, credentials, private host data, or speculative security claims. Use only relative paths. 
-
+> This is git-tracked: Never record secrets, absolute paths, credentials, private host data, or speculative security claims. Use only relative paths.
 
 > [!IMPORTANT]
 > Follow the shared [Issues and backlog rules](CONTRIBUTING.md#issues-and-backlog)
 > when creating, scheduling, updating, and completing work. Preserve this header,
 > the table of contents, `## Ignore`, and the privacy rules above.
-
-
 
 <br>
 
@@ -30,23 +26,21 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass — CSC follow-up 3: Application composition and transport](#planned-pass--csc-follow-up-3-application-composition-and-transport)
-   1. [P2 / E1 \[Code smell\] - *Move service lifecycle out of startup and make runtime transport failures actionable*](#issue-206)
-3. [Planned Pass — CSC follow-up 4: Domain contract ownership](#planned-pass--csc-follow-up-4-domain-contract-ownership)
-   1. [P2 / E1 \[Code smell\] - *Move Catalog and Instruction Audit domain contracts out of the Paseo plugin*](#issue-207)
-4. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
-   1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
-5. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
-   1. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
-6. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
-   1. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
-7. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
-   1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
-8. [Deferred](#deferred)
-   1. [P3 / E1 \[Question\] - *Measure authorized conversation retrieval scaling*](#issue-98)
-   2. [P2 / E1 \[Code smell\] - *Give approved Pass progression and recovery one Core owner*](#issue-194)
-   3. [P2 / E1 \[Code smell\] - *Reuse managed Pass and Deliver operations for BugFix*](#issue-195)
-   4. [P2 / E2 \[Tooling\] - *Release Activity observation when native mobile hides a retained tab*](#issue-103)
+2. [Planned Pass — CSC follow-up 4: Domain contract ownership](#planned-pass--csc-follow-up-4-domain-contract-ownership)
+   1. [P2 / E1 \[Code smell\] - _Move Catalog and Instruction Audit domain contracts out of the Paseo plugin_](#issue-207)
+3. [Planned Pass 4 — Detached runtime uninstall](#planned-pass-4--detached-runtime-uninstall)
+   1. [P1 / E1 \[Tooling\] - _Quiesce the detached runtime during uninstall_](#issue-105)
+4. [Planned Pass 5 — Paseo review and Activity](#planned-pass-5--paseo-review-and-activity)
+   1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
+5. [Planned Pass 6 — Qualification and fixture maintenance](#planned-pass-6--qualification-and-fixture-maintenance)
+   1. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
+6. [Planned Pass 7 — Agent Evals reliability](#planned-pass-7--agent-evals-reliability)
+   1. [P1 / E1 \[Tooling\] - _Investigate intermittent Agent Evals retries_](#issue-106)
+7. [Deferred](#deferred)
+   1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
+   2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
+   3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
+   4. [P2 / E2 \[Tooling\] - _Release Activity observation when native mobile hides a retained tab_](#issue-103)
 
 <br>
 
@@ -55,6 +49,7 @@ entry to its issue.
 <br>
 
 ## Ignore
+
 - `publications/`
 
 ## Architecture follow-ups
@@ -98,16 +93,10 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <br>
 
-# Planned Pass — CSC follow-up 3: Application composition and transport
-
 <a id="issue-206"></a>
+<a id="planned-pass--csc-follow-up-3-application-composition-and-transport"></a>
 
-## P2 / E1 [Code smell] - *Move service lifecycle out of startup and make runtime transport failures actionable*
-- **Issue:** https://github.com/markur4/LTCook/issues/206
-- **Area:** Application startup, service lifecycle, HTTP and native clients.
-- **Observed while:** Second architectural CSC scan of main at `2e0b8d9`.
-- **Evidence:** Startup contains BugHunter admission and Audit subscription logic; general HTTP failures map to 400.
-- **Suggested next step:** Move service-specific state to owners and consolidate route authority and safe failure mapping. CSC-21.
+[PR #213](https://github.com/markur4/LTCook/pull/213) owns CSC-21 and closes [#206](https://github.com/markur4/LTCook/issues/206) when integrated.
 
 <br>
 
@@ -119,7 +108,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <a id="issue-207"></a>
 
-## P2 / E1 [Code smell] - *Move Catalog and Instruction Audit domain contracts out of the Paseo plugin*
+## P2 / E1 [Code smell] - _Move Catalog and Instruction Audit domain contracts out of the Paseo plugin_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/207
 - **Area:** Catalog, Instruction Audit, diagnostics and installed plugin.
 - **Observed while:** Second architectural CSC scan of main at `2e0b8d9`.
@@ -136,7 +126,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <a id="issue-105"></a>
 
-## P1 / E1 [Tooling] - *Quiesce the detached runtime during uninstall*
+## P1 / E1 [Tooling] - _Quiesce the detached runtime during uninstall_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/105
 - **Area:** `src/ltcook_distr/payload/app_lifecycle/actions.py`, `src/ltcook/_runtime_client.py`, and AppRC uninstall authority.
 - **Observed while:** Aligning uninstall with the AppRC lifecycle.
@@ -155,7 +146,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <a id="issue-94"></a>
 
-## P2 / E2 [Tooling] - *Make effective Codex approval settings visible in Paseo*
+## P2 / E2 [Tooling] - _Make effective Codex approval settings visible in Paseo_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/94
 - **Area:** Paseo's Codex app-server adapter and [LTCook's Paseo host configuration](runtime/src/integrations/paseo.ts).
 - **Observed while:** Diagnosing a blocked default-branch integration.
@@ -175,7 +167,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 <a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
 <a id="issue-104"></a>
 
-## P2 / E2 [Question] - *Improve local summarizer fidelity on operational notes*
+## P2 / E2 [Question] - _Improve local summarizer fidelity on operational notes_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/104
 - **Area:** `runtime/src/tools/summarize.ts` and the summarization evaluations.
 - **Observed while:** Qualifying local summarizers with fixed operational passages.
@@ -193,7 +186,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <a id="issue-106"></a>
 
-## P1 / E1 [Tooling] - *Investigate intermittent Agent Evals retries*
+## P1 / E1 [Tooling] - _Investigate intermittent Agent Evals retries_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/106
 - **Area:** `runtime/src/evals/` and `runtime/src/integrations/pi-extension.ts`
 - **Observed while:** Verifying Agent Evals diagnostics.
@@ -212,7 +206,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <a id="issue-98"></a>
 
-## P3 / E1 [Question] - *Measure authorized conversation retrieval scaling*
+## P3 / E1 [Question] - _Measure authorized conversation retrieval scaling_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/98
 - **Area:** `runtime/src/session-memory/conversation.ts` and `runtime/src/integrations/paseo-memory.ts`.
 - **Observed while:** Measuring authorized retrieval on the local Paseo pilot.
@@ -222,7 +217,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <a id="issue-194"></a>
 
-## P2 / E1 [Code smell] - *Give approved Pass progression and recovery one Core owner*
+## P2 / E1 [Code smell] - _Give approved Pass progression and recovery one Core owner_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/194
 - **Area:** Core workflow progression, Session projection, and approved Plan handoff.
 - **Evidence:** Pass eligibility and Goal reconciliation are distributed, and
@@ -233,7 +229,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <a id="issue-195"></a>
 
-## P2 / E1 [Code smell] - *Reuse managed Pass and Deliver operations for BugFix*
+## P2 / E1 [Code smell] - _Reuse managed Pass and Deliver operations for BugFix_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/195
 - **Area:** BugFix, managed Passes, and Deliver.
 - **Evidence:** BugFix separately verifies checkouts and handles Git, GitHub,
@@ -243,7 +240,8 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 
 <a id="issue-103"></a>
 
-## P2 / E2 [Tooling] - *Release Activity observation when native mobile hides a retained tab*
+## P2 / E2 [Tooling] - _Release Activity observation when native mobile hides a retained tab_
+
 - **Issue:** https://github.com/markur4/LTCook/issues/103
 - **Area:** `runtime/src/paseo-plugin/client/screens/ActivityPanel.tsx` and Paseo's Explorer panel contract.
 - **Observed while:** Reviewing native mobile retained tabs.

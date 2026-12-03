@@ -1015,7 +1015,7 @@ describe('native runtime boundary', () => {
         description: 'Schedule work',
         acceptance: 'Never',
       });
-      expect(schedulerResponse.status).toBe(400);
+      expect(schedulerResponse.status).toBe(409);
       expect(runtime.snapshot(opened.session.id).tasks).toHaveLength(1);
     } finally {
       await api?.close();
@@ -1463,7 +1463,7 @@ describe('native runtime boundary', () => {
         headers: { authorization: `Bearer ${master}`, 'content-type': 'application/json' },
         body: JSON.stringify({ workspaceRoot: '/other-workspace', sessionId: second.sessionId }),
       });
-      expect(wrongWorkspaceSnapshot.status).toBe(400);
+      expect(wrongWorkspaceSnapshot.status).toBe(403);
       const crossSessionAgentSnapshot = await fetch(`${endpoint}/v1/snapshot`, {
         method: 'POST',
         headers: {
@@ -1475,8 +1475,8 @@ describe('native runtime boundary', () => {
           nativeAgentId: `native-${first.sessionId}`,
         }),
       });
-      expect(crossSessionAgentSnapshot.status).toBe(400);
-      expect((await post(master, { ...first, teamSelection: 'different-team' })).status).toBe(400);
+      expect(crossSessionAgentSnapshot.status).toBe(403);
+      expect((await post(master, { ...first, teamSelection: 'different-team' })).status).toBe(409);
       expect(
         (
           await post(agentBearer(master, 'native-agent'), {
@@ -1525,7 +1525,9 @@ describe('native runtime boundary', () => {
         body: JSON.stringify(request),
       });
     try {
-      expect((await post()).status).toBe(400);
+      const failed = await post();
+      expect(failed.status).toBe(500);
+      expect(await failed.json()).toEqual({ error: 'LTCook could not complete the request.' });
       expect((await post()).status).toBe(200);
       expect(attempts).toBe(2);
     } finally {

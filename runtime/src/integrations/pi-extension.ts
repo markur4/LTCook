@@ -782,15 +782,15 @@ export default async function activate(
         });
       if (!response.ok) {
         let reason: string | undefined;
+        const error: unknown = await response.json().catch(() => undefined);
+        if (
+          error &&
+          typeof error === 'object' &&
+          'error' in error &&
+          typeof error.error === 'string'
+        )
+          reason = sanitizeEvaluationText(error.error);
         if (evaluation) {
-          const error: unknown = await response.json().catch(() => undefined);
-          if (
-            error &&
-            typeof error === 'object' &&
-            'error' in error &&
-            typeof error.error === 'string'
-          )
-            reason = sanitizeEvaluationText(error.error);
           await observe({
             kind: 'runtime.error',
             operation: 'coordination',

@@ -268,11 +268,11 @@ async function runtimeSessionRead(
   const { endpoint, headers } = runtimeConfig();
   const result = await runtimeRequest(endpoint, headers, route, body);
   if (
-    result.response.status !== 400 ||
+    result.response.status !== 409 ||
     !result.payload ||
     typeof result.payload !== 'object' ||
-    !('error' in result.payload) ||
-    result.payload.error !== 'Session is not active in this runtime'
+    !('code' in result.payload) ||
+    result.payload.code !== 'SESSION_IDENTITY_REQUIRED'
   )
     return result;
   const native = await paseo.agents.ref(leaderAgentId).refresh();

@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test';
+import { startBugHunter } from '../../../runtime/src/services/bugscan-integration.js';
+import { expect, mock, test } from 'bun:test';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -327,6 +328,75 @@ test('Paseo producers forward observations and qualify only distinct connected t
   } finally {
     await client?.close();
     await Promise.all([api.close(), scanner.close()]);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('BugHunter cancels its polling and honors disabled or foreground-blocked admission', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-bughunter-owner-'));
+  const log = path.join(directory, 'runtime.jsonl');
+  const controller = new AbortController();
+  const admission = mock(async () => false);
+  const telemetry = { record: mock(async () => {}), onUrgentDiagnostic: undefined };
+  let assetSignal: AbortSignal | undefined;
+  const options = {
+    runtime: {
+      canStartBackgroundInference: admission,
+      bugScanRecords: () => ({ load: () => undefined, save: () => {} }),
+      bugHunterRecords: () => ({ load: () => undefined, save: () => {} }),
+    },
+    telemetry,
+    colgrep: {
+      verifyAssets(signal: AbortSignal) {
+        assetSignal = signal;
+        return new Promise<boolean>((resolve) =>
+          signal.addEventListener('abort', () => resolve(false), { once: true }),
+        );
+      },
+    },
+    preferences: { enabled: () => true },
+    registeredWorkspace: () => undefined,
+    logs: log,
+    stateDirectory: directory,
+    runningBuildIdentity: 'test-fixture',
+    signal: controller.signal,
+  } as unknown as Omit<Parameters<typeof startBugHunter>[0], 'environment'>;
+  try {
+    expect(await startBugHunter({ ...options, environment: {} })).toBeUndefined();
+    expect(admission).not.toHaveBeenCalled();
+    expect(
+      await startBugHunter({
+        ...options,
+        environment: {
+          LTCOOK_BUGHUNTER_ENABLED: 'true',
+          LTCOOK_INTERNAL_EDITABLE_CHECKOUT: 'relative',
+        },
+      }),
+    ).toBeUndefined();
+    expect(telemetry.record).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'bugscan.setup-blocked' }),
+    );
+    expect(telemetry.onUrgentDiagnostic).toBeUndefined();
+
+    const owner = await startBugHunter({
+      ...options,
+      environment: { LTCOOK_BUGHUNTER_ENABLED: 'true' },
+    });
+    if (!owner) throw new Error('Expected the BugHunter integration to start');
+    try {
+      expect(telemetry.onUrgentDiagnostic).toBeFunction();
+      for (let attempt = 0; admission.mock.calls.length === 0 && attempt < 100; attempt++)
+        await Bun.sleep(10);
+      expect(admission).toHaveBeenCalledTimes(1);
+      expect(owner.scan.service.hasActive()).toBe(false);
+      expect(assetSignal?.aborted).toBe(false);
+    } finally {
+      await owner.close();
+    }
+    expect(assetSignal?.aborted).toBe(true);
+    expect(telemetry.onUrgentDiagnostic).toBeUndefined();
+  } finally {
+    controller.abort();
     await rm(directory, { recursive: true, force: true });
   }
 });

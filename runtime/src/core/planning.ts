@@ -1,4 +1,5 @@
 import {
+  CommandRejectedError,
   recordStoredCommand,
   runCommittedFollowUp,
   type CommandReceipt,
@@ -758,7 +759,10 @@ export class PlanningWorkflow {
           command.type === 'planning.approve' &&
           !['awaiting-approval', 'approved'].includes(record.stage)
         )
-          throw new Error('Plan finalization must finish before approval');
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Plan finalization must finish before approval',
+          );
         const presentation = this.presented(sessionId, record.id);
         if (
           (record.presentationId !== undefined &&
@@ -769,7 +773,8 @@ export class PlanningWorkflow {
             command.revision !== undefined) &&
             command.revision !== record.revision)
         )
-          throw new Error(
+          throw new CommandRejectedError(
+            'state-conflict',
             'Plan approval response is stale or does not identify the stored presentation',
           );
         if (command.type === 'planning.reject') {

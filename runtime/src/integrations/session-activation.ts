@@ -222,7 +222,7 @@ export class SessionActivation {
     if (registeredWorkspace) {
       const snapshot = runtime.snapshot(sessionId);
       if (teamSelection && snapshot.session.teamId !== selectedTeam()?.teamId)
-        throw new Error('Session Team is immutable');
+        return { conflict: 'Session Team is immutable' };
       if (!leaderAgentId && !codex) {
         this.registerIndexScope(sessionId, workspaceRoot);
         return { snapshot };
@@ -262,7 +262,7 @@ export class SessionActivation {
       return { conflict: 'Runtime opened a different workspace session' };
     const selected = selectedTeam();
     if (teamSelection && snapshot.session.teamId !== selected?.teamId)
-      throw new Error('Session Team is immutable');
+      return { conflict: 'Session Team is immutable' };
     this.register(workspaceRoot, snapshot.session.id, { authorizeRepositoryIndex: true });
     return { snapshot };
   }

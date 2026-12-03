@@ -118,8 +118,19 @@ const toolRoutes = {
   },
   async '/v1/ried'(input, response, actor, { registeredWorkspace, runtime }) {
     const { sessionId, nativeAgentId: _nativeAgentId, ...toolArgs } = input;
-    if (!sessionId) throw new Error('RIED requires a Session');
-    const inventoryRequest = validateRiedRequest(toolArgs);
+    if (!sessionId) {
+      response.writeHead(400).end('{"error":"RIED requires a Session"}');
+      return;
+    }
+    let inventoryRequest: ReturnType<typeof validateRiedRequest>;
+    try {
+      inventoryRequest = validateRiedRequest(toolArgs);
+    } catch (error) {
+      const message =
+        error instanceof Error ? redactDiagnosticText(error.message) : 'Invalid RIED arguments';
+      response.writeHead(400).end(JSON.stringify({ error: message }));
+      return;
+    }
     if (actor.kind === 'agent') {
       if (!runtime.isAgentBound(sessionId, actor.nativeAgentId)) {
         response.writeHead(403).end('{"error":"native agent is not bound to this session"}');

@@ -1,9 +1,26 @@
+import { once } from 'node:events';
+import { z } from 'zod';
+import {
+  WorkflowControlCommandSchema,
+  WorkflowControlStateSchema,
+} from '../paseo-plugin/shared/workflow.js';
+import type { SessionWorktrees } from './session-worktrees.js';
 import type { ServerResponse } from 'node:http';
 import { canonicalWorkspace } from '../core/workspace.js';
 import { ResolvedModelSchema, type ResolvedModel } from '../models/aliases.js';
 import { isRuntimeCommand } from '../workflow-api/commands.js';
 import type { CreateAgentOptions, RuntimeActor, RuntimeController } from '../workflow-api/index.js';
 import type { SessionActivation } from './session-activation.js';
+
+export class SessionRouteError extends Error {
+  constructor(
+    readonly status: 400 | 403 | 409 | 503,
+    message: string,
+    readonly code?: 'SESSION_IDENTITY_REQUIRED',
+  ) {
+    super(message);
+  }
+}
 
 export const SESSION_OPEN_PATH = '/v1/session/open';
 
@@ -62,7 +79,11 @@ function authenticatedSnapshot(
   const registeredWorkspace = activation.registeredWorkspace(sessionId);
   if (!registeredWorkspace) {
     if (!requestedWorkspace || typeof input.leaderAgentId !== 'string' || !input.leaderAgentId)
-      throw new Error('Session is not active in this runtime');
+      throw new SessionRouteError(
+        409,
+        'Session is not active in this runtime',
+        'SESSION_IDENTITY_REQUIRED',
+      );
     const snapshot = runtime.snapshot(sessionId);
     const selected = runtime
       .teamCatalog()
@@ -84,15 +105,15 @@ function authenticatedSnapshot(
       leader?.binding?.state !== 'bound' ||
       leader.binding.nativeAgentId !== input.leaderAgentId
     )
-      throw new Error('Saved Session identity does not match its native Leader');
+      throw new SessionRouteError(403, 'Saved Session identity does not match its native Leader');
     // > History reads retain metadata without activating or reconciling native agents.
     return snapshot;
   }
   if (requestedWorkspace && registeredWorkspace !== requestedWorkspace)
-    throw new Error('Session does not belong to the requested workspace');
+    throw new SessionRouteError(403, 'Session does not belong to the requested workspace');
   const snapshot = runtime.snapshot(sessionId);
   if (canonicalWorkspace(snapshot.session.workspaceRoot) !== registeredWorkspace)
-    throw new Error('Session does not belong to its registered workspace');
+    throw new SessionRouteError(403, 'Session does not belong to its registered workspace');
   return snapshot;
 }
 
@@ -114,7 +135,7 @@ const sessionRoutes = {
             codex.nativeAgentId !== sessionId)) ||
         ('model' in codex && (typeof codex.model !== 'string' || !codex.model)))
     ) {
-      throw new Error('Invalid managed Codex Session configuration');
+      throw new SessionRouteError(400, 'Invalid managed Codex Session configuration');
     }
     if (
       typeof workspaceRoot !== 'string' ||
@@ -178,10 +199,10 @@ const sessionRoutes = {
       response.writeHead(403).end('{"error":"user authentication required"}');
       return;
     }
-    if (!prepareSession) throw new Error('Session preparation is not ready');
+    if (!prepareSession) throw new SessionRouteError(503, 'Session preparation is not ready');
     const { sessionId, workspaceRoot, teamSelection, leaderAgentId } = input;
     if (!sessionId || !workspaceRoot || !teamSelection || leaderAgentId !== sessionId)
-      throw new Error('Explicit Session Leader identity is required');
+      throw new SessionRouteError(400, 'Explicit Session Leader identity is required');
     const snapshot = runtime.snapshot(sessionId);
     const team = runtime
       .teamCatalog()
@@ -196,7 +217,7 @@ const sessionRoutes = {
       !leader ||
       leader.binding?.nativeAgentId !== leaderAgentId
     )
-      throw new Error('Session preparation identity does not match its binding');
+      throw new SessionRouteError(403, 'Session preparation identity does not match its binding');
     const savedModel = Object.hasOwn(input, 'savedModel')
       ? ResolvedModelSchema.parse(input.savedModel)
       : undefined;
@@ -225,7 +246,7 @@ const sessionRoutes = {
       response.writeHead(403).end('{"error":"user authentication required"}');
       return;
     }
-    if (!input.workspaceRoot) throw new Error('workspaceRoot is required');
+    if (!input.workspaceRoot) throw new SessionRouteError(400, 'workspaceRoot is required');
     const catalog = runtime.teamCatalog();
     const sessions = runtime
       .listSessions(input.workspaceRoot, input.teamSelection)
@@ -274,10 +295,10 @@ const sessionRoutes = {
       response.writeHead(200).end(JSON.stringify(snapshot));
       return;
     }
-    if (!sessionId) throw new Error('Agent snapshot requires a bound session');
+    if (!sessionId) throw new SessionRouteError(403, 'Agent snapshot requires a bound session');
     const snapshot = services.runtime.snapshot(sessionId);
     if (!services.runtime.isAgentBound(sessionId, actor.nativeAgentId))
-      throw new Error('Native agent is not bound to this session');
+      throw new SessionRouteError(403, 'Native agent is not bound to this session');
     response.writeHead(200).end(JSON.stringify(snapshot));
   },
   '/v1/session/workflow-document'(input, response, actor, services) {
@@ -301,14 +322,17 @@ const sessionRoutes = {
           typeof tasksScopeId !== 'string' ||
           !/^[a-f0-9]{64}$/.test(tasksScopeId)))
     )
-      throw new Error('A Session and a valid workflow document selection are required');
+      throw new SessionRouteError(
+        400,
+        'A Session and a valid workflow document selection are required',
+      );
     const snapshot = authenticatedSnapshot(sessionId, input, services);
     if (leaderAgentId !== undefined) {
       const leader = snapshot.members.find(
         (member) => member.member.key === snapshot.definition.leaderKey,
       );
       if (leader?.binding?.state !== 'bound' || leader.binding.nativeAgentId !== leaderAgentId)
-        throw new Error('Session identity does not match its native Leader');
+        throw new SessionRouteError(403, 'Session identity does not match its native Leader');
     }
     const result = services.runtime.workflowDocument(sessionId, {
       planId,
@@ -320,7 +344,7 @@ const sessionRoutes = {
   },
   async '/v1/command'(input, response, actor, { runtime, activation }) {
     if (!input.sessionId || !isRuntimeCommand(input.command))
-      throw new Error('sessionId and a valid runtime command are required');
+      throw new SessionRouteError(400, 'sessionId and a valid runtime command are required');
     const metadataRecovery =
       actor.kind === 'user' &&
       ['mode.show', 'goal.show', 'planning.show', 'planning.questions', 'decision.answer'].includes(
@@ -372,4 +396,256 @@ export function handleSessionRoute(
     ...services,
     runtime,
   });
+}
+
+interface WorkflowRouteServices {
+  runtime(): RuntimeController | undefined;
+  activation: SessionActivation;
+  shutdown: AbortSignal;
+  worktrees?: SessionWorktrees;
+}
+
+const worktreeRequest = z.object({
+  nativeAgentId: z.string().min(1),
+  workspaceRoot: z.string().min(1),
+  sessionId: z.string().min(1).optional(),
+  observe: z.boolean().optional(),
+});
+
+async function streamSessionState(
+  worktrees: SessionWorktrees,
+  watchKey: string,
+  response: ServerResponse,
+  shutdown: AbortSignal,
+  read: (signal: AbortSignal) => Promise<unknown> | unknown,
+  fallback: object,
+  refreshInterval?: number,
+): Promise<void> {
+  const connection = new AbortController();
+  const closed = () => connection.abort();
+  response.once('close', closed);
+  if (response.destroyed) closed();
+  const signal = AbortSignal.any([connection.signal, shutdown]);
+  let changed = true;
+  let resume: (() => void) | undefined;
+  const stop = worktrees.observe(watchKey, () => {
+    changed = true;
+    resume?.();
+  });
+  try {
+    if (signal.aborted) return;
+    response.writeHead(200, {
+      'content-type': 'application/x-ndjson',
+      'cache-control': 'no-store',
+    });
+    let lastFrame: string | undefined;
+    while (!signal.aborted) {
+      changed = false;
+      const snapshot = await Promise.resolve()
+        .then(() => read(AbortSignal.any([signal, AbortSignal.timeout(3500)])))
+        .catch(() => undefined);
+      if (signal.aborted) break;
+      const frame = JSON.stringify(snapshot ?? fallback);
+      if (frame !== lastFrame) {
+        lastFrame = frame;
+        if (!response.write(`${frame}\n`)) await once(response, 'drain', { signal });
+      }
+      if (changed) continue;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          resume = undefined;
+          resolve();
+        };
+        const timer =
+          refreshInterval === undefined ? undefined : setTimeout(finish, refreshInterval);
+        signal.addEventListener('abort', finish, { once: true });
+        resume = finish;
+        if (signal.aborted || changed) finish();
+      });
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  } finally {
+    stop();
+    response.off('close', closed);
+    if (!response.destroyed) response.end();
+  }
+}
+
+function readWorkflowState(
+  runtime: RuntimeController | undefined,
+  input: { nativeAgentId: string; workspaceRoot: string; sessionId?: string },
+) {
+  const sessionId = runtime?.managedSessionForAgent(input.nativeAgentId);
+  if (!runtime || !sessionId || (input.sessionId !== undefined && input.sessionId !== sessionId))
+    return;
+  const snapshot = runtime.snapshot(sessionId);
+  const leader = snapshot.members.find(
+    ({ member }) => member.key === snapshot.definition.leaderKey,
+  )?.binding;
+  if (
+    !snapshot.sessionMode ||
+    leader?.state !== 'bound' ||
+    leader.nativeAgentId !== input.nativeAgentId ||
+    leader.workspaceRoot !== canonicalWorkspace(input.workspaceRoot)
+  )
+    return;
+  const plan = snapshot.planning.find(({ id }) => id === snapshot.workflow?.planId);
+  const approval = snapshot.approvals.findLast(
+    ({ scope }) =>
+      scope.action === 'plan.execute' &&
+      scope.resourceId === plan?.id &&
+      scope.revision === plan?.revision,
+  );
+  const codexChat =
+    snapshot.sessionMode.mode === 'chat' &&
+    runtime.managedCodexAgent?.(input.nativeAgentId, leader.workspaceRoot);
+  const policy =
+    codexChat &&
+    runtime.nativeWorkflowPolicy?.({
+      nativeAgentId: input.nativeAgentId,
+      workspaceRoot: leader.workspaceRoot,
+      operation: 'turn',
+    });
+  return WorkflowControlStateSchema.parse({
+    sessionId,
+    leaderAgentId: input.nativeAgentId,
+    sessionMode: snapshot.sessionMode,
+    ...(policy &&
+      policy.managed && { chatCheckoutAccess: policy.chatWrite ? 'checkout-write' : 'read-only' }),
+    blockingDecisions: snapshot.decisions.filter(
+      ({ planId, blocking, answer }) => planId === plan?.id && blocking && answer === undefined,
+    ),
+    canRevise: plan?.stage === 'awaiting-approval' || plan?.stage === 'rejected',
+    presentationId: plan?.presentationId,
+    canContinue: plan?.stage === 'preparing' && plan.preparationOnly === true,
+    goal: snapshot.goal,
+    workflow: snapshot.workflow,
+    approval:
+      plan?.stage === 'approved'
+        ? approval?.decision === 'approved'
+          ? 'approved'
+          : 'revoked'
+        : plan?.stage === 'awaiting-approval'
+          ? 'pending'
+          : plan?.stage === 'rejected'
+            ? 'rejected'
+            : 'none',
+    activePasses: snapshot.passes.filter(
+      ({ id, status }) => status === 'running' && plan?.passIds?.includes(id),
+    ),
+  });
+}
+
+export async function handleSessionWorktrees(
+  parsed: object,
+  response: ServerResponse,
+  services: WorkflowRouteServices,
+) {
+  const { nativeAgentId, observe, ...requestScope } = worktreeRequest.parse(parsed);
+  const service = services.worktrees;
+  if (!service) {
+    response.writeHead(503).end('{"error":"Session worktrees are unavailable."}');
+    return;
+  }
+  const scope = { ...requestScope, agentId: nativeAgentId };
+  if (observe) {
+    const key =
+      services.runtime()?.managedSessionForAgent?.(nativeAgentId) ??
+      scope.sessionId ??
+      nativeAgentId;
+    await streamSessionState(
+      service,
+      key,
+      response,
+      services.shutdown,
+      (signal) => service.read(scope, signal),
+      {
+        agentId: scope.agentId,
+        sessionId: key,
+        original: scope.workspaceRoot,
+        resolution: { kind: 'unavailable', reason: 'Worktree resolution did not respond.' },
+        available: [],
+      },
+      1200,
+    );
+    return;
+  }
+  const snapshot = await service.read(scope, AbortSignal.timeout(3500));
+  response.writeHead(200).end(JSON.stringify(snapshot));
+  return;
+}
+
+export async function handleWorkflowState(
+  parsed: object,
+  response: ServerResponse,
+  services: WorkflowRouteServices,
+) {
+  const scope = worktreeRequest
+    .extend({ command: WorkflowControlCommandSchema.optional() })
+    .parse(parsed);
+  const runtime = services.runtime();
+  const read = () => readWorkflowState(services.runtime(), scope);
+  let snapshot = read();
+  if (!snapshot) {
+    response.writeHead(404).end('{}');
+    return;
+  }
+  const { command } = scope;
+  if (command && runtime) {
+    if (scope.observe)
+      throw new SessionRouteError(400, 'Workflow observation cannot carry a command.');
+    const { session } = runtime.snapshot(snapshot.sessionId);
+    services.activation.register(session.workspaceRoot, session.id);
+    await runtime.openSession({
+      id: session.id,
+      teamSelection: session.teamId,
+      workspaceRoot: session.workspaceRoot,
+    });
+    snapshot = read();
+    if (runtime !== services.runtime() || snapshot?.sessionId !== session.id)
+      throw new SessionRouteError(409, 'The active LTCook Session binding changed.');
+    if ('planId' in command && command.planId && command.planId !== snapshot.workflow?.planId)
+      throw new SessionRouteError(
+        409,
+        'The active Plan changed. Refresh the workflow before retrying.',
+      );
+    const selectedGoal =
+      'goalId' in command
+        ? command.goalId
+        : command.type === 'planning.approve'
+          ? command.goal?.goalId
+          : undefined;
+    if (selectedGoal && selectedGoal !== snapshot.goal?.id)
+      throw new SessionRouteError(
+        409,
+        'The active Goal changed. Refresh the workflow before retrying.',
+      );
+    await runtime.execute(snapshot.sessionId, { kind: 'user' }, command);
+    response.writeHead(200).end(JSON.stringify(read() ?? { kind: 'unavailable' }));
+    return;
+  }
+  const service = services.worktrees;
+  if (scope.observe && service) {
+    await streamSessionState(
+      service,
+      snapshot.sessionId,
+      response,
+      services.shutdown,
+      () => {
+        const current = read();
+        return current && { kind: 'snapshot', snapshot: current };
+      },
+      { kind: 'unavailable' },
+    );
+    return;
+  }
+  if (scope.observe) {
+    response.writeHead(503).end('{}');
+    return;
+  }
+  response.writeHead(200).end(JSON.stringify(snapshot));
+  return;
 }

@@ -17,7 +17,11 @@ import { NativeMemberLifecycle } from './native-member-lifecycle.js';
 import { createPassCommands } from './pass-commands.js';
 import { createTaskCommands, goalReportMissing } from './task-commands.js';
 import { createWorkflowCommands } from './workflow-commands.js';
-import { recordStoredCommand, type CommandReceipt } from './command-outcome.js';
+import {
+  CommandRejectedError,
+  recordStoredCommand,
+  type CommandReceipt,
+} from './command-outcome.js';
 import { NativeWorkflowAuthority, workspacesOverlap } from './native-workflow-authority.js';
 import { safeDocument } from './planning-documents.js';
 import { changeSessionMode, readSessionMode } from './workflow-mode.js';
@@ -2107,7 +2111,8 @@ Task to register: ${input.description}`,
         command.type === 'planning.approve') &&
       !this.initializedSessions.has(sessionId)
     )
-      throw new Error(
+      throw new CommandRejectedError(
+        'state-conflict',
         'Session must be explicitly opened and reconciled before native work or execution approval',
       );
     if (actor.kind === 'agent' && identity === undefined)
@@ -2278,7 +2283,10 @@ Task to register: ${input.description}`,
   ) {
     const executionPass = (passId: string | undefined) => {
       if (!this.scheduler.isActiveExecutionPass(sessionId, passId))
-        throw new Error('Execution work requires an active approved Pass');
+        throw new CommandRejectedError(
+          'state-conflict',
+          'Execution work requires an active approved Pass',
+        );
     };
     if (command.type === 'assignment.create') {
       const task = this.store.getTask(sessionId, command.taskId);

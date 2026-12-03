@@ -4,7 +4,11 @@ import type {
   RuntimeCommand,
   Session,
 } from '../workflow-api/index.js';
-import { CommittedCommandError, type CommandReceipt } from './command-outcome.js';
+import {
+  CommandRejectedError,
+  CommittedCommandError,
+  type CommandReceipt,
+} from './command-outcome.js';
 
 type CommandByType = {
   [Command in RuntimeCommand as Command['type']]: Command;
@@ -38,7 +42,7 @@ export type CommandRoutes<Kind extends CommandType> = {
 
 export function requireLeader(actor: RuntimeActor, leader: boolean): void {
   if (actor.kind === 'agent' && !leader)
-    throw new Error('Only the bound leader may schedule team work');
+    throw new CommandRejectedError('forbidden', 'Only the bound leader may schedule team work');
 }
 
 export class CommandDispatcher {
