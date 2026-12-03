@@ -96,6 +96,14 @@ function loadMcpServerConfigs(
   return servers;
 }
 
+async function loadNativeExtension() {
+  const file = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    import.meta.url.endsWith('.ts') ? 'pi-extension.ts' : 'pi-extension.js',
+  );
+  return (await import(pathToFileURL(file).href)) as typeof import('./pi-extension.js');
+}
+
 async function sessionManagerFor(
   parsed: Args,
   cwd: string,
@@ -268,9 +276,10 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
     sessionManager,
     sessionStartEvent,
   }) => {
-    const guidance = managed
+    const team = managed ? await loadTeam(process.env.LTCOOK_TEAM ?? '') : undefined;
+    const guidance = team
       ? new NativeGuidance(
-          await loadTeam(process.env.LTCOOK_TEAM ?? ''),
+          team,
           process.env.LTCOOK_MEMBER_KEY ?? '',
           process.env.LTCOOK_GUIDANCE_DIR ??
             (() => {
@@ -297,6 +306,30 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         ? await openRepositoryWorkspace(cwd).catch(() => undefined)
         : undefined;
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+    const writableMember = team?.definition.members.some(
+      (member) => member.key === process.env.LTCOOK_MEMBER_KEY && !member.readOnly,
+    );
+    const compressionEnabled =
+      writableMember &&
+      !bugScan &&
+      !parsed.noTools &&
+      process.env.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false';
+    const managedMcp =
+      writableMember &&
+      !bugScan &&
+      !parsed.noTools &&
+      !parsed.noMcp &&
+      !process.env.LTCOOK_EVAL_ARM;
+    const decorateMcpTool =
+      managedMcp && compressionEnabled
+        ? (await loadNativeExtension()).registerMcpOutputTool
+        : undefined;
+    const mcpOutputTools = new Set<string>();
+    const builtinSelected = (name: string) =>
+      !parsed.noBuiltinTools &&
+      !parsed.excludeTools?.length &&
+      (parsed.tools?.includes(name) ||
+        (!parsed.tools && (settingsManager.getDefaultTools()?.includes(name) ?? true)));
     const modelRuntime = await ModelRuntime.create({
       authPath,
       modelsPath: path.join(agentDir, 'models.json'),
@@ -379,14 +412,19 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         additionalPromptTemplatePaths: promptTemplatePaths,
         additionalThemePaths: themePaths,
         extensionFactories: [
-          ...(injectedWorkspaceTools || directPaseoTools
+          ...(injectedWorkspaceTools || directPaseoTools || managedMcp
             ? [
                 {
                   name: 'mcp',
                   builtin: true as const,
+                  replaceable: true,
                   factory: (pi: Parameters<ExtensionFactory>[0]) =>
                     mcpExtension({
                       ...pi,
+                      registerTool: decorateMcpTool
+                        ? (definition) =>
+                            decorateMcpTool(pi.registerTool.bind(pi), mcpOutputTools, definition)
+                        : pi.registerTool.bind(pi),
                       getMcpServers: () =>
                         pi.getMcpServers().map((server) =>
                           injectedWorkspaceTools && server.name === WORKSPACE_MCP_SERVER
@@ -412,35 +450,32 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                 {
                   name: 'ltcook-native',
                   factory: async (pi: Parameters<ExtensionFactory>[0]) => {
-                    const extensionFile = path.join(
-                      path.dirname(fileURLToPath(import.meta.url)),
-                      import.meta.url.endsWith('.ts') ? 'pi-extension.ts' : 'pi-extension.js',
-                    );
                     const {
                       default: activate,
                       activateStandaloneInspect,
                       activateStandaloneRied,
                       activateStandaloneRepoSearch,
-                    } = (await import(
-                      pathToFileURL(extensionFile).href
-                    )) as typeof import('./pi-extension.js');
+                    } = await loadNativeExtension();
                     if (managed) {
-                      const qualifyBash =
-                        !parsed.noTools &&
-                        !parsed.noBuiltinTools &&
-                        !parsed.excludeTools?.length &&
-                        (parsed.tools?.includes('bash') ||
-                          (!parsed.tools &&
-                            (settingsManager.getDefaultTools()?.includes('bash') ?? true)));
                       await activate(
                         pi,
                         () => guidance!.inspection,
                         { nativeSessionId: sessionManager.getSessionId(), servers: mcpServers },
-                        qualifyBash
-                          ? () => ({
-                              commandPrefix: settingsManager.getShellCommandPrefix(),
-                              shellPath: settingsManager.getShellPath(),
-                            })
+                        compressionEnabled
+                          ? {
+                              ...(builtinSelected('bash') && {
+                                bash: () => ({
+                                  commandPrefix: settingsManager.getShellCommandPrefix(),
+                                  shellPath: settingsManager.getShellPath(),
+                                }),
+                              }),
+                              ...(builtinSelected('read') && {
+                                read: () => ({
+                                  autoResizeImages: settingsManager.getImageAutoResize(),
+                                }),
+                              }),
+                              mcp: mcpOutputTools,
+                            }
                           : undefined,
                       );
                     } else if (!injectedWorkspaceTools) {
