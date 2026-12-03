@@ -13,17 +13,14 @@ import {
 } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  beginPassWorktree,
   confirmPassWorktreeReleased,
-  hasGitCheckout,
   inspectPassWorktree,
-  preparePassWorktree,
   worktreeIncarnation,
   type PassWorktreeRecord,
 } from '../integrations/pass-worktree-preparation.js';
-import { resolveDeliverRepository } from '../integrations/deliver-runtime.js';
 import { TeamRegistry } from '../integrations/team-loader.js';
 import { PlanningWorkflow } from './planning.js';
+import { ManagedCheckout } from './managed-checkout.js';
 import { CommandDispatcher, type CommandCaller, type CommandEffect } from './command-dispatch.js';
 import { NativeMemberLifecycle } from './native-member-lifecycle.js';
 import { createPassCommands, passWorktreeRecords } from './pass-commands.js';
@@ -31,12 +28,7 @@ import { createTaskCommands, goalReportMissing } from './task-commands.js';
 import { createWorkflowCommands } from './workflow-commands.js';
 import { recordStoredCommand, type CommandReceipt } from './command-outcome.js';
 import { NativeWorkflowAuthority, workspacesOverlap } from './native-workflow-authority.js';
-import {
-  preparedDocument,
-  readPlanMarkdown,
-  safeDocument,
-  sameCheckout,
-} from './planning-documents.js';
+import { preparedDocument, readPlanMarkdown, safeDocument } from './planning-documents.js';
 import { changeSessionMode, readSessionMode } from './workflow-mode.js';
 import { writeDocumentMarkdown } from './planning-documents.js';
 import { PassScheduler } from './pass-scheduler.js';
@@ -74,9 +66,7 @@ import type {
   Task,
   TeamPackage,
   PlanningRecord,
-  PlanPassSpec,
   NativeTurnObservation,
-  PassCheckoutIntent,
   PassWorktreeResolution,
   DecisionPresentation,
   ToolAuthorization,
@@ -177,7 +167,7 @@ export function createRuntime(options: RuntimeOptions): RuntimeController {
 
 export class RuntimeController implements RuntimeControllerContract {
   private readonly store: CoordinationStore;
-  private readonly preparingWorktrees = new Map<string, Promise<void>>();
+  private readonly checkouts: ManagedCheckout;
   private readonly executionHandoffs = new Map<string, Promise<void>>();
   private readonly deliveryUpdates = new Map<string, boolean>();
   private evaluationPass: { sessionId: string; passId: string } | undefined;
@@ -216,16 +206,28 @@ export class RuntimeController implements RuntimeControllerContract {
     this.agents = options.agents;
     this.onEvent = options.onEvent ?? (() => undefined);
     this.store = new CoordinationStore(options.databasePath);
+    this.checkouts = new ManagedCheckout(this.store, {
+      planning: () => this.planning,
+      isEvaluationPass: (passId) => this.evaluationPass?.passId === passId,
+      hasGoal: (sessionId, passId) => Boolean(this.goalForPass(sessionId, passId)),
+      assertNoChatTurn: (workspace) => this.nativeAuthority.assertNoChatTurn(workspace),
+      passCanRelease: (sessionId, passId, worktree) =>
+        this.passCanRelease(sessionId, passId, worktree),
+      hasDeliverRemovalCheckpoint: (sessionId, passId) =>
+        this.hasDeliverRemovalCheckpoint(sessionId, passId),
+      emit: (event) => this.emit(event),
+    });
     this.nativeAuthority = new NativeWorkflowAuthority(this.store, {
       stateDirectory: options.stateDirectory,
       evaluationSessionId: this.evaluationSessionId,
       session: (id) => this.session(id),
       leaderKey: (session) => this.teamFor(session).definition.leaderKey,
       isReadOnly: (session, memberKey) => this.members.member(session, memberKey).readOnly,
-      checkout: (id, passId, repositoryRoot) => this.checkoutRecord(id, passId, repositoryRoot),
+      checkout: (id, passId, repositoryRoot) =>
+        this.checkouts.checkoutRecord(id, passId, repositoryRoot),
       isInitialized: (id) => this.initializedSessions.has(id),
       isPassActive: (id, passId) => this.scheduler.isActiveExecutionPass(id, passId),
-      checkoutClaimed: (workspace) => this.checkoutClaimed(workspace),
+      checkoutClaimed: (workspace) => this.checkouts.checkoutClaimed(workspace),
     });
     this.members = new NativeMemberLifecycle(this.store, this.agents, {
       memory: options.memory,
@@ -238,17 +240,18 @@ export class RuntimeController implements RuntimeControllerContract {
           .catalog()
           .some(({ teamId: id, status }) => id === teamId && status === 'installed'),
       confirmLaunch: (nativeAgentId) => this.nativeAuthority.confirmLaunch(nativeAgentId),
-      checkoutRequired: (session, passId) => this.checkoutRequired(session, passId),
+      checkoutRequired: (session, passId) => this.checkouts.checkoutRequired(session, passId),
       prepareBugFixMember: (session, key) => this.prepareBugFixMember(session, key),
-      executionPlan: (sessionId, passId) => this.executionPlan(sessionId, passId),
-      checkoutRecord: (sessionId, passId, root) => this.checkoutRecord(sessionId, passId, root),
+      executionPlan: (sessionId, passId) => this.checkouts.executionPlan(sessionId, passId),
+      checkoutRecord: (sessionId, passId, root) =>
+        this.checkouts.checkoutRecord(sessionId, passId, root),
       prepareCheckout: (session, plan, passId, root) =>
-        this.prepareCheckout(session, plan, passId, root),
+        this.checkouts.prepareCheckout(session, plan, passId, root),
       resolvePassCheckout: (session, passId, signal, root) =>
-        this.resolvePassCheckout(session, passId, signal, root),
+        this.checkouts.resolvePassCheckout(session, passId, signal, root),
       deliveryReviewTask: (sessionId, passId, root) =>
         this.deliveryReviewTask(sessionId, passId, root),
-      checkoutId: (sessionId, passId, root) => this.checkoutId(sessionId, passId, root),
+      checkoutId: (sessionId, passId, root) => this.checkouts.checkoutId(sessionId, passId, root),
       emit: (event) => this.emit(event),
       deliverAssignment: (assignment) => this.deliverAssignment(assignment),
     });
@@ -267,13 +270,16 @@ export class RuntimeController implements RuntimeControllerContract {
       prepareCheckout: async (session, record) => {
         const checkout = record.preparationCheckout;
         if (!checkout) return;
-        await this.prepareRepositoryCheckout(
+        await this.checkouts.prepareRepositoryCheckout(
           session,
-          this.preparationCheckoutId(record.id),
+          this.checkouts.preparationCheckoutId(record.id),
           session.workspaceRoot,
           checkout,
         );
-        const ready = this.checkoutRecord(session.id, this.preparationCheckoutId(record.id));
+        const ready = this.checkouts.checkoutRecord(
+          session.id,
+          this.checkouts.preparationCheckoutId(record.id),
+        );
         if (!ready?.incarnation) throw new Error('The prepared checkout identity is unavailable');
         this.planning.adoptCheckout(session.id, record.id, checkout.path, ready.incarnation);
       },
@@ -358,14 +364,14 @@ export class RuntimeController implements RuntimeControllerContract {
           : undefined,
       completesAfterReview: (session) => session.teamId !== bugHunterTeamId,
       reviewBeforeIntegration: (session, pass) =>
-        session.teamId !== bugHunterTeamId && this.checkoutRequired(session, pass.id),
+        session.teamId !== bugHunterTeamId && this.checkouts.checkoutRequired(session, pass.id),
       reviewRepositories: (session, pass) =>
-        this.passSpec(session.id, pass.id)?.repositories.map(({ root }) => root) ?? [],
+        this.checkouts.passSpec(session.id, pass.id)?.repositories.map(({ root }) => root) ?? [],
       reviewedCheckoutCurrent: async (session, task) => {
         if (!task.passId) return false;
-        const [repository] = this.passSpec(session.id, task.passId)?.repositories ?? [];
+        const [repository] = this.checkouts.passSpec(session.id, task.passId)?.repositories ?? [];
         const root = task.repositoryRoot ?? repository?.root ?? session.workspaceRoot;
-        const record = this.checkoutRecord(session.id, task.passId, root);
+        const record = this.checkouts.checkoutRecord(session.id, task.passId, root);
         if (!record?.reviewedHead) return false;
         if (record.state === 'released') return record.integratedRevision !== undefined;
         if (
@@ -400,10 +406,11 @@ export class RuntimeController implements RuntimeControllerContract {
       store: this.store,
       executionAllowed: (sessionId: string, passId: string) =>
         this.executionAllowed(sessionId, passId),
-      executionPlan: (sessionId: string, passId: string) => this.executionPlan(sessionId, passId),
-      passSpec: (sessionId: string, passId: string) => this.passSpec(sessionId, passId),
+      executionPlan: (sessionId: string, passId: string) =>
+        this.checkouts.executionPlan(sessionId, passId),
+      passSpec: (sessionId: string, passId: string) => this.checkouts.passSpec(sessionId, passId),
       checkoutRecord: (sessionId: string, passId: string, root?: string) =>
-        this.checkoutRecord(sessionId, passId, root),
+        this.checkouts.checkoutRecord(sessionId, passId, root),
       teamFor: (sessionId: string) => this.teamFor(sessionId),
       emit: (event: RuntimeEvent) => this.emit(event),
     };
@@ -422,13 +429,13 @@ export class RuntimeController implements RuntimeControllerContract {
           agents: this.agents,
           subagents: this.members.subagents,
           evaluationSessionId: this.evaluationSessionId,
-          checkoutRequired: (session, passId) => this.checkoutRequired(session, passId),
+          checkoutRequired: (session, passId) => this.checkouts.checkoutRequired(session, passId),
           passAgents: (id) => this.members.passAgents(id),
           executionBinding: (session, task, key) =>
             this.members.executionBinding(session, task, key),
           ensureMember: (session, key) => this.members.ensureMember(session, key),
           resolvePassCheckout: (session, passId, signal, root) =>
-            this.resolvePassCheckout(session, passId, signal, root),
+            this.checkouts.resolvePassCheckout(session, passId, signal, root),
           member: (session, key) => this.members.member(session, key),
           goalForPass: (id, passId) => this.goalForPass(id, passId),
           activeBugHunterTask: (id, agentId) => this.activeBugHunterTask(id, agentId),
@@ -550,12 +557,12 @@ export class RuntimeController implements RuntimeControllerContract {
         throw new Error('Cleanup requires its own authorized Task after integration.');
       if (action === 'abandon')
         throw new Error('Abandonment requires explicit user authorization.');
-      const plan = this.executionPlan(sessionId, passId);
+      const plan = this.checkouts.executionPlan(sessionId, passId);
       const repositoryRoot =
         task.repositoryRoot ??
-        this.passSpec(sessionId, passId)?.repositories[0]?.root ??
+        this.checkouts.passSpec(sessionId, passId)?.repositories[0]?.root ??
         session.workspaceRoot;
-      const checkout = this.checkoutRecord(sessionId, passId, repositoryRoot);
+      const checkout = this.checkouts.checkoutRecord(sessionId, passId, repositoryRoot);
       if (!checkout || (scoped && scoped.workspaceRoot !== checkout.intent.path))
         throw new Error('Deliver requires the current approved Pass checkout.');
       const removing =
@@ -594,8 +601,8 @@ export class RuntimeController implements RuntimeControllerContract {
       );
     if (preparations.length === 1) {
       const plan = preparations[0]!;
-      const passId = this.preparationCheckoutId(plan.id);
-      const checkout = this.checkoutRecord(sessionId, passId);
+      const passId = this.checkouts.preparationCheckoutId(plan.id);
+      const checkout = this.checkouts.checkoutRecord(sessionId, passId);
       if (
         checkout &&
         plan.stage === 'abandoned' &&
@@ -651,7 +658,7 @@ export class RuntimeController implements RuntimeControllerContract {
         .filter(
           (record) =>
             record.passId &&
-            this.executionPlan(sessionId, record.passId) &&
+            this.checkouts.executionPlan(sessionId, record.passId) &&
             (Boolean(record.abandoned) ||
               (record.state === 'released' && record.integratedRevision !== undefined) ||
               (action !== 'abandon' &&
@@ -667,7 +674,7 @@ export class RuntimeController implements RuntimeControllerContract {
         if (action === 'abandon' && !checkout.abandoned)
           throw new Error('Abandonment requires explicit user authorization.');
         const passId = checkout.passId!;
-        const plan = this.executionPlan(sessionId, passId)!;
+        const plan = this.checkouts.executionPlan(sessionId, passId)!;
         const binding = this.boundDelivery(
           session,
           nativeAgentId,
@@ -764,8 +771,8 @@ export class RuntimeController implements RuntimeControllerContract {
     const plan = checkout.id.startsWith('preparation:')
       ? this.planning
           .list(session.id)
-          .find((record) => this.preparationCheckoutId(record.id) === checkout.id)
-      : this.executionPlan(session.id, checkout.passId);
+          .find((record) => this.checkouts.preparationCheckoutId(record.id) === checkout.id)
+      : this.checkouts.executionPlan(session.id, checkout.passId);
     if (!plan) throw new Error('The publication scope is not authorized.');
     const abandoned = Boolean(checkout.abandoned || plan.stage === 'abandoned');
     if (plan.preparationOnly && !abandoned && action !== 'status')
@@ -910,7 +917,7 @@ export class RuntimeController implements RuntimeControllerContract {
     passId: string,
     repositoryRoot?: string,
   ): boolean {
-    const record = this.checkoutRecord(sessionId, passId, repositoryRoot);
+    const record = this.checkouts.checkoutRecord(sessionId, passId, repositoryRoot);
     return this.deliverJournal({
       sessionId,
       passId,
@@ -930,7 +937,8 @@ export class RuntimeController implements RuntimeControllerContract {
     const incompleteTasks = taskGateBlockers(this.store, binding.sessionId, task).length;
     const team = this.teamFor(binding.sessionId).definition.reviewPolicy;
     const gate = this.deliveryReviewTask(binding.sessionId, pass.id, binding.repositoryRoot);
-    const multiple = (this.passSpec(binding.sessionId, pass.id)?.repositories.length ?? 0) > 1;
+    const multiple =
+      (this.checkouts.passSpec(binding.sessionId, pass.id)?.repositories.length ?? 0) > 1;
     const review = this.store.listReviews(binding.sessionId).findLast((item) => {
       if (
         item.passId !== pass.id ||
@@ -940,7 +948,11 @@ export class RuntimeController implements RuntimeControllerContract {
         return false;
       return this.store.getAssignment(binding.sessionId, item.assignmentId).taskId === gate?.id;
     });
-    const checkout = this.checkoutRecord(binding.sessionId, pass.id, binding.repositoryRoot);
+    const checkout = this.checkouts.checkoutRecord(
+      binding.sessionId,
+      pass.id,
+      binding.repositoryRoot,
+    );
     const candidateMatches = checkout?.reviewedHead === head;
     const reviewAccepted =
       (!team.required && !gate) ||
@@ -981,7 +993,7 @@ export class RuntimeController implements RuntimeControllerContract {
     if (!this.deliverVerification(binding, proof.head).passed)
       throw new Error('Deliver integration evidence no longer matches Core Task acceptance.');
     this.store.putRecord(binding.sessionId, deliverIntegrationRecords, {
-      id: this.checkoutId(binding.sessionId, binding.passId, binding.repositoryRoot),
+      id: this.checkouts.checkoutId(binding.sessionId, binding.passId, binding.repositoryRoot),
       ...proof,
     });
   }
@@ -990,11 +1002,15 @@ export class RuntimeController implements RuntimeControllerContract {
     binding: Pick<DeliverBinding, 'sessionId' | 'passId'> &
       Partial<Pick<DeliverBinding, 'repositoryRoot'>>,
   ): DeliverIntegrationProof | undefined {
-    const checkout = this.checkoutRecord(binding.sessionId, binding.passId, binding.repositoryRoot);
+    const checkout = this.checkouts.checkoutRecord(
+      binding.sessionId,
+      binding.passId,
+      binding.repositoryRoot,
+    );
     const record = this.store.record<DeliverIntegrationProof & { id: string }>(
       binding.sessionId,
       deliverIntegrationRecords,
-      this.checkoutId(binding.sessionId, binding.passId, binding.repositoryRoot),
+      this.checkouts.checkoutId(binding.sessionId, binding.passId, binding.repositoryRoot),
     );
     return checkout?.reviewedHead === record?.head ? record : undefined;
   }
@@ -1011,7 +1027,7 @@ export class RuntimeController implements RuntimeControllerContract {
       const anchor = workflowAnchorCheckout(
         plan,
         this.store.records<PassWorktreeRecord>(binding.sessionId, passWorktreeRecords),
-        this.preparationCheckoutId(plan.id),
+        this.checkouts.preparationCheckoutId(plan.id),
         goal?.skippedPassIds,
       );
       if (binding.scopeId !== (anchor?.deliveryScopeId ?? anchor?.id) || input.body !== undefined)
@@ -1207,7 +1223,7 @@ export class RuntimeController implements RuntimeControllerContract {
     const primary = workflowAnchorCheckout(
       plan,
       checkouts,
-      this.preparationCheckoutId(plan.id),
+      this.checkouts.preparationCheckoutId(plan.id),
       goal?.skippedPassIds,
     );
     const anchorScope = primary?.deliveryScopeId ?? primary?.id;
@@ -1441,7 +1457,11 @@ export class RuntimeController implements RuntimeControllerContract {
   ): Promise<void> {
     const pass = this.store.getPass(binding.sessionId, binding.passId);
     const proof = this.deliverIntegration(binding);
-    const record = this.checkoutRecord(binding.sessionId, binding.passId, binding.repositoryRoot);
+    const record = this.checkouts.checkoutRecord(
+      binding.sessionId,
+      binding.passId,
+      binding.repositoryRoot,
+    );
     const task = this.store.getTask(binding.sessionId, binding.taskId);
     if (
       (task.phase === 'cleanup' ? pass.status !== 'running' : pass.status !== 'completed') ||
@@ -1463,7 +1483,11 @@ export class RuntimeController implements RuntimeControllerContract {
     binding: DeliverBinding,
     trackedDocuments: ReadonlySet<string> = new Set(),
   ): void {
-    const checkout = this.checkoutRecord(binding.sessionId, binding.passId, binding.repositoryRoot);
+    const checkout = this.checkouts.checkoutRecord(
+      binding.sessionId,
+      binding.passId,
+      binding.repositoryRoot,
+    );
     if (!checkout || checkout.incarnation !== worktreeIncarnation(binding.worktree))
       throw new Error('The cleanup checkout changed identity');
     const current = path.join(binding.worktree, 'agents/draft-pr');
@@ -1520,7 +1544,11 @@ export class RuntimeController implements RuntimeControllerContract {
 
   async requireAbandonedCheckoutIdle(binding: DeliverBinding): Promise<boolean> {
     if (binding.phase !== 'abandoned' || !binding.planId) return false;
-    const checkout = this.checkoutRecord(binding.sessionId, binding.passId, binding.repositoryRoot);
+    const checkout = this.checkouts.checkoutRecord(
+      binding.sessionId,
+      binding.passId,
+      binding.repositoryRoot,
+    );
     if (
       !checkout ||
       checkout.state !== 'ready' ||
@@ -1551,7 +1579,11 @@ export class RuntimeController implements RuntimeControllerContract {
 
   async finishAbandonedCheckout(binding: DeliverBinding): Promise<void> {
     if (binding.phase !== 'abandoned') throw new Error('Checkout is not explicitly abandoned');
-    const checkout = this.checkoutRecord(binding.sessionId, binding.passId, binding.repositoryRoot);
+    const checkout = this.checkouts.checkoutRecord(
+      binding.sessionId,
+      binding.passId,
+      binding.repositoryRoot,
+    );
     if (!checkout) return;
     const observed = await inspectPassWorktree(binding.repositoryRoot, checkout);
     if (observed.entry || existsSync(binding.worktree))
@@ -1568,7 +1600,11 @@ export class RuntimeController implements RuntimeControllerContract {
     proof: DeliverIntegrationProof,
     signal?: AbortSignal,
   ): Promise<PassWorktreeRecord> {
-    const record = this.checkoutRecord(binding.sessionId, binding.passId, binding.repositoryRoot);
+    const record = this.checkouts.checkoutRecord(
+      binding.sessionId,
+      binding.passId,
+      binding.repositoryRoot,
+    );
     if (
       (record?.state !== 'ready' && record?.state !== 'released') ||
       record.reviewedHead !== proof.head ||
@@ -1626,13 +1662,17 @@ export class RuntimeController implements RuntimeControllerContract {
 
   async prepareDeliverCheckout(binding: DeliverBinding): Promise<void> {
     const session = this.session(binding.sessionId);
-    const plan = this.executionPlan(session.id, binding.passId);
+    const plan = this.checkouts.executionPlan(session.id, binding.passId);
     if (plan?.stage !== 'approved') throw new Error('The approved Pass checkout is unavailable.');
-    await this.prepareCheckout(session, plan, binding.passId);
+    await this.checkouts.prepareCheckout(session, plan, binding.passId);
   }
 
   async observeDeliverCheckout(binding: DeliverBinding, signal: AbortSignal): Promise<boolean> {
-    const record = this.checkoutRecord(binding.sessionId, binding.passId, binding.repositoryRoot);
+    const record = this.checkouts.checkoutRecord(
+      binding.sessionId,
+      binding.passId,
+      binding.repositoryRoot,
+    );
     if (record?.state !== 'ready') return false;
     const observed = await inspectPassWorktree(binding.repositoryRoot, record, signal);
     return Boolean(
@@ -1719,232 +1759,16 @@ export class RuntimeController implements RuntimeControllerContract {
       return false;
     if (!plan) return true;
     if (!plan.documentCheckout) return true;
-    const checkout = this.checkoutRecord(session.id, this.preparationCheckoutId(plan.id));
+    const checkout = this.checkouts.checkoutRecord(
+      session.id,
+      this.checkouts.preparationCheckoutId(plan.id),
+    );
     return Boolean(
       checkout?.state === 'ready' &&
       checkout.incarnation &&
       checkout.intent.path === plan.documentCheckout &&
       worktreeIncarnation(plan.documentCheckout) === checkout.incarnation,
     );
-  }
-
-  private executionPlan(sessionId: string, passId: string): PlanningRecord | undefined {
-    return this.planning
-      .list(sessionId)
-      .find((record) => record.passId === passId || record.passIds?.includes(passId));
-  }
-
-  private passSpec(sessionId: string, passId: string): PlanPassSpec | undefined {
-    const plan = this.executionPlan(sessionId, passId);
-    const index = plan?.passIds?.indexOf(passId) ?? -1;
-    return index < 0 ? undefined : plan?.passSpecs?.[index];
-  }
-
-  private preparationCheckoutId(planId: string): string {
-    return `preparation:${planId}`;
-  }
-
-  private checkoutId(sessionId: string, passId: string, repositoryRoot?: string): string {
-    return (this.passSpec(sessionId, passId)?.repositories.length ?? 0) > 1 && repositoryRoot
-      ? JSON.stringify([passId, repositoryRoot])
-      : passId;
-  }
-
-  private checkoutRecord(sessionId: string, passId: string, repositoryRoot?: string) {
-    const id = this.checkoutId(sessionId, passId, repositoryRoot);
-    return this.store.record<PassWorktreeRecord>(sessionId, passWorktreeRecords, id);
-  }
-
-  private checkoutRequired(session: Session, passId: string) {
-    const repositories = this.passSpec(session.id, passId)?.repositories;
-    return (
-      this.evaluationPass?.passId !== passId &&
-      session.teamId !== bugHunterTeamId &&
-      (this.checkoutRecord(session.id, passId) !== undefined ||
-        !!repositories?.length ||
-        (!this.goalForPass(session.id, passId) && hasGitCheckout(session.workspaceRoot)))
-    );
-  }
-
-  private async prepareCheckout(
-    session: Session,
-    plan: PlanningRecord,
-    passId: string,
-    repositoryRoot?: string,
-  ) {
-    const spec = this.passSpec(session.id, passId);
-    const repositories =
-      spec?.repositories ??
-      (plan.checkout
-        ? [{ root: session.workspaceRoot, checkout: plan.checkout, baseFromPass: undefined }]
-        : []);
-    if (!repositories.length)
-      throw new Error('Approve the exact Pass checkout before implementation dispatch');
-    for (const { root, checkout, baseFromPass } of repositories) {
-      if (repositoryRoot && repositoryRoot !== root) continue;
-      let intent = checkout;
-      if (baseFromPass) {
-        const dependencyIndex = plan.passSpecs?.findIndex(({ key }) => key === baseFromPass) ?? -1;
-        const dependency = plan.passIds?.[dependencyIndex];
-        const integrated =
-          dependency && this.checkoutRecord(session.id, dependency, root)?.integratedRevision;
-        if (!integrated)
-          throw new Error('The previous Pass has no confirmed integration for this repository');
-        intent = { ...checkout, startRevision: integrated };
-      }
-      await this.prepareRepositoryCheckout(session, passId, root, intent, plan.id);
-    }
-  }
-
-  private checkoutClaimed(
-    workspace: string,
-    candidate?: { sessionId: string; id: string; record: PassWorktreeRecord },
-  ): boolean {
-    return this.store
-      .listSessions()
-      .some(({ id }) =>
-        this.store
-          .records<PassWorktreeRecord>(id, passWorktreeRecords)
-          .some(
-            (record) =>
-              (candidate?.sessionId !== id || candidate.id !== record.id) &&
-              record.state !== 'released' &&
-              (workspacesOverlap(canonicalWorkspace(record.intent.path), workspace) ||
-                (candidate?.record.repository === record.repository &&
-                  candidate.record.intent.branch === record.intent.branch)),
-          ),
-      );
-  }
-
-  private async prepareRepositoryCheckout(
-    session: Session,
-    passId: string,
-    repositoryRoot: string,
-    checkout: PassCheckoutIntent,
-    planId?: string,
-  ) {
-    const id = this.checkoutId(session.id, passId, repositoryRoot);
-    const existing = this.preparingWorktrees.get(id);
-    if (existing) return existing;
-    const operation = (async () => {
-      let record = this.checkoutRecord(session.id, passId, repositoryRoot);
-      if (record?.state === 'released') throw new Error('The approved checkout has been released');
-      const earlyId = planId && this.preparationCheckoutId(planId);
-      const early = earlyId && earlyId !== id && this.checkoutRecord(session.id, earlyId);
-      if (early && early.state === 'ready' && early.intent.path === checkout.path) {
-        const verified = await inspectPassWorktree(repositoryRoot, early);
-        if (
-          !sameCheckout(early.intent, checkout) ||
-          !verified.entry ||
-          verified.identity !== early.identity ||
-          verified.incarnation !== early.incarnation
-        )
-          throw new Error('The prepared checkout does not match the approved Plan');
-        if (record?.state === 'ready' && record.incarnation !== early.incarnation)
-          throw new Error('The recorded Pass checkout and preparation checkout differ');
-        if (record?.state !== 'ready')
-          this.store.putRecord(session.id, passWorktreeRecords, {
-            ...early,
-            id,
-            passId,
-            repositoryRoot,
-            deliveryScopeId: early.deliveryScopeId ?? early.id,
-          });
-        this.store.putRecord(session.id, passWorktreeRecords, { ...early, state: 'released' });
-        this.emit({ type: 'worktree.changed', sessionId: session.id });
-        return;
-      }
-      if (record?.state === 'ready') return;
-      if (!record) {
-        record = {
-          ...(await beginPassWorktree(repositoryRoot, id, checkout)),
-          passId,
-          repositoryRoot,
-          remoteRepository: await resolveDeliverRepository(
-            repositoryRoot,
-            checkout.kind === 'adopt' ? checkout.path : undefined,
-            AbortSignal.timeout(10_000),
-          ),
-        };
-        const workspace = canonicalWorkspace(checkout.path);
-        this.nativeAuthority.assertNoChatTurn(workspace);
-        if (this.checkoutClaimed(workspace, { sessionId: session.id, id, record }))
-          throw new Error('The checkout or branch belongs to another Pass');
-        this.store.putRecord(session.id, passWorktreeRecords, record);
-        this.emit({ type: 'worktree.changed', sessionId: session.id });
-      }
-      const ready = await preparePassWorktree(repositoryRoot, record);
-      this.store.putRecord(session.id, passWorktreeRecords, ready);
-      this.emit({ type: 'worktree.changed', sessionId: session.id });
-    })();
-    this.preparingWorktrees.set(id, operation);
-    try {
-      await operation;
-    } finally {
-      this.preparingWorktrees.delete(id);
-    }
-  }
-
-  private async resolvePassCheckout(
-    session: Session,
-    passId: string,
-    signal?: AbortSignal,
-    repositoryRoot?: string,
-  ): Promise<PassWorktreeResolution> {
-    const repositories = this.passSpec(session.id, passId)?.repositories;
-    if (!repositoryRoot && (repositories?.length ?? 0) > 1)
-      return { kind: 'ambiguous', passId, reason: 'Select the repository assigned to this Task' };
-    const root = repositoryRoot ?? repositories?.[0]?.root ?? session.workspaceRoot;
-    const record = this.checkoutRecord(session.id, passId, root);
-    if (record?.state === 'released' || !this.checkoutRequired(session, passId))
-      return { kind: 'original', path: session.workspaceRoot };
-    if (!record || record.state === 'preparing')
-      return {
-        kind: 'pending',
-        passId,
-        reason:
-          this.store
-            .listTasks(session.id)
-            .find(
-              (task) => task.passId === passId && task.requestId?.endsWith(':execution-handoff'),
-            )?.blocker ?? 'The approved Pass checkout is awaiting preparation',
-      };
-    try {
-      const { identity, incarnation, entry } = await inspectPassWorktree(root, record, signal);
-      if (
-        !entry &&
-        record.reviewedHead &&
-        this.store.getPass(session.id, passId).status === 'completed' &&
-        !this.hasDeliverRemovalCheckpoint(session.id, passId) &&
-        (await this.passCanRelease(session.id, passId, record.intent.path))
-      ) {
-        const released = await confirmPassWorktreeReleased(root, record, undefined, signal).then(
-          () => true,
-          () => false,
-        );
-        if (released) {
-          this.store.putRecord(session.id, passWorktreeRecords, { ...record, state: 'released' });
-          this.emit({ type: 'worktree.changed', sessionId: session.id });
-          return { kind: 'original', path: session.workspaceRoot };
-        }
-      }
-      if (!identity || identity !== record.identity || incarnation !== record.incarnation)
-        return {
-          kind: 'invalid',
-          passId,
-          reason: 'The Pass checkout is missing or has changed identity',
-        };
-      return {
-        kind: 'assigned',
-        passId,
-        path: record.intent.path,
-        branch: record.intent.branch,
-        repositoryRoot: root,
-        identity,
-      };
-    } catch {
-      return { kind: 'unavailable', passId, reason: 'The Pass checkout could not be verified' };
-    }
   }
 
   async resolvePassWorktree(
@@ -1964,7 +1788,7 @@ export class RuntimeController implements RuntimeControllerContract {
       if (
         !task?.passId ||
         task.workType !== 'task.execute' ||
-        this.checkoutRecord(sessionId, task.passId)?.state === 'released'
+        this.checkouts.checkoutRecord(sessionId, task.passId)?.state === 'released'
       )
         continue;
       history.add(task.passId);
@@ -1977,7 +1801,7 @@ export class RuntimeController implements RuntimeControllerContract {
     const scope = this.members
       .passAgents(sessionId)
       .find((binding) => binding.nativeAgentId === nativeAgentId);
-    if (scope && this.checkoutRecord(sessionId, scope.passId)?.state !== 'released')
+    if (scope && this.checkouts.checkoutRecord(sessionId, scope.passId)?.state !== 'released')
       history.add(scope.passId);
     if (this.members.leaderBinding(session)?.nativeAgentId === nativeAgentId) {
       for (const task of tasks.values()) {
@@ -1985,7 +1809,7 @@ export class RuntimeController implements RuntimeControllerContract {
           task.passId &&
           task.requestId?.endsWith(':execution-handoff') &&
           this.store.getPass(sessionId, task.passId).status === 'running' &&
-          this.checkoutRecord(sessionId, task.passId)?.state !== 'released'
+          this.checkouts.checkoutRecord(sessionId, task.passId)?.state !== 'released'
         )
           active.add(task.passId);
       }
@@ -1994,7 +1818,8 @@ export class RuntimeController implements RuntimeControllerContract {
     if (passes.size > 1)
       return { kind: 'ambiguous', reason: 'The agent has multiple Pass associations' };
     const passId = passes.values().next().value;
-    if (passId) return this.resolvePassCheckout(session, passId, signal, scope?.repositoryRoot);
+    if (passId)
+      return this.checkouts.resolvePassCheckout(session, passId, signal, scope?.repositoryRoot);
     if (this.members.leaderBinding(session)?.nativeAgentId === nativeAgentId) {
       const preparing = this.planning
         .list(sessionId)
@@ -2003,9 +1828,9 @@ export class RuntimeController implements RuntimeControllerContract {
             preparationCheckout && stage !== 'approved' && stage !== 'rejected',
         );
       if (preparing.length === 1)
-        return this.resolvePassCheckout(
+        return this.checkouts.resolvePassCheckout(
           session,
-          this.preparationCheckoutId(preparing[0]!.id),
+          this.checkouts.preparationCheckoutId(preparing[0]!.id),
           signal,
         );
     }
@@ -2893,7 +2718,7 @@ Task to register: ${input.description}`,
     if (
       goal &&
       (!goal.approvedLink ||
-        goal.approvedLink.revision !== this.executionPlan(sessionId, passId)?.revision ||
+        goal.approvedLink.revision !== this.checkouts.executionPlan(sessionId, passId)?.revision ||
         !['pursuing', 'pausing', 'blocked'].includes(goal.status) ||
         goal.skippedPassIds.includes(passId))
     )
@@ -2902,7 +2727,7 @@ Task to register: ${input.description}`,
   }
 
   private goalForPass(sessionId: string, passId: string): GoalRecord | undefined {
-    const plan = this.executionPlan(sessionId, passId);
+    const plan = this.checkouts.executionPlan(sessionId, passId);
     if (!plan) return;
     const goal = this.goals.forPlan(sessionId, plan.id);
     const presentation = this.planning.presented(sessionId, plan.id);
@@ -2910,11 +2735,11 @@ Task to register: ${input.description}`,
   }
 
   private goalDeliveryAccepted(sessionId: string, passId: string): boolean {
-    const repositories = this.passSpec(sessionId, passId)?.repositories;
+    const repositories = this.checkouts.passSpec(sessionId, passId)?.repositories;
     if (!repositories) return false;
     const tasks = this.store.listTasks(sessionId).filter((task) => task.passId === passId);
     return repositories.every(({ root }) => {
-      const record = this.checkoutRecord(sessionId, passId, root);
+      const record = this.checkouts.checkoutRecord(sessionId, passId, root);
       if (record?.state !== 'released' || !record.integratedRevision) return false;
       const accepted = tasks.filter(
         (task) =>
@@ -2948,7 +2773,7 @@ Task to register: ${input.description}`,
     if (!passId) return true;
     const goal = this.goalForPass(sessionId, passId);
     if (!goal) return true;
-    const plan = this.executionPlan(sessionId, passId);
+    const plan = this.checkouts.executionPlan(sessionId, passId);
     return Boolean(
       goal.approvedLink &&
       plan &&
@@ -3005,7 +2830,7 @@ Task to register: ${input.description}`,
     plan: PlanningRecord,
   ): DeliverRecord | undefined {
     const scopeIds = new Set([
-      this.preparationCheckoutId(plan.id),
+      this.checkouts.preparationCheckoutId(plan.id),
       ...this.store
         .records<PassWorktreeRecord>(goal.sessionId, passWorktreeRecords)
         .filter(({ passId }) => passId && plan.passIds?.includes(passId))
@@ -3319,7 +3144,7 @@ Task to register: ${input.description}`,
       if (!binding)
         throw new RiedAccessError('forbidden', 'Native identity is not bound to this Session');
       if ('passId' in binding) {
-        const checkout = await this.resolvePassCheckout(
+        const checkout = await this.checkouts.resolvePassCheckout(
           session,
           binding.passId,
           undefined,
@@ -3424,7 +3249,7 @@ Task to register: ${input.description}`,
         leaderId && leader?.state === 'bound'
           ? this.members.observedAgent(leaderId)?.workspaceRoot
           : undefined,
-      preparationId: (planId) => this.preparationCheckoutId(planId),
+      preparationId: (planId) => this.checkouts.preparationCheckoutId(planId),
       presented: (planId) => this.planning.presented(sessionId, planId),
       goal: (planId) => this.goals.forPlan(sessionId, planId),
       goalRevision: (goalId, revision) => {
@@ -3580,7 +3405,7 @@ Task to register: ${input.description}`,
     for (const pass of this.store.listPasses(session.id)) {
       if (pass.status !== 'completed' || !this.passAssignmentsSettled(session.id, pass.id))
         continue;
-      const record = this.checkoutRecord(session.id, pass.id);
+      const record = this.checkouts.checkoutRecord(session.id, pass.id);
       if (record?.state !== 'ready' || record.reviewedHead) continue;
       const verified = await inspectPassWorktree(
         record.repositoryRoot ?? session.workspaceRoot,
@@ -3590,7 +3415,7 @@ Task to register: ${input.description}`,
         verified?.identity === record.identity &&
         verified?.incarnation === record.incarnation &&
         verified?.entry?.head &&
-        this.checkoutRecord(session.id, pass.id)?.state === 'ready'
+        this.checkouts.checkoutRecord(session.id, pass.id)?.state === 'ready'
       )
         this.store.putRecord(session.id, passWorktreeRecords, {
           ...record,
@@ -3872,7 +3697,7 @@ Task to register: ${input.description}`,
     const steps = this.store
       .listSteps(sessionId)
       .filter(({ taskId, status }) => taskId === task.id && status === 'running');
-    const plans = task.passId ? this.executionPlan(sessionId, task.passId) : undefined;
+    const plans = task.passId ? this.checkouts.executionPlan(sessionId, task.passId) : undefined;
     return {
       scope: {
         sessionId,
@@ -3903,7 +3728,7 @@ Task to register: ${input.description}`,
       task.workType === 'task.execute' &&
       task.phase !== 'cleanup' &&
       !task.requestId?.endsWith(':execution-handoff') &&
-      this.checkoutRequired(session, task.passId);
+      this.checkouts.checkoutRequired(session, task.passId);
     const leader = this.store
       .listBindings(session.id)
       .find(
@@ -3960,7 +3785,7 @@ Task to register: ${input.description}`,
         return;
     }
     if (executionCheckout && task.passId) {
-      const verified = await this.resolvePassCheckout(
+      const verified = await this.checkouts.resolvePassCheckout(
         session,
         task.passId,
         undefined,
@@ -4101,15 +3926,15 @@ Task to register: ${input.description}`,
           'Leader receives the approved Plan/Pass, schedules execution Tasks, and reports the scheduling handoff.',
       });
     if (task.status === 'completed') return;
-    const spec = this.passSpec(session.id, passId);
+    const spec = this.checkouts.passSpec(session.id, passId);
     if (
-      (this.checkoutRequired(session, passId) || record.checkout) &&
+      (this.checkouts.checkoutRequired(session, passId) || record.checkout) &&
       (spec?.repositories.length ?? 1) <= 1
     ) {
       this.emit({ type: 'worktree.changed', sessionId: session.id });
       try {
-        await this.prepareCheckout(session, record, passId);
-        const verified = await this.resolvePassCheckout(session, passId);
+        await this.checkouts.prepareCheckout(session, record, passId);
+        const verified = await this.checkouts.resolvePassCheckout(session, passId);
         if (verified.kind !== 'assigned')
           throw new Error(
             'reason' in verified ? verified.reason : 'The Pass checkout was released',
@@ -4337,7 +4162,10 @@ Task to register: ${input.description}`,
           return { allowed: false, reason: 'The read path is outside the authorized workspace' };
         }
         if (plan.documentCheckout) {
-          const checkout = this.checkoutRecord(sessionId, this.preparationCheckoutId(plan.id));
+          const checkout = this.checkouts.checkoutRecord(
+            sessionId,
+            this.checkouts.preparationCheckoutId(plan.id),
+          );
           if (
             !checkout?.incarnation ||
             checkout.intent.path !== plan.documentCheckout ||
@@ -4456,7 +4284,11 @@ Task to register: ${input.description}`,
       };
     if ('passId' in binding) {
       const scoped = binding;
-      const checkout = this.checkoutRecord(sessionId, scoped.passId, scoped.repositoryRoot);
+      const checkout = this.checkouts.checkoutRecord(
+        sessionId,
+        scoped.passId,
+        scoped.repositoryRoot,
+      );
       if (
         checkout?.state !== 'ready' ||
         scoped.workspaceRoot !== checkout.intent.path ||
@@ -4502,7 +4334,10 @@ Task to register: ${input.description}`,
       for (const plan of this.planning.list(sessionId)) {
         if (!plan.documentCheckout || !['preparing', 'prefill', 'finalize'].includes(plan.stage))
           continue;
-        const checkout = this.checkoutRecord(sessionId, this.preparationCheckoutId(plan.id));
+        const checkout = this.checkouts.checkoutRecord(
+          sessionId,
+          this.checkouts.preparationCheckoutId(plan.id),
+        );
         if (
           checkout?.state !== 'ready' ||
           checkout.intent.path !== plan.documentCheckout ||
@@ -4529,7 +4364,9 @@ Task to register: ${input.description}`,
     if (
       this.store
         .listPasses(sessionId)
-        .some((pass) => pass.status === 'running' && this.checkoutRequired(session, pass.id))
+        .some(
+          (pass) => pass.status === 'running' && this.checkouts.checkoutRequired(session, pass.id),
+        )
     ) {
       const auth = this.planning.authorizeBoundTool(session, nativeAgentId, toolName, input, false);
       return auth.allowed
