@@ -301,7 +301,7 @@ const sessionRoutes = {
       throw new Error('sessionId and a valid runtime command are required');
     const metadataRecovery =
       actor.kind === 'user' &&
-      ['mode.show', 'planning.show', 'planning.questions', 'decision.answer'].includes(
+      ['mode.show', 'goal.show', 'planning.show', 'planning.questions', 'decision.answer'].includes(
         input.command.type,
       );
     const snapshot = runtime.snapshot(input.sessionId);

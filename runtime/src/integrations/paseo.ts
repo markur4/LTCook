@@ -12,6 +12,7 @@ import {
   createPaseoApi,
   type PaseoAgent,
   type PaseoApi,
+  type PaseoAgentCreateOptions,
   type PaseoWorkspace,
 } from '@getpaseo/client';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1071,8 +1072,23 @@ async function hasManagedChildren(api: PaseoApi, id: string): Promise<boolean> {
   return false;
 }
 
-function subscribeAgentLifecycle(api: PaseoApi, handler: (agentId: string) => void): () => void {
+function subscribeAgentLifecycle(
+  api: PaseoApi,
+  handler: Parameters<NonNullable<AgentBackend['subscribeLifecycle']>>[0],
+): () => void {
   const controller = new AbortController();
+  const nativeTurns = new Map<string, { turnId?: string; pendingWork: boolean }>();
+  const observe = (agent: PaseoAgent) => {
+    const turn = { turnId: agent.activeTurn?.turnId, pendingWork: nativeWorkPending(agent) };
+    const prior = nativeTurns.get(agent.id);
+    nativeTurns.set(agent.id, turn);
+    handler(
+      agent.id,
+      !prior || turn.turnId !== prior.turnId || turn.pendingWork !== prior.pendingWork
+        ? turn
+        : undefined,
+    );
+  };
   let releaseDirectory: (() => void) | undefined;
   const providerUpdates = api.observeEvents(['agent.provider_subagents.update'], {
     signal: controller.signal,
@@ -1104,16 +1120,17 @@ function subscribeAgentLifecycle(api: PaseoApi, handler: (agentId: string) => vo
       }
       const stop = subscription.subscribe({
         snapshot(page) {
-          for (const { agent } of page.entries) handler(agent.id);
+          for (const { agent } of page.entries) observe(agent);
         },
         update(message) {
           if (message.type !== 'agent_update') return;
           const update = message.payload;
           if (update.kind === 'remove') {
+            nativeTurns.delete(update.agentId);
             handler(update.agentId);
             return;
           }
-          handler(update.agent.id);
+          observe(update.agent);
           const parent = update.agent.labels[PARENT_AGENT_ID_LABEL];
           if (parent) handler(parent);
         },
@@ -1130,6 +1147,19 @@ function subscribeAgentLifecycle(api: PaseoApi, handler: (agentId: string) => vo
     void providerUpdates.release();
     releaseDirectory?.();
   };
+}
+
+export async function createCheckoutAgent(
+  api: PaseoApi,
+  options: PaseoAgentCreateOptions,
+  checkoutBound: boolean,
+) {
+  if (!checkoutBound) return api.agents.create(options);
+  const { cwd, ...configured } = options;
+  const workspace = await api.workspaces.open(cwd);
+  if (workspace.directory !== cwd)
+    throw new Error('Paseo did not bind the agent to the requested Pass checkout');
+  return workspace.agents.create(configured);
 }
 
 export async function createPaseoAgentBackend(input: {
@@ -1364,31 +1394,39 @@ export async function createPaseoAgentBackend(input: {
             throw new Error('Managed Codex requires a trusted workflow reservation.');
           signal?.throwIfAborted();
           input.reserveWorkflowAgent(nativeAgentId, options.sessionId, options.workspaceRoot);
-          const handle = await input.api.agents.create({
-            ...launch,
-            config: {
-              provider: options.codex.model ? `codex/${options.codex.model}` : 'codex',
-              ...(options.member.readOnly ? { options: { sandbox_mode: 'read-only' } } : {}),
+          const handle = await createCheckoutAgent(
+            input.api,
+            {
+              ...launch,
+              config: {
+                provider: options.codex.model ? `codex/${options.codex.model}` : 'codex',
+                ...(options.member.readOnly ? { options: { sandbox_mode: 'read-only' } } : {}),
+              },
             },
-          });
+            Boolean(options.passId),
+          );
           return state(handle);
         }
         const { env: agentEnv, model, mcpServers } = await prepare(options, nativeAgentId);
         signal?.throwIfAborted();
         const thinkingOptionId = piThinking(model.reasoning);
-        const handle = await input.api.agents.create({
-          ...launch,
-          config: {
-            provider: `pi/${model.provider}/${model.model}`,
-            ...(thinkingOptionId ? { thinkingOptionId } : {}),
-            ...(mcpServers ? { mcpServers } : {}),
+        const handle = await createCheckoutAgent(
+          input.api,
+          {
+            ...launch,
+            config: {
+              provider: `pi/${model.provider}/${model.model}`,
+              ...(thinkingOptionId ? { thinkingOptionId } : {}),
+              ...(mcpServers ? { mcpServers } : {}),
+            },
+            env: agentEnv,
+            metadata: {
+              [RESOLVED_MODEL_METADATA_KEY]: model,
+              ...(options.teamId === bugHunterTeamId ? { [BUG_HUNTER_AGENT_METADATA]: true } : {}),
+            },
           },
-          env: agentEnv,
-          metadata: {
-            [RESOLVED_MODEL_METADATA_KEY]: model,
-            ...(options.teamId === bugHunterTeamId ? { [BUG_HUNTER_AGENT_METADATA]: true } : {}),
-          },
-        });
+          Boolean(options.passId),
+        );
         return state(handle);
       } finally {
         span?.end();

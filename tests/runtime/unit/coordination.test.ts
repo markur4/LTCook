@@ -71,7 +71,22 @@ describe('CoordinationStore', () => {
       'Only the current registered Plan revision can be approved',
     );
     expect(store.listPasses(session.id)).toHaveLength(0);
-    const approved = store.approvePlan(plan);
+    expect(() =>
+      store.approvePlan(plan, () => {
+        store.putRecord(session.id, 'goal', { id: 'goal', status: 'pursuing' });
+        throw new Error('Goal revision changed');
+      }),
+    ).toThrow('Goal revision changed');
+    expect(store.listPasses(session.id)).toHaveLength(0);
+    expect(store.listApprovals(session.id)).toHaveLength(0);
+    expect(store.record(session.id, 'goal', 'goal')).toBeUndefined();
+    const approved = store.approvePlan(plan, (record) => {
+      store.putRecord(session.id, 'goal', {
+        id: 'goal',
+        status: 'pursuing',
+        plan: record.id,
+      });
+    });
     expect(approved.passIds).toHaveLength(2);
     expect(store.getPass(session.id, approved.passIds![0]!).status).toBe('running');
     expect(store.getPass(session.id, approved.passIds![1]!).status).toBe('pending');
@@ -84,6 +99,11 @@ describe('CoordinationStore', () => {
     expect(reopened.approvePlan(plan)).toEqual(approved);
     expect(reopened.listPasses(session.id)).toHaveLength(2);
     expect(reopened.listApprovals(session.id)).toHaveLength(1);
+    expect(reopened.record(session.id, 'goal', 'goal')).toEqual({
+      id: 'goal',
+      status: 'pursuing',
+      plan: approved.id,
+    });
     reopened.close();
   });
 

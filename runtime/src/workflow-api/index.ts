@@ -7,6 +7,8 @@ export {
   isRuntimeCommand,
 } from './commands.js';
 import type { TeamDefinition, TeamMember } from '../team-api/index.js';
+import type { GoalRecord } from '../core/goal.js';
+export type { GoalRecord } from '../core/goal.js';
 export type { TeamDefinition, TeamMember, TeamPackage, ModelAlias } from '../team-api/index.js';
 /** Public, versioned contract shared by native hosts and interchangeable teams. */
 export type {
@@ -15,6 +17,8 @@ export type {
   WorkStatus,
   TaskPhase,
   SessionMode,
+  GoalEvidence,
+  GoalStrategy,
   RuntimeCommand,
   CreatePassInput,
   UpdatePassInput,
@@ -145,8 +149,9 @@ export interface Report {
 }
 export interface VerificationEntry {
   requirement: string;
-  result: 'passed' | 'failed';
+  result: 'passed' | 'failed' | 'inconclusive';
   evidence: string;
+  goalObservation?: true;
 }
 export interface Review {
   id: string;
@@ -198,6 +203,10 @@ export type NativeLifecycleObservation =
     }
   | { state: 'archived'; id: string; archivedAt: string }
   | { state: 'missing' | 'unreachable'; id: string };
+export interface NativeTurnObservation {
+  turnId?: string;
+  pendingWork: boolean;
+}
 
 export interface CreateAgentOptions {
   passId?: string;
@@ -215,7 +224,7 @@ export interface AgentBackend {
   create(options: CreateAgentOptions): Promise<NativeAgent>;
   inspect(id: string): Promise<NativeAgent | null>;
   inspectLifecycle?(id: string): Promise<NativeLifecycleObservation>;
-  subscribeLifecycle?(handler: (agentId: string) => void): () => void;
+  subscribeLifecycle?(handler: (agentId: string, turn?: NativeTurnObservation) => void): () => void;
   send(id: string, message: string): Promise<void>;
   close(id: string): Promise<void | { archivedAt: string }>;
 }
@@ -293,6 +302,7 @@ export interface SessionSnapshot {
   decisions: Decision[];
   workflow?: NativeWorkflowSnapshot;
   sessionMode?: SessionModeState;
+  goal?: GoalRecord;
   subagentHandoffs?: SubagentHandoff[];
 }
 export type RuntimeActor = { kind: 'user' } | { kind: 'agent'; nativeAgentId: string };
@@ -420,7 +430,7 @@ export type PlanCoverage = NonNullable<
 export type PlanTopic = PlanCoverage['topic'];
 export interface DocumentReference {
   id: string;
-  kind: 'design' | 'plan';
+  kind: 'design' | 'plan' | 'goal';
   path: string;
   createdAt: string;
   timezone: string;
@@ -461,6 +471,7 @@ export interface PlanPresentation {
   revision: string;
   markdown: string;
   passSpecs: PlanPassSpec[];
+  goal?: { id: string; revision: string };
 }
 export interface Decision {
   id: string;

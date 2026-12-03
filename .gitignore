@@ -21,6 +21,7 @@ db/
 .omp/
 /agents/tmp/
 /agents/draft-pr/PLAN.md
+/agents/draft-pr/GOAL.md
 /agents/draft-pr/TODO.md
 
 # === Environment and secrets ===================================

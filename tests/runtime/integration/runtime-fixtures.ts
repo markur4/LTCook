@@ -5,6 +5,7 @@ import type {
   CreateAgentOptions,
   NativeAgent,
   NativeLifecycleObservation,
+  NativeTurnObservation,
 } from '../../../runtime/src/workflow-api/index.js';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { ConversationRecords } from '../../../runtime/src/session-memory/conversation.js';
@@ -81,6 +82,19 @@ export class LifecycleAgents extends FakeAgents {
   readonly archiveStarted = new Gate();
   archiveGate?: Gate;
   loseArchiveReceipt = false;
+  private readonly observers = new Set<(id: string, turn?: NativeTurnObservation) => void>();
+
+  subscribeLifecycle(observer: (id: string, turn?: NativeTurnObservation) => void): () => void {
+    this.observers.add(observer);
+    return () => this.observers.delete(observer);
+  }
+
+  publishTurn(id: string, turn: NativeTurnObservation): void {
+    const observed = this.observations.get(id);
+    if (observed?.state === 'present')
+      this.observations.set(id, { ...observed, pendingWork: turn.pendingWork });
+    for (const observer of this.observers) observer(id, turn);
+  }
 
   override async create(options: CreateAgentOptions) {
     const agent = await super.create(options);

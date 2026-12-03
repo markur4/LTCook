@@ -18,6 +18,8 @@ from ltcook.launch import resolve_launch
 
 planning_cli = typer.Typer(no_args_is_help=True)
 guidance_cli = typer.Typer(no_args_is_help=True)
+goal_cli = typer.Typer(no_args_is_help=True)
+planning_cli.add_typer(goal_cli, name="goal")
 
 Session = Annotated[str, typer.Option("--session", help="Explicit runtime Session ID.")]
 Plan = Annotated[
@@ -35,6 +37,8 @@ ValidationPaths = Annotated[
         help="Authorize a repository-relative preparation validation path.",
     ),
 ]
+Goal = Annotated[str, typer.Option("--goal", help="Registered Goal ID.")]
+GoalVersion = Annotated[int, typer.Option("--expected-version", min=1)]
 
 
 def _checkout_intent(checkout: Path) -> dict[str, object]:
@@ -104,6 +108,7 @@ def start(
         ),
     ] = False,
     validation_paths: ValidationPaths = None,
+    goal: Annotated[str | None, typer.Option("--goal")] = None,
 ) -> None:
     """Register preparation or start Planning for an explicit Design."""
     command: dict[str, object] = {
@@ -118,6 +123,8 @@ def start(
         command["prepareOnly"] = True
     if validation_paths:
         command["validationPaths"] = validation_paths
+    if goal is not None:
+        command["goalId"] = goal
     _command(session, command)
 
 
@@ -127,6 +134,7 @@ def start_design(
     title: Annotated[str, typer.Option("--title", help="Title for the Design.")],
     checkout: Checkout = None,
     validation_paths: ValidationPaths = None,
+    goal: Annotated[str | None, typer.Option("--goal")] = None,
 ) -> None:
     """Register a Design for Pass-Preparation."""
     command: dict[str, object] = {"type": "planning.design.start", "title": title}
@@ -134,6 +142,8 @@ def start_design(
         command["checkout"] = _checkout_intent(checkout)
     if validation_paths:
         command["validationPaths"] = validation_paths
+    if goal is not None:
+        command["goalId"] = goal
     _command(session, command)
 
 
@@ -141,7 +151,7 @@ def start_design(
 def mode(
     session: Session,
     selected: Annotated[
-        str | None, typer.Option("--set", help="Select Chat, Design or Plan.")
+        str | None, typer.Option("--set", help="Select Chat, Design, Plan or Goal.")
     ] = None,
     revision: Annotated[int | None, typer.Option("--expected-revision", min=0)] = None,
 ) -> None:
@@ -285,6 +295,9 @@ def approve(
         str | None,
         typer.Option("--presentation", help="ID of the displayed Plan presentation."),
     ] = None,
+    goal: Annotated[str | None, typer.Option("--goal")] = None,
+    goal_revision: Annotated[str | None, typer.Option("--goal-revision")] = None,
+    goal_version: Annotated[int | None, typer.Option("--goal-version", min=1)] = None,
 ) -> None:
     """Approve execution of the displayed Plan revision."""
     command: dict[str, object] = {
@@ -294,7 +307,115 @@ def approve(
     }
     if presentation_id is not None:
         command["presentationId"] = presentation_id
+    if any(value is not None for value in (goal, goal_revision, goal_version)):
+        if goal is None or goal_revision is None or goal_version is None:
+            raise typer.BadParameter(
+                "Provide --goal, --goal-revision and --goal-version together."
+            )
+        command["goal"] = {
+            "goalId": goal,
+            "revision": goal_revision,
+            "expectedVersion": goal_version,
+        }
     _command(session, command)
+
+
+@goal_cli.command("show")
+def show_goal(
+    session: Session,
+    goal: Annotated[str | None, typer.Option("--goal")] = None,
+) -> None:
+    """Read Goal state and any exact revision available for review."""
+    command: dict[str, object] = {"type": "goal.show"}
+    if goal is not None:
+        command["goalId"] = goal
+    _command(session, command)
+
+
+@goal_cli.command("register")
+def register_goal(
+    session: Session,
+    title: Annotated[str, typer.Option("--title")],
+    markdown: Annotated[Path | None, typer.Option("--markdown")] = None,
+    plan: Annotated[str | None, typer.Option("--plan")] = None,
+    strategy: Annotated[
+        Path | None,
+        typer.Option(
+            "--strategy", help="JSON with strategy and requiredEvidence fields."
+        ),
+    ] = None,
+) -> None:
+    """Register a working Goal in the Session."""
+    command: dict[str, object] = {"type": "goal.register", "title": title}
+    try:
+        if markdown is not None:
+            command["markdown"] = markdown.expanduser().read_text(encoding="utf-8")
+        if strategy is not None:
+            policy = json.loads(strategy.expanduser().read_text(encoding="utf-8"))
+            if not isinstance(policy, dict) or set(policy).difference(
+                {"strategy", "requiredEvidence"}
+            ):
+                raise ValueError("Expected strategy and requiredEvidence fields.")
+            command.update(policy)
+    except (OSError, UnicodeError, ValueError) as error:
+        raise typer.BadParameter(f"Cannot read Goal preparation: {error}") from error
+    if plan is not None:
+        command["planId"] = plan
+    _command(session, command)
+
+
+@goal_cli.command("start")
+def start_goal(
+    session: Session,
+    goal: Goal,
+    version: GoalVersion,
+    plan: Plan,
+    revision: Annotated[str, typer.Option("--revision")],
+    goal_revision: Annotated[str, typer.Option("--goal-revision")],
+    presentation_id: Annotated[str | None, typer.Option("--presentation")] = None,
+) -> None:
+    """Start a Goal with the compatible approved Plan."""
+    command: dict[str, object] = {
+        "type": "goal.start",
+        "goalId": goal,
+        "expectedVersion": version,
+        "planId": plan,
+        "revision": revision,
+        "goalRevision": goal_revision,
+    }
+    if presentation_id is not None:
+        command["presentationId"] = presentation_id
+    _command(session, command)
+
+
+@goal_cli.command("pause")
+def pause_goal(session: Session, goal: Goal, version: GoalVersion) -> None:
+    """Pause new Goal dispatch at the current safe boundary."""
+    _control_goal(session, goal, version, "pause")
+
+
+@goal_cli.command("resume")
+def resume_goal(session: Session, goal: Goal, version: GoalVersion) -> None:
+    """Resume eligible work under the recorded Plan approval."""
+    _control_goal(session, goal, version, "resume")
+
+
+@goal_cli.command("abandon")
+def abandon_goal(session: Session, goal: Goal, version: GoalVersion) -> None:
+    """Stop future Goal dispatch and keep recovery evidence."""
+    _control_goal(session, goal, version, "abandon")
+
+
+def _control_goal(session: str, goal: str, version: int, action: str) -> None:
+    _command(
+        session,
+        {
+            "type": "goal.control",
+            "goalId": goal,
+            "expectedVersion": version,
+            "action": action,
+        },
+    )
 
 
 @planning_cli.command("reject")

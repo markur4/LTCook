@@ -49,11 +49,17 @@ const ApprovalScopeSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+const VerificationResultSchema = Type.Union([
+  Type.Literal('passed'),
+  Type.Literal('failed'),
+  Type.Literal('inconclusive'),
+]);
 const VerificationEntrySchema = Type.Object(
   {
     requirement: Type.String({ minLength: 1 }),
-    result: Type.Union([Type.Literal('passed'), Type.Literal('failed')]),
+    result: VerificationResultSchema,
     evidence: Type.String({ minLength: 1 }),
+    goalObservation: Type.Optional(Type.Literal(true)),
   },
   { additionalProperties: false },
 );
@@ -80,6 +86,37 @@ const PassCheckoutIntentSchema = Type.Object(
 export type PassCheckoutIntent = Static<typeof PassCheckoutIntentSchema>;
 const MinimumString = Type.String({ minLength: 1 });
 const PlanRevisionSchema = Type.String({ pattern: '^[a-f0-9]{64}$' });
+const GoalEvidenceSchema = Type.Object(
+  { passKey: MinimumString, verification: MinimumString, result: VerificationResultSchema },
+  { additionalProperties: false },
+);
+const GoalStrategySchema = Type.Union([
+  Type.Object({ kind: Type.Literal('sequential') }, { additionalProperties: false }),
+  Type.Object(
+    {
+      kind: Type.Literal('conditional'),
+      branches: Type.Array(
+        Type.Object(
+          { passKey: MinimumString, when: GoalEvidenceSchema },
+          { additionalProperties: false },
+        ),
+        { minItems: 1 },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      kind: Type.Literal('bounded'),
+      slots: Type.Array(MinimumString, { minItems: 1, uniqueItems: true }),
+      until: GoalEvidenceSchema,
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type GoalEvidence = Static<typeof GoalEvidenceSchema>;
+export type GoalStrategy = Static<typeof GoalStrategySchema>;
+const goalContext = { goalId: MinimumString, expectedVersion: Type.Integer({ minimum: 1 }) };
 const PlanPassSpecSchema = Type.Object(
   {
     key: MinimumString,
@@ -103,6 +140,40 @@ export type PlanPassSpec = Static<typeof PlanPassSpecSchema>;
 export const RuntimeCommandSchema = Type.Union([
   Type.Object({ type: Type.Literal('mode.show') }, { additionalProperties: false }),
   Type.Object(
+    { type: Type.Literal('goal.show'), goalId: Type.Optional(MinimumString) },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal('goal.register'),
+      title: MinimumString,
+      markdown: Type.Optional(MinimumString),
+      strategy: Type.Optional(GoalStrategySchema),
+      requiredEvidence: Type.Optional(Type.Array(GoalEvidenceSchema)),
+      planId: Type.Optional(MinimumString),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal('goal.start'),
+      ...goalContext,
+      ...planContext,
+      revision: PlanRevisionSchema,
+      presentationId: Type.Optional(MinimumString),
+      goalRevision: PlanRevisionSchema,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal('goal.control'),
+      ...goalContext,
+      action: Type.Union([Type.Literal('pause'), Type.Literal('resume'), Type.Literal('abandon')]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     {
       type: Type.Literal('mode.set'),
       mode: SessionModeSchema,
@@ -114,6 +185,7 @@ export const RuntimeCommandSchema = Type.Union([
     {
       type: Type.Literal('planning.design.start'),
       title: Type.String({ minLength: 1 }),
+      goalId: Type.Optional(MinimumString),
       checkout: Type.Optional(PassCheckoutIntentSchema),
       validationPaths: Type.Optional(Type.Array(MinimumString, { maxItems: 100 })),
     },
@@ -124,6 +196,7 @@ export const RuntimeCommandSchema = Type.Union([
       type: Type.Literal('planning.start'),
       designPath: Type.Optional(Type.String({ minLength: 1 })),
       title: Type.String({ minLength: 1 }),
+      goalId: Type.Optional(MinimumString),
       checkout: Type.Optional(PassCheckoutIntentSchema),
       validationPaths: Type.Optional(Type.Array(MinimumString, { maxItems: 100 })),
       prepareOnly: Type.Optional(Type.Boolean()),
@@ -167,6 +240,12 @@ export const RuntimeCommandSchema = Type.Union([
       ...planContext,
       revision: PlanRevisionSchema,
       presentationId: Type.Optional(MinimumString),
+      goal: Type.Optional(
+        Type.Object(
+          { ...goalContext, revision: PlanRevisionSchema },
+          { additionalProperties: false },
+        ),
+      ),
     },
     { additionalProperties: false },
   ),
@@ -445,6 +524,9 @@ const AgentNonTaskCommandSchema = Type.Exclude(
     type: Type.Union([
       Type.Literal('planning.start'),
       Type.Literal('mode.set'),
+      Type.Literal('goal.register'),
+      Type.Literal('goal.start'),
+      Type.Literal('goal.control'),
       Type.Literal('planning.design.start'),
       Type.Literal('planning.continue'),
       Type.Literal('planning.abandon'),
