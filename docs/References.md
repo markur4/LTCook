@@ -46,7 +46,7 @@
 | [runtime/src/services/workspace-organizer.ts](../runtime/src/services/workspace-organizer.ts) | Standard workspace classification and guarded automatic archive. |
 | [runtime/src/services/renamer.ts](../runtime/src/services/renamer.ts) | Scheduled workspace and agent-session naming. |
 | [teams](../teams) | Bundled team packages and Markdown resources. |
-| [services](../services) | Pinned Compose services and their non-secret configuration. |
+| [containers](../containers) | External Compose definitions and templates. |
 | [src/ltcook_distr/payload/app_lifecycle](../src/ltcook_distr/payload/app_lifecycle) | Authored installation, preparation, and maintenance behavior. |
 | [src/ltcook_dev/packaging](../src/ltcook_dev/packaging) | Asset archive, package and native-release staging helpers. |
 | [src/ltcook_dev/runtime.py](../src/ltcook_dev/runtime.py) | Resolves workspace AppRC settings before starting Bun against checkout source. |
