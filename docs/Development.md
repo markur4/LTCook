@@ -1145,7 +1145,13 @@ inside its private export and calls the SDK snapshot/native APIs. It emits
 `dist/ltcook-setup-linux-x86_64` and `dist/SHA256SUMS`, with intermediates under
 ignored `.cache/apprc/`. Native compilation requires uv >=0.11.6 and Rust/LLVM;
 the SDK accepts supported newer uv versions as well.
-Editable registration uses the existing checkout `.venv` and needs no Rust.
+The native Linux build also compiles the pinned Codex projection patch in
+private staging using the upstream Rust toolchain. The bundle records the
+source revision, target, patch and executable digests, and upstream notices.
+The runtime selects the installed private binary through Paseo’s Codex
+provider command. It does not replace the standalone Codex used for shared
+sign-in. Editable registration uses the existing checkout `.venv` and needs
+no Rust.
 
 Explicit registration/setup prepares private Node and configured service
 prerequisites without starting Compose. Local mode validates Podman; a receipt

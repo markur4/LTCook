@@ -351,6 +351,15 @@ omitted ranges for that occurrence. The shared cache holds up to 256
 validated selections for identical authorized extractor requests and clears
 when LTCook restarts.
 
+The Linux x86_64 native package qualifies managed Codex subscription sessions
+for completed local non-PTY `exec_command` results with Paginated native
+history. The same `nativeOutput: true` override leaves that invocation's
+model-facing result native. The existing managed workspace MCP server exposes
+original-output retrieval for a committed occurrence. Activity reads the
+original from the native timeline and shows the exact committed projection
+when available. Custom provider routes, unverified subscription identities,
+other Codex tool results and unsupported package targets use native handling.
+
 ### Workspace service settings
 
 The settings in [`sections/services.py`](../src/ltcook/config/sections/services.py)

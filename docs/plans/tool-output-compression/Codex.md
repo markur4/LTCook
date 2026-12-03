@@ -1,10 +1,9 @@
 # Codex output projection qualification
 
-The production integration stays on native output with pinned stock Codex
-0.171.0. The optional source patch is a developer witness for one narrow
-model-facing projection boundary. Its callback is disabled until a trusted
-local launch sets the version 1 loopback endpoint and scoped agent identity.
-The witness uses synthetic text and a scripted provider.
+The pinned patch began as a developer witness against stock Codex 0.171.0.
+The normal Linux x86_64 native build packages the patched binary so managed
+Codex can use the shared extractor after the native subscription and Core
+scope checks. The scripted proof uses synthetic text.
 
 ## Boundary
 
@@ -47,19 +46,14 @@ its invocation and did not call the projector.
 
 ## Production disposition
 
-Paseo's Codex snapshot supplies the native thread ID and model name. A custom
-provider can report the same model name, and Codex can resolve the effective
-endpoint from configuration and workspace routing. An agent bearer supplies
-Core identity but cannot attest its own provider. The current supported
-launch path provides insufficient independent provider evidence to authorize
-sending eligible Codex output to hosted `@smol`.
-
-Model-accessible original retrieval also needs a scoped grant. The existing
-managed Codex MCP grant is for Deliver, and ordinary Codex workspace tooling
-does not supply a managed output-retrieval grant. The witness publishes no
-retrieval reference. Direct Codex MCP results keep native handling. Their
-single-text, exact-schema and retention eligibility needs a separate native
-proof before the same callback can be enabled.
+The managed launch checks the packaged executable and gives it a scoped
+loopback projection credential. The native turn verifies the built-in
+subscription route. Core checks that the account identity matches the
+credential already selected by the centralized extractor and validates the
+bound native thread, workspace and exact canonical occurrence. The existing
+managed MCP grant serves original-output reads from that occurrence. Activity
+shows the exact model-facing text after native history acknowledges it.
+Direct Codex MCP results keep native handling.
 
 ## Reproduction
 

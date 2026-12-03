@@ -33,6 +33,8 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Add Tool Output Compression for eligible commands in managed Codex on the Linux x86_64 native package, with scoped original-output retrieval and occurrence-specific Activity details.
+
 - Deliver publishes managed Goal and Plan revisions on the authorized Plan
   anchor and retains acknowledged document links after checkout retirement.
 

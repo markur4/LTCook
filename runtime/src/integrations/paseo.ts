@@ -774,6 +774,17 @@ export async function startPaseoHost(input: {
   const piCommand =
     input.piCommand ??
     path.join(appBin, process.platform === 'win32' ? 'ltcook-pi.cmd' : 'ltcook-pi');
+  const codexCandidate = path.join(appRoot, 'runtime/dist/codex-projection/codex');
+  const codexAsset =
+    process.platform === 'linux' && process.arch === 'x64'
+      ? await stat(codexCandidate).catch(() => undefined)
+      : undefined;
+  const codex =
+    codexAsset?.isFile() &&
+    codexAsset.mode & 0o111 &&
+    (await realpath(codexCandidate)) === codexCandidate
+      ? codexCandidate
+      : undefined;
   const pathEntries = [
     ...new Set([path.dirname(input.node), appBin, process.env.PATH].filter(Boolean)),
   ];
@@ -785,6 +796,8 @@ export async function startPaseoHost(input: {
     LTCOOK_RUNTIME_API_URL: input.runtimeApiUrl,
     LTCOOK_RUNTIME_USER_TOKEN: input.userToken,
   };
+  delete env.LTCOOK_PACKAGED_CODEX;
+  if (codex) env.LTCOOK_PACKAGED_CODEX = codex;
   for (const key of Object.values(paseoEvaluationEnvironment)) delete env[key];
   const enabledNativeTools = input.evaluation?.arm === 'B' || input.evaluation?.arm === 'C';
   let education: string | undefined;
@@ -851,6 +864,7 @@ export async function startPaseoHost(input: {
     },
     agents: {
       providers: {
+        ...(codex && { codex: { command: [codex] } }),
         pi: {
           enabled: true,
           env: { PI_COMMAND: piCommand },

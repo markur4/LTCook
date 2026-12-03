@@ -43,6 +43,7 @@ export type CompressionResult = {
 };
 
 type Extractor = {
+  principal?: ExtractorPrincipal;
   identity: string;
   model: string;
   complete: (
@@ -51,7 +52,13 @@ type Extractor = {
     signal: AbortSignal,
   ) => Promise<{ text: string; tokens?: number }>;
 };
-type Request = { text: string; partition: string; authorized: boolean; signal: AbortSignal };
+type Request = {
+  text: string;
+  partition: string;
+  authorized: boolean;
+  signal: AbortSignal;
+  principal?: ExtractorPrincipal;
+};
 type Selection = { ranges: Range[]; tokens?: number };
 
 function exactOutput(text: string): boolean {
@@ -193,6 +200,14 @@ export function createToolOutputCompression({
         if (signal.aborted) return native('fallback', input.signal.aborted ? 'aborted' : 'timeout');
       }
       if (signal.aborted) return native('fallback', input.signal.aborted ? 'aborted' : 'timeout');
+      if (
+        input.principal &&
+        (!extractor?.principal ||
+          input.principal.issuer !== extractor.principal.issuer ||
+          input.principal.subject !== extractor.principal.subject ||
+          input.principal.account !== extractor.principal.account)
+      )
+        return native('bypassed', 'subscription-identity-unverified');
       const resolvedIdentity = extractor && JSON.stringify([extractor.identity, extractor.model]);
       if (request < latestResolved && resolvedIdentity !== identity)
         return native('fallback', 'extractor-changed');
@@ -291,6 +306,13 @@ export function createToolOutputCompression({
   };
 }
 
+export const extractorPrincipal = z.object({
+  issuer: z.string().min(1).max(2048),
+  subject: z.string().min(1).max(512),
+  account: z.string().min(1).max(512),
+});
+type ExtractorPrincipal = z.infer<typeof extractorPrincipal>;
+
 const codexPrincipalClaims = z.object({
   iss: z.string().min(1),
   sub: z.string().min(1),
@@ -372,14 +394,11 @@ export function createHostedToolOutputCompression(environment = process.env) {
           throw new Error('Tool output extraction exceeded its official provider endpoint.');
         return fetch(request, { ...init, redirect: 'error' });
       }) as typeof fetch;
+      const identity = extractorAuthorizationIdentity(provider, auth.auth);
+      const principal = extractorPrincipal.safeParse(identity);
       return {
-        identity: inferenceRevision(
-          selection,
-          model,
-          authPath,
-          modelsPath,
-          extractorAuthorizationIdentity(provider, auth.auth),
-        ),
+        ...(principal.success && { principal: principal.data }),
+        identity: inferenceRevision(selection, model, authPath, modelsPath, identity),
         model: `${provider}/${model.id}`,
         async complete(systemPrompt, prompt, signal) {
           const completion = await pi.complete(

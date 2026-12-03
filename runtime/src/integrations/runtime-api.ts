@@ -73,6 +73,9 @@ export interface RuntimeLifecycleIdentity {
   idleRestart?: boolean;
 }
 
+import type { OriginalOutputRequest } from './tool-output-retrieval.js';
+
+const codexProjectionPath = '/v1/tool-output-compression/codex';
 const modelSelectionRequest = ModelCatalogRequestSchema.extend({
   workspaceRoot: z.string().min(1),
   alias: z.string().optional(),
@@ -281,6 +284,17 @@ export class RuntimeApi {
     if (activity) activity.colgrep.setIndexingEnabled(activity.preferences.enabled('rag-index'));
   }
 
+  async retrieveCodexOutput(
+    agentId: string,
+    cwd: string,
+    input: OriginalOutputRequest,
+    signal: AbortSignal,
+  ) {
+    if (!this.runtime || !this.toolOutput || this.stopping)
+      return 'Original output is unavailable under the current authorization.';
+    return this.toolOutput.retrieveCodex(this.runtime, agentId, cwd, input, signal);
+  }
+
   setRuntime(runtime: RuntimeController): void {
     this.runtime = runtime;
   }
@@ -460,6 +474,7 @@ export class RuntimeApi {
       [
         '/v1/model/catalog',
         '/v1/tool-output-compression',
+        codexProjectionPath,
         '/v1/workflow/native-policy',
         '/v1/model/resolve',
         '/v1/model/aliases/read',
@@ -618,6 +633,40 @@ export class RuntimeApi {
         local?: unknown;
         closed?: unknown;
       };
+      if (request.url === codexProjectionPath) {
+        const { nativeAgentId } = input;
+        if (
+          typeof nativeAgentId !== 'string' ||
+          !equalToken(bearer, agentBearer(this.secret, `codex-projection:${nativeAgentId}`))
+        ) {
+          response.writeHead(401).end('{}');
+          return;
+        }
+        const runtime = this.runtime;
+        if (this.stopping || !runtime || !this.toolOutput) {
+          response.writeHead(503).end('{}');
+          return;
+        }
+        const disconnected = new AbortController();
+        const close = () => disconnected.abort();
+        response.once('close', close);
+        try {
+          const value = await this.toolOutput.projectCodex(
+            runtime,
+            nativeAgentId,
+            parsed,
+            AbortSignal.any([
+              disconnected.signal,
+              this.shutdownController.signal,
+              AbortSignal.timeout(17_000),
+            ]),
+          );
+          response.writeHead(value ? 200 : 204).end(value && JSON.stringify(value));
+        } finally {
+          response.removeListener('close', close);
+        }
+        return;
+      }
       const isUser = equalToken(bearer, this.secret);
       const actor: RuntimeActor | undefined = isUser
         ? { kind: 'user' }
@@ -659,7 +708,20 @@ export class RuntimeApi {
           workspaceRoot,
           operation,
         });
-        response.writeHead(200).end(JSON.stringify(policy));
+        const projectionToken =
+          actor.kind === 'user' &&
+          policy.managed &&
+          operation !== 'turn' &&
+          this.environment.LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED !== 'false' &&
+          this.runtime.managedCodexAgent?.(nativeAgentId, workspaceRoot)
+            ? agentBearer(this.secret, `codex-projection:${nativeAgentId}`)
+            : undefined;
+        response.writeHead(200).end(
+          JSON.stringify({
+            ...policy,
+            ...(projectionToken && { projectionToken }),
+          }),
+        );
         return;
       }
       if (request.url === '/v1/model/aliases/read' || request.url === '/v1/model/aliases/edit') {

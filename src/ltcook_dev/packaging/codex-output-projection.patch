@@ -1,3 +1,27 @@
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+index 8852fc7..1c909ba 100644
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -4222,6 +4222,19 @@ impl Session {
+         {
+             mark_thread_memory_mode_polluted_if_external_context(self, turn_context, item).await;
+         }
++        if persisted && std::env::var_os("LTCOOK_CODEX_OUTPUT_PROJECTION_TOKEN").is_some() {
++            for item in &response_items {
++                if matches!(item, ResponseItem::FunctionCallOutput { .. })
++                    && self.state.lock().await.history.raw_items().rev().take(64).any(|recorded| recorded == item)
++                {
++                    crate::tools::output_projection::acknowledge_committed(
++                        self.thread_id,
++                        turn_context.cwd.as_path(),
++                        item,
++                    ).await;
++                }
++            }
++        }
+         self.send_raw_response_items(turn_context, &response_items)
+             .await;
+     }
 diff --git a/codex-rs/core/src/tools/context.rs b/codex-rs/core/src/tools/context.rs
 index d70e299..38b612b 100644
 --- a/codex-rs/core/src/tools/context.rs
@@ -164,6 +188,340 @@ index 3bded55..f359ec6 100644
  pub(crate) mod parallel;
  pub(crate) mod registry;
  pub(crate) mod router;
+diff --git a/codex-rs/core/src/tools/output_projection.rs b/codex-rs/core/src/tools/output_projection.rs
+new file mode 100644
+index 0000000..3cff8dd
+--- /dev/null
++++ b/codex-rs/core/src/tools/output_projection.rs
+@@ -0,0 +1,328 @@
++//! Optional loopback projection of completed native command output for model history.
++
++use std::time::Duration;
++
++use base64::Engine;
++use codex_http_client::HttpClientBuilder;
++use codex_http_client::bounded_response_bytes;
++use codex_protocol::ThreadId;
++use codex_protocol::models::FunctionCallOutputBody;
++use codex_protocol::models::ResponseItem;
++use codex_protocol::protocol::ThreadHistoryMode;
++use serde::Deserialize;
++use serde::Serialize;
++use serde_json::Value;
++use serde_json::json;
++use tokio_util::sync::CancellationToken;
++use url::Host;
++use url::Url;
++
++use crate::session::step_context::StepContext;
++use crate::tools::context::ToolPayload;
++use crate::tools::registry::AnyToolResult;
++use crate::tools::router::ToolCall;
++
++pub(crate) const MAX_OUTPUT_BYTES: usize = 32_000;
++const MAX_REQUEST_BYTES: usize = 64_000;
++const MAX_RESPONSE_BYTES: usize = 16_000;
++const REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
++const VERSION: u8 = 1;
++
++pub(crate) struct OutputProjection {
++    url: Url,
++    agent_token: String,
++    session_id: String,
++    native_agent_id: String,
++    managed: bool,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct ProjectionRequest<'a> {
++    version: u8,
++    native_session_id: ThreadId,
++    tool_use_id: &'a str,
++    turn_id: &'a str,
++    text: &'a str,
++    session_id: &'a str,
++    native_agent_id: &'a str,
++    tool_name: &'static str,
++    cwd: &'a str,
++    model: &'a str,
++}
++
++#[derive(Deserialize)]
++struct ProjectionResponse {
++    version: u8,
++    text: String,
++}
++
++pub(super) struct NativeOutput {
++    text: String,
++    tool_use_id: String,
++    cwd: String,
++}
++
++impl NativeOutput {
++    pub(super) fn from_result(result: &AnyToolResult) -> Option<Self> {
++        let text = result.result.complete_native_command_output()?;
++        let cwd = result.result.post_tool_use_cwd()?.to_abs_path().ok()?;
++        Some(Self {
++            text: text.to_owned(),
++            tool_use_id: result.result.post_tool_use_id(&result.call_id),
++            cwd: cwd.as_path().to_str()?.to_owned(),
++        })
++    }
++}
++
++impl OutputProjection {
++    pub(crate) fn from_env() -> Option<Self> {
++        let url = Url::parse(&bounded_env("LTCOOK_CODEX_OUTPUT_PROJECTION_URL", 4096)?).ok()?;
++        let loopback = match url.host()? {
++            Host::Ipv4(address) => address.is_loopback(),
++            Host::Ipv6(address) => address.is_loopback(),
++            Host::Domain(_) => false,
++        };
++        if !loopback
++            || url.scheme() != "http"
++            || url.port_or_known_default()? == 0
++            || !url.username().is_empty()
++            || url.password().is_some()
++            || url.query().is_some()
++            || url.fragment().is_some()
++        {
++            return None;
++        }
++        let managed = url.path() == "/v1/tool-output-compression/codex";
++        let (token, session, agent) = if managed {
++            (
++                "LTCOOK_CODEX_OUTPUT_PROJECTION_TOKEN",
++                "LTCOOK_CODEX_PROJECTION_SESSION",
++                "LTCOOK_CODEX_PROJECTION_AGENT",
++            )
++        } else {
++            (
++                "LTCOOK_AGENT_API_TOKEN",
++                "LTCOOK_SESSION_ID",
++                "LTCOOK_NATIVE_AGENT_ID",
++            )
++        };
++        Some(Self {
++            url,
++            agent_token: bounded_env(token, 4096)?,
++            session_id: bounded_env(session, 256)?,
++            native_agent_id: bounded_env(agent, 256)?,
++            managed,
++        })
++    }
++
++    pub(super) fn for_call(call: &mut ToolCall, history_mode: ThreadHistoryMode) -> Option<Self> {
++        if !call.tool_name.is_default_namespace() || call.tool_name.name != "exec_command" {
++            return None;
++        }
++        let projection = Self::from_env()?;
++        let ToolPayload::Function { arguments } = &mut call.payload else {
++            return None;
++        };
++        let mut input = serde_json::from_str::<serde_json::Map<String, Value>>(arguments).ok()?;
++        let bypass = match input.remove("nativeOutput") {
++            None => false,
++            Some(Value::Bool(bypass)) => {
++                // The native handler and its approval path receive their original argument schema.
++                *arguments = serde_json::to_string(&input).ok()?;
++                bypass
++            }
++            Some(_) => return None,
++        };
++        // Paginated history persists the original native command separately from model output.
++        (!bypass && history_mode == ThreadHistoryMode::Paginated).then_some(projection)
++    }
++
++    pub(super) async fn apply(
++        self,
++        native: NativeOutput,
++        native_session_id: ThreadId,
++        step_context: &StepContext,
++        item: &mut ResponseItem,
++        cancellation: &CancellationToken,
++    ) {
++        let ResponseItem::FunctionCallOutput { output, .. } = item else {
++            return;
++        };
++        let FunctionCallOutputBody::Text(framed) = &mut output.body else {
++            return;
++        };
++        let Some(header) = framed
++            .strip_suffix(native.text.as_str())
++            .filter(|header| header.ends_with("\nOutput:\n"))
++        else {
++            // A native model budget may have clipped the otherwise complete collection.
++            return;
++        };
++
++        let request = ProjectionRequest {
++            version: VERSION,
++            native_session_id,
++            tool_use_id: &native.tool_use_id,
++            turn_id: &step_context.turn.sub_id,
++            text: &native.text,
++            session_id: &self.session_id,
++            native_agent_id: &self.native_agent_id,
++            tool_name: "exec_command",
++            cwd: &native.cwd,
++            model: &step_context.settings.model_info.slug,
++        };
++        let shortened = tokio::select! {
++            biased;
++            _ = cancellation.cancelled() => None,
++            response = tokio::time::timeout(REQUEST_TIMEOUT, async {
++                if self.managed {
++                    let principal = managed_subscription_principal(step_context).await?;
++                    return self.request(&json!({
++                        "version": VERSION,
++                        "action": "project",
++                        "nativeAgentId": self.native_agent_id,
++                        "sessionId": self.session_id,
++                        "nativeSessionId": native_session_id,
++                        "toolUseId": native.tool_use_id,
++                        "cwd": native.cwd,
++                        "header": header,
++                        "text": native.text,
++                        "principal": principal,
++                    })).await;
++                }
++                self.request(&request).await
++            }) => {
++                response.ok().flatten()
++            }
++        };
++        if let Some(shortened) = shortened
++            && !shortened.trim().is_empty()
++            && shortened.len() < native.text.len()
++            && shortened.chars().count() < native.text.chars().count()
++        {
++            *framed = format!("{header}{shortened}");
++        }
++    }
++
++    async fn request(&self, request: &impl Serialize) -> Option<String> {
++        let response = self.post(request).await?;
++        let bytes = bounded_response_bytes(response, MAX_RESPONSE_BYTES)
++            .await
++            .ok()?;
++        let response: ProjectionResponse = serde_json::from_slice(&bytes).ok()?;
++        (response.version == VERSION).then_some(response.text)
++    }
++
++    async fn post(&self, request: &impl Serialize) -> Option<codex_http_client::HttpResponse> {
++        let body = serde_json::to_vec(request).ok()?;
++        if body.len() > MAX_REQUEST_BYTES {
++            return None;
++        }
++        // This is a fixed host callback. Avoid proxy discovery and redirects for the agent token.
++        let client = HttpClientBuilder::new()
++            .without_redirects()
++            .without_request_logging()
++            .build_direct()
++            .ok()?;
++        let response = client
++            .post(self.url.clone())
++            .bearer_auth(&self.agent_token)
++            .header(http::header::CONTENT_TYPE, "application/json")
++            .body(body)
++            .send()
++            .await
++            .ok()?;
++        response.status().is_success().then_some(response)
++    }
++}
++
++/// A managed callback can disclose text only for the current built-in subscription request.
++async fn managed_subscription_principal(step: &StepContext) -> Option<Value> {
++    let turn = &step.turn;
++    if turn.config.model_provider_id != "openai"
++        || turn.config.chatgpt_base_url.trim_end_matches('/') != "https://chatgpt.com/backend-api"
++        || !turn.provider.info().is_openai()
++    {
++        return None;
++    }
++    let auth = turn.provider.auth().await?;
++    if !auth.is_chatgpt_auth() || auth.is_fedramp_account() {
++        return None;
++    }
++    let provider = turn.provider.api_provider_for_auth(Some(&auth)).ok()?;
++    if provider.base_url.trim_end_matches('/') != "https://chatgpt.com/backend-api/codex"
++        && provider.base_url.trim_end_matches('/') != "https://chatgpt.com/backend-api"
++    {
++        return None;
++    }
++    let token = auth.get_token().ok()?;
++    let payload = token.split('.').nth(1)?;
++    if payload.len() > 32_000 {
++        return None;
++    }
++    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
++        .decode(payload)
++        .ok()?;
++    let claims: Value = serde_json::from_slice(&bytes).ok()?;
++    Some(json!({
++        "issuer": claims.get("iss")?.as_str()?,
++        "subject": claims.get("sub")?.as_str()?,
++        "account": claims.pointer("/https:~1~1api.openai.com~1auth/chatgpt_account_id")?.as_str()?,
++    }))
++}
++
++/// Acknowledge only exact projected text that was recorded in native model history.
++pub(crate) async fn acknowledge_committed(
++    native_session_id: ThreadId,
++    cwd: &std::path::Path,
++    item: &ResponseItem,
++) {
++    let Some(output) = (match item {
++        ResponseItem::FunctionCallOutput { output, .. } => match &output.body {
++            FunctionCallOutputBody::Text(text) => Some(text.as_str()),
++            _ => None,
++        },
++        _ => None,
++    }) else {
++        return;
++    };
++    let Some(reference) = output
++        .lines()
++        .last()
++        .and_then(|line| {
++            line.strip_prefix("Original available via ltcook_original_tool_output (reference ")
++        })
++        .and_then(|line| line.strip_suffix(")."))
++        .filter(|reference| {
++            reference.len() == 64 && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
++        })
++    else {
++        return;
++    };
++    let Some(endpoint) = OutputProjection::from_env().filter(|endpoint| endpoint.managed) else {
++        return;
++    };
++    let Some(cwd) = cwd.to_str() else {
++        return;
++    };
++    let _ = tokio::time::timeout(
++        Duration::from_secs(2),
++        endpoint.post(&json!({
++            "version": VERSION,
++            "action": "commit",
++            "nativeAgentId": endpoint.native_agent_id,
++            "sessionId": endpoint.session_id,
++            "nativeSessionId": native_session_id,
++            "reference": reference,
++            "cwd": cwd,
++            "text": output,
++        })),
++    )
++    .await;
++}
++
++fn bounded_env(name: &str, max_bytes: usize) -> Option<String> {
++    let value = std::env::var(name).ok()?;
++    (!value.trim().is_empty() && value.len() <= max_bytes).then_some(value)
++}
 diff --git a/codex-rs/core/src/tools/parallel.rs b/codex-rs/core/src/tools/parallel.rs
 index d5f3fcd..a125b8a 100644
 --- a/codex-rs/core/src/tools/parallel.rs
@@ -307,215 +665,3 @@ index e80421c..61d81eb 100644
      fn post_tool_use_id(&self, call_id: &str) -> String {
          (**self).post_tool_use_id(call_id)
      }
-diff --git a/codex-rs/core/src/tools/output_projection.rs b/codex-rs/core/src/tools/output_projection.rs
-new file mode 100644
-index 0000000..019ded2
---- /dev/null
-+++ b/codex-rs/core/src/tools/output_projection.rs
-@@ -0,0 +1,206 @@
-+//! Optional loopback projection of completed native command output for model history.
-+
-+use std::time::Duration;
-+
-+use codex_http_client::HttpClientBuilder;
-+use codex_http_client::bounded_response_bytes;
-+use codex_protocol::ThreadId;
-+use codex_protocol::models::FunctionCallOutputBody;
-+use codex_protocol::models::ResponseItem;
-+use codex_protocol::protocol::ThreadHistoryMode;
-+use serde::Deserialize;
-+use serde::Serialize;
-+use serde_json::Value;
-+use tokio_util::sync::CancellationToken;
-+use url::Host;
-+use url::Url;
-+
-+use crate::session::step_context::StepContext;
-+use crate::tools::context::ToolPayload;
-+use crate::tools::registry::AnyToolResult;
-+use crate::tools::router::ToolCall;
-+
-+pub(crate) const MAX_OUTPUT_BYTES: usize = 32_000;
-+const MAX_REQUEST_BYTES: usize = 64_000;
-+const MAX_RESPONSE_BYTES: usize = 16_000;
-+const REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
-+const VERSION: u8 = 1;
-+
-+pub(crate) struct OutputProjection {
-+    url: Url,
-+    agent_token: String,
-+    session_id: String,
-+    native_agent_id: String,
-+}
-+
-+#[derive(Serialize)]
-+#[serde(rename_all = "camelCase")]
-+struct ProjectionRequest<'a> {
-+    version: u8,
-+    native_session_id: ThreadId,
-+    tool_use_id: &'a str,
-+    turn_id: &'a str,
-+    text: &'a str,
-+    session_id: &'a str,
-+    native_agent_id: &'a str,
-+    tool_name: &'static str,
-+    cwd: &'a str,
-+    model: &'a str,
-+}
-+
-+#[derive(Deserialize)]
-+struct ProjectionResponse {
-+    version: u8,
-+    text: String,
-+}
-+
-+pub(super) struct NativeOutput {
-+    text: String,
-+    tool_use_id: String,
-+    cwd: String,
-+}
-+
-+impl NativeOutput {
-+    pub(super) fn from_result(result: &AnyToolResult) -> Option<Self> {
-+        let text = result.result.complete_native_command_output()?;
-+        let cwd = result.result.post_tool_use_cwd()?.to_abs_path().ok()?;
-+        Some(Self {
-+            text: text.to_owned(),
-+            tool_use_id: result.result.post_tool_use_id(&result.call_id),
-+            cwd: cwd.as_path().to_str()?.to_owned(),
-+        })
-+    }
-+}
-+
-+impl OutputProjection {
-+    pub(crate) fn from_env() -> Option<Self> {
-+        let url = Url::parse(&bounded_env("LTCOOK_CODEX_OUTPUT_PROJECTION_URL", 4096)?).ok()?;
-+        let loopback = match url.host()? {
-+            Host::Ipv4(address) => address.is_loopback(),
-+            Host::Ipv6(address) => address.is_loopback(),
-+            Host::Domain(_) => false,
-+        };
-+        if !loopback
-+            || url.scheme() != "http"
-+            || url.port_or_known_default()? == 0
-+            || !url.username().is_empty()
-+            || url.password().is_some()
-+            || url.query().is_some()
-+            || url.fragment().is_some()
-+        {
-+            return None;
-+        }
-+        Some(Self {
-+            url,
-+            agent_token: bounded_env("LTCOOK_AGENT_API_TOKEN", 4096)?,
-+            session_id: bounded_env("LTCOOK_SESSION_ID", 256)?,
-+            native_agent_id: bounded_env("LTCOOK_NATIVE_AGENT_ID", 256)?,
-+        })
-+    }
-+
-+    pub(super) fn for_call(call: &mut ToolCall, history_mode: ThreadHistoryMode) -> Option<Self> {
-+        if !call.tool_name.is_default_namespace() || call.tool_name.name != "exec_command" {
-+            return None;
-+        }
-+        let projection = Self::from_env()?;
-+        let ToolPayload::Function { arguments } = &mut call.payload else {
-+            return None;
-+        };
-+        let mut input = serde_json::from_str::<serde_json::Map<String, Value>>(arguments).ok()?;
-+        let bypass = match input.remove("nativeOutput") {
-+            None => false,
-+            Some(Value::Bool(bypass)) => {
-+                // The native handler and its approval path receive their original argument schema.
-+                *arguments = serde_json::to_string(&input).ok()?;
-+                bypass
-+            }
-+            Some(_) => return None,
-+        };
-+        // Paginated history persists the original native command separately from model output.
-+        (!bypass && history_mode == ThreadHistoryMode::Paginated).then_some(projection)
-+    }
-+
-+    pub(super) async fn apply(
-+        self,
-+        native: NativeOutput,
-+        native_session_id: ThreadId,
-+        step_context: &StepContext,
-+        item: &mut ResponseItem,
-+        cancellation: &CancellationToken,
-+    ) {
-+        let ResponseItem::FunctionCallOutput { output, .. } = item else {
-+            return;
-+        };
-+        let FunctionCallOutputBody::Text(framed) = &mut output.body else {
-+            return;
-+        };
-+        let Some(header) = framed
-+            .strip_suffix(native.text.as_str())
-+            .filter(|header| header.ends_with("\nOutput:\n"))
-+        else {
-+            // A native model budget may have clipped the otherwise complete collection.
-+            return;
-+        };
-+
-+        let request = ProjectionRequest {
-+            version: VERSION,
-+            native_session_id,
-+            tool_use_id: &native.tool_use_id,
-+            turn_id: &step_context.turn.sub_id,
-+            text: &native.text,
-+            session_id: &self.session_id,
-+            native_agent_id: &self.native_agent_id,
-+            tool_name: "exec_command",
-+            cwd: &native.cwd,
-+            model: &step_context.settings.model_info.slug,
-+        };
-+        let shortened = tokio::select! {
-+            biased;
-+            _ = cancellation.cancelled() => None,
-+            response = tokio::time::timeout(REQUEST_TIMEOUT, self.request(&request)) => {
-+                response.ok().flatten()
-+            }
-+        };
-+        if let Some(shortened) = shortened
-+            && !shortened.trim().is_empty()
-+            && shortened.len() < native.text.len()
-+            && shortened.chars().count() < native.text.chars().count()
-+        {
-+            *framed = format!("{header}{shortened}");
-+        }
-+    }
-+
-+    async fn request(&self, request: &ProjectionRequest<'_>) -> Option<String> {
-+        let body = serde_json::to_vec(request).ok()?;
-+        if body.len() > MAX_REQUEST_BYTES {
-+            return None;
-+        }
-+        // This is a fixed host callback. Avoid proxy discovery and redirects for the agent token.
-+        let client = HttpClientBuilder::new()
-+            .without_redirects()
-+            .without_request_logging()
-+            .build_direct()
-+            .ok()?;
-+        let response = client
-+            .post(self.url.clone())
-+            .bearer_auth(&self.agent_token)
-+            .header(http::header::CONTENT_TYPE, "application/json")
-+            .body(body)
-+            .send()
-+            .await
-+            .ok()?;
-+        if !response.status().is_success() {
-+            return None;
-+        }
-+        let bytes = bounded_response_bytes(response, MAX_RESPONSE_BYTES)
-+            .await
-+            .ok()?;
-+        let response: ProjectionResponse = serde_json::from_slice(&bytes).ok()?;
-+        (response.version == VERSION).then_some(response.text)
-+    }
-+}
-+
-+fn bounded_env(name: &str, max_bytes: usize) -> Option<String> {
-+    let value = std::env::var(name).ok()?;
-+    (!value.trim().is_empty() && value.len() <= max_bytes).then_some(value)
-+}
