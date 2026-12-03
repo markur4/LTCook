@@ -733,6 +733,27 @@ export function paseoWorkspacePrompt(terminology: string, restartAvailable: bool
   );
 }
 
+async function packagedCodexHasSystemSandbox(): Promise<boolean> {
+  const bwrap = '/usr/bin/bwrap';
+  try {
+    const file = await stat(bwrap);
+    if (
+      !file.isFile() ||
+      file.uid !== 0 ||
+      file.mode & 0o022 ||
+      !(file.mode & 0o111) ||
+      (await realpath(bwrap)) !== bwrap
+    )
+      return false;
+    const { stdout, stderr } = await exec(bwrap, ['--help'], { timeout: 2000, maxBuffer: 16_384 });
+    const usage = stdout + stderr;
+    // Match the native Codex launcher’s mandatory system Bubblewrap capabilities.
+    return usage.includes('--as-pid-1') && usage.includes('--perms');
+  } catch {
+    return false;
+  }
+}
+
 /** Start Paseo's supported supervisor and connect with its native host client. */
 export async function startPaseoHost(input: {
   node: string;
@@ -776,20 +797,15 @@ export async function startPaseoHost(input: {
     input.piCommand ??
     path.join(appBin, process.platform === 'win32' ? 'ltcook-pi.cmd' : 'ltcook-pi');
   const codexCandidate = path.join(appRoot, 'runtime/dist/codex-projection/codex');
-  const [codexAsset, systemBwrap] =
+  const codexAsset =
     process.platform === 'linux' && process.arch === 'x64'
-      ? await Promise.all([
-          stat(codexCandidate).catch(() => undefined),
-          stat('/usr/bin/bwrap').catch(() => undefined),
-        ])
-      : [];
+      ? await stat(codexCandidate).catch(() => undefined)
+      : undefined;
   const codex =
-    systemBwrap?.isFile() &&
-    systemBwrap.uid === 0 &&
-    systemBwrap.mode & 0o111 &&
     codexAsset?.isFile() &&
     codexAsset.mode & 0o111 &&
-    (await realpath(codexCandidate)) === codexCandidate
+    (await realpath(codexCandidate)) === codexCandidate &&
+    (await packagedCodexHasSystemSandbox())
       ? codexCandidate
       : undefined;
   const pathEntries = [
