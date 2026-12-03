@@ -31,8 +31,9 @@ The stock app server passed its existing native approval, denied-command,
 clipped output, background and unsupported hook controls. With the patch,
 a completed synthetic command retained 6,816 native bytes and exit code 7.
 The scripted provider received 132 bytes of model-facing text including
-native framing. The original marker was absent from the model input. The
-projection persisted across a later turn, native resume and compaction.
+native framing. The original marker was absent from the model input. A
+later turn, a turn after native resume, and the compaction request all
+received the projection without the original marker.
 Native output remained available in the resumed Paginated thread. The
 invocation override and callback failure returned native output. The three
 invocations ran exactly once apiece.
