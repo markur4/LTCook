@@ -31,7 +31,8 @@ detailed environment, packaging, and verification guidance.
 Check [existing issues](https://github.com/markur4/LTCook/issues) and
 [BACKLOG.md](BACKLOG.md) for overlapping work. Read the relevant component in
 [Explanations](docs/Explanations.md), inspect its source and tests, and preserve
-unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md).
+unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md) and the
+[Pi-first harness support policy](docs/Development.md#harness-support-policy).
 
 ---
 
@@ -303,8 +304,9 @@ installations, shared services and external workspaces are outside the instance.
   preserve original shell provenance between workspace resolutions.
 - Keep secret settings marked `secret=True`, and never log or document their
   values. Redaction controls display; it does not encrypt the AppRC-managed file.
-- Give supported harnesses the same enabled LTCook workspace tools. The
-  authenticated launch workspace authorizes LTCook's project file reads.
+- Honor [workspace tool support](docs/Feature-Support.md) and grants for each
+  harness and Session. An authenticated launch workspace grant authorizes
+  LTCook's project file reads.
   Native editors and shells use the harness's own permissions. See
   [Repository Core and RIED](docs/Explanations.md#repository-core-and-ried).
 - Keep Python launch/configuration concerns in `src/ltcook`, lifecycle and

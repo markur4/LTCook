@@ -15,7 +15,7 @@ records.
 - Follow the installed Modes guide at `~/.agents/skills/modes/planning/guide.md` and the adjacent `application.md`. Mode selects a working context. Core records Phase, Goal and Task state, and execution authorization separately.
 - Keep the working Goal at `agents/draft-pr/GOAL.md`, the exact approved multi-Pass scope in `PLAN.md`, and operational progress in `TODO.md`. Advance eligible Passes under that approval and preserve each Pass’s required acceptance and cleanup evidence.
 - Follow the shared agent-workflow skill. Use one branch, worktree, and draft PR from Pass-Preparation through integration. Checkout-bound Tasks share that checkout. Keep blocked work available and perform eligible cleanup from a stable location outside the checkout.
-- Develop and test instructions and skills in Codex, with Codex in Paseo as the integration target. Settle the policy in guidance first. Defer new Pi runtime enforcement until the guidance is settled and the behavior still needs enforcement. See [prototype workflow](docs/Development.md#prototype-workflow).
+- Follow the [Pi-first harness support policy](docs/Development.md#harness-support-policy) for product features. Develop and test instructions and skills in Codex, with Codex in Paseo as the integration target. Settle the policy in guidance first. Defer new Pi runtime enforcement until the guidance is settled and the behavior still needs enforcement. See [prototype workflow](docs/Development.md#prototype-workflow).
 
 ## Release policy
 - Treat the committed `RELEASE_PYPI` value in `justfile` as a hard gate. When it is `"false"`, do not recommend or run a manual PyPI publish or retry command.

@@ -335,7 +335,8 @@ Project and User scopes. See [planning and guidance](docs/How-To-User-Guides.md#
 
 ## Develop with Bun
 
-LTCook develops and tests agent instructions and skills in Codex, with Codex
+Pi is the primary product harness. LTCook develops and tests agent
+instructions and skills in Codex, with Codex
 in Paseo as the integration target. Pi is where LTCook adds runtime enforcement
 for settled policies when needed. See the
 [prototype workflow](docs/Development.md#prototype-workflow).
@@ -360,6 +361,7 @@ quick loop and require their stated prerequisites.
 
 ### Using the Project
 - [Documentation](docs/README.md) — Start here and find the right guide.
+- [Feature support](docs/Feature-Support.md) — Compare Pi and Codex capabilities.
 - [How-to user guides](docs/How-To-User-Guides.md) — Complete specific tasks.
 - [Examples](docs/EXAMPLES.md) — Short configuration and launch examples.
 - [Explanations](docs/Explanations.md) — Understand the components and their connections.
