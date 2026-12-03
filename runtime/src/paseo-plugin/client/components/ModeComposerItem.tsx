@@ -1,0 +1,204 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  useAgent,
+  useComposer,
+  useRpc,
+  useSubscription,
+  type PluginClientContext,
+  type PluginComposerItemProps,
+  type PluginButton,
+} from '@getpaseo/plugin/client';
+import { useToast } from '@getpaseo/plugin/client/ui';
+import {
+  workflowAgentMetadataKey,
+  workflowControlRpc,
+  workflowStateSubscription,
+  type WorkflowControlCommand,
+  type WorkflowControlState,
+} from '../../shared/workflow';
+import { TASKS_PANEL_ID } from '../explorer-panels';
+
+export const workflowModeLabels = {
+  chat: 'Chat',
+  design: 'Design',
+  plan: 'Plan',
+  goal: 'Goal',
+} as const;
+
+export const workflowGoalLabels = {
+  preparing: 'Preparing Goal',
+  pursuing: 'Pursuing Goal',
+  pausing: 'Pausing Goal',
+  paused: 'Goal paused',
+  blocked: 'Goal blocked',
+  completed: 'Goal completed',
+  abandoned: 'Goal abandoned',
+} as const;
+
+export const modeOptions = [
+  { value: 'chat', label: 'Chat' },
+  { value: 'design', label: 'Design' },
+  { value: 'plan', label: 'Plan' },
+  { value: 'goal', label: 'Goal' },
+] as const;
+
+/** Scope callers by native agent ID with a React key. Keep streamed confirmations ahead of RPC replies. */
+export function useWorkflowState(agentId: string) {
+  const request = useRpc(workflowControlRpc);
+  const [snapshot, setSnapshot] = useState<WorkflowControlState>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const streamSequence = useRef(0);
+  const stream = useSubscription(workflowStateSubscription, { agentId }, (event) => {
+    streamSequence.current++;
+    setSnapshot(event.kind === 'snapshot' ? event.snapshot : undefined);
+  });
+  const stale = stream.status === 'closed' || stream.status === 'error';
+
+  async function send(command: WorkflowControlCommand): Promise<boolean> {
+    if (inFlight.current || stale || !snapshot) return false;
+    inFlight.current = true;
+    const sequence = streamSequence.current;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const confirmed = await request({ agentId, command });
+      if (sequence === streamSequence.current) setSnapshot(confirmed);
+      return true;
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'LTCook could not confirm the change.');
+      return false;
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  return { snapshot, stale, busy, error, send };
+}
+
+type ModeComposerProps = PluginComposerItemProps & {
+  client: Pick<PluginClientContext, 'addComposerPill' | 'openPanel'>;
+};
+
+export function ModeComposerItem(props: ModeComposerProps) {
+  const composer = useComposer();
+  const metadata = composer.agent.metadata[workflowAgentMetadataKey];
+  return composer.context === 'agent' && typeof metadata === 'string' && metadata ? (
+    <BoundModeComposer key={metadata} {...props} agentId={metadata} />
+  ) : null;
+}
+
+function BoundModeComposer(props: ModeComposerProps & { agentId: string }) {
+  const native = useAgent(props.agentId, ({ hostId, workspaceId, metadata }) => ({
+    hostId,
+    workspaceId,
+    workflowAgentId: metadata[workflowAgentMetadataKey],
+  }));
+  if (
+    native?.hostId !== props.host.id ||
+    native.workflowAgentId !== props.agentId ||
+    !native.workspaceId
+  )
+    return null;
+  return <ModeControls {...props} workspaceId={native.workspaceId} />;
+}
+
+function ModeControls({
+  agentId,
+  workspaceId,
+  client,
+}: ModeComposerProps & { agentId: string; workspaceId: string }) {
+  const state = useWorkflowState(agentId);
+  const toast = useToast();
+  const current = useRef(state);
+  current.current = state;
+  const snapshot = state.snapshot?.leaderAgentId === agentId ? state.snapshot : undefined;
+  const mode = snapshot?.sessionMode.mode;
+  const canShowMode = mode !== undefined;
+  const modeRegistration = useRef<ReturnType<typeof client.addComposerPill> | undefined>(undefined);
+  const modeButton = useRef<PluginButton | undefined>(undefined);
+  modeButton.current = mode && {
+    title: `LTCook Mode: ${workflowModeLabels[mode]}`,
+    label: `LTCook Mode · ${workflowModeLabels[mode]}`,
+    icon: 'Layers',
+    disabled: state.busy || state.stale,
+    behavior: {
+      kind: 'menu',
+      items: modeOptions.map(({ value, label }) => ({
+        kind: 'item',
+        id: value,
+        title: label,
+        disabled: value === mode,
+        behavior: {
+          kind: 'action',
+          onPress: async () => {
+            const active = current.current.snapshot;
+            if (active?.leaderAgentId === agentId)
+              await current.current.send({
+                type: 'mode.set',
+                mode: value,
+                expectedRevision: active.sessionMode.revision,
+              });
+          },
+        },
+      })),
+    },
+  };
+  useEffect(() => {
+    if (!canShowMode || !modeButton.current) return;
+    try {
+      const registration = client.addComposerPill({
+        id: 'workflow-mode-selector',
+        workspaceId,
+        agentId,
+        button: modeButton.current,
+      });
+      modeRegistration.current = registration;
+      return () => {
+        registration.remove();
+        if (modeRegistration.current === registration) modeRegistration.current = undefined;
+      };
+    } catch {
+      return;
+    }
+  }, [agentId, canShowMode, client, workspaceId]);
+  useEffect(() => {
+    if (modeButton.current) modeRegistration.current?.update(modeButton.current);
+  }, [mode, state.busy, state.stale]);
+  useEffect(() => {
+    if (state.error) toast.error(state.error);
+  }, [state.error, toast]);
+  const goal = snapshot?.goal;
+  const goalLabel =
+    goal && !state.stale && !['completed', 'abandoned'].includes(goal.status)
+      ? workflowGoalLabels[goal.status]
+      : undefined;
+
+  useEffect(() => {
+    if (!goalLabel) return;
+    let pill: ReturnType<typeof client.addComposerPill>;
+    try {
+      pill = client.addComposerPill({
+        id: 'workflow-goal-indicator',
+        workspaceId,
+        agentId,
+        button: {
+          title: goalLabel,
+          label: goalLabel,
+          icon: 'Target',
+          behavior: {
+            kind: 'action',
+            onPress: () => client.openPanel(TASKS_PANEL_ID, { workspaceId, location: 'explorer' }),
+          },
+        },
+      });
+    } catch {
+      return;
+    }
+    return () => pill.remove();
+  }, [agentId, client, goalLabel, workspaceId]);
+
+  return null;
+}

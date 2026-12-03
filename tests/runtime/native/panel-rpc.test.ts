@@ -45,6 +45,86 @@ const catalogEntry = {
 };
 
 describe('Paseo Team RPC', () => {
+  test('binds exact workflow consent to the refreshed native Leader and its active Plan', async () => {
+    const restoreEnvironment = runtimeEnvironment();
+    const originalFetch = globalThis.fetch;
+    const { handlers, dispose } = await registerHandlers();
+    const accepted = {
+      sessionId: 'managed-session',
+      leaderAgentId: 'leader',
+      sessionMode: { mode: 'goal', revision: 3 },
+      workflow: {
+        planId: 'active-plan',
+        mode: 'preparation',
+        phase: 'planning',
+        approvalPending: true,
+        progress: { completed: 0, total: 0 },
+        blockers: [],
+        documents: {
+          design: { kind: 'local' },
+          plan: { kind: 'local' },
+          tasks: { kind: 'unavailable' },
+        },
+      },
+    };
+    const sent: unknown[] = [];
+    globalThis.fetch = (async (input, init) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer private-runtime-token');
+      const body = JSON.parse(String(init?.body));
+      if (String(input).endsWith('/v1/session/workflow-state')) {
+        expect(body).toEqual({
+          sessionId: 'managed-session',
+          nativeAgentId: 'leader',
+          workspaceRoot: '/actual-checkout',
+        });
+        return Response.json(accepted);
+      }
+      sent.push(body);
+      return Response.json({ value: {} });
+    }) as typeof fetch;
+    const paseo = {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({
+            agent: {
+              id: 'leader',
+              cwd: '/actual-checkout',
+              provider: 'codex',
+              labels: { 'ltcook.session': 'managed-session' },
+            },
+          }),
+        }),
+      },
+    };
+    const command = {
+      type: 'planning.approve',
+      planId: 'active-plan',
+      revision: 'a'.repeat(64),
+      presentationId: 'presented',
+      goal: { goalId: 'goal', revision: 'b'.repeat(64), expectedVersion: 4 },
+    };
+    const invoke = (change = command) =>
+      handlers.get('ltcook.session.workflow-control')!(
+        { agentId: 'leader', command: change } as never,
+        { paseo } as never,
+      );
+    try {
+      await expect(invoke({ ...command, planId: 'other-plan' })).rejects.toThrow(
+        'active Plan changed',
+      );
+      expect(sent).toHaveLength(0);
+      expect(await invoke()).toEqual(accepted);
+      expect(sent).toEqual([
+        { sessionId: 'managed-session', command: { type: 'mode.show' } },
+        { sessionId: 'managed-session', command },
+      ]);
+    } finally {
+      dispose();
+      globalThis.fetch = originalFetch;
+      restoreEnvironment();
+    }
+  });
+
   test('reads a workflow document with the exact selected Session, Plan and Pass', async () => {
     const restoreEnvironment = runtimeEnvironment();
     const originalFetch = globalThis.fetch;

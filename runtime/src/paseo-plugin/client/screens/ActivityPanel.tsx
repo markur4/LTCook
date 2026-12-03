@@ -44,6 +44,7 @@ import { WorkspaceInstructionAudit } from '../components/InstructionAudit';
 import { auditSourceNavigation } from '../audit-source-navigation';
 import type { Theme } from '../components/PanelChrome';
 import { useFocusedAgent } from '../explorer-panels';
+import { WorkflowStatus } from './WorkflowStatus';
 import { openSkillDocument } from './SkillDocument';
 import { openRepositoryQuery } from './RepositoryQuery';
 import { openToolCall, timelineReveal } from './ToolCallDetails';
@@ -402,6 +403,14 @@ function ObservedActivity(
         selection.worktree.identity === ragWorktree?.id));
   return (
     <>
+      <WorkflowStatus
+        agentId={selectedAgentId}
+        surface="activity"
+        theme={theme}
+        client={client}
+        hostId={host.id}
+        workspaceId={selectedWorkspaceId}
+      />
       <AgentCatalogSummary
         key={catalogSelection}
         agentId={selectedAgentId}

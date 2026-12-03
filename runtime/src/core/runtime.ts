@@ -1551,6 +1551,8 @@ export class RuntimeController implements RuntimeControllerContract {
         publication: record.checkpoint.publicationRequest,
       });
     this.store.putRecord(binding.sessionId, deliverRecords, record);
+    if (!['pending', 'unknown'].includes(record.outcome.status))
+      this.emit({ type: 'deliver.changed', sessionId: binding.sessionId });
     if (
       this.goals.active(binding.sessionId)?.status === 'pausing' &&
       !['pending', 'unknown'].includes(record.outcome.status)

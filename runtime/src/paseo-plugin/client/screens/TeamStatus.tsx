@@ -197,6 +197,19 @@ function TeamStatusContent({ leaderId, mode, ...props }: TeamStatusProps & { lea
           sessionId={isLeader ? sessionId : undefined}
         />
       )}
+      {leaderId && (view === 'tasks' || view === 'overview') && (
+        <WorkflowStatus
+          agentId={leaderId}
+          surface={view === 'overview' ? 'team' : undefined}
+          theme={theme}
+          client={props.client}
+          hostId={props.host.id}
+          workspaceId={props.workspaceId}
+          fallback={
+            snapshot?.workflow && sessionId ? { workflow: snapshot.workflow, sessionId } : undefined
+          }
+        />
+      )}
       {snapshot && view !== 'diagnostics' && (
         <>
           {panel.detail?.status === 'loading' && (
@@ -232,18 +245,6 @@ function TeamStatusContent({ leaderId, mode, ...props }: TeamStatusProps & { lea
           )}
           {view === 'tasks' && (
             <>
-              {snapshot.workflow && sessionId && leaderId && (
-                <WorkflowStatus
-                  key={JSON.stringify([snapshot.workflow.planId, snapshot.workflow.pass?.id])}
-                  workflow={snapshot.workflow}
-                  theme={theme}
-                  client={props.client}
-                  hostId={props.host.id}
-                  workspaceId={props.workspaceId}
-                  sessionId={sessionId}
-                  leaderAgentId={leaderId}
-                />
-              )}
               <TaskBoard
                 theme={theme}
                 snapshot={snapshot}

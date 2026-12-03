@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { buildAgentDeepLinkRoute } from '@getpaseo/protocol/agent-deep-link';
 import { readDaemonInstance } from '@getpaseo/server/daemon-control';
 import { Telemetry } from '../../../runtime/src/diagnostics/telemetry.js';
 import { InstructionAuditService } from '../../../runtime/src/services/instruction-audit/service.js';
@@ -36,9 +37,11 @@ import { createModelAliasSettings } from '../../../runtime/src/integrations/mode
 import { RESOLVED_MODEL_METADATA_KEY, ResolvedModelDtoSchema } from '@ltcook/model-contracts';
 import { TeamRegistry } from '../../../runtime/src/integrations/team-loader.js';
 import type { WorkflowSnapshot } from '../../../runtime/src/paseo-plugin/shared/workflow.js';
+import type { PlanningRecord } from '../../../runtime/src/workflow-api/index.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const directory = process.argv[2];
+const workflowOnly = process.argv[3] === '--workflow-controls';
 if (!directory || process.platform !== 'linux')
   throw new Error('Isolated Linux fixture directory required');
 const workspace = path.join(directory, 'workspace');
@@ -117,6 +120,8 @@ async function browser(...args: string[]): Promise<string> {
   return result.stdout;
 }
 const firstReply = Promise.withResolvers<void>();
+const workflowHandoff = Promise.withResolvers<void>();
+const workflowVerification = Promise.withResolvers<void>();
 const bugHunterReply = Promise.withResolvers<void>();
 const bugHunterPrompt = 'Investigate native BugHunter browser fixture.';
 const bugHunterResponse = 'BugHunter is following the indexing investigation.';
@@ -187,6 +192,10 @@ const provider = createHttpServer(async (request, response) => {
     const lastUser = input.messages?.findLastIndex(({ role }) => role === 'user') ?? -1;
     const prompt = JSON.stringify(input.messages?.[lastUser]?.content ?? '');
     if (prompt.includes('GUI desktop launch')) await firstReply.promise;
+    if (workflowOnly && prompt.includes('Approved Plan execution handoff'))
+      await workflowHandoff.promise;
+    if (workflowOnly && prompt.includes('Verify accepted workflow evidence'))
+      await workflowVerification.promise;
     const exerciseBugHunter = prompt.includes(bugHunterPrompt);
     if (exerciseBugHunter) await bugHunterReply.promise;
     const exerciseParallel = prompt.includes('Exercise Activity parallel tools');
@@ -686,7 +695,7 @@ let memory: ConversationRecords | undefined;
 let cleanupMemory: ConversationRecords | undefined;
 let activityRequests = 0;
 const paseoHome = path.join(deployment, 'paseo');
-try {
+acceptance: try {
   host = await startPaseoHost({
     node,
     home: paseoHome,
@@ -750,6 +759,10 @@ try {
     identity(id) {
       return { agentId: id, token: agentBearer(secret, id) };
     },
+    reserveWorkflowAgent(agentId, sessionId, workspaceRoot) {
+      assert(runtime);
+      runtime.reserveWorkflowAgent(agentId, sessionId, workspaceRoot);
+    },
     thinking: 'off',
     telemetry,
   });
@@ -761,6 +774,7 @@ try {
       teams,
       agents: backend,
       memory: cleanupMemory,
+      onEvent: ({ sessionId }) => worktrees.changed(sessionId),
     });
   runtime = createController();
   api.setRuntime(runtime);
@@ -1213,6 +1227,257 @@ try {
   );
   assert(!nativeChat.includes('Team Overview'), 'No intermediary Team Overview replaces the chat');
   await inspectStage('native-leader-chat');
+  if (workflowOnly) {
+    stage = 'native-workflow-controls';
+    const user = { kind: 'user' } as const;
+    const owner = { kind: 'agent', nativeAgentId: leaderId } as const;
+    const card = '[data-testid="ltcook-workflow"]';
+    const indicator = '[data-testid="ltcook-workflow-goal-indicator"]';
+    const readState = (token: string, workspaceRoot = workspace) =>
+      fetch(`${endpoint}/v1/session/workflow-state`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ nativeAgentId: leaderId, sessionId: leaderId, workspaceRoot }),
+      });
+    assert.equal((await readState(agentBearer(secret, leaderId))).status, 403);
+    assert.equal((await readState(secret, deployment)).status, 404);
+    assert.equal((await (await readState(secret)).json()).sessionMode.mode, 'chat');
+    const waitForState = async (label: string, predicate: () => boolean) => {
+      const deadline = Date.now() + 10_000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`LTCook missed confirmed state ${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    const chooseMode = async (label: string, mode: 'chat' | 'design' | 'plan' | 'goal') => {
+      const selected = runtime!.snapshot(leaderId).sessionMode.mode;
+      const currentLabel = selected.charAt(0).toUpperCase() + selected.slice(1);
+      await clickButton(`LTCook Mode: ${currentLabel}`);
+      await browser('find', 'text', label, 'click', '--exact');
+      await waitForState(label, () => runtime!.snapshot(leaderId).sessionMode.mode === mode);
+    };
+    await chooseMode('Design', 'design');
+    await chooseMode('Plan', 'plan');
+    await chooseMode('Goal', 'goal');
+    await openExplorerPanel('Tasks');
+    await browser('wait', card);
+    await clickButton('New Goal');
+    await browser('find', 'placeholder', 'Goal title', 'fill', 'Verify Native Modes');
+    await clickButton('Register Goal');
+    await waitForState(
+      'registered Goal',
+      () => runtime!.snapshot(leaderId).goal?.status === 'preparing',
+    );
+    await browser('wait', indicator);
+    assert.match(await browser('get', 'text', indicator), /Preparing Goal/);
+    await clickButton('Start Plan');
+    await browser('find', 'placeholder', 'Plan title', 'fill', 'Verify the managed workflow');
+    await clickButton('Create Plan');
+    await waitForState('assigned Plan', () => {
+      const plan = runtime!.snapshot(leaderId).planning[0];
+      return plan?.stage === 'prefill' && !!plan.assignmentId;
+    });
+    let plan = runtime.snapshot(leaderId).planning[0]!;
+    await writeFile(plan.design.path, '# Verify the Native Modes Design\n');
+    await writeFile(plan.plan.path, '# Verify this exact Native Modes Plan\n');
+    const submit = async (record: PlanningRecord, finalize: boolean) => {
+      const assignment = runtime!
+        .snapshot(leaderId)
+        .assignments.find(({ id }) => id === record.assignmentId)!;
+      return runtime!.execute(
+        leaderId,
+        { kind: 'agent', nativeAgentId: assignment.nativeAgentId },
+        {
+          type: 'planning.submit',
+          planId: record.id,
+          assignmentId: assignment.id,
+          summary: 'Deterministic preparation fixture',
+          evidence: record.plan.path,
+          ...(finalize && {
+            passSpecs: [
+              { key: 'verification', title: 'Verify the authorized Goal', repositories: [] },
+            ],
+            coverage: (
+              ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'] as const
+            ).map((topic) => ({
+              topic,
+              disposition: 'Resolved' as const,
+              detail: 'Verified in the deterministic fixture',
+            })),
+          }),
+        },
+      ) as Promise<PlanningRecord>;
+    };
+    plan = await submit(plan, false);
+    plan = await submit(plan, true);
+    for (const decision of runtime
+      .snapshot(leaderId)
+      .decisions.filter(({ planId }) => planId === plan.id))
+      await runtime.execute(leaderId, user, {
+        type: 'decision.answer',
+        planId: plan.id,
+        decisionId: decision.id,
+        answer: 'Explicit offline fixture decision',
+      });
+    await clickButton('Review Plan');
+    const review = '[data-testid="ltcook-workflow-review"]';
+    await browser('wait', review);
+    await browser('wait', '--text', 'Verify this exact Native Modes Plan');
+    await writeFile(plan.plan.path, '# Changed after presentation\n');
+    await clickButton('Approve & Start Goal');
+    await browser('wait', '--text', 'changed after presentation');
+    assert.equal(runtime.snapshot(leaderId).approvals.length, 0);
+    await writeFile(plan.plan.path, '# Verify this exact Native Modes Plan\n');
+    await clickButton('Refresh review');
+    await clickButton('Approve & Start Goal');
+    await waitForState(
+      'approved Goal',
+      () => runtime!.snapshot(leaderId).goal?.status === 'pursuing',
+    );
+    const title = leader!.agent.title!;
+    await clickButton(title);
+    await waitForComposer(title);
+    await browser('wait', indicator);
+    assert.match(await browser('get', 'text', indicator), /Pursuing Goal/);
+    assert.equal(
+      (await browser('eval', `document.querySelectorAll('${indicator}').length`)).trim(),
+      '1',
+    );
+    const snapshot = runtime.snapshot(leaderId);
+    const passId = snapshot.planning[0]!.passIds![0]!;
+    const handoff = snapshot.tasks.find(({ requestId }) =>
+      requestId?.endsWith(':execution-handoff'),
+    )!;
+    const handoffAssignment = snapshot.assignments.find(({ taskId }) => taskId === handoff.id)!;
+    const verification = (await runtime.execute(leaderId, owner, {
+      type: 'task.create',
+      passId,
+      phase: 'verification',
+      title: 'Verify accepted workflow evidence',
+      description: 'Verify accepted workflow evidence',
+      acceptance: 'Record deterministic evidence',
+    })) as { id: string };
+    await openExplorerPanel('Tasks');
+    await clickButton('Pause Goal');
+    await waitForState(
+      'pausing Goal',
+      () => runtime!.snapshot(leaderId).goal?.status === 'pausing',
+    );
+    await runtime.execute(leaderId, owner, {
+      type: 'report.create',
+      assignmentId: handoffAssignment.id,
+      summary: 'Scheduled verification',
+      evidence: 'The verification Task is registered',
+    });
+    await runtime.execute(leaderId, owner, {
+      type: 'task.update',
+      taskId: handoff.id,
+      status: 'completed',
+    });
+    workflowHandoff.resolve();
+    await waitForState('paused Goal', () => runtime!.snapshot(leaderId).goal?.status === 'paused');
+    await runtime.close();
+    runtime = createController();
+    api.setRuntime(runtime);
+    await runtime.openSession({
+      id: leaderId,
+      workspaceRoot: workspace,
+      leaderAgentId: leaderId,
+      teamSelection: 'default-minimal',
+    });
+    assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
+    await browser('reload');
+    await browser('set', 'viewport', '390', '844');
+    await waitForComposer();
+    await browser('wait', indicator);
+    assert.match(await browser('get', 'text', indicator), /Goal paused/);
+    await clickButton('Open Explorer sidebar');
+    if ((await browser('snapshot')).includes('button "Tasks"')) await clickButton('Tasks');
+    else await openExplorerPanel('Tasks');
+    await clickButton('Resume Goal');
+    await waitForState(
+      'resumed Goal',
+      () => runtime!.snapshot(leaderId).goal?.status === 'pursuing',
+    );
+    await waitForState('assigned verification', () =>
+      runtime!.snapshot(leaderId).assignments.some(({ taskId }) => taskId === verification.id),
+    );
+    const assigned = runtime
+      .snapshot(leaderId)
+      .assignments.find(({ taskId }) => taskId === verification.id)!;
+    await runtime.execute(
+      leaderId,
+      { kind: 'agent', nativeAgentId: assigned.nativeAgentId },
+      {
+        type: 'report.create',
+        assignmentId: assigned.id,
+        outcome: 'success',
+        summary: 'Verified',
+        evidence: 'The packaged controls followed authoritative Goal state',
+      },
+    );
+    workflowVerification.resolve();
+    await waitForState(
+      'completed Goal',
+      () => runtime!.snapshot(leaderId).goal?.status === 'completed',
+    );
+    assert.equal(
+      runtime.snapshot(leaderId).approvals.filter(({ decision }) => decision === 'approved').length,
+      1,
+    );
+    stage = 'native-workflow-codex-controls';
+    const managedWorkspace = path.join(directory, 'managed-codex');
+    const plainWorkspace = path.join(directory, 'plain-codex');
+    await mkdir(managedWorkspace);
+    await mkdir(plainWorkspace);
+    const codexConfig = { model: 'gpt-5.4' };
+    const managed = await runtime.openSession({
+      workspaceRoot: managedWorkspace,
+      teamSelection: 'default-minimal',
+      codex: codexConfig,
+    });
+    const codexId = managed.members.find(({ member }) => member.key === 'leader')?.binding
+      ?.nativeAgentId;
+    assert(codexId, 'The fixture launches a real managed Codex Leader');
+    const plain = await host.api.agents.create({
+      cwd: plainWorkspace,
+      title: 'Unmanaged Codex control fixture',
+      config: { provider: `codex/${codexConfig.model}` },
+    });
+    const { serverId } = (await (await fetch(`http://${host.listen}/api/status`)).json()) as {
+      serverId: string;
+    };
+    const openAgent = async (agentId: string) => {
+      await browser(
+        'open',
+        `http://${nativeHost.listen}${buildAgentDeepLinkRoute({ serverId, agentId })}`,
+      );
+      await waitForComposer();
+    };
+    const showNativeFeatures = async () => {
+      if ((await browser('snapshot')).includes('button "Open agent features"'))
+        await clickButton('Open agent features');
+    };
+    await browser('set', 'viewport', '1440', '1000');
+    await openAgent(plain.id);
+    await browser('wait', '--text', 'Unmanaged Codex control fixture');
+    await showNativeFeatures();
+    const unmanagedComposer = await browser('snapshot');
+    assert.match(unmanagedComposer, /(?:button|switch) "Plan"/);
+    assert.doesNotMatch(unmanagedComposer, /LTCook Mode:/);
+    await openAgent(codexId);
+    await browser('wait', '[aria-label="LTCook Mode: Chat"]');
+    await showNativeFeatures();
+    assert.doesNotMatch(await browser('snapshot'), /(?:button|switch) "Plan"/);
+    assert.equal(runtime.snapshot(managed.session.id).sessionMode.mode, 'chat');
+    console.log(
+      JSON.stringify({
+        result: 'passed',
+        workflow: 'confirmed Modes, exact Goal review, compact resume, and Codex controls',
+      }),
+    );
+    break acceptance;
+  }
   stage = 'workspace-auto-rename-menu';
   const firstWorkspaceId = leader!.agent.workspaceId;
   assert(firstWorkspaceId);
@@ -2476,12 +2741,13 @@ try {
       selection.tasksScopeId,
       selection.document === 'tasks' ? secondCheckout : undefined,
     );
-    const document = workflow.documents[selection.document];
+    const document = workflow.documents[selection.document] ?? unavailableDocument;
     if (document.kind !== 'local') return document;
     const markdown = {
       design: '# Design before checkout',
       plan: '# Published Plan revision for approval',
       tasks: '# Tasks from the second checkout',
+      goal: '# Goal from the managed workflow',
     }[selection.document];
     return { kind: 'local', markdown };
   };
@@ -2932,6 +3198,8 @@ try {
   throw error;
 } finally {
   firstReply.resolve();
+  workflowHandoff.resolve();
+  workflowVerification.resolve();
   await browser('close').catch(() => undefined);
   await memory?.close();
   await cleanupMemory?.close();

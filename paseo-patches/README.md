@@ -44,9 +44,18 @@ plugin's host and opens a native workspace file tab with an inclusive,
 one-based range. Instruction Audit resolves the authorized checkout and
 revalidates the source and evidence before calling it.
 
+`workflow-controls.patch` places LTCook's Goal status pill above the focused
+conversation timeline in the bundled web app. The SDK's composer pill
+registration stays mounted on desktop and compact web layouts. Clients with
+the standard Paseo layout can show the same status in the composer or Tasks
+and Activity panels. For Codex
+conversations identified as managed by Core, the bundled web app hides the
+provider's Plan toggle in the composer and Command Center. The LTCook Mode
+selector controls Chat, Design, Plan, and Goal.
+
 ## Patch retirement criteria
 
-The installed pin uses all five web patches above. The native loader below
+The installed pin uses the web patches above. The native loader below
 also gates idle-restart admission, preserves files during workspace archive,
 implements first-prompt naming and its opt-out, and forwards bounded native
 diagnostics. Its exact module digests are part of the pin's qualification.
@@ -58,6 +67,7 @@ diagnostics. Its exact module digests are part of the pin's qualification.
 | Changes and worktrees | Follow and pin use the same checkout and base in Changes and in the code-review path. Read-only controls and checkout removal work as today. |
 | Workspace naming | An eligible first human prompt, durable user opt-out, and a manual title win over delayed proposals. |
 | Workspace activity | Actual human interaction carries the active workspace identity across desktop and mobile. Background output and idle clocks leave last-human activity alone. |
+| Workflow controls | The focused managed conversation shows one Goal status pill above its timeline. Check managed and unmanaged Codex Plan controls and ordinary provider permission controls. |
 | Native loader | Restart reservation blocks new work while draining and rechecks before shutdown. Directory-preserving archive keeps shared and dirty checkouts. Naming and diagnostics retain their existing dispatch and failure behavior. |
 
 The [Paseo pin assessment](../docs/paseo-consolidation/PLAN.md) links the

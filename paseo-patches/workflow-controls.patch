@@ -1,0 +1,264 @@
+diff --git a/packages/app/src/composer/agent-controls/index.tsx b/packages/app/src/composer/agent-controls/index.tsx
+index 6a1549a..6359562 100644
+--- a/packages/app/src/composer/agent-controls/index.tsx
++++ b/packages/app/src/composer/agent-controls/index.tsx
+@@ -14,6 +14,7 @@ import { useShallow } from "zustand/shallow";
+ import { Settings2 } from "lucide-react-native";
+ import { readSelectOption, type ComposerOptionControls } from "@/agent-controls/option-controls";
+ import { formatThinkingOptionLabel } from "@/agent-controls/labels";
++import { PLAN_MODE_FEATURE_ID } from "@/agent-controls/policy";
+ import { CombinedModelSelector } from "@/components/combined-model-selector";
+ import {
+   buildProviderSelectorProviders,
+@@ -47,6 +48,7 @@ import {
+   resolveProviderSnapshotEntry,
+ } from "@/composer/agent-controls/utils";
+ import { useIsCompactFormFactor } from "@/constants/layout";
++import { isWeb } from "@/constants/platform";
+ import {
+   controlSizingForLayout,
+   TOOLBAR_CONTROL_GAP,
+@@ -702,6 +704,9 @@ function ControlledAgentControls({
+             canSwitchProvider={Boolean(onSelectProviderAndModel)}
+           />
+         )}
++        {isWeb ? (
++          <PluginComposerItems serverId={modelSelectorServerId} surface="toolbar" persistent />
++        ) : null}
+         {!isCompact ? (
+           <PluginToolbarSlot
+             serverId={modelSelectorServerId}
+@@ -982,12 +987,20 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
+ function useAgentOptionControls(
+   agent: { controls?: AgentOptionControl[]; options?: ProviderOptions } | null | undefined,
+   onSetOption: ComposerOptionControls["onSetOption"],
++  hidePlanToggle: boolean,
+ ): ComposerOptionControls {
+   const controls = agent?.controls;
+   const options = agent?.options;
+   return useMemo(
+-    () => ({ controls: controls ?? [], options: options ?? EMPTY_OPTIONS, onSetOption }),
+-    [controls, onSetOption, options],
++    () => ({
++      controls:
++        (hidePlanToggle
++          ? controls?.filter(({ key, type }) => key !== PLAN_MODE_FEATURE_ID || type !== "toggle")
++          : controls) ?? [],
++      options: options ?? EMPTY_OPTIONS,
++      onSetOption,
++    }),
++    [controls, hidePlanToggle, onSetOption, options],
+   );
+ }
+ 
+@@ -1168,7 +1181,9 @@ export const AgentControls = memo(function AgentControls({
+     [agentId, agentProvider, client, toast, updatePreferences],
+   );
+ 
+-  const agentOptionControls = useAgentOptionControls(agent, handleSetOption);
++  const hideCodexPlanToggle =
++    isWeb && agent?.provider === "codex" && agent.metadata?.["ltcook.workflowAgentId"] === agentId;
++  const agentOptionControls = useAgentOptionControls(agent, handleSetOption, hideCodexPlanToggle);
+ 
+   // The agent's composer exists apart from this component; while this is mounted, prompt
+   // commands go through the input the user is typing in.
+diff --git a/packages/app/src/panels/agent-panel.tsx b/packages/app/src/panels/agent-panel.tsx
+index cf582a9..52209ca 100644
+--- a/packages/app/src/panels/agent-panel.tsx
++++ b/packages/app/src/panels/agent-panel.tsx
+@@ -81,6 +81,7 @@ import {
+ import { WorkspaceDraftComposer } from "@/composer/draft/workspace-tab";
+ import { type DraftConversation, useDraftTimeline } from "@/composer/draft/timeline";
+ import { AgentTracks } from "@/panels/agent-tracks";
++import { PluginComposerPills } from "@/plugins";
+ import { OverlayDismissalScope } from "@/components/ui/overlay-dismissal";
+ import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
+ import { useCreateFlowStore } from "@/stores/create-flow-store";
+@@ -1103,6 +1104,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
+   const isComposerFullscreen = useComposerFullscreen(composerEditingSession);
+   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
+   const parentAgentId = useParentAgentId(serverId, agentId);
++  const isCompact = useIsCompactFormFactor();
+   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
+   const parentPillAgentId = showsComposer ? parentAgentId : null;
+   const rawAgentInputDraft = useAgentInputDraft({
+@@ -1194,6 +1196,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
+       style={animatedStaticStyles.content}
+       onStartShouldSetResponderCapture={handleAttentionInteraction}
+     >
++      {isWeb && isPaneFocused && !draft && effectiveAgent && hasActiveComposer ? (
++        <PluginComposerPills
++          serverId={serverId}
++          workspaceId={workspaceId}
++          agentId={agentId}
++          compact={isCompact}
++          surface="conversation"
++        />
++      ) : null}
+       {showsComposer ? null : <SheetAgentFacts serverId={serverId} agentId={agentId} />}
+       <RenderProfile id={`AgentStreamSection:${agentId}`}>
+         <AgentStreamSection
+diff --git a/packages/app/src/plugins/buttons/view.tsx b/packages/app/src/plugins/buttons/view.tsx
+index 1876fef..961dd4e 100644
+--- a/packages/app/src/plugins/buttons/view.tsx
++++ b/packages/app/src/plugins/buttons/view.tsx
+@@ -33,6 +33,7 @@ import {
+ } from "@/components/ui/icon-button-chrome";
+ import { composerPillStyles } from "@/composer/pill-styles";
+ import { useIsCompactFormFactor } from "@/constants/layout";
++import { isWeb } from "@/constants/platform";
+ import { useToast } from "@/contexts/toast-context";
+ import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+ import type { Theme } from "@/styles/theme";
+@@ -568,16 +569,23 @@ export function PluginComposerPills({
+   workspaceId,
+   agentId,
+   compact,
++  surface = "composer",
+ }: {
+   serverId: string;
+   workspaceId: string;
+   agentId: string;
+   compact: boolean;
++  surface?: "composer" | "conversation";
+ }) {
+   const entries = useButtons(serverId, workspaceId, agentId);
+   const hosts = useHosts();
+   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+-  return entries.map((entry) => (
++  const visible = entries.filter((entry) => {
++    const aboveConversation =
++      isWeb && entry.installation.id === "ltcook" && entry.id === "workflow-goal-indicator";
++    return surface === "conversation" ? aboveConversation : !aboveConversation;
++  });
++  const buttons = visible.map((entry) => (
+     <ThemedPluginButton
+       key={entry.key}
+       entry={entry}
+@@ -586,6 +594,13 @@ export function PluginComposerPills({
+       uniProps={pluginThemeMapping}
+     />
+   ));
++  if (surface === "composer") return buttons;
++  if (buttons.length === 0) return null;
++  return (
++    <View style={styles.conversationIndicator} testID="ltcook-workflow-goal-indicator">
++      {buttons}
++    </View>
++  );
+ }
+ 
+ /**
+@@ -650,6 +665,10 @@ export function PluginHeaderButtons({
+ }
+ 
+ const styles = StyleSheet.create((theme) => ({
++  conversationIndicator: {
++    alignItems: "center",
++    paddingVertical: theme.spacing[1],
++  },
+   headerButtons: {
+     flexDirection: "row",
+     alignItems: "center",
+diff --git a/packages/app/src/plugins/composer-items/index.tsx b/packages/app/src/plugins/composer-items/index.tsx
+index 6689018..0aa89bd 100644
+--- a/packages/app/src/plugins/composer-items/index.tsx
++++ b/packages/app/src/plugins/composer-items/index.tsx
+@@ -7,29 +7,41 @@ import {
+   type ComposerControlSurface,
+ } from "@/composer/agent-controls/composer-control";
+ import { useComposerModel } from "@/composer/model";
++import { isWeb } from "@/constants/platform";
+ import { PluginItemList, pluginThemeMapping, usePluginItemHost } from "../item-host";
+ import { PluginEnvironmentProvider } from "../popover";
+ import { useInstalledPlugins } from "../registry";
+ import type { InstalledPlugin } from "../types";
+ import { toPluginComposer } from "./model";
+ 
+-function useServerPlugins(serverId: string | null): InstalledPlugin[] {
++// The bundled LTCook web UI keeps workflow registration mounted in compact composers.
++function isPersistentItem(pluginId: string, itemId: string): boolean {
++  return isWeb && pluginId === "ltcook" && itemId === "workflow-mode";
++}
++
++function useServerPlugins(serverId: string | null, persistent = false): InstalledPlugin[] {
+   const installed = useInstalledPlugins();
+   return useMemo(
+     () =>
+       serverId === null
+         ? []
+         : installed.filter(
+-            (plugin) => plugin.serverId === serverId && plugin.composerItems.length > 0,
++            (plugin) =>
++              plugin.serverId === serverId &&
++              plugin.composerItems.some(({ id }) => isPersistentItem(plugin.id, id) === persistent),
+           ),
+-    [installed, serverId],
++    [installed, persistent, serverId],
+   );
+ }
+ 
+ /** How many composer items the host's plugins registered, whether or not each renders anything. */
+ export function usePluginComposerItemCount(serverId: string | null): number {
+   const plugins = useServerPlugins(serverId);
+-  return plugins.reduce((count, plugin) => count + plugin.composerItems.length, 0);
++  return plugins.reduce(
++    (count, plugin) =>
++      count + plugin.composerItems.filter(({ id }) => !isPersistentItem(plugin.id, id)).length,
++    0,
++  );
+ }
+ 
+ /**
+@@ -39,16 +51,23 @@ export function usePluginComposerItemCount(serverId: string | null): number {
+ export function PluginComposerItems({
+   serverId,
+   surface,
++  persistent = false,
+ }: {
+   serverId: string | null;
+   surface: ComposerControlSurface;
++  persistent?: boolean;
+ }) {
+-  const plugins = useServerPlugins(serverId);
++  const plugins = useServerPlugins(serverId, persistent);
+   if (serverId === null || plugins.length === 0) return null;
+   return (
+     <ComposerControlSurfaceProvider value={surface}>
+       {plugins.map((plugin) => (
+-        <ThemedPluginComposerItems key={plugin.id} plugin={plugin} uniProps={pluginThemeMapping} />
++        <ThemedPluginComposerItems
++          key={plugin.id}
++          plugin={plugin}
++          persistent={persistent}
++          uniProps={pluginThemeMapping}
++        />
+       ))}
+     </ComposerControlSurfaceProvider>
+   );
+@@ -57,8 +76,10 @@ export function PluginComposerItems({
+ function PluginComposerItemsHost({
+   plugin,
+   theme,
++  persistent,
+ }: {
+   plugin: InstalledPlugin;
++  persistent: boolean;
+   theme: PluginHostProps["theme"];
+ }) {
+   const model = useComposerModel();
+@@ -76,7 +97,13 @@ function PluginComposerItemsHost({
+   return (
+     <PluginEnvironmentProvider environment={environment}>
+       <PluginComposerProvider composer={composer}>
+-        <PluginItemList plugin={plugin} items={plugin.composerItems} props={props} />
++        <PluginItemList
++          plugin={plugin}
++          items={plugin.composerItems.filter(
++            ({ id }) => isPersistentItem(plugin.id, id) === persistent,
++          )}
++          props={props}
++        />
+       </PluginComposerProvider>
+     </PluginEnvironmentProvider>
+   );
