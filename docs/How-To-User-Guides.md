@@ -684,13 +684,6 @@ use bare `ltcook` for Paseo and `ltcook app ...` for maintenance.
 
 ## Remove an installation
 
-If this installation has been started, run `ltcook stop` and
-`ltcook services stop` before previewing removal. Confirm both succeed; stop
-and resolve failures before uninstalling. AppRC's runtime locks do not stop
-LTCook's detached Node process, which must release its database and deployment
-before those directories are removed. A never-started installation needs no
-service credentials for its uninstall cleanup.
-
 Preview with `ltcook app uninstall --dry-run`, then use
 `ltcook app uninstall --yes` to remove the program and its managed configuration,
 appdata, cache, and state. Interactive uninstall offers to keep configuration.
@@ -699,6 +692,20 @@ Shared Pi authentication and external workspaces are excluded from removal.
 Use `--remove-repository` to also select the editable checkout and any environment
 inside it. AppRC rejects checkout removal if it contains configuration selected
 for retention.
+
+Before confirming removal of a native installation, close any active LTCook
+commands that hold the installed program open. If a runtime is running in the
+foreground or managed by an idle restart worker, stop it with `ltcook stop`
+and let its launcher exit before confirming. AppRC checks for active commands
+before it runs cleanup.
+
+After you confirm removal, LTCook blocks new starts and restarts for the saved
+installation. Cleanup stops the recorded detached runtime, waits for its
+process to exit, then stops the owned local Compose project before AppRC removes files.
+If cleanup cannot confirm the runtime identity or exit, it preserves the data
+and reports the failure. For an older runtime without recorded ownership, use
+`ltcook stop`, confirm it exits, and use that installation's original launcher
+to uninstall it.
 
 > [!CAUTION]
 > Uninstall deletes deployment, sessions, runtime documents, and coordination

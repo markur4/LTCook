@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
+import json
 import os
+import select
 import shutil
+import socket
 import subprocess
 import sys
 import time
 import zipfile
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 import pytest
 from apprc.definition.installation import EditableCheckout
 from apprc.distribution import decode_native_binding, read_project_metadata
 from apprc.distribution.runtime import materialize_project_snapshot
+from apprc.distribution.runtime._process_waiter import _open_process_waiter
 from apprc.user_files.installation.discovery import (
     inspect_installation,
     installation_directory,
 )
+
+from ltcook._runtime_client import RuntimeClientError, request_runtime_stop
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -111,16 +119,62 @@ def test_native_and_editable_uninstall_remove_selected_resources(
     )
     for directory in managed_directories:
         assert directory is not None and directory.is_dir()
-    removed = subprocess.run(
-        ["ltcook", "app", "uninstall", "--yes"],
+    with socket.socket() as api, socket.socket() as paseo:
+        for listener in (api, paseo):
+            listener.bind(("127.0.0.1", 0))
+        runtime_shell = dict(
+            environment,
+            LTCOOK_API_LISTEN=f"127.0.0.1:{api.getsockname()[1]}",
+            LTCOOK_PASEO_LISTEN=f"127.0.0.1:{paseo.getsockname()[1]}",
+        )
+    instance_id = str(uuid4())
+    started = subprocess.run(
+        [
+            "ltcook",
+            "launch",
+            "runtime",
+            "--restart-instance-id",
+            instance_id,
+            "--restart-generation",
+            str(record.generation_id),
+            "--detach-runtime",
+        ],
         cwd=tmp_path,
-        env=environment,
+        env=runtime_shell,
         text=True,
         capture_output=True,
         check=False,
         timeout=120,
     )
-    assert removed.returncode == 0, removed.stdout + removed.stderr
+    assert started.returncode == 0, started.stdout + started.stderr
+    state_dir = record.placement.state_dir
+    assert state_dir is not None
+    owner = json.loads(
+        (state_dir / ".ltcook-runtime/owner.json").read_text(encoding="utf-8")
+    )["owner"]
+    assert owner["instanceId"] == instance_id
+    kind, descriptor = _open_process_waiter(owner["pid"], owner["processStart"])
+    assert kind == "pidfd" and isinstance(descriptor, int)
+    try:
+        assert not select.select([descriptor], [], [], 0)[0]
+        removed = subprocess.run(
+            ["ltcook", "app", "uninstall", "--yes"],
+            cwd=tmp_path,
+            env=environment,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
+        assert removed.returncode == 0, removed.stdout + removed.stderr
+        assert select.select([descriptor], [], [], 10)[0], (
+            "Detached runtime still alive"
+        )
+    finally:
+        if not select.select([descriptor], [], [], 0)[0]:
+            with suppress(RuntimeClientError):
+                request_runtime_stop(owner["environment"], instance_id)
+        os.close(descriptor)
     _wait_for_removal(authority, metadata.identity.app_id)
     assert not command.exists()
     for directory in managed_directories:

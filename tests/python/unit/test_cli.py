@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -172,6 +173,7 @@ def test_restart_reports_update_and_recovery_outcomes(
     recovered: bool,
     exit_code: int,
 ) -> None:
+    from ltcook import _app_update
     from ltcook._app_update import InstalledBuild, Registration, RestartResult
     from ltcook._runtime_client import RuntimeStatus
 
@@ -249,6 +251,7 @@ def test_restart_reports_update_and_recovery_outcomes(
     monkeypatch.setattr(cli, "probe_runtime", lambda *_: owner)
     monkeypatch.setattr(cli, "stop_runtime", stop)
     monkeypatch.setattr(cli, "restart_stopped_runtime", restart)
+    monkeypatch.setattr(_app_update, "runtime_start_admission", lambda _: nullcontext())
     monkeypatch.setattr(
         cli, "resolve_launch", lambda *_, **__: SimpleNamespace(environment=config)
     )
