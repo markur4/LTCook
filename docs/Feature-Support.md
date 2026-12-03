@@ -16,10 +16,10 @@ integrations.
 
 | Feature | Ordinary Pi | Managed Pi | Ordinary Codex | Managed Codex |
 | --- | --- | --- | --- | --- |
-| [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Native | Supported | Native | Limited · Requires the supported Linux managed launch and stock executable. |
+| [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Unsupported | Supported | Unsupported | Limited · Requires the supported Linux managed launch and stock executable. |
 | LTCook Modes, Plan approval, Goal pursuit and Pass execution | Unsupported | Supported | Unsupported | Limited · Requires the managed Linux path. Core governs each approved Pass. Native Codex Plan mode in an ordinary agent session is separate. |
 | [Deliver](References.md#deliver) | Unsupported | Supported | Unsupported | Supported · Available with the applicable Core grant and workflow authority. |
-| Native permissions | Native | Supported · Core scopes managed execution. | Native | Limited · Linux native sandbox profiles enforce Core’s checkout and execution boundaries. |
+| Native permissions | Native | Limited · Linux checkout enforcement with Bubblewrap for shell execution. | Native | Limited · Linux native sandbox profiles enforce Core’s checkout and execution boundaries. |
 | [Workspace tools](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | Supported · Requires the workspace grant. | Limited · Managed tools follow native registration and active authorization. | Supported · Requires the workspace MCP grant. | Limited · The managed workflow MCP grant supplies workflow tools. The ordinary workspace file-read grant is separate. |
 | [Search and Locate](Development.md#workspace-tool-guidance) | Supported · Requires the workspace grant and configured retrieval. | Supported · Uses managed repository registration. | Supported · Requires the workspace MCP grant and configured retrieval. | Unsupported · Absent from the managed workflow MCP grant. |
 | [RIED](References.md#repository-inventory) | Supported | Supported | Supported · Requires the workspace MCP grant. | Unsupported · Absent from the managed workflow MCP grant. |
