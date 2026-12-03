@@ -542,6 +542,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- Uninstall blocks new runtime starts and waits for the recorded runtime
+  process to exit before removing managed data.
+  [#105](https://github.com/markur4/LTCook/issues/105)
+
 - A saved Task report or exact Plan approval survives a follow-up scheduling
   failure. Core can recover with the original report or approval and avoids
   duplicate native handoffs.

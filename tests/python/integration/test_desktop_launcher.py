@@ -11,11 +11,29 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
+from apprc.definition.installation import (
+    EditableCheckout,
+    InstallationOperation,
+    InstallationPlacement,
+    InstallationRecord,
+    OperationContext,
+)
+from apprc.definition.paths import Layout
+from apprc.distribution import read_project_metadata
+from apprc.user_files.installation.coordination import installation_lock, write_record
+from apprc.user_files.installation.discovery import (
+    inspect_installation,
+    installation_directory,
+)
 
 from ltcook._runtime_client import RuntimeStatus, probe_runtime
+from ltcook.config.app import APP_RC
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = REPOSITORY_ROOT / "tests" / "runtime" / "native" / "runtime-owner-fixture.ts"
@@ -38,10 +56,8 @@ def _environment(tmp_path: Path) -> dict[str, str]:
         listener.bind(("127.0.0.1", 0))
         paseo_port = listener.getsockname()[1]
     home = tmp_path / "home"
-    deployment = tmp_path / "deployment"
-    (deployment / "app" / "runtime" / "dist").mkdir(parents=True)
-    native = deployment / "app" / "runtime" / "dist" / "main.js"
-    native.write_text(f'import "{FIXTURE.as_uri()}";\n', encoding="utf-8")
+    appdata = tmp_path / "appdata"
+    deployment = appdata / "deployment"
     environment = os.environ.copy()
     for key in tuple(environment):
         if key.startswith(("LTCOOK_", "PASEO_")):
@@ -50,6 +66,8 @@ def _environment(tmp_path: Path) -> dict[str, str]:
         {
             "HOME": str(home),
             "USERPROFILE": str(home),
+            "APPDATA": str(home / "roaming"),
+            "LOCALAPPDATA": str(home / "local"),
             "XDG_CONFIG_HOME": str(tmp_path / "config"),
             "XDG_DATA_HOME": str(tmp_path / "data"),
             "XDG_CACHE_HOME": str(tmp_path / "cache"),
@@ -70,8 +88,36 @@ def _environment(tmp_path: Path) -> dict[str, str]:
             "LTCOOK_TEST_READY_DELAY_MS": "300",
             "LTCOOK_WORKSPACE": str(tmp_path / "stale-workspace"),
             "LTCOOK_SESSION": "stale-session",
+            "LTCOOK_PYTHON": sys.executable,
         }
     )
+    directory = installation_directory("ltcook", environment=environment)
+    generation = uuid4()
+    placement = InstallationPlacement(
+        layout=Layout(),
+        config_dir=tmp_path / "owned-config",
+        appdata_dir=appdata,
+        cache_dir=tmp_path / "owned-cache",
+        state_dir=tmp_path / "owned-state",
+        logs_dir=tmp_path / "owned-state" / "logs",
+        capabilities=frozenset({"config", "appdata", "cache", "state"}),
+    )
+    ready = InstallationRecord(
+        schema_version=3,
+        identity=read_project_metadata(REPOSITORY_ROOT).identity,
+        command_name="ltcook",
+        generation_id=generation,
+        support_version="fixture",
+        placement=placement,
+        status="ready",
+        active_runtime=EditableCheckout(REPOSITORY_ROOT, Path(sys.prefix)),
+    )
+    with installation_lock(directory):
+        write_record(directory, ready, expected_revision=None)
+    APP_RC.manage(environment=environment).setup()
+    native = deployment / "app" / "runtime" / "dist" / "main.js"
+    native.parent.mkdir(parents=True)
+    native.write_text(f'import "{FIXTURE.as_uri()}";\n', encoding="utf-8")
     return environment
 
 
@@ -153,6 +199,161 @@ def _wait_for_owner_events(
             return events
         time.sleep(0.05)
     raise AssertionError(f"owner event log did not reach {expected_count} records")
+
+
+@pytest.mark.skipif(shutil.which("bun") is None, reason="Bun runs the owner fixture.")
+@pytest.mark.integration
+def test_detached_restart_requires_the_saved_generation_and_releases_the_launcher(
+    tmp_path: Path,
+) -> None:
+    environment = _environment(tmp_path)
+    directory = installation_directory("ltcook", environment=environment)
+    saved = inspect_installation(directory, app_id="ltcook").record
+    assert saved is not None
+    instance_id = str(uuid4())
+    command = _command(
+        "launch", "runtime", "--detach-runtime", "--restart-instance-id", instance_id
+    )
+    stale = subprocess.run(
+        [*command, "--restart-generation", str(uuid4())],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert stale.returncode != 0
+    assert "installation changed before restart" in stale.stderr
+    assert not Path(environment["LTCOOK_DATABASE"]).exists()
+    assert not (
+        Path(environment["LTCOOK_DEPLOYMENT_DIR"]) / "logs/backend.log"
+    ).exists()
+
+    try:
+        started = subprocess.run(
+            [*command, "--restart-generation", str(saved.generation_id)],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert started.returncode == 0, started.stderr
+        status = probe_runtime(environment)
+        assert isinstance(status, RuntimeStatus)
+        assert status.instance_id == instance_id
+    finally:
+        if probe_runtime(environment) is not None:
+            stopped = subprocess.run(
+                _command("stop"),
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            assert stopped.returncode == 0, stopped.stderr
+
+
+@pytest.mark.skipif(shutil.which("bun") is None, reason="Bun runs the owner fixture.")
+@pytest.mark.integration
+def test_uninstall_fences_starts_and_waits_after_the_owner_listener_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ltcook._runtime_client import RuntimeClientError, start_runtime
+    from ltcook_distr.payload.app_lifecycle import actions
+
+    environment = _environment(tmp_path)
+    directory = installation_directory("ltcook", environment=environment)
+    saved = inspect_installation(directory, app_id="ltcook")
+    ready = saved.record
+    assert ready is not None and saved.revision is not None
+    placement = ready.placement
+    appdata = placement.appdata_dir
+    assert appdata is not None
+    generation, operation_id = ready.generation_id, uuid4()
+    environment.update(
+        LTCOOK_INTERNAL_INSTALLATION_DIR=str(directory),
+        LTCOOK_INTERNAL_INSTALLATION_GENERATION=str(generation),
+        LTCOOK_INTERNAL_LIFECYCLE_PYTHON=sys.executable,
+    )
+    release = tmp_path / "allow-owner-exit"
+    native = Path(environment["LTCOOK_JS_ROOT"]) / "runtime" / "dist" / "main.js"
+    native.write_text(
+        f'import "{FIXTURE.as_uri()}";\n'
+        'import { existsSync } from "node:fs";\n'
+        f"const release = {json.dumps(str(release))};\n"
+        "const latch = setInterval(() => {\n"
+        "  if (existsSync(release)) clearInterval(latch);\n"
+        "}, 20);\n",
+        encoding="utf-8",
+    )
+    with subprocess.Popen(
+        [environment["LTCOOK_NODE_EXECUTABLE"], str(native)],
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as owner:
+        try:
+            acquired = _wait_for_owner_events(environment, 1)[0]
+            assert acquired["event"] == "acquired"
+            assert acquired["pid"] == owner.pid
+            pending = replace(
+                ready,
+                status="incomplete",
+                operation=InstallationOperation(
+                    operation_id=operation_id,
+                    kind="uninstall",
+                    phase="pending",
+                    intended=None,
+                    placement=placement,
+                    categories=placement.capabilities,
+                    complete=True,
+                ),
+            )
+            with installation_lock(directory):
+                write_record(directory, pending, expected_revision=saved.revision)
+            context = OperationContext(directory, operation_id, generation, placement)
+            stopped_services = []
+            monkeypatch.setattr(
+                actions, "_stop_owned_services", stopped_services.append
+            )
+
+            with ThreadPoolExecutor(max_workers=1) as cleanup:
+                completion = cleanup.submit(actions.cleanup, context)
+                try:
+                    events = _wait_for_owner_events(environment, 2)
+                    assert events[1]["event"] == "stopped"
+                    assert probe_runtime(environment) is None
+                    assert owner.poll() is None
+                    assert not completion.done()
+                    assert not stopped_services
+                    with pytest.raises(RuntimeClientError):
+                        start_runtime(
+                            environment,
+                            workspace_root=None,
+                            shell_environment=environment,
+                            detached=True,
+                        )
+                    assert not (appdata / "deployment/logs/backend.log").exists()
+                finally:
+                    release.touch()
+                completion.result(timeout=10)
+            assert owner.wait(timeout=5) == 0
+            assert stopped_services == [appdata / "deployment"]
+            with pytest.raises(RuntimeClientError):
+                start_runtime(
+                    environment,
+                    workspace_root=None,
+                    shell_environment=environment,
+                    detached=True,
+                )
+            assert Path(environment["LTCOOK_DATABASE"]).is_file()
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=5)
 
 
 @pytest.mark.skipif(

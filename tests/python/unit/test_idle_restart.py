@@ -6,6 +6,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -13,10 +14,21 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from apprc.definition.installation import (
+    EditableCheckout,
+    InstallationIdentity,
+    InstallationOperation,
+    InstallationPlacement,
+    InstallationRecord,
+)
+from apprc.definition.paths import Layout
+from apprc.user_files.installation.coordination import installation_lock, write_record
+from apprc.user_files.installation.discovery import inspect_installation
 
 from ltcook import _app_update as lifecycle
 from ltcook import _idle_restart as restart
 from ltcook._runtime_client import RuntimeBusyError, RuntimeClientError, RuntimeStatus
+from ltcook._runtime_lifecycle import INSTALLATION_DIR, INSTALLATION_GENERATION
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="user systemd is Linux-only"
@@ -29,15 +41,36 @@ def installation(
 ) -> tuple[dict[str, str], restart._Store, Path]:
     deployment = tmp_path / "deployment"
     deployment.mkdir()
+    directory = tmp_path / "installation"
+    generation = uuid4()
+    state = tmp_path / "state"
+    record = InstallationRecord(
+        schema_version=3,
+        identity=InstallationIdentity("ltcook", "ltcook", "ltcook", None, ("ltcook",)),
+        command_name="ltcook",
+        generation_id=generation,
+        support_version="fixture",
+        placement=InstallationPlacement(
+            layout=Layout(), state_dir=state, capabilities=frozenset({"state"})
+        ),
+        status="ready",
+        active_runtime=EditableCheckout(
+            tmp_path / "checkout", tmp_path / "environment"
+        ),
+    )
+    with installation_lock(directory):
+        write_record(directory, record, expected_revision=None)
     environment = {
-        "LTCOOK_RUNTIME_STATE_DIR": str(tmp_path / "state"),
+        "LTCOOK_RUNTIME_STATE_DIR": str(state),
         "LTCOOK_DEPLOYMENT_DIR": str(deployment),
         "LTCOOK_API_TOKEN": "runtime-secret",
+        INSTALLATION_DIR: str(directory),
+        INSTALLATION_GENERATION: str(generation),
     }
-    store = restart._store(environment, restart._shell_environment(restart.os.environ))
+    store = restart._store(environment)
     launcher = tmp_path / "bin" / "ltcook"
     registered = lifecycle.Registration(
-        tmp_path / "installation", uuid4(), "registered", deployment, tmp_path, True
+        directory, generation, "registered", deployment, tmp_path, True
     )
     monkeypatch.setattr(restart, "registration", Mock(return_value=registered))
     monkeypatch.setattr(
@@ -346,6 +379,8 @@ def test_worker_verifies_the_registered_runtime_after_an_update(
                 "runtime",
                 "--restart-instance-id",
                 str(replacement),
+                "--restart-generation",
+                environment[INSTALLATION_GENERATION],
             ],
         )
         assert ("running again" in status["message"]) == bool(update_exit)
@@ -447,3 +482,55 @@ def test_status_reconciles_a_receipt_left_by_an_exited_worker(
     persisted = store.read()
     assert persisted is not None
     assert persisted["status"] == restart.restart_status(environment)
+
+
+@pytest.mark.parametrize("retirement", ["pending", "retired", "reinstalled"])
+def test_stale_restart_writers_cannot_recreate_managed_state(
+    installation: tuple[dict[str, str], restart._Store, Path], retirement: str
+) -> None:
+    environment, store, launcher = installation
+    installed = restart.registration({}, launcher)
+    _seed(store)
+    receipt = store.read()
+    assert receipt is not None
+    state = Path(environment["LTCOOK_RUNTIME_STATE_DIR"])
+    (store.directory / "receipt.json").unlink()
+    store.directory.rmdir()
+    state.rmdir()
+    authority = installed.directory
+    with installation_lock(authority):
+        inspection = inspect_installation(authority, app_id="ltcook")
+        record = inspection.record
+        assert record is not None
+        if retirement == "retired":
+            (authority / "installation.json").unlink()
+        else:
+            if retirement == "pending":
+                record = replace(
+                    record,
+                    status="incomplete",
+                    operation=InstallationOperation(
+                        operation_id=uuid4(),
+                        kind="uninstall",
+                        phase="pending",
+                        intended=None,
+                        placement=record.placement,
+                        categories=record.placement.capabilities,
+                        complete=True,
+                    ),
+                )
+            else:
+                record = replace(record, generation_id=uuid4())
+            write_record(authority, record, expected_revision=inspection.revision)
+
+    with pytest.raises(RuntimeClientError, match="same generation"):
+        restart._worker(store, "job", launcher)
+    with pytest.raises(RuntimeClientError, match="same generation"):
+        store.prepare()
+    with pytest.raises(RuntimeClientError, match="same generation"):
+        store.write(receipt)
+    with pytest.raises(RuntimeClientError, match="same generation"):
+        lifecycle.save_restart_result(
+            environment, installed, lifecycle.RestartResult(None), update=False
+        )
+    assert not state.exists()

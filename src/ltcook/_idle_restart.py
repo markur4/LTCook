@@ -9,7 +9,8 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict, cast
@@ -34,7 +35,11 @@ from ltcook._runtime_client import (
     redact_runtime_token,
     stop_runtime,
 )
-from ltcook.config.app import APP_RC
+from ltcook._runtime_lifecycle import (
+    INSTALLATION_DIR,
+    INSTALLATION_GENERATION,
+    runtime_start_admission,
+)
 from ltcook.launch import _shell_environment, resolve_launch
 from ltcook_distr.payload.app_lifecycle._common import SetupError, no_links, write_json
 
@@ -102,25 +107,47 @@ def _safe_file(path: Path) -> None:
 @dataclass(frozen=True)
 class _Store:
     directory: Path
+    authority: Mapping[str, str]
 
     def prepare(self) -> None:
         # > The resolved path can be customized, so check it before creating files.
-        try:
-            no_links(self.directory)
-        except SetupError as error:
-            raise RuntimeClientError(str(error)) from error
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        info = self.directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            raise RuntimeClientError(
-                "Idle restart state must belong to the current user."
-            )
-        self.directory.chmod(0o700)
+        with runtime_start_admission(self.authority):
+            try:
+                no_links(self.directory)
+            except SetupError as error:
+                raise RuntimeClientError(str(error)) from error
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            info = self.directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                raise RuntimeClientError(
+                    "Idle restart state must belong to the current user."
+                )
+            self.directory.chmod(0o700)
 
-    def lock(self, *, worker: bool = False, timeout: float = 45) -> FileLock:
+    @contextmanager
+    def lock(self, *, worker: bool = False, timeout: float = 45) -> Iterator[None]:
         path = self.directory / ("worker.lock" if worker else "receipt.lock")
-        _safe_file(path)
-        return FileLock(path, timeout=timeout)
+        lock = FileLock(path, timeout=0, preserve_lock_file=True)
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                # > FileLock may create the directory and file on each attempt.
+                # > Release installation authority before waiting for a holder.
+                with runtime_start_admission(self.authority):
+                    _safe_file(path)
+                    try:
+                        lock.acquire()
+                    except LockTimeout:
+                        pass
+                    else:
+                        break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise LockTimeout(str(path))
+                time.sleep(min(remaining, 0.05))
+            yield
+        finally:
+            lock.release()
 
     def read(self) -> _Receipt | None:
         path = self.directory / "receipt.json"
@@ -147,10 +174,11 @@ class _Store:
         return cast(_Receipt, value)
 
     def write(self, receipt: _Receipt) -> None:
-        try:
-            write_json(self.directory / "receipt.json", receipt)
-        except SetupError as error:
-            raise RuntimeClientError(str(error)) from error
+        with runtime_start_admission(self.authority):
+            try:
+                write_json(self.directory / "receipt.json", receipt)
+            except SetupError as error:
+                raise RuntimeClientError(str(error)) from error
 
     def transition(
         self,
@@ -197,7 +225,7 @@ class _Store:
         return receipt
 
 
-def _store(environment: Mapping[str, str], shell: Mapping[str, str]) -> _Store:
+def _store(environment: Mapping[str, str]) -> _Store:
     if sys.platform != "linux":
         raise RuntimeClientError(
             "Idle restart requires Linux or WSL with user systemd."
@@ -207,9 +235,11 @@ def _store(environment: Mapping[str, str], shell: Mapping[str, str]) -> _Store:
         raise RuntimeClientError(
             "Idle restart requires an absolute runtime state directory."
         )
-    installation = APP_RC.installation(environment=shell).directory
-    scope = hashlib.sha256(os.fsencode(installation)).hexdigest()[:16]
-    return _Store(state / f"idle-restart-{scope}")
+    authority = {INSTALLATION_DIR: environment[INSTALLATION_DIR]}
+    if generation := environment.get(INSTALLATION_GENERATION):
+        authority[INSTALLATION_GENERATION] = generation
+    scope = hashlib.sha256(os.fsencode(authority[INSTALLATION_DIR])).hexdigest()[:16]
+    return _Store(state / f"idle-restart-{scope}", authority)
 
 
 def _launch_worker(
@@ -230,6 +260,8 @@ def _launch_worker(
             "-m",
             "ltcook._idle_restart",
             str(store.directory),
+            store.authority[INSTALLATION_DIR],
+            store.authority[INSTALLATION_GENERATION],
             job_id,
             str(launcher),
         ],
@@ -272,7 +304,7 @@ def queue_restart(
     :return: The current job status once the worker acknowledges it.
     """
     shell = _shell_environment(os.environ)
-    store = _store(environment, shell)
+    store = _store(environment)
     observed = _current_status(store)
     if observed["state"] != "idle" and observed["state"] in _ACTIVE:
         return _coalesce(observed, update)
@@ -352,7 +384,7 @@ def restart_status(environment: Mapping[str, str]) -> RestartStatus:
     :param environment: Globally resolved AppRC launch environment.
     :return: The latest job status, or idle if no job has been recorded.
     """
-    return _current_status(_store(environment, _shell_environment(os.environ)))
+    return _current_status(_store(environment))
 
 
 def cancel_restart(environment: Mapping[str, str]) -> RestartStatus:
@@ -361,7 +393,7 @@ def cancel_restart(environment: Mapping[str, str]) -> RestartStatus:
     :param environment: Globally resolved AppRC launch environment.
     :return: The canceled receipt, or the status if there is no cancelable job.
     """
-    store = _store(environment, _shell_environment(os.environ))
+    store = _store(environment)
     observed = store.read()
     if observed is None:
         return _EMPTY.copy()
@@ -434,8 +466,8 @@ def _stop_when_idle(
 def _restart(store: _Store, job_id: str, launcher: Path) -> None:
     shell = _shell_environment(os.environ)
     environment = resolve_launch(None, original_environment=shell).environment
-    if _store(environment, shell) != store:
-        raise RuntimeClientError("The configured runtime state directory changed.")
+    if _store(environment) != store:
+        raise RuntimeClientError("The runtime state directory or installation changed.")
     installed = registration(shell, launcher)
     build = read_registered_build(launcher, shell, installed)
     receipt = _stop_when_idle(
@@ -529,5 +561,9 @@ def _worker(store: _Store, job_id: str, launcher: Path) -> None:
 
 
 if __name__ == "__main__":
-    directory, identifier, recorded_launcher = sys.argv[1:]
-    _worker(_Store(Path(directory)), identifier, Path(recorded_launcher))
+    directory, installation, generation, identifier, recorded_launcher = sys.argv[1:]
+    store = _Store(
+        Path(directory),
+        {INSTALLATION_DIR: installation, INSTALLATION_GENERATION: generation},
+    )
+    _worker(store, identifier, Path(recorded_launcher))

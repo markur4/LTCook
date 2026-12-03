@@ -11,10 +11,15 @@ from uuid import uuid4
 import pytest
 from apprc.definition.installation import (
     EditableCheckout,
+    InstallationIdentity,
+    InstallationPlacement,
+    InstallationRecord,
+    InstallationSnapshot,
     ProjectSnapshot,
     RuntimeSelection,
     RuntimeSlot,
 )
+from apprc.user_files.installation.coordination import installation_lock, write_record
 from filelock import FileLock
 from typer.testing import CliRunner
 
@@ -558,7 +563,9 @@ def test_workspace_launch_uses_shell_provenance_before_resolving(monkeypatch, tm
     class Resolved:
         workspace = tmp_path
         paths = SimpleNamespace(
-            source="default", require=lambda _kind: tmp_path / "appdata"
+            source="default",
+            installation=InstallationSnapshot(tmp_path / "installation", None, None),
+            require=lambda _kind: tmp_path / "appdata",
         )
 
         def build(self, bundle):
@@ -644,7 +651,9 @@ def test_production_javascript_root_defaults_under_deployment(monkeypatch, tmp_p
     class Resolved:
         workspace = None
         paths = SimpleNamespace(
-            source="default", require=lambda _kind: tmp_path / "appdata"
+            source="default",
+            installation=InstallationSnapshot(tmp_path / "installation", None, None),
+            require=lambda _kind: tmp_path / "appdata",
         )
 
         def build(self, bundle):
@@ -1002,6 +1011,39 @@ def _runtime_environment(tmp_path):
     }
 
 
+def _record_ready_installation(shell: dict[str, str], tmp_path: Path):
+    from ltcook.config.app import APP_RC
+
+    paths = APP_RC.paths(environment=shell)
+    record = InstallationRecord(
+        schema_version=3,
+        identity=InstallationIdentity("ltcook", "ltcook", "ltcook", None, ("ltcook",)),
+        command_name="ltcook",
+        generation_id=uuid4(),
+        support_version="fixture",
+        placement=InstallationPlacement.from_paths(paths, APP_RC.schema.paths),
+        status="ready",
+        active_runtime=EditableCheckout(
+            tmp_path / "checkout", tmp_path / "environment"
+        ),
+    )
+    with installation_lock(paths.installation.directory):
+        write_record(paths.installation.directory, record, expected_revision=None)
+    return paths.installation.directory, record.generation_id
+
+
+@pytest.fixture
+def admitted_runtime_environment(tmp_path: Path):
+    home = tmp_path / "home"
+    shell = {"HOME": str(home), "USERPROFILE": str(home)}
+    directory, generation = _record_ready_installation(shell, tmp_path)
+    return {
+        **_runtime_environment(tmp_path),
+        "LTCOOK_INTERNAL_INSTALLATION_DIR": str(directory),
+        "LTCOOK_INTERNAL_INSTALLATION_GENERATION": str(generation),
+    }
+
+
 @pytest.mark.parametrize(
     ("address", "expected"),
     [
@@ -1155,7 +1197,7 @@ def test_probe_rejects_mismatched_or_incompatible_status(
 
 @pytest.mark.parametrize("restart", [False, True])
 def test_start_runtime_appends_private_capture_and_original_provenance(
-    monkeypatch, tmp_path, restart
+    monkeypatch, tmp_path, restart, admitted_runtime_environment
 ):
     from ltcook import _runtime_client as client
 
@@ -1165,7 +1207,7 @@ def test_start_runtime_appends_private_capture_and_original_provenance(
     node.touch()
     native.parent.mkdir(parents=True)
     native.touch()
-    environment = _runtime_environment(tmp_path)
+    environment = admitted_runtime_environment
     environment.update(
         {"LTCOOK_NODE_EXECUTABLE": str(node), "LTCOOK_JS_ROOT": str(tmp_path / "app")}
     )
@@ -1209,10 +1251,12 @@ def test_start_runtime_appends_private_capture_and_original_provenance(
         assert capture.stat().st_mode & 0o777 == 0o600
 
 
-def test_start_runtime_retains_missing_prerequisite_evidence(tmp_path):
+def test_start_runtime_retains_missing_prerequisite_evidence(
+    tmp_path, admitted_runtime_environment
+):
     from ltcook import _runtime_client as client
 
-    environment = _runtime_environment(tmp_path)
+    environment = admitted_runtime_environment
     environment.update(
         {
             "LTCOOK_NODE_EXECUTABLE": str(tmp_path / "missing-node"),
@@ -1227,7 +1271,9 @@ def test_start_runtime_retains_missing_prerequisite_evidence(tmp_path):
     assert "[launcher.prerequisites-missing]" in capture.read_text()
 
 
-def test_start_runtime_refuses_linked_capture(monkeypatch, tmp_path):
+def test_start_runtime_refuses_linked_capture(
+    monkeypatch, tmp_path, admitted_runtime_environment
+):
     from ltcook import _runtime_client as client
 
     deployment = tmp_path / "deployment"
@@ -1238,7 +1284,7 @@ def test_start_runtime_refuses_linked_capture(monkeypatch, tmp_path):
     native = tmp_path / "app" / "runtime" / "dist" / "main.js"
     native.parent.mkdir(parents=True)
     native.touch()
-    environment = _runtime_environment(tmp_path)
+    environment = admitted_runtime_environment
     environment.update(
         {"LTCOOK_NODE_EXECUTABLE": str(node), "LTCOOK_JS_ROOT": str(tmp_path / "app")}
     )
@@ -1253,6 +1299,30 @@ def test_start_runtime_refuses_linked_capture(monkeypatch, tmp_path):
         )
 
 
+def test_start_runtime_refuses_an_old_generation_before_creating_logs(
+    monkeypatch, tmp_path, admitted_runtime_environment
+):
+    from ltcook import _runtime_client as client
+
+    environment = admitted_runtime_environment | {
+        "LTCOOK_INTERNAL_INSTALLATION_GENERATION": str(uuid4()),
+        "LTCOOK_JS_ROOT": str(tmp_path / "app"),
+        "LTCOOK_NODE_EXECUTABLE": str(tmp_path / "node"),
+    }
+    monkeypatch.setattr(
+        client.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: pytest.fail("stale authority must prevent spawn"),
+    )
+
+    with pytest.raises(client.RuntimeClientError, match="Ready LTCook installation"):
+        client.start_runtime(
+            environment, workspace_root=None, shell_environment={}, detached=True
+        )
+
+    assert not (tmp_path / "deployment" / "logs").exists()
+
+
 def test_shell_provenance_cannot_be_nested_as_an_environment_value():
     provenance = json.dumps(
         {"SHELL_ONLY": "preserved", "LTCOOK_SHELL_PROVENANCE": "nested"}
@@ -1263,7 +1333,7 @@ def test_shell_provenance_cannot_be_nested_as_an_environment_value():
 
 
 def test_explicit_global_runtime_reuses_ready_owner_without_session_or_spawn(
-    monkeypatch,
+    monkeypatch, secret_start_environment
 ):
     from ltcook._runtime_client import RuntimeStatus
 
@@ -1277,7 +1347,9 @@ def test_explicit_global_runtime_reuses_ready_owner_without_session_or_spawn(
         "/deployment/logs/runtime.jsonl",
     )
     configuration = launch.LaunchConfig({"LTCOOK_TEAM": "default-minimal"}, None, None)
-    monkeypatch.setattr(launch, "_shell_environment", lambda _environment: {})
+    monkeypatch.setattr(
+        launch, "_shell_environment", lambda _environment: secret_start_environment
+    )
     monkeypatch.setattr(launch, "ensure_service_secrets", lambda _environment: None)
     monkeypatch.setattr(
         launch, "resolve_launch", lambda *_args, **_kwargs: configuration
@@ -1305,7 +1377,7 @@ def secret_start_environment(tmp_path):
     native.touch()
     node = tmp_path / "node"
     node.touch()
-    return {
+    shell = {
         "HOME": str(tmp_path / "home"),
         "USERPROFILE": str(tmp_path / "home"),
         "APPDATA": str(tmp_path / "config"),
@@ -1318,6 +1390,8 @@ def secret_start_environment(tmp_path):
         "LTCOOK_NODE_EXECUTABLE": str(node),
         "CRAWL4AI_API_TOKEN": "shell-crawl-token",
     }
+    _record_ready_installation(shell, tmp_path)
+    return shell
 
 
 @pytest.mark.parametrize("command", ["runtime", "desktop", "service-start"])
@@ -1464,12 +1538,14 @@ def test_inspection_and_authenticated_stop_do_not_initialize_secrets(monkeypatch
 
 
 def test_unavailable_or_incompatible_runtime_never_spawns_or_opens_browser(
-    monkeypatch, capsys
+    monkeypatch, capsys, secret_start_environment
 ):
     from ltcook._runtime_client import RuntimeClientError
 
     configuration = launch.LaunchConfig({"LTCOOK_TEAM": "default-minimal"}, None, None)
-    monkeypatch.setattr(launch, "_shell_environment", lambda _environment: {})
+    monkeypatch.setattr(
+        launch, "_shell_environment", lambda _environment: secret_start_environment
+    )
     monkeypatch.setattr(launch, "ensure_service_secrets", lambda _environment: None)
     monkeypatch.setattr(
         launch, "resolve_launch", lambda *_args, **_kwargs: configuration

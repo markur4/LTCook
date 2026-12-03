@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -125,3 +126,30 @@ def test_runtime_dev_uses_bun_environment_when_not_overridden(
     runtime.main(["--root", str(root), "--", "--version"])
 
     assert calls == ["environment-bun"]
+
+
+def test_runtime_dev_watch_refuses_a_retired_installation_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _checkout(tmp_path)
+    authority = tmp_path / "retired-installation"
+    monkeypatch.setattr(
+        runtime,
+        "resolve_launch",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            environment={
+                "LTCOOK_INTERNAL_INSTALLATION_DIR": str(authority),
+                "LTCOOK_INTERNAL_INSTALLATION_GENERATION": str(uuid4()),
+            }
+        ),
+    )
+    monkeypatch.setattr(runtime.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(
+        runtime.os,
+        "execvpe",
+        lambda *_args: pytest.fail("a retired generation must not launch Bun"),
+    )
+
+    assert runtime.main(["--root", str(root), "--watch", "--"]) == 1
+    assert "Ready LTCook installation" in capsys.readouterr().err
+    assert not authority.exists()
