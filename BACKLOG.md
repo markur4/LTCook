@@ -32,21 +32,20 @@ entry to its issue.
    3. [Architecture follow-ups](#architecture-follow-ups)
    4. [In progress — managed Codex](#in-progress--managed-codex)
       1. [P2 / E1 \[Feature\] - *Start regular Paseo Codex conversations as managed LTCook Sessions*](#issue-203)
-   5. [Native Deliver and Run](#native-deliver-and-run)
-      1. [P2 / E1 \[Feature\] - *Add native Deliver and Run tools*](#issue-144)
-2. [Planned Pass — Detached runtime uninstall](#planned-pass--detached-runtime-uninstall)
+   5. [Native Deliver and Run (historical)](#native-deliver-and-run)
+2. [Planned Pass — CSC follow-up 1: Core command and native lifecycle ownership](#planned-pass--csc-follow-up-1-core-command-and-native-lifecycle-ownership)
+   1. [P2 / E1 \[Code smell\] - *Give Core command families and native member lifecycle explicit owners*](#issue-204)
+3. [Planned Pass — CSC follow-up 2: Managed checkout and Deliver ownership](#planned-pass--csc-follow-up-2-managed-checkout-and-deliver-ownership)
+   1. [P2 / E1 \[Code smell\] - *Give managed checkout and Deliver coordination explicit state owners*](#issue-205)
+4. [Planned Pass — CSC follow-up 3: Application composition and transport](#planned-pass--csc-follow-up-3-application-composition-and-transport)
+   1. [P2 / E1 \[Code smell\] - *Move service lifecycle out of startup and make runtime transport failures actionable*](#issue-206)
+5. [Planned Pass — CSC follow-up 4: Domain contract ownership](#planned-pass--csc-follow-up-4-domain-contract-ownership)
+   1. [P2 / E1 \[Code smell\] - *Move Catalog and Instruction Audit domain contracts out of the Paseo plugin*](#issue-207)
+6. [Planned Pass — Detached runtime uninstall](#planned-pass--detached-runtime-uninstall)
    1. [P1 / E1 \[Tooling\] - *Quiesce the detached runtime during uninstall*](#issue-105)
-3. [Planned Pass — Local evaluation reliability](#planned-pass--local-evaluation-reliability)
+7. [Planned Pass — Local evaluation reliability](#planned-pass--local-evaluation-reliability)
    1. [P1 / E1 \[Tooling\] - *Investigate intermittent Agent Evals retries*](#issue-106)
    2. [P2 / E2 \[Question\] - *Improve local summarizer fidelity on operational notes*](#issue-104)
-4. [Planned Pass — CSC follow-up 1: Core command and native lifecycle ownership](#planned-pass--csc-follow-up-1-core-command-and-native-lifecycle-ownership)
-   1. [P2 / E1 \[Code smell\] - *Give Core command families and native member lifecycle explicit owners*](#issue-204)
-5. [Planned Pass — CSC follow-up 2: Managed checkout and Deliver ownership](#planned-pass--csc-follow-up-2-managed-checkout-and-deliver-ownership)
-   1. [P2 / E1 \[Code smell\] - *Give managed checkout and Deliver coordination explicit state owners*](#issue-205)
-6. [Planned Pass — CSC follow-up 3: Application composition and transport](#planned-pass--csc-follow-up-3-application-composition-and-transport)
-   1. [P2 / E1 \[Code smell\] - *Move service lifecycle out of startup and make runtime transport failures actionable*](#issue-206)
-7. [Planned Pass — CSC follow-up 4: Domain contract ownership](#planned-pass--csc-follow-up-4-domain-contract-ownership)
-   1. [P2 / E1 \[Code smell\] - *Move Catalog and Instruction Audit domain contracts out of the Paseo plugin*](#issue-207)
 8. [Planned Pass — Effective Codex permission diagnostics](#planned-pass--effective-codex-permission-diagnostics)
    1. [P2 / E2 \[Tooling\] - *Make effective Codex approval settings visible in Paseo*](#issue-94)
 9. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
@@ -115,7 +114,7 @@ entry to its issue.
 
 The [CSC report](code-smells.md) has the findings and verification evidence. The Explorer prerequisite shipped in [PR #62](https://github.com/markur4/LTCook/pull/62), and async workspace preparation shipped in [PR #75](https://github.com/markur4/LTCook/pull/75), recorded in [issue #99](https://github.com/markur4/LTCook/issues/99).
 
-The earlier CSC coordination [#196](https://github.com/markur4/LTCook/pull/196) recorded three delivered Passes: [#199](https://github.com/markur4/LTCook/pull/199) closed #96, [#200](https://github.com/markur4/LTCook/pull/200) and [#201](https://github.com/markur4/LTCook/pull/201) closed #97 and #95. The successor findings CSC-19–22 below address specific remaining ownership problems; do not repeat delivered work. The proposed four CSC Passes retain their relative order; the focused queue below supersedes the earlier scheduling proposal. #194 and #195 remain deliberately deferred. [Paseo pin #128](https://github.com/markur4/LTCook/issues/128), [retrieval scaling #98](https://github.com/markur4/LTCook/issues/98) and Run #147 are outside the executable CSC scope.
+The earlier CSC coordination [#196](https://github.com/markur4/LTCook/pull/196) recorded three delivered Passes: [#199](https://github.com/markur4/LTCook/pull/199) closed #96, [#200](https://github.com/markur4/LTCook/pull/200) and [#201](https://github.com/markur4/LTCook/pull/201) closed #97 and #95. The successor findings CSC-19–22 below address specific remaining ownership problems; do not repeat delivered work. The four CSC Passes retain their approved order; the focused queue below adds separate follow-up candidates. #194 and #195 remain deliberately deferred. [Paseo pin #128](https://github.com/markur4/LTCook/issues/128), [retrieval scaling #98](https://github.com/markur4/LTCook/issues/98) and retired Run #147 remain outside the approved CSC scope.
 
 <a id="planned-pass-1--managed-tool-authorization"></a>
 <a id="planned-pass-2--runtime-composition-and-coordination"></a>
@@ -142,75 +141,16 @@ Previous CSC Passes 1–3 are historical. [#132](https://github.com/markur4/LTCo
 - **Context:** Finish independently under its existing approval; no duplicate Pass.
 - **Suggested next step:** Reconcile #94 and prepare #204–206 and #202 against the integrated authority and checkout contract.
 
-## Native Deliver and Run
+## Native Deliver and Run (historical)
 
+<a id="native-deliver-and-run"></a>
 <a id="issue-144"></a>
 
-### P2 / E1 [Feature] - *Add native Deliver and Run tools*
-- **Issue:** https://github.com/markur4/LTCook/issues/144
-- **Area:** Core, Deliver, Run and native execution authority.
-- **Observed while:** Qualifying routine delivery and verification workflows.
-- **Why not fixed now:** Awaiting a user disposition of the superseded Run candidate; not an executable Pass.
-- **Evidence:** [#182](https://github.com/markur4/LTCook/pull/182) delivered managed Deliver; [#168](https://github.com/markur4/LTCook/issues/168) explicitly replaced the Run architecture and preserved [#147](https://github.com/markur4/LTCook/pull/147) until separate disposition.
-- **Context:** The original Run pilot did not demonstrate sufficient execution benefit. Optional Codex parity is not required under the current harness policy.
-- **Suggested next step:** [Decision](https://github.com/markur4/LTCook/issues/144#issuecomment-7386658026): retire remaining Run scope (recommended) or preserve it paused. No Run implementation, merge or retirement before disposition.
+Deliver shipped in #145 and #182. The user retired Run, [#144](https://github.com/markur4/LTCook/issues/144) is closed and [#147](https://github.com/markur4/LTCook/pull/147) is closed unmerged. [#211](https://github.com/markur4/LTCook/pull/211) owns removal of the active backlog entry; retain only this historical anchor. Native harnesses retain execution and process supervision. No Run Pass remains.
 
-The following order is a coordination proposal, not an approved Plan. Complete technical Design and preparation before approving any implementation Pass. For conditional issues, close on sufficient evidence during preparation rather than inventing a code change. Every execution Pass uses a separate draft PR and one worktree; the umbrella does not authorize implementation.
+## Approved CSC sequence and follow-up queue
 
-<br>
-
----
-
-<br>
-
-<a id="planned-pass-4--detached-runtime-uninstall"></a>
-
-# Planned Pass — Detached runtime uninstall
-
-<a id="issue-105"></a>
-
-## P1 / E1 [Tooling] - *Quiesce the detached runtime during uninstall*
-- **Issue:** https://github.com/markur4/LTCook/issues/105
-- **Area:** `src/ltcook_distr/payload/app_lifecycle/actions.py`, `src/ltcook/_runtime_client.py`, AppRC lifecycle.
-- **Observed while:** Aligning uninstall with the AppRC lifecycle.
-- **Why not fixed now:** Safe automatic shutdown needs saved installation authority.
-- **Evidence:** Cleanup only stops Compose; the detached Node runtime can still own state.
-- **Context:** Reuse authenticated instance-pinned shutdown; no independent config store or PID-based killing.
-- **Suggested next step:** [Design direction](https://github.com/markur4/LTCook/issues/105#issuecomment-7386656421). Verify saved authority and fail safely if quiescence cannot be confirmed; test replacement and unavailable runtime. Preserve shutdown behavior in #206.
-
-<br>
-
----
-
-<br>
-
-<a id="planned-pass-6--qualification-and-fixture-maintenance"></a>
-<a id="planned-pass-7--agent-evals-reliability"></a>
-
-# Planned Pass — Local evaluation reliability
-
-Conditional implementation candidate. Inspect current evidence and complete bounded local qualification during preparation. If no actionable defect remains, close the respective issue without creating an implementation Pass. Share local setup where useful, but retain independent acceptance results.
-
-<a id="issue-106"></a>
-
-## P1 / E1 [Tooling] - *Investigate intermittent Agent Evals retries*
-- **Issue:** https://github.com/markur4/LTCook/issues/106
-- **Area:** `runtime/src/evals/` and native Pi evaluation.
-- **Observed while:** Historical local-model timeout and delegation retries.
-- **Why not fixed now:** No current reproducible defect established.
-- **Evidence:** Current engine has history-based safeguards, attempt reporting and bounded retries.
-- **Suggested next step:** [Triage](https://github.com/markur4/LTCook/issues/106#issuecomment-7386657202). Inspect recent sanitized evidence; target only a real remaining cause. Close as stale if no actionable failure; no routine extra repetitions or hosted calls.
-
-<a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
-<a id="issue-104"></a>
-
-## P2 / E2 [Question] - *Improve local summarizer fidelity on operational notes*
-- **Issue:** https://github.com/markur4/LTCook/issues/104
-- **Area:** `runtime/src/tools/summarize.ts` and existing summarization qualification.
-- **Observed while:** Comparing local summarizers.
-- **Why not fixed now:** Most recent expanded qualification was blocked by invalid grading evidence.
-- **Evidence:** Existing default and retry recovered required values; see `evals/summarization-baseline.md`.
-- **Suggested next step:** [Triage](https://github.com/markur4/LTCook/issues/104#issuecomment-7386655436). Distinguish blocked grader from actual summary failure; close on a passing current qualification or fix only a demonstrated narrow defect.
+[PR #210](https://github.com/markur4/LTCook/pull/210) records the approved four-Pass CSC Plan (revision `3ce8610a81ed675f1125b716b364d1e34f79717339a4497b8dc6188122a9fddf`). Preserve its approved scope and order; #209 remains independent. The four later Pass candidates below are a coordination proposal, not part of that approved Plan. Complete technical Design and preparation before approving any further implementation Pass. Close conditional issues on sufficient evidence during preparation rather than inventing a code change. Every implementation Pass retains a separate draft PR and one worktree.
 
 <br>
 
@@ -279,6 +219,61 @@ Conditional implementation candidate. Inspect current evidence and complete boun
 - **Observed while:** Second architectural CSC scan of main at `2e0b8d9`.
 - **Evidence:** Backend modules import plugin-owned schemas, metadata and redaction.
 - **Suggested next step:** Move neutral contracts to domain owners and qualify installed plugin resolution. CSC-22.
+
+<br>
+
+---
+
+<br>
+
+<a id="planned-pass-4--detached-runtime-uninstall"></a>
+
+# Planned Pass — Detached runtime uninstall
+
+<a id="issue-105"></a>
+
+## P1 / E1 [Tooling] - *Quiesce the detached runtime during uninstall*
+- **Issue:** https://github.com/markur4/LTCook/issues/105
+- **Area:** `src/ltcook_distr/payload/app_lifecycle/actions.py`, `src/ltcook/_runtime_client.py`, AppRC lifecycle.
+- **Observed while:** Aligning uninstall with the AppRC lifecycle.
+- **Why not fixed now:** Safe automatic shutdown needs saved installation authority.
+- **Evidence:** Cleanup only stops Compose; the detached Node runtime can still own state.
+- **Context:** Reuse authenticated instance-pinned shutdown; no independent config store or PID-based killing.
+- **Suggested next step:** [Design direction](https://github.com/markur4/LTCook/issues/105#issuecomment-7386656421). Verify saved authority and fail safely if quiescence cannot be confirmed; test replacement and unavailable runtime. Preserve shutdown behavior in #206.
+
+<br>
+
+---
+
+<br>
+
+<a id="planned-pass-6--qualification-and-fixture-maintenance"></a>
+<a id="planned-pass-7--agent-evals-reliability"></a>
+
+# Planned Pass — Local evaluation reliability
+
+Conditional implementation candidate. Inspect current evidence and complete bounded local qualification during preparation. If no actionable defect remains, close the respective issue without creating an implementation Pass. Share local setup where useful, but retain independent acceptance results.
+
+<a id="issue-106"></a>
+
+## P1 / E1 [Tooling] - *Investigate intermittent Agent Evals retries*
+- **Issue:** https://github.com/markur4/LTCook/issues/106
+- **Area:** `runtime/src/evals/` and native Pi evaluation.
+- **Observed while:** Historical local-model timeout and delegation retries.
+- **Why not fixed now:** No current reproducible defect established.
+- **Evidence:** Current engine has history-based safeguards, attempt reporting and bounded retries.
+- **Suggested next step:** [Triage](https://github.com/markur4/LTCook/issues/106#issuecomment-7386657202). Inspect recent sanitized evidence; target only a real remaining cause. Close as stale if no actionable failure; no routine extra repetitions or hosted calls.
+
+<a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
+<a id="issue-104"></a>
+
+## P2 / E2 [Question] - *Improve local summarizer fidelity on operational notes*
+- **Issue:** https://github.com/markur4/LTCook/issues/104
+- **Area:** `runtime/src/tools/summarize.ts` and existing summarization qualification.
+- **Observed while:** Comparing local summarizers.
+- **Why not fixed now:** Most recent expanded qualification was blocked by invalid grading evidence.
+- **Evidence:** Existing default and retry recovered required values; see `evals/summarization-baseline.md`.
+- **Suggested next step:** [Triage](https://github.com/markur4/LTCook/issues/104#issuecomment-7386655436). Distinguish blocked grader from actual summary failure; close on a passing current qualification or fix only a demonstrated narrow defect.
 
 <br>
 
