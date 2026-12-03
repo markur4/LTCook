@@ -21,6 +21,7 @@ import {
 import { TeamRegistry } from '../integrations/team-loader.js';
 import { PlanningWorkflow } from './planning.js';
 import { ManagedCheckout } from './managed-checkout.js';
+import { WorkflowPublication, deliverPublicationActions } from './workflow-publication.js';
 import { CommandDispatcher, type CommandCaller, type CommandEffect } from './command-dispatch.js';
 import { NativeMemberLifecycle } from './native-member-lifecycle.js';
 import { createPassCommands, passWorktreeRecords } from './pass-commands.js';
@@ -110,8 +111,6 @@ import {
   type DeliverResult,
 } from '../tools/deliver.js';
 import type { ToolContext } from '../tools/types.js';
-import type { DeliverPublicationState } from '../operations/deliver-publication.js';
-import type { DeliverRemoteResult } from '../operations/deliver-remote.js';
 
 type RuntimeOptions = {
   databasePath: string;
@@ -131,11 +130,6 @@ const deliverRecords = 'deliver-operation';
 const deliverIntegrationRecords = 'deliver-integration';
 const tasksDocumentMarker = '<!-- LTCook Tasks from Core -->';
 const deliverReadActions = new Set<DeliverAction>(['status', 'diff', 'history']);
-const deliverPublicationActions = new Set<DeliverAction>([
-  'publish-document',
-  'publish-index',
-  'set-lifecycle',
-]);
 const deliverPreparationActions = new Set<DeliverAction>([
   ...deliverReadActions,
   ...deliverPublicationActions,
@@ -169,7 +163,7 @@ export class RuntimeController implements RuntimeControllerContract {
   private readonly store: CoordinationStore;
   private readonly checkouts: ManagedCheckout;
   private readonly executionHandoffs = new Map<string, Promise<void>>();
-  private readonly deliveryUpdates = new Map<string, boolean>();
+  private readonly publication: WorkflowPublication;
   private evaluationPass: { sessionId: string; passId: string } | undefined;
   private readonly evaluationSessionId: string | undefined;
   private readonly evaluationToolBudget: number;
@@ -401,6 +395,26 @@ export class RuntimeController implements RuntimeControllerContract {
       afterAdvance: (session) => this.reconcileGoal(session),
       completionEvidence: (session, pass) =>
         !this.goalForPass(session.id, pass.id) || this.goalDeliveryAccepted(session.id, pass.id),
+    });
+    this.publication = new WorkflowPublication({
+      invokeDelivery: options.invokeDelivery,
+      closed: () => this.closed,
+      initialized: (sessionId) => this.initializedSessions.has(sessionId),
+      leaderAgentId: (sessionId) =>
+        this.members.leaderBinding(this.session(sessionId))?.nativeAgentId,
+      plan: (sessionId, planId) => this.planning.get(sessionId, planId),
+      goal: (sessionId, planId) => this.goals.forPlan(sessionId, planId),
+      checkoutRecords: (sessionId) =>
+        this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords),
+      preparationCheckoutId: (planId) => this.checkouts.preparationCheckoutId(planId),
+      deliveryScopeIds: (sessionId) => this.deliveryScopeIds(sessionId),
+      deliverBinding: (sessionId, agentId, action, mutation, scope) =>
+        this.deliverBinding(sessionId, agentId, action, mutation, scope),
+      deliverJournal: (binding) => this.deliverJournal(binding),
+      hasPublicationDocument: (binding, input, signal) =>
+        Boolean(this.deliverPublicationDocument(binding, input, signal)),
+      writeDeliveryTasks: (binding) => this.writeDeliveryTasks(binding),
+      emit: (event) => this.emit(event),
     });
     const passOperations = {
       store: this.store,
@@ -1168,286 +1182,6 @@ export class RuntimeController implements RuntimeControllerContract {
       )
     )
       throw new Error('Prepare a publication-ready document without private paths or credentials');
-  }
-
-  private queueDeliveryUpdate(sessionId: string): void {
-    if (!this.options.invokeDelivery || this.closed || !this.initializedSessions.has(sessionId))
-      return;
-    if (this.deliveryUpdates.has(sessionId)) {
-      this.deliveryUpdates.set(sessionId, true);
-      return;
-    }
-    this.deliveryUpdates.set(sessionId, false);
-    void this.publishWorkflow(sessionId)
-      .catch(() => this.emit({ type: 'delivery.publication-pending', sessionId }))
-      .finally(() => {
-        const refresh = this.deliveryUpdates.get(sessionId);
-        this.deliveryUpdates.delete(sessionId);
-        if (refresh) this.queueDeliveryUpdate(sessionId);
-      });
-  }
-
-  private async publishWorkflow(sessionId: string): Promise<void> {
-    const session = this.session(sessionId);
-    const agentId = this.members.leaderBinding(session)?.nativeAgentId;
-    if (!agentId || !this.options.invokeDelivery) return;
-    const observedRemotes = new Map<string, DeliverRemoteResult>();
-    for (const scope of this.deliveryScopeIds(sessionId)) {
-      if (this.closed) return;
-      let binding: DeliverBinding;
-      try {
-        binding = this.deliverBinding(sessionId, agentId, 'status', undefined, scope);
-      } catch {
-        continue;
-      }
-      try {
-        await this.publishWorkflowScope(binding, scope, observedRemotes);
-      } catch {
-        this.emit({ type: 'delivery.publication-pending', sessionId });
-      }
-    }
-  }
-
-  private async publishWorkflowScope(
-    binding: DeliverBinding,
-    scope: string,
-    observedRemotes: Map<string, DeliverRemoteResult>,
-  ): Promise<void> {
-    const { sessionId, agentId } = binding;
-    this.writeDeliveryTasks(binding);
-    if (!binding.remoteRepository || !binding.planId) return;
-    const plan = this.planning.get(sessionId, binding.planId);
-    if (plan.preparationOnly && binding.phase !== 'abandoned') return;
-    const checkouts = this.store.records<PassWorktreeRecord>(sessionId, passWorktreeRecords);
-    const goal = this.goals.forPlan(sessionId, plan.id);
-    const primary = workflowAnchorCheckout(
-      plan,
-      checkouts,
-      this.checkouts.preparationCheckoutId(plan.id),
-      goal?.skippedPassIds,
-    );
-    const anchorScope = primary?.deliveryScopeId ?? primary?.id;
-    const context: ToolContext = {
-      sessionId,
-      agentId,
-      workspaceRoot: binding.worktreeRetired ? binding.repositoryRoot : binding.worktree,
-      workspaceFileAccess: false,
-      signal: AbortSignal.timeout(90_000),
-    };
-    const invoke = async (input: DeliverInput) => {
-      if (this.closed) return { status: 'blocked' } satisfies DeliverResult;
-      const preparatoryGit = ['commit', 'push', 'pr'].includes(input.action);
-      const selection = preparatoryGit ? undefined : (input.deliveryScopeId ?? scope);
-      const current = this.deliverBinding(sessionId, agentId, input.action, undefined, selection);
-      if (
-        (!selection || selection === scope) &&
-        (current.scopeId !== scope ||
-          current.passId !== binding.passId ||
-          current.phase !== binding.phase ||
-          current.worktreeIncarnation !== binding.worktreeIncarnation ||
-          current.worktreeRetired !== binding.worktreeRetired ||
-          current.remoteRepository !== binding.remoteRepository)
-      )
-        throw new Error('The publication scope changed.');
-      return this.options.invokeDelivery!(
-        selection ? { ...input, deliveryScopeId: selection } : input,
-        context,
-      );
-    };
-    let status = await invoke({ action: 'status' });
-    if (status.status !== 'success') return;
-    const queued = status.recovery as Array<{ id: string; action: DeliverAction }> | undefined;
-    for (const operation of queued ?? []) {
-      if (
-        deliverPublicationActions.has(operation.action) ||
-        operation.action === 'pr' ||
-        (binding.phase === 'preparation' &&
-          (operation.action === 'commit' || operation.action === 'push')) ||
-        (binding.phase === 'abandoned' && operation.action === 'abandon')
-      )
-        await invoke({ action: 'recover', operationId: operation.id });
-    }
-    if (binding.phase === 'abandoned') {
-      await invoke({ action: 'abandon' });
-      return;
-    }
-    if (queued?.length) status = await invoke({ action: 'status' });
-    if (goal?.approvedLink && ['pausing', 'paused'].includes(goal.status)) return;
-    let remote = status.remote as DeliverRemoteResult | undefined;
-    if (!remote?.pullRequest && binding.phase === 'preparation' && !binding.worktreeRetired) {
-      // > Resolve the exact, publishable Design before its bytes can be committed.
-      if (
-        !this.deliverPublicationDocument(
-          binding,
-          { action: 'publish-document', document: 'design' },
-          context.signal,
-        )
-      )
-        return;
-      const commit = await invoke({
-        action: 'commit',
-        paths: ['agents/draft-pr/DESIGN.md'],
-        message: 'docs(workflow): record settled Design',
-      });
-      if (commit.status !== 'success' && commit.code !== 'NOTHING_TO_COMMIT') return;
-      if ((await invoke({ action: 'push' })).status !== 'success') return;
-      const pr = await invoke({ action: 'pr', title: plan.title });
-      if (pr.status !== 'success') return;
-      remote = {
-        status: 'success',
-        pullRequest: typeof pr.pullRequest === 'number' ? pr.pullRequest : undefined,
-      };
-    }
-    if (!remote?.pullRequest) return;
-    if (binding.phase === 'preparation') {
-      await invoke({ action: 'publish-document', document: 'design' });
-      if (plan.stage === 'awaiting-approval') {
-        if (goal) await invoke({ action: 'publish-document', document: 'goal' });
-        await invoke({ action: 'publish-document', document: 'plan' });
-      }
-      await invoke({
-        action: 'set-lifecycle',
-        label: plan.stage === 'awaiting-approval' ? 'planned' : 'preparing',
-      });
-    } else {
-      if (binding.scopeId === anchorScope) {
-        if (goal) await invoke({ action: 'publish-document', document: 'goal' });
-        await invoke({ action: 'publish-document', document: 'plan' });
-      }
-      await invoke({ action: 'publish-document', document: 'tasks' });
-      const currentLabel = (status.publication as DeliverPublicationState | undefined)?.lifecycle;
-      if (binding.worktreeRetired || remote.pullRequestState === 'MERGED')
-        await invoke({ action: 'set-lifecycle', label: null });
-      else if (currentLabel !== 'failed-implementation' && currentLabel !== 'failed-integration')
-        await invoke({ action: 'set-lifecycle', label: 'in-progress' });
-    }
-    status = await invoke({ action: 'status' });
-    const state = status.publication as DeliverPublicationState | undefined;
-    if (!state || status.status !== 'success') return;
-    const published = status.remote as DeliverRemoteResult | undefined;
-    if (published?.status === 'success') observedRemotes.set(scope, published);
-    const worktrees = checkouts.filter(
-      (record) => record.passId && plan.passIds?.includes(record.passId),
-    );
-    const anchor =
-      anchorScope && anchorScope !== binding.scopeId
-        ? await invoke({ action: 'status', deliveryScopeId: anchorScope })
-        : undefined;
-    const anchorPublication = anchor?.publication as DeliverPublicationState | undefined;
-    const anchorRemote = anchor?.remote as DeliverRemoteResult | undefined;
-    if (anchorScope && anchorRemote?.status === 'success')
-      observedRemotes.set(anchorScope, anchorRemote);
-    const sameRepository = Boolean(
-      primary?.remoteRepository &&
-      primary.remoteRepository.toLowerCase() === binding.remoteRepository?.toLowerCase(),
-    );
-    const isPublicLink = (remote: DeliverRemoteResult | undefined, url: string) =>
-      remote?.status === 'success' && remote.privateRepository === false && remote.url === url;
-    const anchorVisible =
-      sameRepository || (anchorPublication && isPublicLink(anchorRemote, anchorPublication.url));
-    const publishedLinks = worktrees.flatMap((record) => {
-      if (!record.passId || !record.remoteRepository) return [];
-      const history = this.deliverJournal({
-        sessionId,
-        passId: record.passId,
-        scopeId: record.deliveryScopeId ?? record.id,
-      });
-      const last = history.findLast(
-        ({ outcome }) =>
-          outcome.status === 'success' && Boolean(outcome.url || outcome.publication?.url),
-      );
-      const url = last?.outcome.publication?.url ?? last?.outcome.url;
-      return url
-        ? [{ url, repository: record.remoteRepository, scope: record.deliveryScopeId ?? record.id }]
-        : [];
-    });
-    const publicLinks = new Set<string>();
-    if (
-      publishedLinks.some(
-        ({ repository }) =>
-          repository !== binding.remoteRepository || repository !== primary?.remoteRepository,
-      )
-    ) {
-      await Promise.all(
-        publishedLinks.map(async (link) => {
-          let remote = observedRemotes.get(link.scope);
-          if (!remote) {
-            try {
-              const status = await invoke({ action: 'status', deliveryScopeId: link.scope });
-              remote = status.remote as DeliverRemoteResult | undefined;
-              if (remote?.status === 'success') observedRemotes.set(link.scope, remote);
-            } catch {
-              // > A publication target may link only to public PRs with verified visibility.
-              return;
-            }
-          }
-          if (isPublicLink(remote, link.url)) publicLinks.add(link.url);
-        }),
-      );
-    }
-    const siblings = publishedLinks
-      .filter(
-        ({ url, repository }) =>
-          url !== state.url && (repository === binding.remoteRepository || publicLinks.has(url)),
-      )
-      .map(({ url }) => url);
-    if (anchorPublication?.url && anchorVisible && anchorPublication.url !== state.url)
-      siblings.push(anchorPublication.url);
-    const title =
-      anchorScope === scope
-        ? plan.title
-        : `Pass ${(plan.passIds?.indexOf(binding.passId) ?? -1) + 1} of ${plan.passIds?.length ?? 0}`;
-    await invoke({
-      action: 'publish-index',
-      body: this.workflowIndex(plan, title, state, siblings),
-    });
-    if (
-      anchorScope &&
-      anchorPublication &&
-      anchorPublication.url !== state.url &&
-      (sameRepository || isPublicLink(published, state.url))
-    ) {
-      const known = publishedLinks
-        .filter(
-          ({ url, repository }) =>
-            url !== anchorPublication.url &&
-            (repository === primary?.remoteRepository || publicLinks.has(url)),
-        )
-        .map(({ url }) => url);
-      await invoke({
-        action: 'publish-index',
-        body: this.workflowIndex(plan, plan.title, anchorPublication, [...known, state.url]),
-        deliveryScopeId: anchorScope,
-      });
-    }
-  }
-
-  private workflowIndex(
-    plan: PlanningRecord,
-    title: string,
-    state: DeliverPublicationState,
-    related: string[],
-  ): string {
-    const names = {
-      goal: 'Goal',
-      design: 'Design',
-      plan: 'Plan',
-      tasks: 'Tasks',
-      report: 'Pass report',
-    };
-    const links = Object.entries(state.documents ?? {}).flatMap(([kind, document]) =>
-      document.parts.map(({ url }, index) => {
-        const title = names[kind as keyof typeof names];
-        return `[${title}${document.parts.length > 1 ? ` (${index + 1})` : ''}](${url})`;
-      }),
-    );
-    const pulls = [...new Set(related)]
-      .sort()
-      .map((url) => `- [Pass PR](${url})`)
-      .join('\n');
-    return [`### ${title}`, `Plan status: ${plan.stage}`, links.join(' · '), pulls]
-      .filter(Boolean)
-      .join('\n\n');
   }
 
   async requireDeliverCleanup(
@@ -3180,7 +2914,7 @@ Task to register: ${input.description}`,
       this.initializedSessions.add(session.id);
       this.emit({ type: 'session.initialized', sessionId: session.id });
       await this.scheduler.schedule(session);
-      this.queueDeliveryUpdate(session.id);
+      this.publication.queue(session.id);
     })();
     this.initializingSessions.set(session.id, initialization);
     try {
@@ -3342,7 +3076,7 @@ Task to register: ${input.description}`,
       case 'planning':
         return this.emit({ type: 'planning.changed', sessionId });
       case 'publication':
-        return this.queueDeliveryUpdate(sessionId);
+        return this.publication.queue(sessionId);
       case 'worktree':
         return this.emit({ type: 'worktree.changed', sessionId });
       case 'subagents':
