@@ -737,7 +737,7 @@ def test_uninstall_cleanup_needs_no_business_credentials(
     from ltcook_distr.payload.app_lifecycle import actions
 
     deployment = tmp_path / "appdata" / "deployment"
-    compose = deployment / "app" / "services" / "compose.yaml"
+    compose = deployment / "app" / "containers" / "compose.yaml"
     compose.parent.mkdir(parents=True)
     compose.write_text("services: {}")
     podman = tmp_path / "podman"

@@ -143,11 +143,18 @@ requirement imposed on users of the application.
 | AppRC-aware TypeScript development launcher | `src/ltcook_dev/runtime.py` |
 | TypeScript runtime, native integrations, panel | `runtime/src` |
 | Bundled teams and Markdown resources | `teams/default`, `teams/default-minimal` |
-| Compose definitions and templates | `services` |
+| Compose definitions and templates | `containers` |
 | Traditional Tests, including tests of Agent Evals | `tests` |
 | Checkout-only Agent Evals recipes and live runner | `evals` |
 | Agent Evals implementation and bundled scenarios | `runtime/src/evals`, `runtime/resources/evals` |
 | User and maintainer documentation | `docs` |
+
+LTCook Services run inside the LTCook runtime. Their implementations live in
+`runtime/src/services`. External container definitions and templates live in
+`containers`, and the [container integration](../runtime/src/integrations/containers.ts)
+controls the local Compose stack. The packaged deployment uses
+`app/containers/compose.yaml`. Reinstall an older local prototype to use this
+layout.
 
 The Python application resolves settings through AppRC. Keep native component
 translation in LTCook-owned paths and avoid a second hidden settings layer. The
@@ -1136,7 +1143,7 @@ for the measured results and coverage gaps.
 `src/ltcook_dev/packaging/package_assets.py` builds the canonical
 `src/ltcook_distr/bundle.zip` from validated production outputs. It contains the
 compiled runtime and all three public entry points, Core rules/skills/references,
-Pi/Paseo plugins, the patched Paseo web UI, built teams/resources, services, production
+Pi/Paseo plugins, the patched Paseo web UI, built teams/resources, container assets, production
 manifests/lock and Node selection, but no development dependencies.
 `BuildPy` validates and copies that archive; initialization extracts it into
 private staging while preparing the deployment.

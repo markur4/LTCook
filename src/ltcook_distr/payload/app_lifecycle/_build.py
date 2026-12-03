@@ -14,7 +14,7 @@ from ._common import SetupError, no_links
 
 BUILD_MANIFEST = ".ltcook-build.json"
 _DECLARATIONS = {"package.json", "package-lock.json", ".node-version"}
-_PAYLOAD_DIRECTORIES = {"runtime", "teams", "services"}
+_PAYLOAD_DIRECTORIES = {"runtime", "teams", "containers"}
 _EXCLUDED = {"node_modules", ".git", ".cache"}
 
 

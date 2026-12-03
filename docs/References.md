@@ -42,7 +42,7 @@
 | [runtime/src/guidance-api](../runtime/src/guidance-api) | Guidance discovery, selection and inspection contract. |
 | [runtime/src/workflow-api](../runtime/src/workflow-api) | Planning, decisions, approvals and coordination contract. |
 | [runtime/resources](../runtime/resources) | Required Core rules and shared native skills/references. |
-| [runtime/src/services/controller.ts](../runtime/src/services/controller.ts) | Internal local Compose controller used by the service commands. |
+| [runtime/src/integrations/containers.ts](../runtime/src/integrations/containers.ts) | Internal local Compose controller used by the service commands. |
 | [runtime/src/services/workspace-organizer.ts](../runtime/src/services/workspace-organizer.ts) | Standard workspace classification and guarded automatic archive. |
 | [runtime/src/services/renamer.ts](../runtime/src/services/renamer.ts) | Scheduled workspace and agent-session naming. |
 | [teams](../teams) | Bundled team packages and Markdown resources. |
@@ -122,7 +122,7 @@ An explicit project opens a Session through the current runtime when available,
 otherwise starts the runtime and opens that project. Opening a project starts the Compose project in `local` mode; idle startup
 does not start containers.
 The service commands also use the internal
-[`ServiceController`](../runtime/src/services/controller.ts). In `direct` and
+[`ContainerController`](../runtime/src/integrations/containers.ts). In `direct` and
 `paseo-tunnel` modes, operate remote services on their host; local commands do
 not control them or verify their health. Successful startup is not a health
 check for the services or proof that live research works.

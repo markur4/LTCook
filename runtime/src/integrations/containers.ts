@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
-export type ServiceController = {
+export type ContainerController = {
   start(): Promise<string>;
   stop(): Promise<string>;
   status(): Promise<string>;
@@ -45,15 +45,15 @@ const run = (
   return output;
 };
 
-export function createServiceController(
+export function createContainerController(
   environment: Readonly<NodeJS.ProcessEnv>,
-): ServiceController {
+): ContainerController {
   const deployment = environment.LTCOOK_DEPLOYMENT_DIR;
   if (!deployment || !isAbsolute(deployment))
     throw new Error('LTCOOK_DEPLOYMENT_DIR must be an absolute AppRC deployment path.');
   const receiptPath = join(deployment, 'services.json');
   const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as Receipt;
-  const expectedComposeFile = join(deployment, 'app', 'services', 'compose.yaml');
+  const expectedComposeFile = join(deployment, 'app', 'containers', 'compose.yaml');
   const expectedConfigDir = join(deployment, 'service-config');
   const projectIdentity = readFileSync(join(deployment, '.ltcook-compose-project'), 'utf8').trim();
   if (
