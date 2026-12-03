@@ -2099,6 +2099,15 @@ describe('authoritative planning workflow', () => {
   });
   test('authenticated CLI recovers pending decisions at idle restart without native replay', async () => {
     const f = await fixture(team, true);
+    await f.runtime.execute(
+      f.snapshot.session.id,
+      { kind: 'user' },
+      {
+        type: 'goal.register',
+        title: 'Recovered Goal',
+        planId: f.plan.id,
+      },
+    );
     await f.runtime.close();
     const creates = f.agents.creates;
     const sends = f.agents.sends.length;
@@ -2153,6 +2162,10 @@ describe('authoritative planning workflow', () => {
       expect(await (await readDocument(savedIdentity)).json()).toEqual({
         kind: 'local',
         markdown: '# Design\n',
+      });
+      expect(await (await readDocument({ ...savedIdentity, document: 'goal' })).json()).toEqual({
+        kind: 'local',
+        markdown: '# Recovered Goal\n',
       });
       expect(await (await readDocument({ ...savedIdentity, passId: 'stale' })).json()).toEqual({
         kind: 'unavailable',
