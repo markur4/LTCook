@@ -609,6 +609,8 @@ export function createDeliverService(options: DeliverServiceOptions) {
           intent.publicationRequest,
           intent.publication,
         );
+        if (result.code === 'REMOTE_PUBLICATION_PUBLIC_LINK_NOT_WRITTEN')
+          return { ...result, status: 'failure' };
         return { ...result };
       }
 

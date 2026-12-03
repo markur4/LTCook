@@ -580,6 +580,70 @@ test('retains older exact Goal references while keeping the latest revision in D
   });
 });
 
+test('settles an unwritten index whose link became private and permits a replacement', async () => {
+  const url = 'https://github.com/owner/repo/pull/7';
+  let body = 'Context from the user.';
+  let writes = 0;
+  const { deliver, journal } = fixture({
+    remote: () => remote,
+    async run({ args }) {
+      if (args.includes('repos/other/repo')) return commandResult('{"private":true}');
+      if (args.includes('list'))
+        return commandResult(
+          JSON.stringify([
+            {
+              number: 7,
+              title: 'Prepared change',
+              url,
+              state: 'OPEN',
+              headRefOid: head,
+              headRefName: binding.branch,
+              baseRefName: binding.targetBranch,
+              isDraft: true,
+              isCrossRepository: false,
+              mergeCommit: null,
+            },
+          ]),
+        );
+      if (args.includes('PATCH')) {
+        writes++;
+        body = JSON.parse(await readFile(args[args.indexOf('--input') + 1]!, 'utf8')).body;
+      }
+      if (args.includes('repos/owner/repo/pulls/7')) return commandResult(JSON.stringify({ body }));
+      throw new Error('Unexpected mocked GitHub request.');
+    },
+  });
+  const operationId = 'interrupted-index';
+  journal.set(operationId, {
+    ...binding,
+    id: operationId,
+    action: 'publish-index',
+    startedAt: '2026-12-03T12:00:00Z',
+    checkpoint: {
+      step: 'publish',
+      remote,
+      publication: { pullRequest: 7, url },
+      publicationRequest: {
+        kind: 'index',
+        markdown: '[Pass](https://github.com/other/repo/pull/14)',
+      },
+    },
+    outcome: { status: 'unknown' },
+  });
+  expect(await deliver({ action: 'recover', operationId }, context)).toMatchObject({
+    status: 'failure',
+    code: 'REMOTE_PUBLICATION_PUBLIC_LINK_NOT_WRITTEN',
+    operationId,
+  });
+  expect(journal.get(operationId)?.outcome.status).toBe('failure');
+  expect(writes).toBe(0);
+  expect(
+    await deliver({ action: 'publish-index', body: 'Repository scope and Tasks' }, context),
+  ).toMatchObject({ status: 'success' });
+  expect(writes).toBe(1);
+  expect(body).toContain('Repository scope and Tasks');
+});
+
 test('retains an acknowledged part and blocks cleanup until the whole Goal publication is reconciled', async () => {
   const url = 'https://github.com/owner/repo/pull/7';
   const author = { id: 82 };

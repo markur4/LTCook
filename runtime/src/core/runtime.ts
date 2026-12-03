@@ -707,18 +707,32 @@ export class RuntimeController implements RuntimeControllerContract {
     if (plan.preparationOnly && !abandoned && action !== 'status')
       throw new Error('Continue settled Design preparation before PR publication.');
     const preparation = checkout.id.startsWith('preparation:') && plan.stage !== 'approved';
+    const recoveringPreparation =
+      checkout.id.startsWith('preparation:') &&
+      plan.stage === 'approved' &&
+      (action === 'status' ||
+        action === 'recover' ||
+        this.admittedPublication(
+          {
+            sessionId: session.id,
+            passId: checkout.passId,
+            scopeId: selection,
+          },
+          mutation,
+        ));
     const delivered = checkout.state === 'released' && checkout.integratedRevision !== undefined;
     if (
       (action === 'abandon' && !abandoned) ||
       (!abandoned &&
         !preparation &&
+        !recoveringPreparation &&
         !delivered &&
         !this.scheduler.isActiveExecutionPass(session.id, checkout.passId))
     )
       throw new Error('The publication scope is not active or retained.');
     const phase = abandoned
       ? 'abandoned'
-      : preparation
+      : preparation || recoveringPreparation
         ? 'preparation'
         : delivered
           ? 'cleanup'
@@ -741,18 +755,15 @@ export class RuntimeController implements RuntimeControllerContract {
     const publication = mutation?.publication;
     const goal =
       publication && binding.planId && this.goals.forPlan(binding.sessionId, binding.planId);
-    if (goal && goal.approvedLink && ['pausing', 'paused'].includes(goal.status)) {
-      const admitted = this.deliverJournal(binding).find(
-        ({ id, outcome, checkpoint }) =>
-          id === mutation?.operationId &&
-          ['pending', 'unknown'].includes(outcome.status) &&
-          JSON.stringify(checkpoint.publicationRequest) === JSON.stringify(publication),
+    if (
+      goal &&
+      goal.approvedLink &&
+      ['pausing', 'paused'].includes(goal.status) &&
+      !this.admittedPublication(binding, mutation)
+    )
+      throw new Error(
+        'Goal pause holds new publication operations. Recover admitted work by operation ID.',
       );
-      if (!admitted)
-        throw new Error(
-          'Goal pause holds new publication operations. Recover admitted work by operation ID.',
-        );
-    }
     if (publication?.kind === 'index')
       this.assertPublishableMarkdown(binding, publication.markdown);
     if (publication?.kind === 'lifecycle') {
@@ -765,6 +776,19 @@ export class RuntimeController implements RuntimeControllerContract {
         throw new Error('Preparation can publish only its preparation lifecycle.');
     }
     if (mutation?.prContent) this.assertPublishableMarkdown(binding, mutation.prContent);
+  }
+
+  private admittedPublication(
+    binding: Pick<DeliverBinding, 'sessionId' | 'passId' | 'scopeId'>,
+    mutation?: DeliverMutation,
+  ): boolean {
+    if (!mutation?.operationId || !mutation.publication) return false;
+    return this.deliverJournal(binding).some(
+      ({ id, outcome, checkpoint }) =>
+        id === mutation.operationId &&
+        ['pending', 'unknown'].includes(outcome.status) &&
+        JSON.stringify(checkpoint.publicationRequest) === JSON.stringify(mutation.publication),
+    );
   }
 
   deliverSession(nativeAgentId: string): string | undefined {
@@ -1520,6 +1544,12 @@ export class RuntimeController implements RuntimeControllerContract {
       record.repositoryIdentity !== binding.repositoryIdentity
     )
       throw new Error('Deliver journal scope mismatch.');
+    if (record.outcome.status === 'pending' && record.checkpoint.publicationRequest)
+      this.validateDeliveryPublication(binding, {
+        step: record.checkpoint.step,
+        operationId: record.id,
+        publication: record.checkpoint.publicationRequest,
+      });
     this.store.putRecord(binding.sessionId, deliverRecords, record);
     if (
       this.goals.active(binding.sessionId)?.status === 'pausing' &&
@@ -3147,12 +3177,13 @@ Task to register: ${input.description}`,
     goal: GoalRecord,
     plan: PlanningRecord,
   ): DeliverRecord | undefined {
-    const scopeIds = new Set(
-      this.store
+    const scopeIds = new Set([
+      this.preparationCheckoutId(plan.id),
+      ...this.store
         .records<PassWorktreeRecord>(goal.sessionId, passWorktreeRecords)
         .filter(({ passId }) => passId && plan.passIds?.includes(passId))
         .map((checkout) => checkout.deliveryScopeId ?? checkout.id),
-    );
+    ]);
     return this.store
       .records<DeliverRecord>(goal.sessionId, deliverRecords)
       .find(

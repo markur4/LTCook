@@ -813,7 +813,7 @@ export class PlanningWorkflow {
   }
   async recover(session: Session): Promise<void> {
     for (let record of this.list(session.id)) {
-      for (const kind of ['design', 'plan'] as const) {
+      for (const kind of ['goal', 'design', 'plan'] as const) {
         const retirement = this.relocation(session.id, `retire:${record.id}:${kind}`);
         if (retirement?.state !== 'pending') continue;
         try {

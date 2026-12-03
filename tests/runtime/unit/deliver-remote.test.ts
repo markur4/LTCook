@@ -584,12 +584,11 @@ test('enforces repository privacy immediately before a guarded document write', 
   expect(steps).toHaveLength(0);
 });
 
-test('requires a cross-repository index link to remain public through writes and recovery', async () => {
+test('requires a cross-repository index link to remain public through writes', async () => {
   const steps: Step[] = [
     ['repos/other/project', ok('{"private":false}')],
     ['pr list', ok(JSON.stringify([draft]))],
     ['pulls/12', ok('{"body":"Human-written context."}')],
-    ['repos/other/project', ok('{"private":true}')],
     ['repos/other/project', ok('{"private":true}')],
   ];
   const repo = backend(steps);
@@ -599,9 +598,36 @@ test('requires a cross-repository index link to remain public through writes and
   } as const;
   const blocked = { status: 'blocked', code: 'REMOTE_PUBLICATION_PUBLIC_LINK_REQUIRED' };
   expect(await repo.service.publish(scope, request)).toMatchObject(blocked);
-  expect(await repo.service.observePublication(scope, request)).toMatchObject(blocked);
   expect(repo.mutations).toEqual([]);
   expect(steps).toHaveLength(0);
+});
+
+test('reconciles an interrupted index without replaying a link that became private', async () => {
+  const markdown = '[Pass](https://github.com/other/project/pull/42)';
+  const request = { kind: 'index', markdown } as const;
+  const visibleBody = 'Context from the user.';
+  const appliedBody = `${visibleBody}\n\n<!-- ltcook-deliver-managed:index:start -->\n${markdown}\n<!-- ltcook-deliver-managed:index:end -->`;
+  const repo = backend([
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', ok(JSON.stringify({ body: visibleBody }))],
+    ['repos/other/project', ok('{"private":true}')],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', ok(JSON.stringify({ body: appliedBody }))],
+    ['pr list', ok(JSON.stringify([draft]))],
+    ['pulls/12', { code: 1, stdout: '', stderr: 'No observation' }],
+  ]);
+  const previous = { pullRequest: draft.number, url: draft.url };
+  expect(await repo.service.observePublication(scope, request, previous)).toMatchObject({
+    status: 'blocked',
+    code: 'REMOTE_PUBLICATION_PUBLIC_LINK_NOT_WRITTEN',
+  });
+  expect(await repo.service.observePublication(scope, request, previous)).toMatchObject({
+    status: 'success',
+  });
+  expect(await repo.service.observePublication(scope, request, previous)).toMatchObject({
+    status: 'unknown',
+  });
+  expect(repo.mutations).toEqual([]);
 });
 
 test('updates only the managed description section and reads back after a lost reply', async () => {

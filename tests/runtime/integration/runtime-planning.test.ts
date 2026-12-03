@@ -920,11 +920,7 @@ describe('authoritative planning workflow', () => {
         planId: planning.id,
       })) as typeof f.plan;
       const { revision } = shown.presented!.goal!;
-      const approved = (await f.runtime.execute(id, user, {
-        ...approval(f),
-        goal: { goalId: goal.id, revision, expectedVersion: goal.version },
-      })) as typeof f.plan;
-      const binding = f.runtime.deliverBinding(
+      const preparing = f.runtime.deliverBinding(
         id,
         leaderId,
         'status',
@@ -934,9 +930,13 @@ describe('authoritative planning workflow', () => {
       const publish = { action: 'publish-document', document: 'goal' } as const;
       const signal = AbortSignal.timeout(1000);
       const immutable = { markdown: '# Approved objective\n', revision };
-      expect(f.runtime.deliverPublicationDocument(binding, publish, signal)).toEqual(immutable);
+      expect(f.runtime.deliverPublicationDocument(preparing, publish, signal)).toEqual(immutable);
       expect(
-        f.runtime.deliverPublicationDocument(binding, { ...publish, body: 'replacement' }, signal),
+        f.runtime.deliverPublicationDocument(
+          preparing,
+          { ...publish, body: 'replacement' },
+          signal,
+        ),
       ).toBeUndefined();
       const request = {
         kind: 'document',
@@ -947,19 +947,31 @@ describe('authoritative planning workflow', () => {
       const deliveryRecord = {
         id: 'interrupted-document-publication',
         action: 'publish-document',
-        passId: binding.passId,
-        taskId: binding.taskId,
-        scopeId: binding.scopeId,
+        passId: preparing.passId,
+        taskId: preparing.taskId,
+        scopeId: preparing.scopeId,
         agentId: leaderId,
-        repositoryIdentity: binding.repositoryIdentity,
-        worktree: binding.worktree,
-        branch: binding.branch,
-        baseRevision: binding.baseRevision,
-        targetBranch: binding.targetBranch,
+        repositoryIdentity: preparing.repositoryIdentity,
+        worktree: preparing.worktree,
+        branch: preparing.branch,
+        baseRevision: preparing.baseRevision,
+        targetBranch: preparing.targetBranch,
         startedAt: '2026-12-03T12:00:00Z',
         checkpoint: { step: 'published', publicationRequest: request },
       } as const;
-      f.runtime.saveDeliverRecord(binding, { ...deliveryRecord, outcome: { status: 'pending' } });
+      f.runtime.saveDeliverRecord(preparing, { ...deliveryRecord, outcome: { status: 'pending' } });
+      const approved = (await f.runtime.execute(id, user, {
+        ...approval(f),
+        goal: { goalId: goal.id, revision, expectedVersion: goal.version },
+      })) as typeof f.plan;
+      const binding = f.runtime.deliverBinding(
+        id,
+        leaderId,
+        'recover',
+        undefined,
+        preparing.scopeId,
+      );
+      expect(binding.scopeId).toBe(preparing.scopeId);
       await f.runtime.execute(id, user, {
         type: 'goal.control',
         goalId: goal.id,
@@ -970,6 +982,13 @@ describe('authoritative planning workflow', () => {
         status: 'pausing',
         blocker: expect.stringContaining(deliveryRecord.id),
       });
+      expect(() =>
+        f.runtime.saveDeliverRecord(binding, {
+          ...deliveryRecord,
+          id: 'late-publication-admission',
+          outcome: { status: 'pending' },
+        }),
+      ).toThrow('Goal pause holds new publication operations');
       expect(() =>
         f.runtime.deliverBinding(
           id,
@@ -1016,6 +1035,41 @@ describe('authoritative planning workflow', () => {
       expect(f.runtime.workflowDocument(id, { ...selection, planId: 'unrelated-plan' })).toEqual({
         kind: 'unavailable',
       });
+      const relocation = `retire:${planning.id}:goal`;
+      const records = new Database(f.databasePath);
+      records.run(
+        "UPDATE workflow_records SET value=json_set(value, '$.state', 'pending') WHERE kind='document-relocation' AND session_id=? AND id=?",
+        [id, relocation],
+      );
+      records.close();
+      await f.runtime.close();
+      const recovered = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents: f.agents,
+      });
+      try {
+        await recovered.openSession({ id, workspaceRoot: f.original });
+        expect(recovered.workflowDocument(id, selection)).toEqual({
+          kind: 'local',
+          markdown: immutable.markdown,
+        });
+        const persisted = new Database(f.databasePath, { readonly: true });
+        try {
+          expect(
+            persisted
+              .query(
+                "SELECT json_extract(value, '$.state') AS state FROM workflow_records WHERE kind='document-relocation' AND session_id=? AND id=?",
+              )
+              .get(id, relocation),
+          ).toEqual({ state: 'complete' });
+        } finally {
+          persisted.close();
+        }
+      } finally {
+        await recovered.close();
+      }
     } finally {
       await f.runtime.close();
     }

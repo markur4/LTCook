@@ -609,7 +609,7 @@ export function createDeliverRemote(options: RemoteOptions) {
       }
     };
     try {
-      await requireAudience();
+      if (!observeOnly || request.kind !== 'index') await requireAudience();
       const pr = await readPullRequest(scope);
       if (!pr) return blocked('REMOTE_PR_NOT_OBSERVED');
       const result = await reconcileDeliverPublication(
@@ -672,6 +672,17 @@ export function createDeliverRemote(options: RemoteOptions) {
         },
         observeOnly,
       );
+      if (observeOnly && request.kind === 'index' && result.status === 'pending') {
+        for (const repository of linkedRepositories) {
+          if ((await repositoryVisibility({ ...scope, repository })) === true)
+            return {
+              ...describe(pr),
+              ...result,
+              status: 'blocked',
+              code: 'REMOTE_PUBLICATION_PUBLIC_LINK_NOT_WRITTEN',
+            };
+        }
+      }
       return {
         ...describe(pr),
         ...result,
