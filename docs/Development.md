@@ -19,6 +19,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Documentation authoring](#documentation-authoring)
 - [Verify and release](#verify-and-release)
   - [Verification](#verification)
+    - [Backlog-only bookkeeping](#backlog-only-bookkeeping)
   - [Catalog discovery and qualification](#catalog-discovery-and-qualification)
   - [Operational diagnostics](#operational-diagnostics)
   - [Local Ollama and Agent Evals](#local-ollama-and-agent-evals)
@@ -423,8 +424,9 @@ for diagnosis; it does not change the default. Small scheduling batches
 (`--maxschedchunk=1`) keep the slow process-based checks distributed across
 workers.
 
-Run the full local Traditional Test suite before merging. Require model-backed
-Agent Evals when the change affects behavior that needs model-backed
+Run the relevant lint and type checks and the full local Traditional Test suite
+before merging, except for eligible [backlog-only bookkeeping](#backlog-only-bookkeeping).
+Require model-backed Agent Evals when the change affects behavior that needs model-backed
 qualification, such as a recommended model, its prompt, or the way an agent
 uses model output. Documentation and deterministic interface changes can be
 verified with Traditional Tests and the relevant native checks.
@@ -466,6 +468,26 @@ service connectivity, or a live Pi model conversation. Integration tests require
 an explicitly prepared environment. System checks may require service, network,
 source archive, native OS, or installer prerequisites. Do not add an unbounded
 model prompt loop to quick checks.
+
+### Backlog-only bookkeeping
+
+For changes confined to bookkeeping in the root `BACKLOG.md`, review the
+actual candidate diff, fulfill applicable repository review, and run
+`just verify-backlog BASE HEAD` against the committed revisions being merged.
+Use the target revision as `BASE` and the candidate as `HEAD`. The shared
+check requires a nonempty diff that modifies only the regular backlog file. It
+runs `git diff --check` and checks headings, anchors, and references against the
+candidate tree. CI uses the same procedure for eligible pull requests and
+pushes to `main`, within the existing quick-check status.
+
+Use the normal verification path for mixed changes and changes to code,
+configuration, tests, CI, or agent guidance. An ineligible candidate, or one
+whose base cannot be established, keeps the normal path. Tag and manual CI
+profiles retain their release and validation checks.
+
+A request limited to closing a GitHub issue or PR uses the authorized GitHub
+operation and readback of its final state. A separate backlog edit or
+worktree retirement follows the checks and permissions for its own scope.
 
 ## Operational diagnostics
 

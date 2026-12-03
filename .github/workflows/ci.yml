@@ -85,28 +85,49 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '0' || '1' }}
+      - name: Select candidate verification
+        id: verification
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
+        run: |
+          path=normal
+          if [[ -n "$BASE" ]]; then
+            path=$(bash .github/scripts/verify-backlog.sh classify "$BASE" HEAD)
+          fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+      - name: Verify the backlog-only candidate
+        if: steps.verification.outputs.path == 'bookkeeping'
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: bash .github/scripts/verify-backlog.sh check "$BASE" HEAD
       - name: Install Bun
+        if: steps.verification.outputs.path == 'normal'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
       - name: Install Node
+        if: steps.verification.outputs.path == 'normal'
         uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
       - name: Install Python and uv
+        if: steps.verification.outputs.path == 'normal'
         uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: auto
       - name: Install locked dependencies without building the Python app
+        if: steps.verification.outputs.path == 'normal'
         run: |
           bun install --frozen-lockfile
           uv sync --locked --all-groups --no-install-project
       - name: Type-check JavaScript workspaces and evaluation scripts
-        if: matrix.python-version == '3.13'
+        if: steps.verification.outputs.path == 'normal' && matrix.python-version == '3.13'
         run: bun run check
       - name: Run quick JavaScript contracts
-        if: matrix.python-version == '3.13'
+        if: steps.verification.outputs.path == 'normal' && matrix.python-version == '3.13'
         run: bun run test
       - name: Build runtime, plugins, and teams
         if: matrix.python-version == '3.13' && needs.profile.outputs.extended == 'true'
@@ -123,21 +144,22 @@ jobs:
           uv sync --locked --all-groups
           uv build --no-sources --no-build-logs
       - name: Check Python formatting and lint
-        if: matrix.python-version == '3.13'
+        if: steps.verification.outputs.path == 'normal' && matrix.python-version == '3.13'
         run: |
           uv run --locked --no-sync ruff format --check src tests
           uv run --locked --no-sync ruff check src tests
       - name: Type-check Python sources
-        if: matrix.python-version == '3.13'
+        if: steps.verification.outputs.path == 'normal' && matrix.python-version == '3.13'
         run: uv run --locked --no-sync pyright
       - name: Run quick Python tests
+        if: steps.verification.outputs.path == 'normal'
         env:
           PYTHONPATH: src
           NO_COLOR: "1"
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
         run: uv run --locked --no-sync pytest -m 'not integration and not system'
       - name: Compile Python sources
-        if: matrix.python-version == '3.13'
+        if: steps.verification.outputs.path == 'normal' && matrix.python-version == '3.13'
         run: uv run --locked --no-sync python -m compileall -q src tests
 
   clockwork-system:

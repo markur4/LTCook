@@ -275,7 +275,9 @@ just test
 
 See [Verification](docs/Development.md#verification) for check coverage,
 prerequisites, and platform limits. Native and model-backed procedures are
-documented there when a task requires them.
+documented there when a task requires them. Use the
+[backlog-only procedure](docs/Development.md#backlog-only-bookkeeping) for
+eligible bookkeeping merges.
 
 ---
 
