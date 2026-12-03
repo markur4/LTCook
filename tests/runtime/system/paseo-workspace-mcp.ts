@@ -65,6 +65,12 @@ const keptDiagnostic = 'MANAGED_DIAGNOSTIC_96BA';
 const originalDiagnostic = 'MANAGED_ORIGINAL_7D3E';
 let extractionCalls = 0;
 const originalOutputTool = 'ltcook_original_tool_output';
+const patchedCodex = process.env.TEST_LTCOOK_CODEX_PROJECTION_BINARY;
+const codexProjectionMarker = 'PASEO_CODEX_PROJECTED_58BD';
+const codexRawMarker = 'PASEO_CODEX_ORIGINAL_5ED0';
+let markedCodex: { agentId: string; sessionId: string; checkout: string } | undefined;
+let codexProjectionCalls = 0;
+let verifyCodexProjectedHistory = false;
 const diagnosticMcpTool = 'mcp__fixture_diagnostics__diagnostics';
 const exactMcpTool = 'mcp__fixture_diagnostics__exact_diagnostics';
 const diagnosticMcpPath = '/fixture-diagnostics';
@@ -250,6 +256,58 @@ const provider = createServer(async (request, response) => {
       await serveDiagnosticMcp(request, response);
       return;
     }
+    if (request.url === '/codex-projection-fixture') {
+      if (
+        !markedCodex ||
+        !patchedCodex ||
+        !host ||
+        !deliveryRuntime ||
+        request.headers.authorization !== `Bearer ${agentBearer(secret, markedCodex.agentId)}`
+      ) {
+        response.writeHead(401).end();
+        return;
+      }
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const input = JSON.parse(body);
+      assert.equal(input.version, 1);
+      assert.equal(input.nativeAgentId, markedCodex.agentId);
+      assert.equal(input.sessionId, markedCodex.sessionId);
+      assert.equal(input.cwd, markedCodex.checkout);
+      assert.equal(input.toolName, 'exec_command');
+      assert.equal(input.model, model);
+      assert(deliveryRuntime.isAgentBound(markedCodex.sessionId, markedCodex.agentId));
+      const handle = host.api.agents.ref(markedCodex.agentId);
+      const match = await (async () => {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const page = await handle.timeline.refetch({
+            direction: 'tail',
+            projection: 'canonical',
+            limit: 32,
+          });
+          assert.equal(page.agent?.runtimeInfo?.sessionId, input.nativeSessionId);
+          assert.equal(page.agent?.cwd, input.cwd);
+          const completed = page.entries.find(
+            ({ turnId, item }) =>
+              turnId === page.agent?.activeTurn?.turnId &&
+              item.type === 'tool_call' &&
+              item.callId === input.toolUseId &&
+              item.detail.type === 'shell' &&
+              item.status !== 'running',
+          );
+          if (completed) return completed;
+          await delay(25);
+        }
+      })();
+      assert(match?.item.type === 'tool_call' && match.item.detail.type === 'shell');
+      assert.equal(match.item.detail.output, input.text);
+      assert(input.text.includes(codexRawMarker));
+      codexProjectionCalls++;
+      response
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ version: 1, text: codexProjectionMarker }));
+      return;
+    }
     if (request.method === 'GET') {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ object: 'list', data: [{ id: model, object: 'model' }] }));
@@ -286,9 +344,14 @@ const provider = createServer(async (request, response) => {
       tool === diagnosticMcpTool ||
       tool === exactMcpTool ||
       tool === originalOutputTool;
-    const servedTool = managedPi ? tool : `mcp__ltcook_workspace__${tool}`;
+    const servedTool =
+      managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
     const codex = request.url?.endsWith('/responses') ?? false;
     const messages = codex ? input.input : input.messages;
+    if (codex && verifyCodexProjectedHistory) {
+      const requestText = JSON.stringify(messages);
+      assert(requestText.includes(codexProjectionMarker) && !requestText.includes(codexRawMarker));
+    }
     const instructions = JSON.stringify([
       input.instructions,
       ...messages.filter(
@@ -367,7 +430,7 @@ const provider = createServer(async (request, response) => {
       }
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
-      if (!managedDeliver && !managedPi)
+      if (!managedDeliver && !managedPi && !markedCodex)
         assert(
           [...names, ...toolNames(tools)].every((name) => !name?.endsWith(DELIVER_TOOL_NAME)),
           `${marker} must not expose Deliver to an unmanaged agent.`,
@@ -666,6 +729,10 @@ async function start() {
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
     },
   });
+  if (patchedCodex) {
+    assert(path.isAbsolute(patchedCodex));
+    await host.api.config.patch({ providers: { codex: { command: [patchedCodex] } } });
+  }
   api.setToolOutputHost(host.api, {
     extractor: createToolOutputCompression({
       resolve: () => ({
@@ -770,6 +837,7 @@ async function exercise(
   toolInput?:
     | { command: string; nativeOutput?: boolean }
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
+    | { nativeTool: 'exec_command'; input: { cmd: string; nativeOutput?: boolean } }
     | {
         nativeTool: typeof diagnosticMcpTool | typeof exactMcpTool;
         input: { format: 'text' | 'structured'; nativeOutput?: boolean };
@@ -831,7 +899,8 @@ async function exercise(
     const pending = outcome.final?.pendingPermissions ?? [];
     assert.equal(pending.length, 1);
     assert(
-      JSON.stringify(pending[0]).includes(tool),
+      JSON.stringify(pending[0]).includes(tool) ||
+        (tool === 'exec_command' && JSON.stringify(pending[0]).includes('projection.sh')),
       'Unexpected permission in the offline fixture.',
     );
     await agent.respondToPermission({ requestId: pending[0]!.id, response: { behavior: 'allow' } });
@@ -978,6 +1047,15 @@ async function exerciseManagedDeliver(
           LTCOOK_PASS_WORKTREE: checkout,
         },
       }),
+      ...(provider === 'codex' &&
+        patchedCodex && {
+          env: {
+            LTCOOK_NATIVE_AGENT_ID: assigned.nativeAgentId,
+            LTCOOK_AGENT_API_TOKEN: agentBearer(secret, assigned.nativeAgentId),
+            LTCOOK_SESSION_ID: sessionId,
+            LTCOOK_CODEX_OUTPUT_PROJECTION_URL: new URL('/codex-projection-fixture', endpoint).href,
+          },
+        }),
     });
     try {
       await exercise(
@@ -992,6 +1070,68 @@ async function exerciseManagedDeliver(
         },
         false,
       );
+      if (provider === 'codex' && patchedCodex) {
+        markedCodex = { agentId: agent.id, sessionId, checkout };
+        try {
+          const script = `printf '%s\\n' '${codexRawMarker}'\nfor ((i=0;i<105;i++)); do printf 'synthetic diagnostic from native fixture %04d with status available\\n' "$i"; done\nexit 7\n`;
+          await writeFile(path.join(checkout, 'projection.sh'), script);
+          const shell = {
+            nativeTool: 'exec_command' as const,
+            input: { cmd: 'bash ./projection.sh' },
+          };
+          await exercise(
+            agent,
+            'codex_managed_projection',
+            shell,
+            (text) => {
+              assert(text.includes(codexProjectionMarker) && !text.includes(codexRawMarker));
+              assert.match(text, /Process exited with code 7/);
+            },
+            false,
+          );
+          assert.equal(codexProjectionCalls, 1);
+          await agent.reload();
+          verifyCodexProjectedHistory = true;
+          try {
+            await exercise(
+              agent,
+              'codex_managed_after_reload',
+              { action: 'status' },
+              (text) => {
+                assert.match(text, /"status"\s*:\s*"success"/);
+              },
+              false,
+            );
+          } finally {
+            verifyCodexProjectedHistory = false;
+          }
+          const page = await agent.timeline.refetch({
+            direction: 'tail',
+            projection: 'canonical',
+            limit: 32,
+          });
+          assert(
+            page.entries.some(
+              ({ item }) =>
+                item.type === 'tool_call' &&
+                item.detail.type === 'shell' &&
+                item.detail.output?.includes(codexRawMarker),
+            ),
+          );
+          await exercise(
+            agent,
+            'codex_managed_bypass',
+            { ...shell, input: { ...shell.input, nativeOutput: true } },
+            (text) => {
+              assert(text.includes(codexRawMarker) && !text.includes(codexProjectionMarker));
+            },
+            false,
+          );
+          assert.equal(codexProjectionCalls, 1);
+        } finally {
+          markedCodex = undefined;
+        }
+      }
       if (provider === 'pi') {
         await writeFile(
           path.join(checkout, 'bound-output.sh'),
