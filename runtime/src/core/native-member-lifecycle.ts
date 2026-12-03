@@ -26,7 +26,7 @@ import { redactDiagnosticText } from '../diagnostics/telemetry.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import type { ConversationRecords } from '../session-memory/conversation.js';
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
-import { UncertainCommandError } from './command-outcome.js';
+import { recordStoredCommand, UncertainCommandError } from './command-outcome.js';
 import { passWorktreeRecords } from './pass-commands.js';
 import { SubagentLifecycle } from './subagent-lifecycle.js';
 
@@ -109,15 +109,17 @@ export class NativeMemberLifecycle {
 
   readonly commands: CommandRoutes<TeamCommandKind> = {
     'team.spawn': {
-      run: ({ session, actor, leader }, command) => {
+      run: async ({ session, actor, leader, recordCommit }, command) => {
         requireLeader(actor, leader);
         if (this.member(session, command.memberKey).lifetime !== 'temporary')
           throw new Error('Only explicitly temporary members may be spawned on demand');
-        return this.ensureMember(session, command.memberKey);
+        const binding = await this.ensureMember(session, command.memberKey);
+        recordCommit({ command: command.type, recordId: binding.memberKey });
+        return binding;
       },
     },
     'team.close': {
-      run: async ({ session, actor, leader }, command) => {
+      run: async ({ session, actor, leader, recordCommit }, command) => {
         requireLeader(actor, leader);
         const binding = this.subagentBinding(session, command.memberKey, command.agentId);
         const result = await this.subagents.archive(session, binding, true);
@@ -128,27 +130,32 @@ export class NativeMemberLifecycle {
           );
         if (result.state !== 'archived')
           throw new Error(result.blocker ?? 'Paseo has not confirmed agent archival');
+        recordCommit({ command: command.type, recordId: binding.nativeAgentId });
         return this.subagentBinding(session, command.memberKey, binding.nativeAgentId);
       },
     },
     'team.release': {
-      run: ({ session, actor, leader }, command) => {
+      run: ({ session, actor, leader, recordCommit }, command) => {
         requireLeader(actor, leader);
-        return this.subagents.release(
-          session,
-          this.subagentBinding(session, command.memberKey, command.agentId),
-        );
+        const binding = this.subagentBinding(session, command.memberKey, command.agentId);
+        const result = this.subagents.release(session, binding);
+        recordCommit({ command: command.type, recordId: binding.nativeAgentId });
+        return result;
       },
     },
     'team.handoff': {
       effects: ['schedule', 'reporting-subagent'],
-      run: ({ session, actor }, command) => {
+      run: ({ session, actor, recordCommit }, command) => {
         if (actor.kind !== 'agent') throw new Error('A handoff requires the assigned native agent');
-        return this.subagents.recordHandoff(
-          session,
-          actor.nativeAgentId,
-          command.assignmentId,
-          command.summary,
+        return recordStoredCommand(
+          recordCommit,
+          command.type,
+          this.subagents.recordHandoff(
+            session,
+            actor.nativeAgentId,
+            command.assignmentId,
+            command.summary,
+          ),
         );
       },
     },
@@ -174,15 +181,17 @@ export class NativeMemberLifecycle {
         const sender =
           actor.kind === 'user' ? 'user' : `${identity!.memberKey} (${actor.nativeAgentId})`;
         try {
-          await this.subagents.sendMessage(session, binding.nativeAgentId, () =>
-            this.agents.send(binding.nativeAgentId!, `From ${sender}: ${command.message}`),
-          );
-        } catch (error) {
-          throw new UncertainCommandError(
-            'team.message',
-            'Native message delivery outcome is uncertain; it was not retried.',
-            error,
-          );
+          await this.subagents.sendMessage(session, binding.nativeAgentId, async () => {
+            try {
+              await this.agents.send(binding.nativeAgentId!, `From ${sender}: ${command.message}`);
+            } catch (error) {
+              throw new UncertainCommandError(
+                'team.message',
+                'Native message delivery outcome is uncertain; it was not retried.',
+                error,
+              );
+            }
+          });
         } finally {
           this.observeSessionSubagents(session, binding.nativeAgentId);
         }

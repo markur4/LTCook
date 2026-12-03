@@ -1,4 +1,8 @@
-import { runCommittedFollowUp, type CommandReceipt } from './command-outcome.js';
+import {
+  recordStoredCommand,
+  runCommittedFollowUp,
+  type CommandReceipt,
+} from './command-outcome.js';
 import { allowsRestrictedTool } from '../tools/capabilities.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -459,12 +463,17 @@ export class PlanningWorkflow {
         if (prepareOnly) throw new Error('This Design is already registered for preparation');
         if (command.goalId && !this.dependencies.goalDocument?.(sessionId, prior.id))
           throw new Error('Link the Goal to the registered preparation before continuing');
-        return this.execute(session, actor, {
-          type: 'planning.continue',
-          planId: prior.id,
-          checkout: command.checkout,
-          validationPaths: command.validationPaths,
-        });
+        return this.execute(
+          session,
+          actor,
+          {
+            type: 'planning.continue',
+            planId: prior.id,
+            checkout: command.checkout,
+            validationPaths: command.validationPaths,
+          },
+          recordCommit,
+        );
       }
       if (command.validationPaths?.length && !command.checkout)
         throw new Error('Preparation validation paths require an authorized checkout');
@@ -490,6 +499,7 @@ export class PlanningWorkflow {
         ...(prepareOnly ? { preparationOnly: true } : {}),
         ...(command.validationPaths?.length ? { validationPaths: command.validationPaths } : {}),
       });
+      recordStoredCommand(recordCommit, command.type, record);
       if (command.goalId) this.dependencies.linkGoal?.(session, command.goalId, record.id);
       // > Persist registration and questions before the first externally visible dispatch.
       this.registerMandatoryDecisions(record, prior);
@@ -596,6 +606,7 @@ export class PlanningWorkflow {
             stage: 'finalize',
             planningAttempt: (record.planningAttempt ?? 1) + 1,
           });
+          recordStoredCommand(recordCommit, command.type, next);
           await this.advance(session, next);
           return this.get(sessionId, next.id);
         }
@@ -617,6 +628,7 @@ export class PlanningWorkflow {
           throw new Error('Preparation validations require authorized repository-relative files');
         await this.dependencies.selectPreparationMode?.(session, 'plan', verify);
         const authorized = this.save({ ...record, preparationCheckout: checkout, validationPaths });
+        recordStoredCommand(recordCommit, command.type, authorized);
         const prepared = await this.prepare(session, authorized);
         const next = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
         await this.advance(session, next);
@@ -626,7 +638,13 @@ export class PlanningWorkflow {
         this.user(actor);
         if (record.stage === 'approved')
           throw new Error('Use Pass abandonment for approved implementation');
-        return this.projected(this.save({ ...record, stage: 'abandoned' }));
+        return this.projected(
+          recordStoredCommand(
+            recordCommit,
+            command.type,
+            this.save({ ...record, stage: 'abandoned' }),
+          ),
+        );
       }
       case 'planning.questions':
         return this.decisions(sessionId).filter((item) => item.planId === record.id);
@@ -637,7 +655,7 @@ export class PlanningWorkflow {
             item.category === command.category &&
             item.prompt === command.prompt,
         );
-        if (duplicate) return duplicate;
+        if (duplicate) return recordStoredCommand(recordCommit, command.type, duplicate);
         const placeholder = this.decisions(sessionId).find(
           (item) =>
             item.planId === record.id &&
@@ -657,16 +675,24 @@ export class PlanningWorkflow {
           prompt: command.prompt,
           blocking: command.blocking,
         };
-        return this.store.putRecord(sessionId, 'decision', decision);
+        return recordStoredCommand(
+          recordCommit,
+          command.type,
+          this.store.putRecord(sessionId, 'decision', decision),
+        );
       }
       case 'decision.answer': {
         this.user(actor);
-        return this.answer(
-          sessionId,
-          record.id,
-          command.decisionId,
-          command.answer,
-          command.expectedPrompt,
+        return recordStoredCommand(
+          recordCommit,
+          command.type,
+          this.answer(
+            sessionId,
+            record.id,
+            command.decisionId,
+            command.answer,
+            command.expectedPrompt,
+          ),
         );
       }
       case 'planning.submit': {
@@ -679,7 +705,7 @@ export class PlanningWorkflow {
           assignment.status === 'reported' &&
           this.store.getTask(sessionId, assignment.taskId).requestId?.startsWith(`${record.id}:`)
         )
-          return this.projected(record);
+          return this.projected(recordStoredCommand(recordCommit, command.type, record));
         if (assignment.id !== record.assignmentId)
           throw new Error('Planning result does not match the current stage assignment');
         if (!['prefill', 'finalize'].includes(record.stage))
@@ -716,6 +742,7 @@ export class PlanningWorkflow {
           summary: command.summary,
           evidence: command.evidence,
         });
+        recordStoredCommand(recordCommit, command.type, record);
         this.store.updateTask(sessionId, { taskId: assignment.taskId, status: 'completed' });
         record.stage = record.stage === 'prefill' ? 'finalize' : 'awaiting-approval';
         delete record.taskId;
@@ -748,7 +775,13 @@ export class PlanningWorkflow {
         if (command.type === 'planning.reject') {
           if (record.stage !== 'awaiting-approval' && record.stage !== 'rejected')
             throw new Error('Only a Plan awaiting approval can be rejected');
-          return this.projected(this.save({ ...record, stage: 'rejected' }));
+          return this.projected(
+            recordStoredCommand(
+              recordCommit,
+              command.type,
+              this.save({ ...record, stage: 'rejected' }),
+            ),
+          );
         }
         if (!record.revision || !presentation)
           throw new Error('An exact registered Plan revision is required');

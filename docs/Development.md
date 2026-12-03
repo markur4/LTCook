@@ -231,7 +231,7 @@ those message types and preserves the existing runtime dispatch provenance.
 
 Core command families declare their handlers and ordered follow-up effects
 together in `runtime/src/core`. The command dispatcher coordinates those
-effects and keeps durable evidence when a saved command's follow-up fails.
+effects and carries the saved record's identity when follow-up work fails.
 `native-member-lifecycle.ts` owns the native inventory, in-flight binding
 creation, and member reconciliation. It uses the current checkout authority
 and the existing subagent archive lifecycle.

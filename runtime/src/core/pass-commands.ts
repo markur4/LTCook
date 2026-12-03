@@ -7,6 +7,7 @@ import type {
 } from '../workflow-api/index.js';
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
 import { taskGateBlockers } from './task-gates.js';
+import { recordStoredCommand } from './command-outcome.js';
 import {
   confirmPassWorktreeReleased,
   type PassWorktreeRecord,
@@ -112,7 +113,7 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
     },
     'pass.abandon': {
       effects: ['schedule', 'planning', 'publication'],
-      run({ session, actor }, command) {
+      run({ session, actor, recordCommit }, command) {
         const sessionId = session.id;
         if (actor.kind !== 'user')
           throw new Error('Abandonment requires explicit user authorization');
@@ -133,19 +134,27 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
             throw new Error('Use authorized cleanup for the integrated Pass checkout');
         for (const record of records)
           deps.store.putRecord(sessionId, passWorktreeRecords, { ...record, abandoned: true });
-        return deps.store.updatePass(sessionId, { passId: pass.id, status: 'cancelled' });
+        return recordStoredCommand(
+          recordCommit,
+          command.type,
+          deps.store.updatePass(sessionId, { passId: pass.id, status: 'cancelled' }),
+        );
       },
     },
     'pass.create': {
-      run({ session, actor, leader }, command) {
+      run({ session, actor, leader, recordCommit }, command) {
         const sessionId = session.id;
         requireLeader(actor, leader);
-        return deps.store.createPass(sessionId, command);
+        return recordStoredCommand(
+          recordCommit,
+          command.type,
+          deps.store.createPass(sessionId, command),
+        );
       },
     },
     'pass.update': {
       effects: ['schedule', 'checkout-heads', 'worktree'],
-      run({ session, actor, leader }, command) {
+      run({ session, actor, leader, recordCommit }, command) {
         const sessionId = session.id;
         requireLeader(actor, leader);
         if (command.status === 'running' && !deps.executionAllowed(sessionId, command.passId))
@@ -170,7 +179,11 @@ export function createPassCommands(deps: PassCommandsDependencies): CommandRoute
             throw new Error('Pass requires an accepted review of its current revision');
           }
         }
-        return deps.store.updatePass(sessionId, command);
+        return recordStoredCommand(
+          recordCommit,
+          command.type,
+          deps.store.updatePass(sessionId, command),
+        );
       },
     },
   };

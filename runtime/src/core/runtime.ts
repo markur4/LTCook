@@ -29,6 +29,7 @@ import { NativeMemberLifecycle } from './native-member-lifecycle.js';
 import { createPassCommands, passWorktreeRecords } from './pass-commands.js';
 import { createTaskCommands, goalReportMissing } from './task-commands.js';
 import { createWorkflowCommands } from './workflow-commands.js';
+import { recordStoredCommand, type CommandReceipt } from './command-outcome.js';
 import { NativeWorkflowAuthority } from './native-workflow-authority.js';
 import {
   preparedDocument,
@@ -454,7 +455,8 @@ export class RuntimeController implements RuntimeControllerContract {
           selectSessionMode: (session, mode, revision, verify) =>
             this.selectSessionMode(session, mode, revision, verify),
           modeLeaderIsIdle: (session) => this.modeLeaderIsIdle(session),
-          controlGoal: (session, command) => this.controlGoal(session, command),
+          controlGoal: (session, command, recordCommit) =>
+            this.controlGoal(session, command, recordCommit),
           goalDraftAllowed: (session, agentId, document, mode) =>
             this.goalDraftAllowed(session, agentId, document, mode),
           emit: (event) => this.emit(event),
@@ -3011,17 +3013,26 @@ Task to register: ${input.description}`,
   private async controlGoal(
     session: Session,
     command: Extract<RuntimeCommand, { type: 'goal.control' }>,
+    recordCommit: (receipt: CommandReceipt) => void,
   ) {
     const goal = this.goals.get(session.id, command.goalId);
     if (goal.version !== command.expectedVersion)
       throw new Error('Goal changed. Refresh its state before retrying.');
     if (command.action === 'abandon')
-      return this.goals.transition(session.id, goal.id, goal.version, { status: 'abandoned' });
+      return recordStoredCommand(
+        recordCommit,
+        command.type,
+        this.goals.transition(session.id, goal.id, goal.version, { status: 'abandoned' }),
+      );
     if (!goal.approvedLink || !goal.planId)
       throw new Error('This Goal is waiting for its approved Plan');
     this.goals.approved(session.id, goal.id);
     if (command.action === 'pause')
-      return this.goals.transition(session.id, goal.id, goal.version, { status: 'pausing' });
+      return recordStoredCommand(
+        recordCommit,
+        command.type,
+        this.goals.transition(session.id, goal.id, goal.version, { status: 'pausing' }),
+      );
     if (!['paused', 'blocked'].includes(goal.status))
       throw new Error('Only a paused or blocked Goal can resume');
     const plan = this.planning.get(session.id, goal.planId);
@@ -3048,7 +3059,11 @@ Task to register: ${input.description}`,
     const selected = readSessionMode(this.store, session.id);
     let active: GoalRecord | undefined;
     await this.selectSessionMode(session, 'goal', selected.revision, () => {
-      active = this.goals.transition(session.id, goal.id, goal.version, { status: 'pursuing' });
+      active = recordStoredCommand(
+        recordCommit,
+        command.type,
+        this.goals.transition(session.id, goal.id, goal.version, { status: 'pursuing' }),
+      );
     });
     return active;
   }

@@ -4,6 +4,7 @@ import type { CommandContext, CommandRoutes } from './command-dispatch.js';
 import type { GoalRecord, GoalWorkflow } from './goal.js';
 import type { PlanningWorkflow } from './planning.js';
 import { readSessionMode } from './workflow-mode.js';
+import { recordStoredCommand } from './command-outcome.js';
 
 type WorkflowCommandKind = Extract<
   RuntimeCommand['type'],
@@ -30,6 +31,7 @@ interface WorkflowCommandsDependencies {
   controlGoal(
     session: Session,
     command: Extract<RuntimeCommand, { type: 'goal.control' }>,
+    recordCommit: CommandContext['recordCommit'],
   ): Promise<unknown>;
   goalDraftAllowed(
     session: Session,
@@ -101,10 +103,16 @@ export function createWorkflowCommands(
       run: ({ session }) => readSessionMode(store, session.id),
     },
     'mode.set': {
-      run({ session, actor }, command) {
+      async run({ session, actor, recordCommit }, command) {
         if (actor.kind !== 'user')
           throw new Error('Mode transitions require authenticated user authority');
-        return deps.selectSessionMode(session, command.mode, command.expectedRevision);
+        const result = await deps.selectSessionMode(
+          session,
+          command.mode,
+          command.expectedRevision,
+        );
+        recordCommit({ command: command.type, recordId: session.id });
+        return result;
       },
     },
     'goal.show': {
@@ -131,7 +139,11 @@ export function createWorkflowCommands(
           const current = readSessionMode(store, session.id);
           let registered: GoalRecord | undefined;
           await deps.selectSessionMode(session, 'goal', current.revision, () => {
-            registered = goals.register(session.id, command);
+            registered = recordStoredCommand(
+              context.recordCommit,
+              command.type,
+              goals.register(session.id, command),
+            );
           });
           return registered;
         });
@@ -161,7 +173,11 @@ export function createWorkflowCommands(
           let active: GoalRecord | undefined;
           await deps.selectSessionMode(session, 'goal', current.revision, () => {
             const next = goals.prepareStart(session.id, { ...command, plan }, presented?.goal);
-            active = goals.commitStart(next);
+            active = recordStoredCommand(
+              context.recordCommit,
+              command.type,
+              goals.commitStart(next),
+            );
           });
           return active;
         });
@@ -169,11 +185,11 @@ export function createWorkflowCommands(
     },
     'goal.control': {
       effects: ['schedule', 'publication'],
-      run({ session, actor }, command) {
+      run({ session, actor, recordCommit }, command) {
         if (actor.kind !== 'user')
           throw new Error('Goal transitions require authenticated user authority');
         try {
-          return deps.controlGoal(session, command);
+          return deps.controlGoal(session, command, recordCommit);
         } finally {
           deps.emit({ type: 'workflow.goal.changed', sessionId: session.id });
         }

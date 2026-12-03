@@ -7,7 +7,7 @@ import type {
   TeamPackage,
 } from '../workflow-api/index.js';
 import { requireLeader, type CommandRoutes } from './command-dispatch.js';
-import type { CommandReceipt } from './command-outcome.js';
+import { recordStoredCommand, type CommandReceipt } from './command-outcome.js';
 import { taskGateBlockers } from './task-gates.js';
 import {
   inspectPassWorktree,
@@ -232,8 +232,10 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
   return {
     'task.create': {
       effects: ['schedule', 'publication'],
-      run({ session, actor, leader }, command) {
+      run({ session, actor, leader, recordCommit }, command) {
         const sessionId = session.id;
+        const create = (input: Parameters<CoordinationStore['createTask']>[1]) =>
+          recordStoredCommand(recordCommit, command.type, deps.store.createTask(sessionId, input));
         requireLeader(actor, leader);
         if (
           command.passId &&
@@ -264,13 +266,13 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
               })
             )
               throw new Error('Cleanup must depend on integration for its repository');
-            return deps.store.createTask(sessionId, {
+            return create({
               ...command,
               assigneeKey: deps.teamFor(sessionId).definition.leaderKey,
             });
           }
           if (command.phase === 'integration' || command.phase === 'integration-fix')
-            return deps.store.createTask(sessionId, {
+            return create({
               ...command,
               assigneeKey: deps.teamFor(sessionId).definition.leaderKey,
             });
@@ -286,7 +288,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
               tasks.filter((task) => task.scheduled).every((task) => task.status === 'completed')
             )
               throw new Error('Self-inspection must be registered before the final Task finishes');
-            return deps.store.createTask(sessionId, {
+            return create({
               ...command,
               requestId: `${command.passId}:review`,
               assigneeKey: deps.teamFor(sessionId).definition.leaderKey,
@@ -300,18 +302,19 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
             .workTypes.includes(command.workType === 'design' ? 'design' : 'task.execute')
         )
           throw new Error('Selected member is not eligible for this Task');
-        return deps.store.createTask(sessionId, command);
+        return create(command);
       },
     },
     'task.retry': {
       effects: ['schedule', 'publication'],
-      run({ session, actor, leader }, command) {
+      run({ session, actor, leader, recordCommit }, command) {
         const sessionId = session.id;
         requireLeader(actor, leader);
-        return deps.store.retryTask(sessionId, command, {
+        const task = deps.store.retryTask(sessionId, command, {
           allowExecutionHandoff:
             deps.store.getTask(sessionId, command.taskId).blocker === goalReportMissing,
         });
+        return recordStoredCommand(recordCommit, command.type, task);
       },
     },
     'task.update': {
@@ -408,10 +411,14 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
       },
     },
     'step.create': {
-      run({ session, actor, leader }, command) {
+      run({ session, actor, leader, recordCommit }, command) {
         const sessionId = session.id;
         requireLeader(actor, leader);
-        return deps.store.createStep(sessionId, command);
+        return recordStoredCommand(
+          recordCommit,
+          command.type,
+          deps.store.createStep(sessionId, command),
+        );
       },
     },
     'assignment.create': {
@@ -549,7 +556,7 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
       },
     },
     'step.update': {
-      run({ session, actor, leader }, command) {
+      run({ session, actor, leader, recordCommit }, command) {
         const sessionId = session.id;
         const step = deps.store.getStep(sessionId, command.stepId);
         const task = deps.store.getTask(sessionId, step.taskId);
@@ -564,7 +571,11 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
             )
         )
           throw new Error('Agents may update only Steps belonging to their assigned tasks');
-        const updated = deps.store.updateStep(sessionId, command);
+        const updated = recordStoredCommand(
+          recordCommit,
+          command.type,
+          deps.store.updateStep(sessionId, command),
+        );
         if (updated.status !== step.status) {
           for (const assignment of deps.store.listAssignments(sessionId)) {
             if (assignment.taskId === task.id && ['sending', 'sent'].includes(assignment.status)) {
@@ -660,11 +671,15 @@ export function createTaskCommands(deps: TaskCommandsDependencies): CommandRoute
       },
     },
     'approval.create': {
-      run({ session, actor }, command) {
+      run({ session, actor, recordCommit }, command) {
         const sessionId = session.id;
         if (actor.kind !== 'user')
           throw new Error('Only the trusted user route can create approvals');
-        return deps.store.createApproval(sessionId, command);
+        return recordStoredCommand(
+          recordCommit,
+          command.type,
+          deps.store.createApproval(sessionId, command),
+        );
       },
     },
   };

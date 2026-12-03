@@ -275,6 +275,43 @@ describe('RuntimeController coordination', () => {
     await runtime.close();
   });
 
+  test('reports the saved Task identity when scheduling fails after creation', async () => {
+    const runtime = createRuntime({ databasePath: ':memory:', team, agents: new FakeAgents() });
+    try {
+      const sessionId = (await runtime.openSession({ workspaceRoot: '/workspace' })).session.id;
+      const failure = new Error('injected scheduling rejection');
+      const scheduler = spyOn(PassScheduler.prototype, 'schedule').mockImplementationOnce(
+        async () => {
+          throw failure;
+        },
+      );
+      try {
+        await expect(
+          runtime.execute(
+            sessionId,
+            { kind: 'user' },
+            {
+              type: 'task.create',
+              workType: 'task.investigate',
+              title: 'Find the saved Task',
+              description: 'Inspect the fixture',
+              acceptance: 'Record a result',
+            },
+          ),
+        ).rejects.toMatchObject({
+          kind: 'committed-follow-up-failed',
+          receipt: { command: 'task.create', recordId: expect.any(String) },
+          cause: failure,
+        });
+      } finally {
+        scheduler.mockRestore();
+      }
+      expect(runtime.snapshot(sessionId).tasks).toMatchObject([{ title: 'Find the saved Task' }]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test('recovers a saved report when scheduling rejects without duplicating it or sending again', async () => {
     const workspaceRoot = mkdtempSync(join(tmpdir(), 'ltcook-report-recovery-'));
     temporaryDirectories.push(workspaceRoot);
@@ -1066,6 +1103,20 @@ describe('RuntimeController coordination', () => {
         },
       );
       await agents.archiveStarted.wait();
+      const sends = agents.sends.length;
+      await expect(
+        runtime.execute(
+          session.id,
+          { kind: 'agent', nativeAgentId: leaderId },
+          {
+            type: 'team.message',
+            memberKey: temporaryReviewer,
+            message: 'Please check the handoff',
+          },
+        ),
+      ).rejects.toThrow('The agent has a pending archive operation');
+      expect(agents.sends).toHaveLength(sends);
+
       await expect(assignInvestigation(runtime, session.id)).rejects.toThrow(
         /release|unavailable|assignment/i,
       );
