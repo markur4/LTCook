@@ -2,6 +2,8 @@
 
 Use the `ltcook-planning` skill for registered documents, native decisions and
 preparation operations. Apply the relevant user and repository planning guidance.
+Use the known repository procedure directly. When a procedure is unknown, use
+the offered `ltcook_ried` workflows section or read the repository guidance.
 
 The authenticated user controls Session Mode. Chat permits discussion and
 investigation. Design and Plan authorize only their applicable working records

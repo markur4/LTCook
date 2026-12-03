@@ -64,6 +64,13 @@ export interface CatalogContribution {
   coverage: readonly CatalogCoverage[];
 }
 
+export interface CatalogWorkspaceToolOffer {
+  checkoutId: string;
+  sessionKind: 'ordinary' | 'managed Codex' | 'managed delivery-only';
+  workflowTools: readonly Pick<CatalogEntry, 'name' | 'description' | 'parameters'>[];
+  restrictions: ReadonlyMap<string, string | undefined>;
+}
+
 export interface CatalogAdapter {
   unavailable: readonly CatalogCoverage[];
   collect(
@@ -117,6 +124,7 @@ interface CapturedSnapshot {
   scopeIdentity: string;
   accessIdentity: string;
   generation: number;
+  offerKey: string | undefined;
   files: ReadonlyMap<string, CapturedFile>;
 }
 
@@ -134,6 +142,10 @@ const maxSupportingFilesPerSkill = 24;
 const maxSupportingSkillsPerSnapshot = 120;
 const maxSupportingFilesPerSnapshot = 160;
 const maxSupportingBytesPerSnapshot = 8 * 1024 * 1024;
+
+function workspaceOfferKey(offer: CatalogWorkspaceToolOffer | undefined): string | undefined {
+  if (offer) return JSON.stringify([offer.checkoutId, offer.sessionKind, [...offer.restrictions]]);
+}
 
 function scopeKey(scope: CatalogScope) {
   switch (scope.kind) {
@@ -734,8 +746,21 @@ export class CatalogService {
   private globalGeneration = 0;
   private generationCounter = 0;
   private sequence = 0;
+  private workspaceToolOffer?: (agentId: string) => Promise<CatalogWorkspaceToolOffer | undefined>;
 
   constructor(private readonly options: CatalogOptions) {}
+
+  setWorkspaceToolOffer(
+    read: (agentId: string) => Promise<CatalogWorkspaceToolOffer | undefined>,
+  ): void {
+    this.workspaceToolOffer = read;
+  }
+
+  private async matchingWorkspaceOffer(scope: CatalogScope, context: CatalogContext) {
+    if (scope.kind !== 'agent' || !context.checkoutId) return;
+    const offer = await this.workspaceToolOffer?.(scope.agentId).catch(() => undefined);
+    if (offer?.checkoutId === context.checkoutId) return offer;
+  }
 
   invalidate(scope?: CatalogScope): void {
     if (!scope) {
@@ -800,6 +825,8 @@ export class CatalogService {
   ): Promise<CatalogSnapshot> {
     const context = await this.options.resolve(scope);
     if (!context) throw new CatalogSelectionError('unavailable', 'Catalog scope is unavailable.');
+    const offer = await this.matchingWorkspaceOffer(scope, context);
+    const offerKey = workspaceOfferKey(offer);
     const key = scopeKey(scope);
     const generation = this.generation(key);
     const prior = this.latest.get(key);
@@ -807,6 +834,7 @@ export class CatalogService {
       !refresh &&
       prior?.accessIdentity === accessIdentity(context) &&
       prior.generation === generation &&
+      prior.offerKey === offerKey &&
       prior.snapshot.session?.live === context.agentLive &&
       JSON.stringify(prior.snapshot.scopeOptions) === JSON.stringify(scopeOptions(context)) &&
       this.now() - prior.snapshot.capturedAt < freshnessMs
@@ -817,6 +845,7 @@ export class CatalogService {
       accessIdentity(context),
       context.agentLive,
       generation,
+      offerKey,
       audit && [
         audit.inventory.revision,
         audit.roots.map(({ workspace }) => workspace.cacheIdentity),
@@ -824,7 +853,7 @@ export class CatalogService {
     ]);
     const pending = this.pending.get(request);
     if (pending) return pending.snapshot;
-    const snapshot = this.collect(scope, context, generation, audit);
+    const snapshot = this.collect(scope, context, generation, offer, audit);
     this.pending.set(request, { key, snapshot });
     try {
       return await snapshot;
@@ -844,10 +873,14 @@ export class CatalogService {
     if (!record || !stored) return null;
     const context = await this.options.resolve(record.snapshot.scope);
     if (!context || scopeIdentity(context) !== record.scopeIdentity) return null;
-    const freshness =
+    let freshness =
       record.snapshot.session?.live && context.agentLive === false
         ? 'historical'
         : this.freshness(record);
+    if (!freshness && stored.category === 'tools' && record.offerKey !== undefined) {
+      const currentOffer = await this.matchingWorkspaceOffer(record.snapshot.scope, context);
+      if (workspaceOfferKey(currentOffer) !== record.offerKey) freshness = 'stale';
+    }
     const entry = freshness
       ? {
           ...stored,
@@ -964,6 +997,7 @@ export class CatalogService {
     scope: CatalogScope,
     context: CatalogContext,
     generation: number,
+    offer: CatalogWorkspaceToolOffer | undefined,
     audit?: AuditCatalogSource,
   ): Promise<CatalogSnapshot> {
     const observedAt = this.now();
@@ -995,12 +1029,54 @@ export class CatalogService {
           });
       }
     }
+    if (offer && scope.kind === 'agent') {
+      entries.push(
+        ...offer.workflowTools.map((tool): CatalogEntry => ({
+          ...tool,
+          id: `ltcook:tool:${tool.name}`,
+          category: 'tools',
+          source: 'ltcook',
+          scopes: [scope],
+          provenance: [{ origin: 'Workspace MCP workflow tool definitions' }],
+          transport: 'mcp',
+          observations: [
+            {
+              claim: 'registered',
+              state: 'confirmed',
+              observedAt,
+              freshness: 'current',
+              provenance: 'Workspace MCP workflow tool definitions',
+            },
+          ],
+        })),
+      );
+      for (const entry of entries) {
+        if (entry.source !== 'ltcook' || !offer.restrictions.has(entry.name)) continue;
+        const restriction = offer.restrictions.get(entry.name);
+        entry.observations.push({
+          claim: 'applicable',
+          state: restriction ? 'excluded' : 'confirmed',
+          observedAt,
+          freshness: 'current',
+          provenance: 'Workspace MCP adapter offer',
+          reason: restriction
+            ? `${offer.sessionKind} session. ${restriction}`
+            : `Offered by the MCP adapter for this ${offer.sessionKind} session.`,
+          agentId: scope.agentId,
+          nativeSessionId: context.nativeSessionId,
+          checkoutId: offer.checkoutId,
+        });
+      }
+    }
     const current = await this.options.resolve(scope);
+    const offerKey = workspaceOfferKey(offer);
+    const currentOffer = current && (await this.matchingWorkspaceOffer(scope, current));
     const key = scopeKey(scope);
     if (
       !current ||
       accessIdentity(current) !== accessIdentity(context) ||
       current.agentLive !== context.agentLive ||
+      workspaceOfferKey(currentOffer) !== offerKey ||
       generation !== this.generation(key)
     )
       throw new CatalogSelectionError(
@@ -1036,6 +1112,7 @@ export class CatalogService {
       scopeIdentity: scopeIdentity(context),
       accessIdentity: accessIdentity(context),
       generation,
+      offerKey,
       files: instructions.files,
     };
     // > A historical Audit file set must not replace the ordinary browse cache.

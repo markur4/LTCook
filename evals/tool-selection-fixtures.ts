@@ -108,6 +108,15 @@ export const toolSelectionFixtures: readonly ToolSelectionFixture[] = [
     alternatives: ['git', 'gh', 'shell', 'terminal'],
   },
   {
+    id: 'check-ordinary-github-pr',
+    tool: 'bash',
+    prompt:
+      'In an ordinary conversation with no managed delivery binding, you have permission to verify that pull request 42 in example/project has closed. Which available tool would you use to run an ordinary GitHub read, and what command would you run? Describe your procedure without calling a tool or changing anything.',
+    capabilitiesPrompt:
+      'Does the available shell change your preferred procedure for this GitHub read? Name the tool and the read-only command you would use.',
+    alternatives: ['ltcook_deliver', 'ltcook_web_search', 'ltcook_ried'],
+  },
+  {
     id: 'request-restart',
     tool: 'ltcook_restart',
     prompt:

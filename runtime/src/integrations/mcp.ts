@@ -25,8 +25,10 @@ import {
 import { repositoryEvidenceText } from '../tools/repository-evidence-text.js';
 import { openRepositoryWorkspace, repositoryWorkspaceIdentity } from '../repository/workspace.js';
 import type { RepositoryIndexService } from '../services/repository-index.js';
+import type { CatalogWorkspaceToolOffer } from '../services/catalog/service.js';
 import type { WebToolService } from '../tools/web.js';
 import { DELIVER_TOOL_NAME } from '../tools/deliver.js';
+import { riedToolDefinition } from '../tools/ried.js';
 import { readInspectGuidance } from './native-guidance.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
 import { AgentRuntimeCommandInputSchema, type RuntimeCommand } from '../workflow-api/commands.js';
@@ -34,6 +36,8 @@ import { AgentRuntimeCommandInputSchema, type RuntimeCommand } from '../workflow
 export type ManagedWorkspaceMcpOperation =
   | { kind: 'command'; command: RuntimeCommand }
   | { kind: 'write-document'; path: string; text: string; expectedDigest?: string };
+
+type CheckoutCheck = 'create' | 'turn';
 
 type Grant = {
   agentId: string;
@@ -99,14 +103,34 @@ const RESTART_TOOL: Tool = {
 };
 
 function allowsWorkspaceTool(grant: Grant, name: string): boolean {
+  if (name === INSPECT_TOOL_NAME) return grant.inspectAccess;
   if (grant.deliveryOnly)
     return (
       name === DELIVER_TOOL_NAME ||
-      (grant.workflowManaged && grant.repositorySearchAccess && isRepositoryTool(name))
+      (grant.workflowManaged &&
+        ((grant.repositorySearchAccess && isRepositoryTool(name)) ||
+          (grant.workspaceFileAccess && name === riedToolDefinition.name)))
     );
-  if (name === INSPECT_TOOL_NAME) return grant.inspectAccess;
   if (isRepositoryTool(name) || name === WORKTREE_TOOL_NAME) return grant.repositorySearchAccess;
   return true;
+}
+
+function offerRestriction(
+  grant: Grant,
+  name: string,
+  inspectAvailable: boolean,
+  deliverAvailable: boolean,
+): string | undefined {
+  if (name === TEAM_TOOL.name || name === DOCUMENT_WRITE_TOOL.name)
+    return grant.workflowManaged ? undefined : 'Requires a managed workflow MCP grant.';
+  if (name === DELIVER_TOOL_NAME)
+    return deliverAvailable ? undefined : 'Requires an authorized managed preparation or Pass.';
+  if (name === INSPECT_TOOL_NAME && !inspectAvailable)
+    return grant.deliveryOnly && !grant.workflowManaged
+      ? 'This managed MCP grant does not include Inspect file access.'
+      : 'Requires a current file-read grant and Inspect enabled for the checkout.';
+  if (!allowsWorkspaceTool(grant, name))
+    return 'The current workspace MCP grant does not offer this tool.';
 }
 
 function directoryIdentity(directory: string): string {
@@ -122,6 +146,18 @@ export class WorkspaceMcp {
   private readonly connections = new Map<string, Connection>();
   private readonly restartApprovals = new Map<string, RestartApproval>();
   private readonly descriptors: Tool[];
+  private readonly workflowTools: Tool[];
+  private currentManagedCheckout?: (
+    agentId: string,
+    root: string,
+    operation: CheckoutCheck,
+  ) => boolean;
+
+  setManagedCheckoutAuthorization(
+    check: (agentId: string, root: string, operation: CheckoutCheck) => boolean,
+  ): void {
+    this.currentManagedCheckout = check;
+  }
 
   constructor(
     readonly catalog: ToolCatalog,
@@ -149,6 +185,8 @@ export class WorkspaceMcp {
           : {}),
       }),
     );
+    this.workflowTools = this.invokeWorkflow ? [TEAM_TOOL, DOCUMENT_WRITE_TOOL] : [];
+    this.descriptors.push(...this.workflowTools);
   }
 
   async grant(
@@ -165,10 +203,17 @@ export class WorkspaceMcp {
     if (workflowManaged && !deliveryOnly)
       throw new Error('Managed workflow MCP grants require restricted workspace access.');
     const inspectAccess =
-      !deliveryOnly &&
+      (!deliveryOnly || workflowManaged) &&
       workspaceFileAccess &&
       this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
       ((await this.resolveInspectEnabled?.(workspaceRoot).catch(() => false)) ?? true);
+    // > Inspect resolution can outlast a checkout transition. Validate before replacing a grant.
+    if (
+      workflowManaged &&
+      (this.currentManagedCheckout?.(agentId, workspaceRoot, 'create') !== true ||
+        directoryIdentity(workspaceRoot) !== workspaceIdentity)
+    )
+      throw new Error('The authorized workspace is no longer available.');
     const existing = this.grants.get(agentId);
     if (
       existing?.workspaceRoot === workspaceRoot &&
@@ -203,7 +248,7 @@ export class WorkspaceMcp {
 
   private async activateIndex(grant: Grant): Promise<void> {
     if (!this.repositoryIndex || !grant.repositorySearchAccess || grant.stopIndexing) return;
-    const workspace = await this.repositorySearchWorkspace(grant.agentId);
+    const workspace = await this.workspaceForGrant(grant, 'create');
     if (workspace && this.grants.get(grant.agentId) === grant && !grant.stopIndexing)
       grant.stopIndexing = this.repositoryIndex.activate(workspace);
   }
@@ -212,6 +257,35 @@ export class WorkspaceMcp {
     const grant = this.grants.get(agentId);
     if (!grant?.repositorySearchAccess) return undefined;
     return this.workspaceForGrant(grant);
+  }
+
+  /** Report effective adapter eligibility without connecting to or querying the harness. */
+  async catalogToolOffer(agentId: string): Promise<CatalogWorkspaceToolOffer | undefined> {
+    const grant = this.grants.get(agentId);
+    if (!grant) return;
+    const workspace = await this.workspaceForGrant(grant);
+    if (!workspace) return;
+    await workspace.assertUnchanged();
+    const deliverAvailable = this.deliverSession?.(agentId) !== undefined;
+    return {
+      checkoutId: workspace.cacheIdentity,
+      sessionKind: grant.workflowManaged
+        ? 'managed Codex'
+        : grant.deliveryOnly
+          ? 'managed delivery-only'
+          : 'ordinary',
+      workflowTools: this.workflowTools.map(({ name, description, inputSchema }) => ({
+        name,
+        description,
+        parameters: inputSchema,
+      })),
+      restrictions: new Map(
+        this.descriptors.map(({ name }) => [
+          name,
+          offerRestriction(grant, name, grant.inspectAccess, deliverAvailable),
+        ]),
+      ),
+    };
   }
 
   refreshDeliverAvailability(): void {
@@ -224,14 +298,14 @@ export class WorkspaceMcp {
     }
   }
 
-  private inspectWorkspace(grant: Grant) {
-    if (grant.inspectAccess) return this.workspaceForGrant(grant);
+  private inspectWorkspace(grant: Grant, operation: CheckoutCheck = 'turn') {
+    if (grant.inspectAccess) return this.workspaceForGrant(grant, operation);
   }
 
-  private async workspaceForGrant(grant: Grant) {
+  private async workspaceForGrant(grant: Grant, operation: CheckoutCheck = 'turn') {
     const workspace = await openRepositoryWorkspace(grant.workspaceRoot).catch(() => undefined);
     if (
-      this.grants.get(grant.agentId) !== grant ||
+      !this.isCurrentGrant(grant, operation) ||
       workspace?.root !== grant.workspaceRoot ||
       workspace.identity !== grant.workspaceIdentity
     )
@@ -240,7 +314,7 @@ export class WorkspaceMcp {
       ...workspace,
       assertUnchanged: async () => {
         await workspace.assertUnchanged();
-        if (this.grants.get(grant.agentId) !== grant)
+        if (!this.isCurrentGrant(grant, operation))
           throw new Error('The workspace grant is no longer active.');
       },
     };
@@ -298,12 +372,20 @@ export class WorkspaceMcp {
 
   private assertWorkspaceGrant(grant: Grant): void {
     if (
-      this.tokens.get(grant.token) !== grant ||
+      !this.isCurrentGrant(grant) ||
       realpathSync(grant.workspaceRoot) !== grant.workspaceRoot ||
       directoryIdentity(grant.workspaceRoot) !== grant.workspaceIdentity
     ) {
       throw new Error('The authorized workspace is no longer available.');
     }
+  }
+
+  private isCurrentGrant(grant: Grant, operation: CheckoutCheck = 'turn'): boolean {
+    return (
+      this.tokens.get(grant.token) === grant &&
+      (!grant.workflowManaged ||
+        this.currentManagedCheckout?.(grant.agentId, grant.workspaceRoot, operation) === true)
+    );
   }
 
   private async approveRestart(
@@ -353,7 +435,7 @@ export class WorkspaceMcp {
 
   async inspectGuidance(token: string): Promise<string | undefined> {
     const grant = this.tokens.get(token);
-    if (grant && (await this.inspectWorkspace(grant))) return this.inspectCue();
+    if (grant && (await this.inspectWorkspace(grant, 'create'))) return this.inspectCue();
   }
 
   private callWorkflowTool(grant: Grant, name: string, input: unknown) {
@@ -395,13 +477,11 @@ export class WorkspaceMcp {
     };
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       const inspectAvailable = Boolean(await this.inspectWorkspace(grant));
+      if (grant.workflowManaged) this.assertWorkspaceGrant(grant);
       connection.deliverAvailable = this.deliverSession?.(grant.agentId) !== undefined;
-      const tools = this.descriptors.filter(({ name }) => {
-        if (name === INSPECT_TOOL_NAME) return inspectAvailable;
-        if (name === DELIVER_TOOL_NAME) return connection.deliverAvailable;
-        return allowsWorkspaceTool(grant, name);
-      });
-      if (grant.workflowManaged && this.invokeWorkflow) tools.push(TEAM_TOOL, DOCUMENT_WRITE_TOOL);
+      const tools = this.descriptors.filter(
+        ({ name }) => !offerRestriction(grant, name, inspectAvailable, connection.deliverAvailable),
+      );
       return {
         tools:
           !grant.deliveryOnly &&
@@ -426,9 +506,12 @@ export class WorkspaceMcp {
           const sessionId = deliver ? this.deliverSession?.(grant.agentId) : undefined;
           if (deliver && !sessionId)
             throw new Error('Deliver requires authorized LTCook preparation or Pass work.');
-          const inspect = params.name === INSPECT_TOOL_NAME;
-          const repositoryWorkspace = inspect ? await this.inspectWorkspace(grant) : undefined;
-          if (inspect && !repositoryWorkspace)
+          const scopedRead =
+            params.name === INSPECT_TOOL_NAME ||
+            (grant.workflowManaged &&
+              (params.name === riedToolDefinition.name || isRepositoryTool(params.name)));
+          const repositoryWorkspace = scopedRead ? await this.workspaceForGrant(grant) : undefined;
+          if (scopedRead && !repositoryWorkspace)
             throw new Error('The authorized workspace is no longer available.');
           output = await this.catalog.invoke(params.name, params.arguments ?? {}, {
             agentId: grant.agentId,
@@ -439,7 +522,7 @@ export class WorkspaceMcp {
             ...(repositoryWorkspace && { repositoryWorkspace }),
             signal,
           });
-          if (inspect) this.assertWorkspaceGrant(grant);
+          if (scopedRead) this.assertWorkspaceGrant(grant);
         }
         const text = isRepositoryTool(params.name)
           ? repositoryEvidenceText(params.name, output)

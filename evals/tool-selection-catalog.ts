@@ -165,7 +165,11 @@ export async function captureToolSelectionCatalog(workspace: string, expectedToo
       tool,
     ]),
   );
-  if (expectedTool !== undefined && !tools.has(expectedTool))
+  if (
+    expectedTool !== undefined &&
+    !tools.has(expectedTool) &&
+    !nativeFileAndShellTools.has(expectedTool)
+  )
     throw new Error('The expected tool is unavailable in its selection fixture.');
   return {
     tools: [...tools.values()],

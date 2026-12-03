@@ -358,6 +358,14 @@ describe('authoritative planning workflow', () => {
         join(f.stateDirectory, 'documents/designs', f.plan.design.id, 'DESIGN.md'),
       );
       expect(f.plan.design.id).not.toBe(f.plan.plan.id);
+      const prefill = f.runtime
+        .snapshot(id)
+        .tasks.find(({ requestId }) => requestId === `${f.plan.id}:prefill`);
+      expect(prefill?.description).toContain(
+        'Use ltcook_ried for sections or refresh when it is offered.',
+      );
+      expect(prefill?.description).toContain('Otherwise, use authorized native reads');
+      expect(prefill?.description).not.toContain('call ltcook_ried for the inventory');
       await finishStages(f);
       await answerMandatory(f);
       const consent = approval(f);
@@ -1463,7 +1471,8 @@ describe('authoritative planning workflow', () => {
       const task = f.runtime
         .snapshot(first.sessionId)
         .tasks.find((item) => item.id === result.taskId);
-      expect(task?.description).toContain('RIED discovery is pending; call ltcook_ried');
+      expect(task?.description).toContain('Repository inventory is still loading');
+      expect(task?.description).not.toContain('call ltcook_ried for the inventory');
       discovery.resolve();
       await inventory.mock.results[0]!.value;
       expect(discovered).toBe(true);

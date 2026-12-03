@@ -546,6 +546,10 @@ All notable changes to `ltcook` will be documented in this file.
   process to exit before removing managed data.
   [#105](https://github.com/markur4/LTCook/issues/105)
 
+- Managed Codex offers scoped RIED and Inspect on the current checkout when
+  their grants are available. Catalog identifies workspace MCP adapter offers
+  separately from evidence of native exposure.
+
 - A saved Task report or exact Plan approval survives a follow-up scheduling
   failure. Core can recover with the original report or approval and avoids
   duplicate native handoffs.

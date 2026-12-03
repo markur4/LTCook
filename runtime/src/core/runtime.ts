@@ -2868,7 +2868,7 @@ Task to register: ${input.description}`,
             () =>
               resolve({
                 status: 'partial',
-                diagnostics: ['RIED discovery is pending; call ltcook_ried for the inventory'],
+                diagnostics: ['Repository inventory is still loading'],
               }),
             250,
           );
@@ -2885,7 +2885,7 @@ Task to register: ${input.description}`,
       this.store.listTasks(session.id).find((task) => task.requestId === requestId) ??
       this.store.createTask(session.id, {
         title: `${workType}: ${record.title}`,
-        description: `Read the registered Design at ${record.design.path}, or create the minimum necessary Design there if absent; ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. RIED summary: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh`,
+        description: `Read the registered Design at ${record.design.path}, or create the minimum necessary Design there if absent; ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. Repository inventory: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh when it is offered. Otherwise, use authorized native reads to inspect repository guidance.`,
         acceptance:
           'Team-authored Plan with all six coverage topics; required user decisions are persisted',
         workType: 'design',
