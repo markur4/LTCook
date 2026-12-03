@@ -443,9 +443,15 @@ async function selectLtcook(inheritedMobileProfile = false): Promise<void> {
   }
   await browser('wait', '--text', 'Team');
   await inspectStage('team-selector');
-  await clickButton('Team');
-  await browser('wait', '--text', 'Default Minimal');
-  await browser('find', 'text', 'Default Minimal', 'click', '--exact');
+  if (inheritedMobileProfile) {
+    await tapNativeChoice('Team');
+    await tapNativeChoice('Default Minimal');
+    await tapNativeChoice('Close');
+  } else {
+    await clickButton('Team');
+    await browser('wait', '--text', 'Default Minimal');
+    await browser('find', 'text', 'Default Minimal', 'click', '--exact');
+  }
   await waitForComposer();
 }
 async function waitForComposer(title?: string): Promise<void> {
@@ -1651,11 +1657,13 @@ acceptance: try {
   );
   const temporaryId = spawn.nativeAgentId;
   await openExplorerPanel('Activity');
-  const explorerCard = '[aria-label="Expand Explorer (temporary) details"]';
-  await browser('wait', explorerCard);
-  await browser('click', explorerCard);
-  await browser('wait', '[aria-label="Archive Explorer (temporary)"]');
-  await browser('click', '[aria-label="Archive Explorer (temporary)"]');
+  const explorerCard = `[data-testid="ltcook-activity-agent-${temporaryId}"]`;
+  const explorerDetails = `${explorerCard} [aria-label="Expand Explorer (temporary) details"]`;
+  await scrollToActivity(explorerDetails);
+  await browser('focus', explorerDetails);
+  await browser('press', 'Enter');
+  await browser('wait', `${explorerCard} [aria-label="Collapse Explorer (temporary) details"]`);
+  await clickActivity(`${explorerCard} [aria-label="Archive Explorer (temporary)"]`);
   await browser('wait', '--text', '1 archived');
   assert((await host.api.agents.ref(temporaryId).refresh())?.agent.archivedAt);
   await browser('open', desktopLeaderUrl);
@@ -2112,7 +2120,7 @@ acceptance: try {
   const detailsPanel = '[data-testid="ltcook-tool-call-details"]';
   const crossCard = `[data-testid="ltcook-activity-agent-${crossAgent.id}"]`;
   const crossSearch = `${crossCard} [data-testid="ltcook-activity-search"]`;
-  await clickActivity(`${crossCard} [aria-label="Expand Activity cross-worktree worker details"]`);
+  await clickActivity(`${crossCard} [aria-label^="Expand "][aria-label$=" details"]`);
   await browser('fill', crossSearch, 'sleep');
   await clickActivity(`${crossCard} [aria-label="sleep, 2 calls"]`);
   const crossDetailsAction = `${crossCard} [aria-label^="Open Tool Call, sleep 1 at"]`;
