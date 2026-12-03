@@ -1080,9 +1080,7 @@ export default function contribute(server: PluginServerContext) {
       payload &&
       typeof payload === 'object' &&
       'code' in payload &&
-      payload.code === 'SESSION_NOT_FOUND' &&
-      'error' in payload &&
-      payload.error === 'No session found for workspace'
+      payload.code === 'SESSION_NOT_FOUND'
     )
       return null;
     if (!response.ok)
@@ -1100,9 +1098,7 @@ export default function contribute(server: PluginServerContext) {
       payload &&
       typeof payload === 'object' &&
       'code' in payload &&
-      payload.code === 'SESSION_NOT_FOUND' &&
-      'error' in payload &&
-      payload.error === 'No session found for workspace'
+      payload.code === 'SESSION_NOT_FOUND'
     ) {
       return null;
     }

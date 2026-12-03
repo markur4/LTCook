@@ -404,7 +404,7 @@ describe('Paseo Team RPC', () => {
       requests.push({ url, body });
       if (mode === 'missing')
         return Response.json(
-          { error: 'No session found for workspace', code: 'SESSION_NOT_FOUND' },
+          { error: 'No session found', code: 'SESSION_NOT_FOUND' },
           { status: 404 },
         );
       if (mode === 'wrong-session')

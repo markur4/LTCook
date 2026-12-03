@@ -1491,6 +1491,16 @@ describe('native runtime boundary', () => {
         }),
       });
       expect(crossSessionAgentSnapshot.status).toBe(403);
+      const missingSessionSnapshot = await fetch(`${endpoint}/v1/snapshot`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${agentBearer(master, `native-${first.sessionId}`)}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sessionId: 'missing', nativeAgentId: `native-${first.sessionId}` }),
+      });
+      expect(missingSessionSnapshot.status).toBe(403);
+      expect(await missingSessionSnapshot.json()).toEqual(await crossSessionAgentSnapshot.json());
       expect((await post(master, { ...first, teamSelection: 'different-team' })).status).toBe(409);
       expect(
         (

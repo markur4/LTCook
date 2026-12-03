@@ -803,7 +803,6 @@ export default async function activate(
             ...(reason ? { error: reason } : {}),
           });
         }
-        const message = reason ?? `Coordination request failed (${response.status})`;
         const details =
           error &&
           typeof error === 'object' &&
@@ -812,7 +811,11 @@ export default async function activate(
             error.code === 'external-outcome-uncertain')
             ? error
             : undefined;
-        return { content: [{ type: 'text', text: message }], details, isError: true };
+        if (details && reason)
+          return { content: [{ type: 'text', text: reason }], details, isError: true };
+        throw new Error(
+          `Coordination request failed (${response.status})${reason ? `: ${reason}` : ''}`,
+        );
       }
       const result: unknown = await response.json();
       const value = (

@@ -296,10 +296,9 @@ const sessionRoutes = {
       return;
     }
     if (!sessionId) throw new SessionRouteError(403, 'Agent snapshot requires a bound session');
-    const snapshot = services.runtime.snapshot(sessionId);
     if (!services.runtime.isAgentBound(sessionId, actor.nativeAgentId))
       throw new SessionRouteError(403, 'Native agent is not bound to this session');
-    response.writeHead(200).end(JSON.stringify(snapshot));
+    response.writeHead(200).end(JSON.stringify(services.runtime.snapshot(sessionId)));
   }),
   '/v1/session/workflow-document': sessionPost((input, response, _actor, services) => {
     const { sessionId, planId, passId, document, leaderAgentId, tasksScopeId } = input;
@@ -341,25 +340,27 @@ const sessionRoutes = {
   '/v1/command': sessionPost(async (input, response, actor, { runtime, activation }) => {
     if (!input.sessionId || !isRuntimeCommand(input.command))
       throw new SessionRouteError(400, 'sessionId and a valid runtime command are required');
-    const metadataRecovery =
-      actor.kind === 'user' &&
-      ['mode.show', 'goal.show', 'planning.show', 'planning.questions', 'decision.answer'].includes(
-        input.command.type,
-      );
-    const snapshot = runtime.snapshot(input.sessionId);
-    if (metadataRecovery && activation.registeredWorkspace(input.sessionId) === undefined)
-      activation.register(snapshot.session.workspaceRoot, input.sessionId);
     if (actor.kind === 'agent') {
       if (!runtime.isAgentBound(input.sessionId, actor.nativeAgentId)) {
         response.writeHead(403).end('{"error":"native agent is not bound to this session"}');
         return;
       }
-    } else if (
-      activation.registeredWorkspace(input.sessionId) !==
-      canonicalWorkspace(snapshot.session.workspaceRoot)
-    ) {
-      response.writeHead(403).end('{"error":"session is not active in this runtime"}');
-      return;
+    } else {
+      const snapshot = runtime.snapshot(input.sessionId);
+      const registeredWorkspace = activation.registeredWorkspace(input.sessionId);
+      const metadataRecovery = [
+        'mode.show',
+        'goal.show',
+        'planning.show',
+        'planning.questions',
+        'decision.answer',
+      ].includes(input.command.type);
+      if (metadataRecovery && registeredWorkspace === undefined) {
+        activation.register(snapshot.session.workspaceRoot, input.sessionId);
+      } else if (registeredWorkspace !== canonicalWorkspace(snapshot.session.workspaceRoot)) {
+        response.writeHead(403).end('{"error":"session is not active in this runtime"}');
+        return;
+      }
     }
     const value = await runtime.execute(input.sessionId, actor, input.command);
     response.writeHead(200).end(JSON.stringify({ value }));
