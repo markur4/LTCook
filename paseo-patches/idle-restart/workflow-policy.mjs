@@ -9,10 +9,6 @@ const sensitiveEnvironment = [
   'LTCOOK_RUNTIME_USER_TOKEN',
   'LTCOOK_PASEO_PASSWORD',
   'LTCOOK_SHELL_PROVENANCE',
-  'LTCOOK_CODEX_OUTPUT_PROJECTION_URL',
-  'LTCOOK_CODEX_OUTPUT_PROJECTION_TOKEN',
-  'LTCOOK_CODEX_PROJECTION_AGENT',
-  'LTCOOK_CODEX_PROJECTION_SESSION',
 ];
 
 const disabledFeatures = [
@@ -82,20 +78,6 @@ export function codexEnvironment(environment) {
   );
 }
 
-export function codexProjectionEnvironment(policy, command, agentId) {
-  const packed = process.env.LTCOOK_PACKAGED_CODEX;
-  if (!agentId || !policy?.projectionToken || !packed || command !== packed) return {};
-  return {
-    LTCOOK_CODEX_OUTPUT_PROJECTION_URL: new URL(
-      '/v1/tool-output-compression/codex',
-      process.env.LTCOOK_RUNTIME_API_URL,
-    ).href,
-    LTCOOK_CODEX_OUTPUT_PROJECTION_TOKEN: policy.projectionToken,
-    LTCOOK_CODEX_PROJECTION_AGENT: agentId,
-    LTCOOK_CODEX_PROJECTION_SESSION: policy.sessionId,
-  };
-}
-
 export function managedCodexLaunch(launchPrefix, policy) {
   if (process.platform !== 'linux' || launchPrefix.args.length || !isAbsolute(launchPrefix.command))
     throw new Error('Managed Codex requires a directly executable native Linux Codex binary.');
@@ -110,9 +92,6 @@ export function managedCodexLaunch(launchPrefix, policy) {
     'allow_login_shell=false',
     '-c',
     'shell_environment_policy.inherit="none"',
-    // Codex's native sandbox helper must find the trusted distro bubblewrap.
-    '-c',
-    'shell_environment_policy.set.PATH="/usr/bin:/bin"',
     '-c',
     'default_permissions=":read-only"',
   ];

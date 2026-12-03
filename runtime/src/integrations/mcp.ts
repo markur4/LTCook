@@ -30,15 +30,7 @@ import { readInspectGuidance } from './native-guidance.js';
 import type { PlanningDialogEvent } from './planning-dialogs.js';
 import { AgentRuntimeCommandInputSchema, type RuntimeCommand } from '../workflow-api/commands.js';
 
-import {
-  originalOutputDescription,
-  originalOutputParameters,
-  originalOutputToolName,
-  type OriginalOutputRequest,
-} from './tool-output-retrieval.js';
-
 export type ManagedWorkspaceMcpOperation =
-  | { kind: 'read-original-output'; input: OriginalOutputRequest; signal: AbortSignal }
   | { kind: 'command'; command: RuntimeCommand }
   | { kind: 'write-document'; path: string; text: string; expectedDigest?: string };
 
@@ -74,12 +66,6 @@ const MAX_BODY_BYTES = 128 * 1024;
 const MAX_WORKFLOW_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_CONNECTIONS = 256;
 const RESTART_APPROVAL_TIMEOUT_MS = 90_000;
-const ORIGINAL_OUTPUT_TOOL: Tool = {
-  name: originalOutputToolName,
-  description: originalOutputDescription,
-  annotations: { readOnlyHint: true, openWorldHint: false },
-  inputSchema: ToolSchema.shape.inputSchema.parse(originalOutputParameters),
-};
 const TEAM_TOOL: Tool = {
   name: 'ltcook_team',
   description:
@@ -365,17 +351,13 @@ export class WorkspaceMcp {
     if (grant && (await this.inspectWorkspace(grant))) return this.inspectCue();
   }
 
-  private callWorkflowTool(grant: Grant, name: string, input: unknown, signal: AbortSignal) {
+  private callWorkflowTool(grant: Grant, name: string, input: unknown) {
     if (!grant.workflowManaged || !this.invokeWorkflow) throw new Error('Unknown LTCook tool.');
     let operation: ManagedWorkspaceMcpOperation;
     if (name === TEAM_TOOL.name) {
       if (!Value.Check(AgentRuntimeCommandInputSchema, input))
         throw new Error('An authorized LTCook agent command is required.');
       operation = { kind: 'command', command: input.command };
-    } else if (name === originalOutputToolName) {
-      if (!Value.Check(originalOutputParameters, input))
-        throw new Error('An original-output reference and selection are required.');
-      operation = { kind: 'read-original-output', input, signal };
     } else {
       if (!Value.Check(DocumentWriteInputSchema, input))
         throw new Error('A registered path and document content are required.');
@@ -414,8 +396,7 @@ export class WorkspaceMcp {
         if (name === DELIVER_TOOL_NAME) return connection.deliverAvailable;
         return allowsWorkspaceTool(grant, name);
       });
-      if (grant.workflowManaged && this.invokeWorkflow)
-        tools.push(TEAM_TOOL, DOCUMENT_WRITE_TOOL, ORIGINAL_OUTPUT_TOOL);
+      if (grant.workflowManaged && this.invokeWorkflow) tools.push(TEAM_TOOL, DOCUMENT_WRITE_TOOL);
       return {
         tools:
           !grant.deliveryOnly &&
@@ -429,13 +410,8 @@ export class WorkspaceMcp {
       try {
         this.assertWorkspaceGrant(grant);
         let output: Record<string, unknown>;
-        if (
-          [TEAM_TOOL.name, DOCUMENT_WRITE_TOOL.name, originalOutputToolName].includes(params.name)
-        ) {
-          output = await this.callWorkflowTool(grant, params.name, params.arguments, signal);
-          this.assertWorkspaceGrant(grant);
-          if (params.name === originalOutputToolName && typeof output.text === 'string')
-            return { content: [{ type: 'text', text: output.text }] };
+        if (params.name === TEAM_TOOL.name || params.name === DOCUMENT_WRITE_TOOL.name) {
+          output = await this.callWorkflowTool(grant, params.name, params.arguments);
         } else if (params.name === RESTART_TOOL.name) {
           if (grant.deliveryOnly) throw new Error('Unknown LTCook tool.');
           output = await this.approveRestart(params.arguments ?? {}, connection, requestId, signal);

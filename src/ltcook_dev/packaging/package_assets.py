@@ -12,14 +12,6 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from .build_codex_projection import (
-    CODEX_ASSET,
-    CODEX_FILES,
-    CODEX_REVISION,
-    CODEX_TARGET,
-    CODEX_VERSION,
-)
-
 ROOT_DECLARATIONS = ("package.json", "package-lock.json", ".node-version")
 REQUIRED_RUNTIME_ENTRIES = (
     "dist/main.js",
@@ -235,33 +227,6 @@ def stage_assets(root: Path, destination: Path) -> tuple[Path, ...]:
             shutil.copyfile(root / declaration, staging / declaration)
         shutil.copyfile(runtime_manifest, staging / "runtime/package.json")
         _copy_tree(root / "runtime/dist", staging / "runtime/dist", required=True)
-        codex = staging / CODEX_ASSET
-        if codex.exists():
-            if {asset.name for asset in codex.iterdir() if asset.is_file()} != set(
-                CODEX_FILES
-            ):
-                raise ValueError("The packaged Codex projection assets are incomplete.")
-            built = json.loads((codex / "build.json").read_text(encoding="utf-8"))
-            with (codex / "codex").open("rb") as executable:
-                digest = hashlib.file_digest(executable, "sha256").hexdigest()
-            if (
-                built.get("revision") != CODEX_REVISION
-                or built.get("version") != CODEX_VERSION
-                or built.get("target") != CODEX_TARGET
-                or built.get("binarySha256") != digest
-            ):
-                raise ValueError(
-                    "The Codex projection asset does not match its provenance."
-                )
-            with (root / "src/ltcook_dev/packaging/codex-output-projection.patch").open(
-                "rb"
-            ) as patch:
-                if (
-                    built.get("patchSha256")
-                    != hashlib.file_digest(patch, "sha256").hexdigest()
-                ):
-                    raise ValueError("The packaged Codex patch digest is incorrect.")
-            (codex / "codex").chmod(0o755)
         for boundary in ("team-api", "guidance-api", "workflow-api"):
             _copy_tree(
                 root / "runtime/src" / boundary,

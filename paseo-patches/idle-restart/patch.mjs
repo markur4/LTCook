@@ -93,7 +93,7 @@ function patchCodex(source, options) {
     updated = replaceOnce(
       updated,
       '        await session.connect();',
-      `        session.ltcookLaunchPolicy = ltcookPolicy && { ...ltcookPolicy, projectionToken: undefined };
+      `        session.ltcookLaunchPolicy = ltcookPolicy;
         if (ltcookPolicy) {
             session.ltcookPermissionProfiles = spawn.ltcookPermissionProfiles;
             const mcp = launchContext?.mcpServerOwners?.ltcook_workspace === "ltcook"
@@ -141,10 +141,7 @@ function patchCodex(source, options) {
   source = replaceOnce(
     source,
     '                    baseEnv: options.environment,',
-    `                    baseEnv: {
-                        ...codexEnvironment(options.environment),
-                        ...codexProjectionEnvironment(options.ltcookPolicy, launchPrefix.command, options.agentId),
-                    },`,
+    '                    baseEnv: codexEnvironment(options.environment),',
   );
   source = addAtOpening(
     source,
@@ -208,7 +205,7 @@ function patchCodex(source, options) {
   );
   const workflowPolicyUrl =
     options.workflowPolicyUrl ?? new URL('./workflow-policy.mjs', options.gateUrl).href;
-  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, codexProjectionEnvironment, managedCodexLaunch, managedCodexConfig, guardCodexRequests } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
+  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, managedCodexLaunch, managedCodexConfig, guardCodexRequests } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
 }
 
 function patchAgentManager(source, options) {
@@ -735,16 +732,8 @@ ${workspaceNamingAnchor}`,
     sha256: 'd5e929b72caf0dfdbd56e8fa76c14fe73c7e4aa3e1d52c900f62b8fafdd7c52a',
     apply(source) {
       for (const [anchor, environment, extension] of [
-        [
-          '        env: input.launchContext?.env,\n        session:',
-          'input.launchContext?.env',
-          'input.paseoExtension',
-        ],
-        [
-          '                env: launchContext?.env,\n                mcpConfigPath:',
-          'launchContext?.env',
-          'paseoExtension',
-        ],
+        ['        env: input.launchContext?.env,\n        session:', 'input.launchContext?.env', 'input.paseoExtension'],
+        ['                env: launchContext?.env,\n                mcpConfigPath:', 'launchContext?.env', 'paseoExtension'],
       ]) {
         source = replaceOnce(
           source,
@@ -755,8 +744,7 @@ ${workspaceNamingAnchor}`,
           ),
         );
       }
-      const mcpServers =
-        '            mcpServers: mcp?.kind === "builtin" ? mcp.servers : undefined,';
+      const mcpServers = '            mcpServers: mcp?.kind === "builtin" ? mcp.servers : undefined,';
       for (const systemPrompt of [
         'composeSystemPromptParts(config.systemPrompt, config.daemonAppendSystemPrompt)',
         'composeSystemPromptParts(resumeConfig.config.systemPrompt, resumeConfig.config.daemonAppendSystemPrompt)',

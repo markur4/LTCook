@@ -516,7 +516,6 @@ async function run(): Promise<void> {
       inspect,
       deliver,
     );
-    const apiOwner = api;
     const workspaceMcp = new WorkspaceMcp(
       tools,
       apiListen,
@@ -543,15 +542,6 @@ async function run(): Promise<void> {
       async (nativeAgentId, workspaceRoot, operation) => {
         if (!runtime || !runtime.managedCodexAgent(nativeAgentId, workspaceRoot))
           throw new Error('The managed Codex binding is no longer available');
-        if (operation.kind === 'read-original-output')
-          return {
-            text: await apiOwner.retrieveCodexOutput(
-              nativeAgentId,
-              workspaceRoot,
-              operation.input,
-              operation.signal,
-            ),
-          };
         if (operation.kind === 'write-document') {
           return runtime.writeWorkflowDocument(
             nativeAgentId,

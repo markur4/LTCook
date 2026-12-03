@@ -388,8 +388,6 @@ def prepare_runtime(
                 destination = staged_app / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(root / name, destination)
-                if name == "runtime/dist/codex-projection/codex":
-                    destination.chmod(0o755)
             if not (staged_app / "runtime/dist/main.js").is_file():
                 raise SetupError(
                     "Compiled runtime is missing from the production payload."

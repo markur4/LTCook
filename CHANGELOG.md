@@ -33,8 +33,6 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
-- Add Tool Output Compression for eligible commands in managed Codex on the Linux x86_64 native package, with scoped original-output retrieval and occurrence-specific Activity details.
-
 - Managed Paseo conversations show confirmed Chat, Design, Plan, and Goal Modes
   in the composer. Review the exact Plan in Paseo, control Goal pursuit, and
   follow its Phase and Tasks. The bundled web app keeps the Goal indicator

@@ -14,7 +14,6 @@ from apprc.distribution import (
     read_distribution_spec,
 )
 
-from ltcook_dev.packaging.build_codex_projection import build_codex_projection
 from ltcook_dev.packaging.package_assets import archive_assets
 
 
@@ -38,7 +37,6 @@ def _prepare(tree: Path, staging_parent: Path, source_revision: str) -> None:
     _assert_no_links(provenance)
     with provenance.open("x", encoding="ascii", newline="\n") as destination:
         destination.write(f"{source_revision}\n")
-    build_codex_projection(tree, staging_parent)
     archive_assets(
         tree,
         tree / "src/ltcook_distr/bundle.zip",

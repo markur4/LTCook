@@ -733,27 +733,6 @@ export function paseoWorkspacePrompt(terminology: string, restartAvailable: bool
   );
 }
 
-async function packagedCodexHasSystemSandbox(): Promise<boolean> {
-  const bwrap = '/usr/bin/bwrap';
-  try {
-    const file = await stat(bwrap);
-    if (
-      !file.isFile() ||
-      file.uid !== 0 ||
-      file.mode & 0o022 ||
-      !(file.mode & 0o111) ||
-      (await realpath(bwrap)) !== bwrap
-    )
-      return false;
-    const { stdout, stderr } = await exec(bwrap, ['--help'], { timeout: 2000, maxBuffer: 16_384 });
-    const usage = stdout + stderr;
-    // Match the native Codex launcher’s mandatory system Bubblewrap capabilities.
-    return usage.includes('--as-pid-1') && usage.includes('--perms');
-  } catch {
-    return false;
-  }
-}
-
 /** Start Paseo's supported supervisor and connect with its native host client. */
 export async function startPaseoHost(input: {
   node: string;
@@ -796,18 +775,6 @@ export async function startPaseoHost(input: {
   const piCommand =
     input.piCommand ??
     path.join(appBin, process.platform === 'win32' ? 'ltcook-pi.cmd' : 'ltcook-pi');
-  const codexCandidate = path.join(appRoot, 'runtime/dist/codex-projection/codex');
-  const codexAsset =
-    process.platform === 'linux' && process.arch === 'x64'
-      ? await stat(codexCandidate).catch(() => undefined)
-      : undefined;
-  const codex =
-    codexAsset?.isFile() &&
-    codexAsset.mode & 0o111 &&
-    (await realpath(codexCandidate)) === codexCandidate &&
-    (await packagedCodexHasSystemSandbox())
-      ? codexCandidate
-      : undefined;
   const pathEntries = [
     ...new Set([path.dirname(input.node), appBin, process.env.PATH].filter(Boolean)),
   ];
@@ -819,8 +786,6 @@ export async function startPaseoHost(input: {
     LTCOOK_RUNTIME_API_URL: input.runtimeApiUrl,
     LTCOOK_RUNTIME_USER_TOKEN: input.userToken,
   };
-  delete env.LTCOOK_PACKAGED_CODEX;
-  if (codex) env.LTCOOK_PACKAGED_CODEX = codex;
   for (const key of Object.values(paseoEvaluationEnvironment)) delete env[key];
   const enabledNativeTools = input.evaluation?.arm === 'B' || input.evaluation?.arm === 'C';
   let education: string | undefined;
@@ -887,7 +852,6 @@ export async function startPaseoHost(input: {
     },
     agents: {
       providers: {
-        ...(codex && { codex: { command: [codex] } }),
         pi: {
           enabled: true,
           env: { PI_COMMAND: piCommand },

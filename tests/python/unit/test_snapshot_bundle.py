@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -14,12 +13,6 @@ from pathlib import Path
 import pytest
 from apprc.distribution import build_project_snapshot, read_distribution_spec
 
-from ltcook_dev.packaging.build_codex_projection import (
-    CODEX_ASSET,
-    CODEX_REVISION,
-    CODEX_TARGET,
-    CODEX_VERSION,
-)
 from ltcook_dev.packaging.package_assets import REQUIRED_PASEO_PLUGIN_ASSETS
 from ltcook_distr import build_native
 
@@ -204,27 +197,6 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
         "services/compose.yaml": "services: {}\n",
     }
 
-    def build_codex_fixture(exported: Path, _staging: Path) -> None:
-        binary = b"fixture patched codex executable\n"
-        patch = exported / "src/ltcook_dev/packaging/codex-output-projection.patch"
-        output = exported / CODEX_ASSET
-        output.mkdir()
-        (output / "codex").write_bytes(binary)
-        (output / "LICENSE").write_text("Fixture license", encoding="utf-8")
-        (output / "NOTICE").write_text("Fixture notice", encoding="utf-8")
-        (output / "build.json").write_text(
-            json.dumps(
-                {
-                    "revision": CODEX_REVISION,
-                    "version": CODEX_VERSION,
-                    "target": CODEX_TARGET,
-                    "patchSha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
-                    "binarySha256": hashlib.sha256(binary).hexdigest(),
-                }
-            ),
-            encoding="utf-8",
-        )
-
     def prepare(exported: Path) -> None:
         for asset in REQUIRED_PASEO_PLUGIN_ASSETS:
             name = f"runtime/dist/paseo-plugin/{asset}"
@@ -241,7 +213,6 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
             patch.setattr(
                 build_native.subprocess, "run", lambda *_args, **_kwargs: None
             )
-            patch.setattr(build_native, "build_codex_projection", build_codex_fixture)
             build_native._prepare(exported, tmp_path, commit)
 
     project = build_project_snapshot(
@@ -300,9 +271,6 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
     )
     assert initialized.returncode == 0, initialized.stdout + initialized.stderr
     deployment = appdata / "deployment"
-    codex = deployment / "app" / CODEX_ASSET / "codex"
-    assert codex.read_bytes() == b"fixture patched codex executable\n"
-    assert os.access(codex, os.X_OK)
     provenance = "runtime/dist/source-revision"
     assert (deployment / "app" / provenance).read_text(
         encoding="ascii"
