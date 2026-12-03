@@ -298,6 +298,9 @@ const provider = createServer(async (request, response) => {
       tool === exactMcpTool ||
       (tool === originalOutputTool && !codex);
     const managedCodex = codex && expectedCodexMode !== undefined;
+    const scriptedManagedProjection =
+      codex && marker === 'call_codex_scripted_provider_retains_native_output';
+
     const servedTool =
       managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
     const messages = codex ? input.input : input.messages;
@@ -394,7 +397,7 @@ const provider = createServer(async (request, response) => {
       }
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
-      if (!managedDeliver && !managedPi && !managedCodex)
+      if (!managedDeliver && !managedPi && !managedCodex && !scriptedManagedProjection)
         assert(
           [...names, ...toolNames(tools)].every((name) => !name?.endsWith(DELIVER_TOOL_NAME)),
           `${marker} must not expose Deliver to an unmanaged agent.`,

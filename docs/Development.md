@@ -1151,8 +1151,9 @@ statically so the executable can start without the build host’s library path.
 The bundle records the
 source revision, target, patch and executable digests, and upstream notices.
 The runtime selects the installed private binary through Paseo’s Codex
-provider command. It does not replace the standalone Codex used for shared
-sign-in. Editable registration uses the existing checkout `.venv` and needs
+provider command when the Linux host supplies distro Bubblewrap at
+`/usr/bin/bwrap`. Other hosts retain the standard native binary, which also
+continues to own shared sign-in. Editable registration uses the existing checkout `.venv` and needs
 no Rust.
 
 Explicit registration/setup prepares private Node and configured service

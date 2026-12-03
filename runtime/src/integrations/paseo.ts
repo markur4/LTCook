@@ -776,11 +776,17 @@ export async function startPaseoHost(input: {
     input.piCommand ??
     path.join(appBin, process.platform === 'win32' ? 'ltcook-pi.cmd' : 'ltcook-pi');
   const codexCandidate = path.join(appRoot, 'runtime/dist/codex-projection/codex');
-  const codexAsset =
+  const [codexAsset, systemBwrap] =
     process.platform === 'linux' && process.arch === 'x64'
-      ? await stat(codexCandidate).catch(() => undefined)
-      : undefined;
+      ? await Promise.all([
+          stat(codexCandidate).catch(() => undefined),
+          stat('/usr/bin/bwrap').catch(() => undefined),
+        ])
+      : [];
   const codex =
+    systemBwrap?.isFile() &&
+    systemBwrap.uid === 0 &&
+    systemBwrap.mode & 0o111 &&
     codexAsset?.isFile() &&
     codexAsset.mode & 0o111 &&
     (await realpath(codexCandidate)) === codexCandidate

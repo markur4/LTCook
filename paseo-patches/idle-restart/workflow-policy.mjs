@@ -110,6 +110,9 @@ export function managedCodexLaunch(launchPrefix, policy) {
     'allow_login_shell=false',
     '-c',
     'shell_environment_policy.inherit="none"',
+    // Codex's native sandbox helper must find the trusted distro bubblewrap.
+    '-c',
+    'shell_environment_policy.set.PATH="/usr/bin:/bin"',
     '-c',
     'default_permissions=":read-only"',
   ];
