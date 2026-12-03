@@ -68,6 +68,7 @@ describe('Paseo Team RPC', () => {
       },
     };
     const sent: unknown[] = [];
+    let provider = 'codex';
     let boundSession = 'managed-session';
     let labels: Record<string, string> = { 'ltcook.session': boundSession };
     globalThis.fetch = (async (input, init) => {
@@ -91,7 +92,7 @@ describe('Paseo Team RPC', () => {
             agent: {
               id: 'leader',
               cwd: '/actual-checkout',
-              provider: 'codex',
+              provider,
               labels,
               metadata: { 'ltcook.workflowAgentId': 'leader' },
             },
@@ -119,6 +120,9 @@ describe('Paseo Team RPC', () => {
       expect(sent).toEqual([{ ...command, planId: 'other-plan' }, command]);
       labels = {};
       boundSession = 'leader';
+      expect(await invoke()).toEqual({ ...accepted, sessionId: 'leader' });
+      labels = { 'ltcook.session': 'member-scope' };
+      provider = 'ltcook';
       expect(await invoke()).toEqual({ ...accepted, sessionId: 'leader' });
     } finally {
       dispose();

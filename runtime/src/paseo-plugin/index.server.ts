@@ -317,8 +317,9 @@ async function workflowIdentity(paseo: PaseoApi, agentId: string) {
   const freshlyManaged =
     native.provider === 'codex' && native.metadata?.[workflowAgentMetadataKey] === agentId;
   const sessionId =
-    native.labels['ltcook.session'] ??
-    (native.provider === 'ltcook' || freshlyManaged ? agentId : undefined);
+    native.provider === 'ltcook'
+      ? agentId
+      : (native.labels['ltcook.session'] ?? (freshlyManaged ? agentId : undefined));
   if (!sessionId) return;
   return { sessionId, nativeAgentId: agentId, workspaceRoot: native.cwd };
 }

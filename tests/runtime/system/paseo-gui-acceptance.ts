@@ -2544,6 +2544,7 @@ acceptance: try {
     }[selection.document];
     return { kind: 'local', markdown };
   };
+  worktrees.changed(mobileSession.id);
   const beforeWorkflowCalls = modelCalls;
   const showWorkflowTasks = async () => {
     const snapshot = await browser('snapshot');
