@@ -25,6 +25,18 @@ describe('native workspace tools', () => {
     const controller = {
       managedSessionForAgent: (id: string) => (id === nativeAgentId ? 'session' : undefined),
       managedCodexAgent: (id: string, cwd: string) => id === nativeAgentId && cwd === root,
+      nativeWorkflowPolicy: (input: { nativeAgentId: string; workspaceRoot: string }) =>
+        input.nativeAgentId === nativeAgentId && input.workspaceRoot === root
+          ? {
+              managed: true,
+              sessionId: 'session',
+              mode: 'chat',
+              revision: 0,
+              workspaceRoot: root,
+              guidance: 'Fixture scope.',
+              execution: false,
+            }
+          : { managed: false },
     } as RuntimeController;
     const authority = `127.0.0.1:${await freePort()}`;
     const catalog = new ToolCatalog([
