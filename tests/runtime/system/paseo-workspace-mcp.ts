@@ -6,12 +6,14 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { createHostClient } from '@getpaseo/client/node';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Value } from 'typebox/value';
 import team from '@ltcook/team-default-minimal';
+import defaultTeam from '@ltcook/team-default';
 import {
   gradeRepositoryBehavior,
   RepositoryBehaviorAnswer,
@@ -22,6 +24,7 @@ import { managedDeliverTool } from '../../../runtime/src/integrations/deliver-ru
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
+import { TeamRegistry } from '../../../runtime/src/integrations/team-loader.js';
 import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { readInspectGuidance } from '../../../runtime/src/integrations/native-guidance.js';
@@ -361,6 +364,22 @@ const provider = createServer(async (request, response) => {
     }
     if (codex)
       assert(instructions.includes(`LTCook Session Mode: ${expectedCodexMode ?? 'chat'}.`), marker);
+    if (marker === 'call_codex_fresh')
+      assert.doesNotMatch(instructions, /\[Default(?: Minimal)? · rules\//);
+    if (codex && marker.startsWith('call_codex_team_')) {
+      const selectedRule = marker.endsWith('_default')
+        ? 'Default · rules/delegation.md'
+        : 'Default Minimal · rules/leader.md';
+      assert(instructions.includes(selectedRule), `${marker} must apply ${selectedRule}`);
+      const effectiveContext = JSON.stringify([input.instructions, ...messages]);
+      for (const required of [
+        'Fixture Codex personal guidance',
+        'Fixture Codex project guidance',
+        'fixture-personal-codex-skill',
+        'fixture-project-codex-skill',
+      ])
+        assert(effectiveContext.includes(required), `${marker} must apply ${required}`);
+    }
     assert.match(instructions, /ltcook_repo_locate[^.]*known symbol/);
     assert.match(instructions, /ltcook_repo_search[^.]*semantic mode[^.]*irrelevant matches/);
     assert.match(instructions, /Use hybrid when keyword matches are useful/);
@@ -614,6 +633,33 @@ if (liveModel) {
 }
 const codex = path.join(fixture, '.codex');
 await mkdir(codex, { recursive: true });
+const requiredSkill = 'skills/fixture-team-only-skill/SKILL.md';
+const requiredSkillFile = path.join(fixture, 'team-package', requiredSkill);
+const skillTeam = {
+  ...team,
+  definition: {
+    ...team.definition,
+    id: '@ltcook/fixture-codex-skills',
+    members: team.definition.members.map((member) =>
+      member.key === team.definition.leaderKey ? { ...member, skills: [requiredSkill] } : member,
+    ),
+    resources: [
+      ...team.definition.resources,
+      {
+        kind: 'skill' as const,
+        path: requiredSkill,
+        scope: 'team' as const,
+        required: true,
+        url: pathToFileURL(requiredSkillFile).href,
+      },
+    ],
+  },
+};
+await mkdir(path.dirname(requiredSkillFile), { recursive: true });
+await writeFile(
+  requiredSkillFile,
+  '---\nname: fixture-team-only-skill\ndescription: A Team-owned skill.\n---\nFixture.',
+);
 await writeFile(
   path.join(codex, 'config.toml'),
   [
@@ -672,8 +718,16 @@ async function start() {
           descendants: 'clear',
         };
       }
+
+      async inspectTeamOwner(id: string) {
+        const native = (await host?.api.agents.ref(id).refresh())?.agent;
+        return (
+          native && { provider: native.provider, providerSessionId: native.runtimeInfo?.sessionId }
+        );
+      }
     })(),
     team,
+    teams: new TeamRegistry([team, defaultTeam, skillTeam]),
   });
   const activation = new SessionActivation();
   activation.setWorkspaceActivator(
@@ -1694,6 +1748,94 @@ try {
       span: { startLine: 1, endLine: 3 },
     });
   });
+  marker = 'qualified_stock_codex_teams';
+  assert(deliveryRuntime);
+  await writeFile(path.join(codex, 'AGENTS.md'), 'Fixture Codex personal guidance');
+  await writeFile(path.join(codexRepository, 'AGENTS.md'), 'Fixture Codex project guidance');
+  for (const [location, skill] of [
+    [path.join(codex, 'skills'), 'fixture-personal-codex-skill'],
+    [path.join(codexRepository, '.agents', 'skills'), 'fixture-project-codex-skill'],
+  ]) {
+    const skillDirectory = path.join(location, skill);
+    await mkdir(skillDirectory, { recursive: true });
+    await writeFile(
+      path.join(skillDirectory, 'SKILL.md'),
+      `---\nname: ${skill}\ndescription: Local stock Codex fixture.\n---\nFixture skill.`,
+    );
+  }
+  const unsupportedId = randomUUID();
+  const nativeTeam = (teamId: string) => ({ 'ltcook.codexTeam': { kind: 'team', teamId } });
+  await assert.rejects(
+    active.api.agents.create({
+      agentId: unsupportedId,
+      cwd: codexRepository,
+      config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
+      metadata: nativeTeam(skillTeam.definition.id),
+    }),
+    /Stock Codex cannot load Team skills.*fixture-team-only-skill/,
+  );
+  assert.equal(deliveryRuntime.managedSessionForAgent(unsupportedId), undefined);
+  const verifyCodexTeamWorkspace = (output: string) => {
+    const result = JSON.parse(output.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+    assert.equal(result.value.workspaceRoot, codexRepository);
+  };
+  for (const [selection, suffix] of [
+    [team, 'minimal'],
+    [defaultTeam, 'default'],
+  ] as const) {
+    const named = await active.api.agents.create({
+      cwd: codexRepository,
+      config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
+      metadata: nativeTeam(selection.definition.id),
+    });
+    await exercise(named, `codex_team_${suffix}`, undefined, verifyCodexTeamWorkspace);
+    const before = (await named.refresh())?.agent.runtimeInfo;
+    assert(before?.sessionId, 'Codex created its native thread');
+    const context = await deliveryRuntime.teamBinding(named.id);
+    assert.deepEqual(context.applied, { kind: 'team', teamId: selection.definition.id });
+    assert(
+      !context.provider.supported && context.provider.reason.includes('retains Team instructions'),
+    );
+    await assert.rejects(
+      async () =>
+        deliveryRuntime!.changeTeam({
+          nativeAgentId: named.id,
+          requestId: randomUUID(),
+          targetTeam: { kind: 'none' },
+          expectedRevision: context.revision,
+        }),
+      /Stock Codex retains Team instructions/,
+    );
+    const permissions = before.extra?.ltcookCodexPermissions as
+      | {
+          observed?: { policy?: string; reviewer?: string; profile?: string; sandbox?: string };
+          turnRequest?: { policy?: string; reviewer?: string; profile?: string };
+        }
+      | undefined;
+    assert.equal(permissions?.observed?.policy, 'never');
+    assert.equal(permissions?.observed?.reviewer, 'user');
+    assert.match(permissions?.observed?.profile ?? '', /-read$/);
+    await named.reload();
+    const resumed = (await named.refresh())?.agent.runtimeInfo;
+    assert.equal(resumed?.sessionId, before.sessionId);
+    assert.equal(resumed?.model, before.model);
+    assert.equal(resumed?.thinkingOptionId, before.thinkingOptionId);
+    const resumedPermissions = resumed?.extra?.ltcookCodexPermissions as typeof permissions;
+    assert.equal(resumedPermissions?.observed?.policy, 'never');
+    assert.equal(resumedPermissions?.observed?.reviewer, 'user');
+    assert.equal(resumedPermissions?.observed?.sandbox, permissions?.observed?.sandbox);
+    assert.match(resumedPermissions?.observed?.profile ?? '', /-read$/);
+    await exercise(named, `codex_team_resume_${suffix}`, undefined, verifyCodexTeamWorkspace);
+    const resumedTurn = (await named.refresh())?.agent.runtimeInfo?.extra
+      ?.ltcookCodexPermissions as typeof permissions;
+    assert.equal(resumedTurn?.turnRequest?.policy, permissions?.turnRequest?.policy);
+    assert.equal(resumedTurn?.turnRequest?.reviewer, permissions?.turnRequest?.reviewer);
+    assert.equal(
+      resumedTurn?.turnRequest?.profile?.split('-').at(-1),
+      permissions?.turnRequest?.profile?.split('-').at(-1),
+    );
+    await named.archive();
+  }
   const managedPiChat = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },

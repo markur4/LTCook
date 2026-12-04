@@ -1,4 +1,9 @@
-import { SessionTeamChanges, sessionOwnerKey, sessionWorkflow } from './session-team.js';
+import {
+  SessionTeamChanges,
+  sessionOwnerKey,
+  sessionWorkflow,
+  stockCodexTeamSwitchReason,
+} from './session-team.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -588,7 +593,14 @@ export class RuntimeController implements RuntimeControllerContract {
     const sessionId = this.sessionForConversation(input.nativeAgentId);
     if (!sessionId || this.evaluationSessionId)
       throw new Error('Open a managed conversation to change its Team');
-    return this.teamChanges.request(this.session(sessionId), input);
+    const session = this.session(sessionId);
+    const requested = input.targetTeam.kind === 'team' ? input.targetTeam.teamId : null;
+    if (
+      session.teamId !== requested &&
+      this.members.codexForMember(session, this.workflowFor(session).leaderKey)
+    )
+      throw new CommandRejectedError('invalid-request', stockCodexTeamSwitchReason);
+    return this.teamChanges.request(session, input);
   }
 
   cancelTeamChange(nativeAgentId: string, requestId: string, revision: number) {
@@ -771,7 +783,14 @@ export class RuntimeController implements RuntimeControllerContract {
         'state-conflict',
         'Wait for the managed document save to finish',
       );
-    const policy = this.nativeAuthority.policy(input);
+    let policy = this.nativeAuthority.policy(input);
+    if (policy.managed && this.managedCodexAgent(input.nativeAgentId, policy.workspaceRoot)) {
+      const team = this.teamFor(policy.sessionId);
+      if (team) {
+        const guidance = this.stockCodexTeamGuidance(team);
+        if (guidance) policy = { ...policy, guidance: [policy.guidance, guidance].join('\n\n') };
+      }
+    }
     if (!policy.managed || !input.admission) return policy;
     const binding = this.nativeAuthority.boundAgent(policy.sessionId, input.nativeAgentId);
     if (!binding || binding.workspaceRoot !== policy.workspaceRoot) return policy;
@@ -2156,6 +2175,7 @@ Task to register: ${input.description}`,
       this.nativeAuthority.assertWorkspace(canonicalWorkspace(input.workspaceRoot));
       if (input.leaderAgentId || teamId === bugHunterTeamId || this.evaluationSessionId)
         throw new Error('The requested Session cannot use a managed Codex Leader');
+      if (selected) this.stockCodexTeamGuidance(selected);
       if (nativeAgentId && !existing) {
         const native = await this.agents.inspectLifecycle?.(nativeAgentId);
         existing = getExisting();
@@ -3885,6 +3905,11 @@ Task to register: ${input.description}`,
   }
   private workflowFor(session: Session | string) {
     return sessionWorkflow(this.teamFor(session));
+  }
+  private stockCodexTeamGuidance(team: TeamPackage): string {
+    const qualified = this.teams.stockCodexTeam(team);
+    if (!qualified.supported) throw new CommandRejectedError('invalid-request', qualified.reason);
+    return qualified.guidance;
   }
   teamCatalog() {
     return this.teams.catalog();

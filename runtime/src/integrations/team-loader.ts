@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,9 +15,44 @@ export interface TeamCatalogEntry {
   description: string;
   status: 'installed' | 'available' | 'invalid';
   reason?: string;
+  codexCreation?: { supported: true } | { supported: false; reason: string };
   leader: { key: string; name: string };
   persistentMembers: number;
   temporaryMembers: number;
+}
+
+type StockCodexTeam = { supported: true; guidance: string } | { supported: false; reason: string };
+
+function qualifyStockCodexTeam({ definition }: TeamPackage): StockCodexTeam {
+  const leader = definition.members.find(({ key }) => key === definition.leaderKey)!;
+  if (leader.skills.length)
+    return {
+      supported: false,
+      reason: `Stock Codex cannot load Team skills assigned to ${leader.name} (${leader.skills.join(', ')}).`,
+    };
+
+  const rules: string[] = [];
+  for (const rule of leader.rules) {
+    const resource = definition.resources.find(
+      ({ kind, path }) => kind === 'rule' && path === rule,
+    );
+    if (!resource) return { supported: false, reason: `Team rule ${rule} is undeclared.` };
+    try {
+      const content = readFileSync(fileURLToPath(resource.url), 'utf8')
+        .replace(/^\uFEFF/, '')
+        .trim();
+      if (content) rules.push(`[${definition.name} · ${rule}]\n${content}`);
+      else if (resource.required)
+        return { supported: false, reason: `Required Team rule ${rule} is empty.` };
+    } catch {
+      if (resource.required)
+        return {
+          supported: false,
+          reason: `Required Team rule ${rule} cannot be read from its installed package.`,
+        };
+    }
+  }
+  return { supported: true, guidance: rules.join('\n\n') };
 }
 
 const strings = z.array(z.string().min(1));
@@ -100,6 +136,7 @@ export function validateTeam(value: unknown): TeamPackage {
 export class TeamRegistry {
   private readonly packages = new Map<string, TeamPackage>();
   private readonly entries = new Map<string, TeamCatalogEntry>();
+  private readonly codex = new Map<string, StockCodexTeam>();
   constructor(teams: readonly TeamPackage[] = []) {
     for (const team of teams) this.register(team.definition.id, team);
   }
@@ -110,6 +147,8 @@ export class TeamRegistry {
     )
       throw new Error(`Duplicate Team identity: ${team.definition.id}`);
     this.packages.set(selection, team);
+    const codex = qualifyStockCodexTeam(team);
+    this.codex.set(team.definition.id, codex);
     const leader = team.definition.members.find(
       (member) => member.key === team.definition.leaderKey,
     )!;
@@ -120,6 +159,7 @@ export class TeamRegistry {
       name: team.definition.name,
       description,
       status: 'installed',
+      codexCreation: codex.supported ? { supported: true } : codex,
       leader: { key: leader.key, name: leader.name },
       persistentMembers: team.definition.members.filter(
         (member) => member.lifetime === 'persistent',
@@ -184,6 +224,14 @@ export class TeamRegistry {
   }
   catalog(): TeamCatalogEntry[] {
     return [...this.entries.values()].map((entry) => ({ ...entry, leader: { ...entry.leader } }));
+  }
+  stockCodexTeam(team: TeamPackage): StockCodexTeam {
+    return (
+      this.codex.get(team.definition.id) ?? {
+        supported: false,
+        reason: 'Stock Codex could not qualify the selected Team.',
+      }
+    );
   }
   resolve(selection: string): TeamPackage {
     const team =

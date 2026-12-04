@@ -26,9 +26,7 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass — Native conversation Team transitions](#planned-pass--native-conversation-team-transitions)
-   1. [P2 / E1 \[Feature\] - _Verify native conversation Team changes_](#issue-215)
-3. [Deferred](#deferred)
+2. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -130,18 +128,10 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 
 <br>
 
-# Planned Pass — Native conversation Team transitions
-
+<a id="planned-pass--native-conversation-team-transitions"></a>
 <a id="issue-215"></a>
 
-## P2 / E1 [Feature] - _Verify native conversation Team changes_
-
-- **Issue:** https://github.com/markur4/LTCook/issues/215
-- **Area:** Core Session Team binding and native Paseo provider integration.
-- **Observed while:** Integrating native creation and Activity in [Pass 1](https://github.com/markur4/LTCook/pull/216).
-- **Why not fixed now:** Same-conversation switching needs shared native turn admission and verified provider resource replacement.
-- **Evidence:** Stock Codex retained outgoing developer guidance in an effective request after resume. Pi can resume the same identity and needs a guarded reload to avoid interrupting admitted work.
-- **Suggested next step:** Complete the approved Pi switching Pass, then qualify and expose supported stock Codex operations.
+[PR #230](https://github.com/markur4/LTCook/pull/230) delivers verified Pi Team changes. [PR #233](https://github.com/markur4/LTCook/pull/233) completes [#215](https://github.com/markur4/LTCook/issues/215) with qualified stock Codex Team creation.
 
 <br>
 

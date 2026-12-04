@@ -193,9 +193,11 @@ logs. WSL host navigation requires working interop and localhost forwarding.
 Use Paseo’s **New agent** flow and choose **Pi** or **Codex**. The first
 message creates the conversation. New Pi chats start managed with **No Team**.
 Use the draft’s **Team** control to choose an installed Team or keep **No Team**.
-Both choices retain LTCook Modes and managed access. Codex currently offers
-**No Team**. Existing unmanaged histories remain available as history. Start a
-new managed conversation to continue working with either harness.
+Both choices retain LTCook Modes and managed access. New Codex conversations
+offer **No Team**, **Default**, and **Default Minimal**. Other Teams appear when
+stock Codex can apply their Leader guidance. A Team with unsupported resources
+shows the reason in the draft. Existing unmanaged histories remain available as
+history. Start a new managed conversation to continue working with either harness.
 For hosted models, [authenticate with Pi](#authenticate-with-pi).
 
 After creation, **Activity** shows the Session’s Team above **Agent** and
@@ -210,6 +212,10 @@ work to settle. Activity shows the applied Team, the requested Team, and any
 blocker. You can cancel a queued request there. An approved independent review
 requirement stays in effect. If a target Team has no eligible reviewer, keep
 using the current Team or revise and approve the Plan through the normal flow.
+
+For Codex, select the Team when creating the conversation. Stock Codex retains
+Team developer instructions in the native thread. Personal and project
+instructions and skills continue to use native Codex discovery.
 
 The native conversation keeps its history, model, and reasoning. The outgoing
 Team’s settled members are archived. Use **Team details** to open their native

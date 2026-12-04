@@ -1017,8 +1017,6 @@ export default function contribute(server: PluginServerContext) {
           const team = TeamSelectionSchema.parse(
             request.metadata[nativeTeamMetadataKey.codex] ?? { kind: 'none' },
           );
-          if (team.kind === 'team')
-            throw new Error('Stock Codex cannot yet apply this Team’s required resources.');
           const opened = z.object({ sessionId: z.string(), leaderAgentId: z.string() }).parse(
             await runtimeJson('/v1/session/open', {
               workspaceRoot: request.cwd,

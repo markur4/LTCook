@@ -44,6 +44,7 @@ const root = path.resolve(import.meta.dir, '../../..');
 const directory = process.argv[2];
 const workflowOnly = process.argv[3] === '--workflow-controls';
 const teamSwitchOnly = process.argv[3] === '--team-switch';
+const codexTeamsOnly = process.argv[3] === '--codex-teams';
 if (!directory || process.platform !== 'linux')
   throw new Error('Isolated Linux fixture directory required');
 const workspace = path.join(directory, 'workspace');
@@ -1186,6 +1187,27 @@ acceptance: try {
   await clickButton('workspace');
   await clickButton('New workspace');
   await waitForComposer();
+  if (codexTeamsOnly) {
+    stage = 'native-codex-team-draft';
+    await browser('find', 'role', 'button', 'click', '--name', 'Select model');
+    await browser('find', 'role', 'button', 'click', '--name', 'Codex');
+    await browser('find', 'text', 'GPT-6.2-Sol', 'click', '--exact');
+    await browser('wait', '[aria-label="Team"]');
+    await clickButton('Team');
+    await browser('wait', '--text', 'No Team');
+    await browser('wait', '--text', 'Default Minimal');
+    await browser('find', 'text', 'Default', 'click', '--exact');
+    await browser(
+      'wait',
+      '--fn',
+      `document.querySelector('[aria-label="Team"]')?.textContent?.trim() === 'Default'`,
+    );
+    assert.equal((await host.api.agents.list()).entries.length, 0, 'Draft choices create no agent');
+    console.log(
+      JSON.stringify({ result: 'passed', composer: 'qualified stock Codex Team options' }),
+    );
+    break acceptance;
+  }
   await inspectStage('new-workspace-desktop');
   await selectLtcook();
   stage = 'first-prompt-naming';

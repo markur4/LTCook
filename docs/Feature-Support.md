@@ -13,7 +13,7 @@ their own settings and integrations.
 
 | Feature | Managed Pi | Managed Codex |
 | --- | --- | --- |
-| [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Supported · New Pi drafts start managed with No Team. | Limited · New Codex conversations start managed with No Team. Requires compatible stock Codex and host permissions. |
+| [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Supported · New Pi drafts start managed with No Team. | Limited · New Codex drafts start managed with No Team and offer qualified Teams. Requires compatible stock Codex and host permissions. |
 | LTCook Modes, Plan approval, Goal pursuit and Pass execution | Supported | Limited · Requires the managed Linux path. Core governs each approved Pass. |
 | [Working Mode documents](How-To-User-Guides.md#edit-working-mode-documents-in-paseo) | Supported · Bundled web editor with managed writer handoff. | Limited · Bundled web editor in a verified managed Session. |
 | [Deliver](References.md#deliver) | Supported | Supported · Available with the applicable Core grant and workflow authority. |
@@ -28,8 +28,8 @@ their own settings and integrations.
 | --- | --- | --- |
 | Inspect | Unsupported · Managed Pi has no file explorer read grant. | Limited · Requires a current managed checkout file-read grant and Inspect enabled for that checkout. |
 | Activity | Supported | Supported |
-| Team selection at creation | Supported · Installed Teams or No Team | Limited · No Team is available in the native draft. |
-| Team changes within a conversation | Supported · Activity applies compatible changes when native work settles. | Unsupported · Verified replacement of Team-owned guidance is unavailable. |
+| Team selection at creation | Supported · Installed Teams or No Team | Limited · No Team and Teams with supported Leader guidance, including Default and Default Minimal. Teams that assign Team-owned skills to the Codex Leader are unavailable. |
+| Team changes within a conversation | Supported · Activity applies compatible changes when native work settles. | Unsupported · Stock Codex retains earlier developer instructions in its native thread. |
 | Agent Evals Current Setup | Limited · Requires a Team | Limited · Requires a Team |
 | [Catalog](How-To-User-Guides.md#browse-catalog-in-paseo) | Supported · Shows observed registration and active tools with evidence limits. | Limited · Shows matching scoped adapter offers. Native model exposure remains unknown. |
 | [Instruction Audit](How-To-User-Guides.md#audit-written-instructions-in-paseo) | Supported | Supported |

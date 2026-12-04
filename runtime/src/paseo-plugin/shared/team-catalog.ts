@@ -20,6 +20,12 @@ export const TeamCatalogEntrySchema = z.object({
   origin: z.enum(['bundled', 'registered']).optional(),
   status: z.enum(['installed', 'available', 'invalid']),
   reason: z.string().optional(),
+  codexCreation: z
+    .discriminatedUnion('supported', [
+      z.object({ supported: z.literal(true) }),
+      z.object({ supported: z.literal(false), reason: z.string() }),
+    ])
+    .optional(),
   leader: z.object({ key: z.string(), name: z.string() }),
   persistentMembers: z.number().int().nonnegative(),
   temporaryMembers: z.number().int().nonnegative(),
