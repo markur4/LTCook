@@ -1,4 +1,4 @@
-import { sessionOwnerKey, sessionWorkflow } from './session-team.js';
+import { SessionTeamChanges, sessionOwnerKey, sessionWorkflow } from './session-team.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -63,6 +63,8 @@ import type {
   Task,
   TeamPackage,
   TeamSelection,
+  TeamChangeBlocker,
+  TeamChangeRequest,
   PlanningRecord,
   NativeTurnObservation,
   PassWorktreeResolution,
@@ -155,6 +157,7 @@ export class RuntimeController implements RuntimeControllerContract {
   private readonly initializingSessions = new Map<string, Promise<void>>();
   private readonly scheduler: PassScheduler;
   private readonly members: NativeMemberLifecycle;
+  private readonly teamChanges: SessionTeamChanges;
   private readonly commands: CommandDispatcher;
   private readonly bugScanMembers = new Set<string>();
   private readonly bugScanRequests = new Set<string>();
@@ -333,6 +336,29 @@ export class RuntimeController implements RuntimeControllerContract {
         return goal?.skippedPassIds.includes(passId) || this.planPassAccepted(sessionId, passId);
       },
     });
+    this.teamChanges = new SessionTeamChanges(this.store, this.agents, {
+      owner: (session) =>
+        this.store
+          .listBindings(session.id)
+          .find(({ memberKey }) => memberKey === this.workflowFor(session).leaderKey),
+      members: (session) => this.currentTeamBindings(session),
+      selected: (session) => this.teamFor(session),
+      target: (id) => {
+        const team = this.teams.resolve(id);
+        if (team.definition.id === bugHunterTeamId)
+          throw new Error('The internal Team cannot replace a conversation Team');
+        return team;
+      },
+      blockers: (session, target) => this.teamChangeBlockers(session, target),
+      retire: (session, owner, requestId) => this.retireTeamMembers(session, owner, requestId),
+      changed: (session, applied) => {
+        if (applied) {
+          this.sessions.set(session.id, session);
+          this.initializedSessions.delete(session.id);
+        }
+        this.emit({ type: 'session.team.changed', sessionId: session.id });
+      },
+    });
     this.scheduler = new PassScheduler(this.store, {
       isClosed: () => this.closed,
       executionAllowed: (sessionId, passId) => this.executionAllowed(sessionId, passId),
@@ -340,7 +366,9 @@ export class RuntimeController implements RuntimeControllerContract {
       deliverAssignment: (assignment) => this.deliverAssignment(assignment),
       emit: (event) => this.emit(event),
       canDispatch: (session, task) =>
-        this.goalDispatchAllowed(session.id, task.passId) && this.canDispatchBugFix(session, task),
+        !this.teamChanges.dispatchHeld(session.id) &&
+        this.goalDispatchAllowed(session.id, task.passId) &&
+        this.canDispatchBugFix(session, task),
       canAssign: (session, binding, assignment) =>
         this.members.subagents.canAssign(session, binding, assignment),
       prepareMember: (session, task, memberKey) =>
@@ -381,6 +409,7 @@ export class RuntimeController implements RuntimeControllerContract {
         );
       },
       beforeAdvance: async (session) => {
+        if (this.teamChanges.dispatchHeld(session.id)) return;
         await this.reconcileGoal(session);
         for (const plan of this.planning.list(session.id))
           if (plan.stage === 'approved') await this.scheduleExecution(session, plan);
@@ -501,6 +530,166 @@ export class RuntimeController implements RuntimeControllerContract {
       },
       (effect, caller) => this.applyCommandEffect(effect, caller),
     );
+    for (const { id } of this.store.listSessions()) this.teamChanges.wake(id);
+  }
+
+  sessionForConversation(nativeAgentId: string): string | undefined {
+    return (
+      this.managedSessionForAgent(nativeAgentId) ?? this.store.retiredSessionForAgent(nativeAgentId)
+    );
+  }
+
+  teamBinding(sessionId: string) {
+    this.teamChanges.wake(sessionId);
+    return this.teamChanges.snapshot(this.session(sessionId));
+  }
+
+  historicalTeamMembers(sessionId: string) {
+    return this.teamChanges.historical(sessionId);
+  }
+
+  scopedTeamMembers(sessionId: string) {
+    const session = this.session(sessionId);
+    const workflow = this.workflowFor(session);
+    const historical = new Set(this.teamChanges.historical(sessionId).map(({ id }) => id));
+    return this.members.passAgents(sessionId).flatMap((binding) => {
+      const member = workflow.members.find(({ key }) => binding.memberKey === key);
+      return member &&
+        binding.nativeAgentId &&
+        !historical.has(binding.nativeAgentId) &&
+        binding.teamId === session.teamId
+        ? [{ member, binding }]
+        : [];
+    });
+  }
+
+  teamBindingRevision(nativeAgentId: string): number | undefined {
+    if (this.store.retiredSessionForAgent(nativeAgentId)) return undefined;
+    const sessionId = this.managedSessionForAgent(nativeAgentId);
+    if (!sessionId) return 0;
+    const owner = this.store
+      .listBindings(sessionId)
+      .find(({ memberKey }) => memberKey === this.workflowFor(sessionId).leaderKey);
+    return owner?.nativeAgentId === nativeAgentId ? this.teamChanges.revision(sessionId) : 0;
+  }
+
+  changeTeam(input: TeamChangeRequest) {
+    const sessionId = this.sessionForConversation(input.nativeAgentId);
+    if (!sessionId || this.evaluationSessionId)
+      throw new Error('Open a managed conversation to change its Team');
+    return this.teamChanges.request(this.session(sessionId), input);
+  }
+
+  cancelTeamChange(nativeAgentId: string, requestId: string, revision: number) {
+    const sessionId = this.sessionForConversation(nativeAgentId);
+    if (!sessionId) throw new Error('Open a managed conversation to cancel its Team change');
+    return this.teamChanges.cancel(this.session(sessionId), requestId, revision);
+  }
+
+  teamPreparing(sessionId: string): boolean {
+    return this.teamChanges.isPreparing(sessionId);
+  }
+
+  teamPreparation(sessionId: string, nativeAgentId: string, requestId: string) {
+    return this.teamChanges.preparation(this.session(sessionId), nativeAgentId, requestId);
+  }
+
+  teamLoaded(
+    sessionId: string,
+    nativeAgentId: string,
+    requestId: string,
+    providerSessionId: string,
+    teamId: string | null,
+  ) {
+    this.teamChanges.confirmLoaded(
+      this.session(sessionId),
+      nativeAgentId,
+      requestId,
+      providerSessionId,
+      teamId,
+    );
+  }
+
+  private teamChangeBlockers(
+    session: Session,
+    target: TeamPackage | undefined,
+  ): TeamChangeBlocker[] {
+    const blockers: TeamChangeBlocker[] = [];
+    const { members, leaderKey, reviewPolicy } = sessionWorkflow(target);
+    const eligibleReview = members.some(
+      ({ key, workTypes }) =>
+        key !== leaderKey &&
+        reviewPolicy.reviewerKeys.includes(key) &&
+        workTypes.includes('task.execute'),
+    );
+    for (const pass of this.store.listPasses(session.id)) {
+      if (['completed', 'failed', 'cancelled'].includes(pass.status)) continue;
+      if (pass.reviewRequirement?.mode === 'independent' && !eligibleReview)
+        blockers.push({
+          passId: pass.id,
+          reason: `“${pass.title}” requires independent review. This Team provides no eligible independent reviewer.`,
+        });
+      else if (pass.status === 'running')
+        blockers.push({ passId: pass.id, reason: `Wait for “${pass.title}” to settle.` });
+    }
+    for (const assignment of this.store.listAssignments(session.id)) {
+      if (assignment.status !== 'reported')
+        blockers.push({
+          taskId: assignment.taskId,
+          agentId: assignment.nativeAgentId,
+          reason: 'An assignment is still unresolved.',
+        });
+    }
+    for (const task of this.store.listTasks(session.id)) {
+      if (!task.assigneeKey || ['completed', 'failed', 'cancelled'].includes(task.status)) continue;
+      if (
+        !members.some(
+          ({ key, workTypes }) =>
+            key === task.assigneeKey && workTypes.some((type) => type === task.workType),
+        )
+      )
+        blockers.push({
+          taskId: task.id,
+          passId: task.passId,
+          reason: `“${task.title}” requires the ${task.assigneeKey} role.`,
+        });
+    }
+    if (
+      this.initializingSessions.has(session.id) ||
+      this.currentTeamBindings(session).some(({ state }) => state === 'creating')
+    )
+      blockers.push({ reason: 'Wait for the current Session members to initialize.' });
+    return blockers;
+  }
+
+  private currentTeamBindings(session: Session): NativeBinding[] {
+    return [...this.store.listBindings(session.id), ...this.members.passAgents(session.id)].filter(
+      ({ teamId }) => teamId === session.teamId,
+    );
+  }
+
+  private async retireTeamMembers(
+    session: Session,
+    owner: NativeBinding,
+    requestId: string,
+  ): Promise<void> {
+    const host = this.agents.teamTransitions;
+    if (!host) throw new Error('The host cannot archive the outgoing Team members');
+    for (const binding of this.currentTeamBindings(session)) {
+      if (
+        !binding.nativeAgentId ||
+        binding.nativeAgentId === owner.nativeAgentId ||
+        binding.state === 'closed'
+      )
+        continue;
+      const status = await this.members.subagents.retireForTeamChange(
+        session,
+        { ...binding, nativeAgentId: binding.nativeAgentId },
+        () => host.archive(requestId, binding.nativeAgentId!),
+      );
+      if (status.state !== 'archived')
+        throw new Error(status.blocker ?? 'Paseo has not confirmed the outgoing member archive.');
+    }
   }
 
   isAgentBound(sessionId: string, nativeAgentId: string): boolean {
@@ -2317,6 +2506,14 @@ Task to register: ${input.description}`,
     this.assertOpen();
     const session = this.session(sessionId);
     if (
+      this.teamChanges.dispatchHeld(sessionId) &&
+      (actor.kind === 'agent' || !command.type.endsWith('.show'))
+    )
+      throw new CommandRejectedError(
+        'state-conflict',
+        'A native Team transition is applying. Retry when it settles.',
+      );
+    if (
       session.teamId === bugHunterTeamId &&
       (actor.kind !== 'agent' ||
         !['guidance.loaded', 'guidance.inspect', 'report.create', 'review.create'].includes(
@@ -2571,6 +2768,8 @@ Task to register: ${input.description}`,
 
   private observeSubagent(agentId: string, turn?: NativeTurnObservation): void {
     if (this.closed) return;
+    const boundSession = this.managedSessionForAgent(agentId);
+    if (boundSession) this.teamChanges?.wake(boundSession);
     for (const session of this.store.listSessions()) {
       if (
         session.teamId === bugHunterTeamId ||
@@ -3651,6 +3850,7 @@ Task to register: ${input.description}`,
   }
   private emit(event: RuntimeEvent): void {
     this.onEvent(event);
+    if (event.type !== 'session.team.changed') this.teamChanges?.wake(event.sessionId);
     if (event.type !== 'worktree.changed') return;
     const paths = this.checkouts
       .records(event.sessionId)
@@ -3671,6 +3871,7 @@ Task to register: ${input.description}`,
   async close(): Promise<void> {
     if (this.closed) return;
     this.evaluationPass = undefined;
+    this.teamChanges.stop();
     this.members.subagents.stop();
     this.store.close();
     this.closed = true;

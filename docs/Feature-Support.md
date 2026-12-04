@@ -29,6 +29,7 @@ their own settings and integrations.
 | Inspect | Unsupported · Managed Pi has no file explorer read grant. | Limited · Requires a current managed checkout file-read grant and Inspect enabled for that checkout. |
 | Activity | Supported | Supported |
 | Team selection at creation | Supported · Installed Teams or No Team | Limited · No Team is available in the native draft. |
+| Team changes within a conversation | Supported · Activity applies compatible changes when native work settles. | Unsupported · Verified replacement of Team-owned guidance is unavailable. |
 | Agent Evals Current Setup | Limited · Requires a Team | Limited · Requires a Team |
 | [Catalog](How-To-User-Guides.md#browse-catalog-in-paseo) | Supported · Shows observed registration and active tools with evidence limits. | Limited · Shows matching scoped adapter offers. Native model exposure remains unknown. |
 | [Instruction Audit](How-To-User-Guides.md#audit-written-instructions-in-paseo) | Supported | Supported |

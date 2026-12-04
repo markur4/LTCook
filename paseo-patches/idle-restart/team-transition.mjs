@@ -50,7 +50,7 @@ export function createTeamTransitionGate() {
     });
     if (blockers.length) return { status: 'busy', blockers };
     const { promise: finished, resolve } = Promise.withResolvers();
-    const reservation = { ids, finished, resolve, applying: false };
+    const reservation = { requestId, ids, finished, resolve, applying: false };
     reservations.set(requestId, reservation);
     for (const id of ids) owners.set(id, reservation);
     return { status: 'reserved' };
@@ -78,8 +78,14 @@ export function createTeamTransitionGate() {
     return true;
   }
 
+  function activeRequest(agentId) {
+    const current = currentMutation.getStore();
+    if (current?.applying && owners.get(agentId) === current) return current.requestId;
+  }
+
   return {
     run,
+    activeRequest,
     waitForAgent,
     waitThenStream,
     reserve,
@@ -96,7 +102,7 @@ export const teamTransitionPath = '/api/ltcook/team-transition';
 const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 512;
 
 /** This handler is registered only on the authenticated, patched loopback host. */
-export function teamTransitionHandler({ inspect, reload, available }) {
+export function teamTransitionHandler({ inspect, reload, archive, available }) {
   return async (request, response) => {
     const { operation, requestId, agentIds, agentId, providerSessionId } = request.body ?? {};
     if (operation === 'status') {
@@ -122,6 +128,15 @@ export function teamTransitionHandler({ inspect, reload, available }) {
     if (operation === 'release') {
       const released = teamTransitions.release(requestId);
       response.status(released ? 200 : 409).json({ status: released ? 'released' : 'busy' });
+      return;
+    }
+    if (operation === 'archive' && validId(agentId)) {
+      try {
+        const archivedAt = await teamTransitions.apply(requestId, agentId, () => archive(agentId));
+        response.json({ status: 'archived', agentId, archivedAt });
+      } catch {
+        response.status(409).json({ status: 'unverified' });
+      }
       return;
     }
     if (operation === 'reload' && validId(agentId) && validId(providerSessionId)) {

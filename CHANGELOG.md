@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Switch the Team of a managed Pi Session in Activity. LTCook waits for native
+  work to settle, verifies the same conversation after reload, and archives
+  outgoing members with their transcripts available in Team details.
+
 - Open registered working Mode documents in Paseo’s native editor. Core protects
   saves with revision and writer checks, tracks changes since review, and delivers
   pending user edits on the next applicable managed request.

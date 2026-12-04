@@ -204,6 +204,18 @@ follows the owning conversation. Select a subagent’s name to open its chat or
 its chevron to inspect details. Open **Agent Evals** from Activity or Explorer.
 Current Setup uses the applied Team. Synthetic Setup is available with No Team.
 
+In a managed Pi conversation, choose a different Team in **Activity** to apply
+it to the owning Session. A change waits for admitted turns and outstanding
+work to settle. Activity shows the applied Team, the requested Team, and any
+blocker. You can cancel a queued request there. An approved independent review
+requirement stays in effect. If a target Team has no eligible reviewer, keep
+using the current Team or revise and approve the Plan through the normal flow.
+
+The native conversation keeps its history, model, and reasoning. The outgoing
+Team’s settled members are archived. Use **Team details** to open their native
+transcripts. If you select that Team again, LTCook creates fresh members as
+needed.
+
 The chat composer shows live generation speed in tokens per second, refreshed
 every two seconds while the agent runs. A rate marked `≈` is estimated from
 streamed text when token counts are unavailable. Select the speed to see the

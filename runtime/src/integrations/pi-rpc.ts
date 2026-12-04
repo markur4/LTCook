@@ -6,7 +6,6 @@ import {
   capturePaseoInstructions,
   coreGuidanceDirectory,
   managedProjectContext,
-  managedProjectSkillPaths,
   readInspectGuidance,
   readPaseoInstructionEvaluation,
 } from './native-guidance.js';
@@ -37,8 +36,10 @@ import {
   createAgentSessionRuntime,
   createAgentSessionServices,
   createMcpExtension,
+  DefaultPackageManager,
   getAgentDir,
   hasTrustRequiringProjectResources,
+  loadProjectContextFiles,
   ModelRuntime,
   parseArgs,
   ProjectTrustStore,
@@ -319,9 +320,16 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
   }) => {
     if (launchWorkspace && (await realpath(cwd)) !== launchWorkspace)
       throw new Error('The managed native Session cannot switch its bound workspace.');
-    const [personalContext, projectContext] = managedWorkflow
-      ? await Promise.all([managedProjectContext(agentDir), managedProjectContext(cwd)])
-      : [undefined, undefined];
+    const standingContext =
+      managedWorkflow && !parsed.noContextFiles
+        ? (
+            await Promise.all(
+              loadProjectContextFiles({ cwd, agentDir }).map(({ path: file }) =>
+                managedProjectContext(path.dirname(file)),
+              ),
+            )
+          ).flat()
+        : [];
     const teamSelection = process.env.LTCOOK_TEAM;
     const team = managed && teamSelection ? await loadTeam(teamSelection) : undefined;
     const guidance = managed
@@ -338,12 +346,10 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         )
       : undefined;
     // > Recreate cwd-bound resources on native new/resume/fork, retaining the shared auth path.
+    const nativeProjectTrust =
+      parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringProjectResources(cwd);
     const projectTrusted =
-      !managedWorkflow &&
-      (Boolean(process.env.LTCOOK_EVAL_ARM) ||
-        (parsed.projectTrustOverride ??
-          trustStore.get(cwd) ??
-          !hasTrustRequiringProjectResources(cwd)));
+      !managedWorkflow && (Boolean(process.env.LTCOOK_EVAL_ARM) || nativeProjectTrust);
     const inspectWorkspace =
       !managed &&
       !injectedWorkspaceTools &&
@@ -355,8 +361,16 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         : undefined;
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
     const projectSkills =
-      managedWorkflow && (parsed.projectTrustOverride ?? trustStore.get(cwd)) === true
-        ? managedProjectSkillPaths(cwd)
+      managedWorkflow && nativeProjectTrust && !parsed.noSkills
+        ? (
+            await new DefaultPackageManager({
+              cwd,
+              agentDir,
+              settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted: true }),
+            }).resolve(async () => 'skip')
+          ).skills.flatMap(({ path: skill, enabled, metadata }) =>
+            enabled && metadata.scope === 'project' ? [skill] : [],
+          )
         : [];
     const writableMember =
       managed &&
@@ -465,17 +479,21 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
               ? ['builtin:mcp', ...(extensionPaths ?? [])]
               : extensionPaths,
         additionalSkillPaths: [
-          ...(managedWorkflow ? [] : (skillPaths ?? [])),
+          ...(skillPaths ?? []),
           ...projectSkills,
           ...(guidance?.skillPaths ?? []),
         ],
         skillsOverride: guidance?.skillsOverride,
         agentsFilesOverride:
-          personalContext && projectContext && guidance
-            ? (base) =>
+          managedWorkflow && guidance
+            ? () =>
                 guidance.agentsFilesOverride(
-                  { agentsFiles: [...base.agentsFiles, ...personalContext, ...projectContext] },
-                  new Set(personalContext.map(({ path }) => path)),
+                  { agentsFiles: standingContext },
+                  new Set(
+                    standingContext.flatMap(({ path: file }) =>
+                      path.dirname(file) === agentDir ? [file] : [],
+                    ),
+                  ),
                 )
             : guidance?.agentsFilesOverride,
         additionalPromptTemplatePaths: promptTemplatePaths,
@@ -567,7 +585,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
           bugScan || managedWorkflow || Boolean(process.env.LTCOOK_EVAL_ARM) || parsed.noExtensions,
         disabledBuiltinExtensions:
           bugScan || (managedWorkflow && !managedMcp) || parsed.noMcp ? ['mcp'] : undefined,
-        noSkills: managedWorkflow || parsed.noSkills,
+        noSkills: parsed.noSkills,
         noPromptTemplates: managedWorkflow || parsed.noPromptTemplates,
         noThemes: parsed.noThemes,
         noContextFiles: managedWorkflow || parsed.noContextFiles,
@@ -657,6 +675,27 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       throw new Error(
         `Pi cannot run ${recordedModel.provider}/${recordedModel.modelId} with ${selectedThinking} reasoning.`,
       );
+    }
+    const teamRequestId = process.env.LTCOOK_TEAM_REQUEST_ID;
+    if (managedWorkflow && guidance && teamRequestId) {
+      const endpoint = process.env.LTCOOK_RUNTIME_API_URL;
+      const token = process.env.LTCOOK_AGENT_API_TOKEN;
+      if (!endpoint || !token)
+        throw new Error('The staged Team has no guidance receipt authority.');
+      const response = await fetch(new URL('/v1/session/team-loaded', endpoint), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(4000) as NonNullable<RequestInit['signal']>,
+        body: JSON.stringify({
+          requestId: teamRequestId,
+          nativeAgentId: process.env.LTCOOK_NATIVE_AGENT_ID,
+          sessionId: process.env.LTCOOK_SESSION_ID,
+          teamId: team?.definition.id ?? null,
+          providerSessionId: sessionManager.getSessionId(),
+        }),
+      });
+      if (!response.ok) throw new Error('Core could not verify the staged native Pi guidance.');
     }
     if (created.session.model && (selectedThinking !== undefined || resolved?.thinkingLevel)) {
       created.session.setThinkingLevel(created.session.thinkingLevel);

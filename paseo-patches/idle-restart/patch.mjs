@@ -385,6 +385,24 @@ function patchAgentManager(source, options) {
   ]) {
     source = trackAsyncBody(source, declaration, '', 'agentId');
   }
+  source = addAtOpening(
+    source,
+    '    async buildLaunchContext(agentId, client, cwd, paseoToolPolicy, env, opening)',
+    `        env = { ...env };
+        delete env.LTCOOK_PASEO_TEAM_RESERVATION;
+        const teamReservation = teamTransitions.activeRequest(agentId);
+        if (teamReservation) env.LTCOOK_PASEO_TEAM_RESERVATION = teamReservation;`,
+  );
+  source = replaceOnce(
+    source,
+    '        return this.runLifecycleMutation(agentId, () => this.archiveSnapshotUnlocked(agentId, archivedAt));',
+    '        return teamTransitions.run(agentId, () => this.runLifecycleMutation(agentId, () => this.archiveSnapshotUnlocked(agentId, archivedAt)));',
+  );
+  source = addAtOpening(
+    source,
+    '    async cascadeArchiveChildren(parent)',
+    '        if (teamTransitions.activeRequest(parent.id)) return;',
+  );
   const anchor = '    hasInFlightRun(agentId) {';
   source = replaceOnce(
     source,
@@ -672,6 +690,12 @@ ${workspaceNamingAnchor}`,
             inspect: (id) => wsServer?.agentMessages.hasPending(id)
                 ? "A native message is queued."
                 : agentManager.ltcookTeamTransitionBlocker(id),
+            archive: async (id) => {
+                if (agentManager.ltcookTeamTransitionBlocker(id)) throw new Error("Native work is unsettled.");
+                const record = await agentManager.archiveSnapshot(id, new Date().toISOString());
+                if (record.id !== id || !record.archivedAt) throw new Error("Native archive is unverified.");
+                return record.archivedAt;
+            },
             reload: async (id, providerSessionId) => {
                 const read = () => {
                     const agent = agentManager.getAgent(id);

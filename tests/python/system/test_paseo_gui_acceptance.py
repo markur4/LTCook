@@ -34,6 +34,18 @@ def test_native_paseo_workflow_controls(
 
 @pytest.mark.system
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux Chromium acceptance")
+def test_native_paseo_team_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Apply a native Pi Team change through Activity and open an archived member."""
+    _configure_browser(monkeypatch)
+    _run_native_acceptance(
+        tmp_path, "paseo-gui-acceptance.ts", str(tmp_path), "--team-switch"
+    )
+
+
+@pytest.mark.system
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Chromium acceptance")
 def test_native_paseo_session_worktrees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

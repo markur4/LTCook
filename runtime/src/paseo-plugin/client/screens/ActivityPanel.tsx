@@ -9,9 +9,11 @@ import {
   type PluginWorkspacePanelProps,
   type PluginClientContext,
 } from '@getpaseo/plugin/client';
-import { Icon, ScrollView, useToast } from '@getpaseo/plugin/client/ui';
+import { Icon, ScrollView, Select, useToast } from '@getpaseo/plugin/client/ui';
 import {
   activityArchiveSubagentsRpc,
+  activityCancelTeamChangeRpc,
+  activityChangeTeamRpc,
   activitySubscription,
   type ActivityAnchor,
   type ActivitySnapshot,
@@ -43,7 +45,13 @@ import { ActivityServices } from '../components/ActivityServices';
 import { WorkspaceInstructionAudit } from '../components/InstructionAudit';
 import { auditSourceNavigation } from '../audit-source-navigation';
 import type { Theme } from '../components/PanelChrome';
-import { AGENT_EVALS_PANEL_ID, useFocusedAgent, useSessionTeam } from '../explorer-panels';
+import {
+  AGENT_EVALS_PANEL_ID,
+  TASKS_PANEL_ID,
+  useFocusedAgent,
+  useSessionTeam,
+} from '../explorer-panels';
+import { useTeamCatalog } from '../use-team-catalog';
 import { WorkflowStatus } from './WorkflowStatus';
 import { openSkillDocument } from './SkillDocument';
 import { openRepositoryQuery } from './RepositoryQuery';
@@ -205,9 +213,57 @@ function ObservedActivity(
     JSON.stringify([cwd, model, currentModeId, status]),
   );
   const nativeStatus = useAgent(selectedAgentId, ({ status }) => status);
-  const teamState = useSessionTeam(selectedAgentId, nativeStatus);
+  const [teamRefresh, setTeamRefresh] = useState(0);
+  const teamState = useSessionTeam(selectedAgentId, nativeStatus, teamRefresh);
   const team = teamState?.context;
+  const teamBinding = team?.teamBinding;
+  const teamChange = teamBinding?.change;
+  const changingTeam =
+    teamChange && ['queued', 'applying', 'recovering'].includes(teamChange.state);
   const [teamDetails, setTeamDetails] = useState(false);
+  const [sendingTeamChange, setSendingTeamChange] = useState(false);
+  const [teamChangeError, setTeamChangeError] = useState<string>();
+  const changeTeam = useRpc(activityChangeTeamRpc);
+  const cancelTeamChange = useRpc(activityCancelTeamChangeRpc);
+  const teamCatalog = useTeamCatalog(teamBinding?.provider.supported === true);
+
+  async function submitTeamChange(value: string) {
+    if (!teamBinding || sendingTeamChange) return;
+    const requestId =
+      globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setSendingTeamChange(true);
+    setTeamChangeError(undefined);
+    try {
+      await changeTeam({
+        nativeAgentId: selectedAgentId,
+        expectedRevision: teamBinding.revision,
+        requestId,
+        targetTeam: value === 'none' ? { kind: 'none' } : { kind: 'team', teamId: value },
+      });
+    } catch (failure) {
+      setTeamChangeError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setSendingTeamChange(false);
+      setTeamRefresh((revision) => revision + 1);
+    }
+  }
+  async function cancelQueuedTeamChange() {
+    if (!teamChange || !teamBinding || sendingTeamChange) return;
+    setSendingTeamChange(true);
+    setTeamChangeError(undefined);
+    try {
+      await cancelTeamChange({
+        nativeAgentId: selectedAgentId,
+        expectedRevision: teamBinding.revision,
+        requestId: teamChange.requestId,
+      });
+    } catch (failure) {
+      setTeamChangeError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setSendingTeamChange(false);
+      setTeamRefresh((revision) => revision + 1);
+    }
+  }
   const teamMembers = new Map(
     (team?.members ?? []).flatMap((member) =>
       member.agentId ? [[member.agentId, member] as const] : [],
@@ -343,7 +399,7 @@ function ObservedActivity(
       theme,
       agent,
       selected,
-      roles: teamMembers.get(agent.id)?.roles,
+      teamMember: teamMembers.get(agent.id),
       currentTask: team?.work.find(({ agentId }) => agentId === agent.id)?.title,
       view,
       historyWorkspaceId:
@@ -416,10 +472,98 @@ function ObservedActivity(
     <>
       <View testID="ltcook-activity-team" style={{ gap: 5 }}>
         <Section theme={theme} title="Team" />
-        <ActivityText theme={theme} strong>
-          {team?.teamName ??
-            (teamState?.error ? 'Team unavailable' : teamState ? 'No Team' : 'Loading Team…')}
-        </ActivityText>
+        {teamBinding?.provider.supported && team ? (
+          <Select
+            title="Team"
+            icon="Users"
+            value={teamBinding.applied.kind === 'team' ? teamBinding.applied.teamId : 'none'}
+            options={[
+              {
+                value: 'none',
+                label: 'No Team',
+                description: 'No Team instructions, roles or automation',
+              },
+              ...teamCatalog.teams
+                .filter(({ status }) => status === 'installed')
+                .map(({ teamId, name, description }) => ({
+                  value: teamId,
+                  label: name,
+                  description,
+                })),
+              ...(team.teamId &&
+              team.teamName &&
+              !teamCatalog.teams.some(({ teamId }) => teamId === team.teamId)
+                ? [{ value: team.teamId, label: team.teamName }]
+                : []),
+            ]}
+            disabled={sendingTeamChange || Boolean(changingTeam)}
+            onValueChange={({ value }) => submitTeamChange(value)}
+          />
+        ) : (
+          <ActivityText theme={theme} strong>
+            {team?.teamName ??
+              (teamState?.error ? 'Team unavailable' : teamState ? 'No Team' : 'Loading Team…')}
+          </ActivityText>
+        )}
+        {teamBinding && !teamBinding.provider.supported && (
+          <ActivityText theme={theme} tone="muted">
+            {teamBinding.provider.reason}
+          </ActivityText>
+        )}
+        {teamChangeError && (
+          <ActivityText theme={theme} tone="warning">
+            {teamChangeError}
+          </ActivityText>
+        )}
+        {changingTeam && (
+          <ActivityText theme={theme} tone="muted">
+            {teamChange.state === 'queued'
+              ? 'Queued'
+              : teamChange.state === 'applying'
+                ? 'Applying'
+                : 'Restoring'}{' '}
+            ·{' '}
+            {teamChange.targetTeam.kind === 'none'
+              ? 'No Team'
+              : (teamCatalog.teams.find(
+                  ({ teamId }) =>
+                    teamChange.targetTeam.kind === 'team' &&
+                    teamId === teamChange.targetTeam.teamId,
+                )?.name ?? teamChange.targetTeam.teamId)}
+          </ActivityText>
+        )}
+        {teamChange?.blockers.map(({ reason, passId, taskId, agentId }) => (
+          <ActivityText
+            key={JSON.stringify([reason, passId, taskId, agentId])}
+            theme={theme}
+            tone="warning"
+          >
+            {reason}
+          </ActivityText>
+        ))}
+        {teamChange?.blockers.some(({ passId, taskId }) => passId || taskId) && (
+          <ActivityButton
+            theme={theme}
+            label="Open Tasks"
+            onPress={() =>
+              client.openPanel(TASKS_PANEL_ID, {
+                workspaceId: selectedWorkspaceId,
+                location: 'explorer',
+              })
+            }
+          >
+            <ActivityText theme={theme}>Open Tasks</ActivityText>
+          </ActivityButton>
+        )}
+        {teamChange?.state === 'queued' && (
+          <ActivityButton
+            theme={theme}
+            label="Cancel queued Team change"
+            onPress={cancelQueuedTeamChange}
+          >
+            <ActivityText theme={theme}>Cancel change</ActivityText>
+          </ActivityButton>
+        )}
         {teamState?.error && (
           <ActivityText theme={theme} tone="warning">
             {teamState.error}
@@ -436,7 +580,7 @@ function ObservedActivity(
         )}
         {team && (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
-            {team.teamId && (
+            {(team.teamId || team.members.some(({ binding }) => binding?.state === 'closed')) && (
               <ActivityButton
                 theme={theme}
                 label="Team details"
@@ -486,6 +630,21 @@ function ObservedActivity(
                   {member.readOnly ? ' · Read-only' : ''}
                 </ActivityText>
               ))}
+            {openConversation &&
+              team.members.flatMap(({ agentId, name, binding }) =>
+                agentId && binding?.state === 'closed'
+                  ? [
+                      <ActivityButton
+                        key={agentId}
+                        theme={theme}
+                        label={`Open archived ${name} conversation`}
+                        onPress={() => openConversation(agentId)}
+                      >
+                        <ActivityText theme={theme}>{name} · Archived</ActivityText>
+                      </ActivityButton>,
+                    ]
+                  : [],
+              )}
             {team.rules.length > 0 && (
               <ActivityButton
                 theme={theme}

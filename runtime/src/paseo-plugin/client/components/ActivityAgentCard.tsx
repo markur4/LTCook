@@ -4,6 +4,7 @@ import { Icon } from '@getpaseo/plugin/client/ui';
 import type {
   ActivityAnchor,
   AgentActivity,
+  SessionTeamContext,
   SkillLoad,
   SubagentLifecycleStatus,
   ToolCall,
@@ -218,7 +219,7 @@ export function ActivityAgentCard({
   theme,
   agent,
   selected = false,
-  roles,
+  teamMember,
   currentTask,
   view,
   onChangeAgentView,
@@ -235,7 +236,7 @@ export function ActivityAgentCard({
   theme: Theme;
   agent: AgentActivity;
   selected?: boolean;
-  roles?: readonly string[];
+  teamMember?: SessionTeamContext['members'][number];
   currentTask?: string;
   view: ActivityAgentView;
   onChangeAgentView: (agentId: string, selected: boolean, update: ActivityAgentViewUpdate) => void;
@@ -294,6 +295,7 @@ export function ActivityAgentCard({
     ? `${skills.length} ${skills.length === 1 ? 'skill' : 'skills'}`
     : 'Skills unavailable';
 
+  const roles = teamMember?.roles;
   const lifetime = lifecycle && lifetimeLabels[lifecycle.lifetime];
   const lifecycleStatus = lifecycle && lifecycleLabels[lifecycle.state];
   const action =
@@ -373,9 +375,19 @@ export function ActivityAgentCard({
           </>
         }
       >
-        {lifecycle?.blocker && (
+        {teamMember && (
+          <ActivityText theme={theme} tone="muted">
+            Permissions · {teamMember.readOnly ? 'Read-only' : 'Eligible for writes'}
+          </ActivityText>
+        )}
+        {teamMember?.binding && (
+          <ActivityText theme={theme} tone="muted">
+            Native binding · {teamMember.binding.state}
+          </ActivityText>
+        )}
+        {(lifecycle?.blocker ?? teamMember?.binding?.blocker) && (
           <ActivityText theme={theme} tone="warning">
-            {lifecycle.blocker}
+            {lifecycle?.blocker ?? teamMember?.binding?.blocker}
           </ActivityText>
         )}
         {onArchive && (

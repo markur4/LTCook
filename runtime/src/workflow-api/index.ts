@@ -60,6 +60,28 @@ export interface TeamInstance {
   createdAt: string;
 }
 export type TeamSelection = { kind: 'none' } | { kind: 'team'; teamId: string };
+export interface TeamChangeRequest {
+  nativeAgentId: string;
+  targetTeam: TeamSelection;
+  expectedRevision: number;
+  requestId: string;
+}
+export interface TeamChangeBlocker {
+  reason: string;
+  agentId?: string;
+  passId?: string;
+  taskId?: string;
+}
+export interface TeamChangeReceipt extends TeamChangeRequest {
+  state: 'queued' | 'applying' | 'recovering' | 'applied' | 'cancelled' | 'failed';
+  blockers: TeamChangeBlocker[];
+}
+export interface SessionTeamBinding {
+  applied: TeamSelection;
+  revision: number;
+  provider: { supported: true } | { supported: false; reason: string };
+  change?: TeamChangeReceipt;
+}
 export interface Session {
   id: string;
   teamId: string | null;
@@ -254,10 +276,26 @@ export interface CreateAgentOptions {
   sessionId: string;
   teamInstanceId: string | null;
   teamId: string | null;
+  teamBindingRevision?: number;
   workspaceRoot: string;
   codex?: { model?: string };
 }
+export interface NativeTeamOwner {
+  provider: string;
+  providerSessionId?: string;
+}
+export interface NativeTeamTransitions {
+  reserve(
+    requestId: string,
+    agentIds: string[],
+  ): Promise<{ status: 'reserved' } | { status: 'busy'; blockers: TeamChangeBlocker[] }>;
+  reload(requestId: string, agentId: string, providerSessionId: string): Promise<void>;
+  release(requestId: string): Promise<void>;
+  archive(requestId: string, agentId: string): Promise<{ archivedAt: string }>;
+}
 export interface AgentBackend {
+  teamTransitions?: NativeTeamTransitions;
+  inspectTeamOwner?(id: string): Promise<NativeTeamOwner | undefined>;
   list(): Promise<NativeAgent[]>;
   create(options: CreateAgentOptions): Promise<NativeAgent>;
   inspect(id: string): Promise<NativeAgent | null>;
@@ -394,6 +432,30 @@ export interface RuntimeController {
   managedCodexAgent?(nativeAgentId: string, workspaceRoot: string): boolean;
   nativeWorkflowPolicy?(input: NativeWorkflowPolicyRequest): NativeWorkflowPolicy;
   managedSessionForAgent(nativeAgentId: string): string | undefined;
+  sessionForConversation(nativeAgentId: string): string | undefined;
+  historicalTeamMembers(sessionId: string): import('../core/session-team.js').FormerTeamMember[];
+  scopedTeamMembers(sessionId: string): Array<Pick<MemberSnapshot, 'member' | 'binding'>>;
+  teamBinding(sessionId: string): Promise<SessionTeamBinding>;
+  teamBindingRevision(nativeAgentId: string): number | undefined;
+  teamPreparing(sessionId: string): boolean;
+  changeTeam(request: TeamChangeRequest): Promise<SessionTeamBinding>;
+  cancelTeamChange(
+    nativeAgentId: string,
+    requestId: string,
+    revision: number,
+  ): Promise<SessionTeamBinding>;
+  teamPreparation(
+    sessionId: string,
+    nativeAgentId: string,
+    requestId: string,
+  ): ReturnType<import('../core/session-team.js').SessionTeamChanges['preparation']>;
+  teamLoaded(
+    sessionId: string,
+    nativeAgentId: string,
+    requestId: string,
+    providerSessionId: string,
+    teamId: string | null,
+  ): void;
   isAgentBound(sessionId: string, nativeAgentId: string): boolean;
   resolvePassWorktree(
     sessionId: string,

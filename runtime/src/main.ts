@@ -576,6 +576,7 @@ async function run(): Promise<void> {
       telemetry,
       api: host.api,
       listProviderSubagents: host.listProviderSubagents,
+      teamTransitions: host.teamTransitions,
       memoryProvenanceSecret: apiToken,
       reserveWorkflowAgent(nativeAgentId, sessionId, boundWorkspace) {
         if (!runtime) throw new Error('Managed Session policy is unavailable');
@@ -593,8 +594,8 @@ async function run(): Promise<void> {
       originalShellEnvironment(_workspace, currentSessionId) {
         return workspaceShellEnvironments.get(currentSessionId);
       },
-      identity(agentId) {
-        return { agentId, token: agentBearer(apiToken, agentId) };
+      identity(agentId, teamBindingRevision) {
+        return { agentId, token: agentBearer(apiToken, agentId, teamBindingRevision) };
       },
     });
     if (stopping) return;

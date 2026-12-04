@@ -92,8 +92,15 @@ function equalToken(left: string, right: string): boolean {
   const b = Buffer.from(right);
   return a.length === b.length && timingSafeEqual(a, b);
 }
-export function agentBearer(secret: string, nativeAgentId: string): string {
-  return createHmac('sha256', secret).update(nativeAgentId).digest('base64url');
+export function agentBearer(
+  secret: string,
+  nativeAgentId: string,
+  teamBindingRevision = 0,
+): string {
+  const identity = teamBindingRevision
+    ? JSON.stringify([nativeAgentId, teamBindingRevision])
+    : nativeAgentId;
+  return createHmac('sha256', secret).update(identity).digest('base64url');
 }
 
 interface RuntimeApiServices {
@@ -105,6 +112,7 @@ type RuntimeRequestBody = {
   sessionId?: string;
   workspaceRoot?: string;
   nativeAgentId?: string;
+  requestId?: unknown;
   local?: unknown;
 };
 
@@ -946,11 +954,26 @@ export class RuntimeApi {
       }
       const input: RuntimeRequestBody = parsed;
       const nativeAgentId = input.nativeAgentId;
+      const isGuidanceReceipt = request.url === '/v1/session/team-loaded';
+      const credentialRevision =
+        typeof nativeAgentId === 'string'
+          ? isGuidanceReceipt
+            ? typeof input.sessionId === 'string' &&
+              typeof input.requestId === 'string' &&
+              this.runtime?.managedSessionForAgent(nativeAgentId) === input.sessionId
+              ? this.runtime.teamPreparation(input.sessionId, nativeAgentId, input.requestId)
+                  ?.revision
+              : undefined
+            : this.runtime?.teamBindingRevision
+              ? this.runtime.teamBindingRevision(nativeAgentId)
+              : 0
+          : undefined;
       const actor: RuntimeActor | undefined = isUser
         ? { kind: 'user' }
         : typeof nativeAgentId === 'string' &&
             nativeAgentId &&
-            equalToken(bearer, agentBearer(this.secret, nativeAgentId))
+            credentialRevision !== undefined &&
+            equalToken(bearer, agentBearer(this.secret, nativeAgentId, credentialRevision))
           ? { kind: 'agent', nativeAgentId }
           : undefined;
       if (!actor) {

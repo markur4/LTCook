@@ -198,6 +198,17 @@ export async function connectPaseoTeamTransitions(listen: string, token: string)
       if (receipt.agentId !== agentId || receipt.providerSessionId !== providerSessionId)
         throw new Error('Paseo returned a different native conversation identity.');
     },
+    async archive(requestId: string, agentId: string) {
+      const receipt = z
+        .object({
+          status: z.literal('archived'),
+          agentId: z.string(),
+          archivedAt: z.string().min(1),
+        })
+        .parse(await request({ operation: 'archive', requestId, agentId }, 30_000));
+      if (receipt.agentId !== agentId) throw new Error('Paseo archived a different conversation.');
+      return { archivedAt: receipt.archivedAt };
+    },
     async release(requestId: string) {
       z.object({ status: z.literal('released') }).parse(
         await request({ operation: 'release', requestId }),

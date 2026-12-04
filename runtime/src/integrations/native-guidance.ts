@@ -75,32 +75,6 @@ export async function managedProjectContext(workspace: string) {
   return [];
 }
 
-/** Load readable skill documents without enabling trusted project extensions or settings. */
-export function managedProjectSkillPaths(workspace: string): string[] {
-  const root = realpathSync(workspace);
-  const paths = new Set<string>();
-  const visited = new Set<string>();
-  const visit = (directory: string, topLevel: boolean, allowLoose: boolean) => {
-    if (!existsSync(directory)) return;
-    const physical = realpathSync(directory);
-    if (!isWithin(root, physical, true) || visited.has(physical)) return;
-    visited.add(physical);
-    for (const entry of readdirSync(physical, { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-      const file = path.join(physical, entry.name);
-      if (entry.isDirectory()) visit(file, false, allowLoose);
-      else if (
-        entry.isFile() &&
-        (entry.name === 'SKILL.md' || (topLevel && allowLoose && entry.name.endsWith('.md')))
-      )
-        paths.add(file);
-    }
-  };
-  visit(path.join(workspace, '.pi', 'skills'), true, true);
-  visit(path.join(workspace, '.agents', 'skills'), true, false);
-  return [...paths];
-}
-
 /** Managed Pi lacks the workspace file-read grant for Inspect. */
 export function nativePiIncludesCoreGuidance(resourcePath: string): boolean {
   return resourcePath !== INSPECT_GUIDANCE;
@@ -264,7 +238,8 @@ export class NativeGuidance {
           path: file,
           scope:
             resource?.scope ??
-            ((this.userDirectory && file.startsWith(this.userDirectory + path.sep)) ||
+            (skill.sourceInfo.scope === 'user' ||
+            (this.userDirectory && file.startsWith(this.userDirectory + path.sep)) ||
             (this.sharedSkillsDirectory &&
               (skill.filePath.startsWith(this.sharedSkillsDirectory + path.sep) ||
                 (existsSync(this.sharedSkillsDirectory) &&

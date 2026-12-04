@@ -276,16 +276,7 @@ export class CoordinationStore implements CoordinationApi {
       createdAt: new Date().toISOString(),
     };
     return this.transaction(() => {
-      if (session.teamId !== null) {
-        const instance = this.database
-          .prepare('SELECT id FROM team_instances WHERE team_id = ? AND workspace_root = ?')
-          .get(session.teamId, workspaceRoot) as { id: string } | null;
-        session.teamInstanceId = instance?.id ?? randomUUID();
-        if (!instance)
-          this.database
-            .prepare('INSERT INTO team_instances VALUES (?, ?, ?, ?)')
-            .run(session.teamInstanceId, session.teamId, workspaceRoot, session.createdAt);
-      }
+      session.teamInstanceId = this.ensureTeamInstance(session.teamId, workspaceRoot);
       this.database
         .prepare(
           'INSERT INTO sessions (id,team_id,workspace_root,created_at,team_instance_id) VALUES (?,?,?,?,?)',
@@ -305,6 +296,57 @@ export class CoordinationStore implements CoordinationApi {
       }
       return session;
     });
+  }
+  ensureTeamInstance(teamId: string | null, workspaceRoot: string): string | null {
+    if (teamId === null) return null;
+    const found = this.database
+      .prepare('SELECT id FROM team_instances WHERE team_id = ? AND workspace_root = ?')
+      .get(teamId, workspaceRoot) as { id: string } | null;
+    if (found) return found.id;
+    const id = randomUUID();
+    this.database
+      .prepare('INSERT INTO team_instances VALUES (?, ?, ?, ?)')
+      .run(id, teamId, workspaceRoot, new Date().toISOString());
+    return id;
+  }
+  applySessionTeam(
+    next: Session,
+    owner: NativeBinding,
+    settle: (previousBindings: NativeBinding[]) => void,
+  ): Session {
+    return this.transaction(() => {
+      const previous = this.getSession(next.id);
+      const bindings = this.listBindings(next.id);
+      const scoped = this.records<PassAgentBinding>(next.id, passAgentRecords).filter(
+        (binding) => binding.teamId === previous.teamId,
+      );
+      if (
+        owner.sessionId !== next.id ||
+        owner.teamId !== next.teamId ||
+        owner.workspaceRoot !== next.workspaceRoot ||
+        !bindings.some(
+          (binding) => binding.nativeAgentId === owner.nativeAgentId && binding.state === 'bound',
+        )
+      )
+        throw new Error('The saved native Session owner changed during Team replacement');
+      if (scoped.some(({ state }) => !['closed', 'missing'].includes(state)))
+        throw new Error('The previous Team still has an unresolved Pass binding');
+      settle([...bindings, ...scoped]);
+      this.database
+        .prepare('UPDATE sessions SET team_id = ?, team_instance_id = ? WHERE id = ?')
+        .run(next.teamId, next.teamInstanceId, next.id);
+      this.database.prepare('DELETE FROM bindings WHERE session_id = ?').run(next.id);
+      this.putBinding(owner);
+      return this.getSession(next.id);
+    });
+  }
+  retiredSessionForAgent(nativeAgentId: string): string | undefined {
+    const [record] = this.rows<{ sessionId: string }>(
+      `SELECT session_id AS sessionId FROM workflow_records
+       WHERE kind = 'former-team-member' AND id = ? LIMIT 2`,
+      nativeAgentId,
+    );
+    return record?.sessionId;
   }
   getSession(sessionId: string): Session {
     const [session] = this.rows<Session>(
@@ -1066,6 +1108,12 @@ export class CoordinationStore implements CoordinationApi {
     );
   }
   putBinding(binding: NativeBinding): NativeBinding {
+    if (
+      this.getSession(binding.sessionId).teamId !== binding.teamId ||
+      (binding.nativeAgentId &&
+        this.retiredSessionForAgent(binding.nativeAgentId) === binding.sessionId)
+    )
+      throw new Error('The saved Team member binding has been replaced');
     this.database
       .prepare(
         'INSERT INTO bindings VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, member_key) DO UPDATE SET team_id=excluded.team_id, native_agent_id=excluded.native_agent_id, workspace_root=excluded.workspace_root, state=excluded.state, blocker=excluded.blocker',

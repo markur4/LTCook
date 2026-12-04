@@ -16,6 +16,8 @@ import { EvalRequestSchema, EvalResponseSchema, paseoEvaluationEnvironment } fro
 import {
   RagIndexActivitySchema,
   activityArchiveSubagentsRpc,
+  activityCancelTeamChangeRpc,
+  activityChangeTeamRpc,
   activityTeamRpc,
   activityHistoryPageRpc,
   activityHistorySearch,
@@ -923,6 +925,7 @@ export default function contribute(server: PluginServerContext) {
     server.addHook('agent.open.before', async ({ request }) => {
       if (request.purpose !== 'interactive') return;
       const isLtcook = request.provider === 'ltcook';
+      const teamRequestId = request.env.LTCOOK_PASEO_TEAM_RESERVATION || undefined;
       const isManagedPi = request.provider === 'pi' && Boolean(request.labels['ltcook.session']);
       const savedModel =
         isLtcook || isManagedPi
@@ -985,7 +988,11 @@ export default function contribute(server: PluginServerContext) {
             );
         }
         const prepared = preparedSession.parse(
-          await runtimeJson('/v1/session/prepare', { ...identity, useNativeModel: true }),
+          await runtimeJson('/v1/session/prepare', {
+            ...identity,
+            useNativeModel: true,
+            ...(teamRequestId && { teamRequestId }),
+          }),
         );
         return {
           ...request,
@@ -1057,19 +1064,27 @@ export default function contribute(server: PluginServerContext) {
         throw new Error(
           'This LTCook conversation has no supported Team identity. Start a new Session.',
         );
+      const adopt =
+        !teamRequestId &&
+        (request.reason === 'create' ||
+          request.metadata[workflowAgentMetadataKey] !== request.agentId);
       const identity = {
         sessionId: request.agentId,
         leaderAgentId: request.agentId,
         workspaceRoot: request.cwd,
-        teamSelection,
+        ...(adopt && { teamSelection }),
       };
       if (!savedModel?.success || !ModelAliasSchema.safeParse(savedModel.data.alias).success)
         throw new Error(
           'This conversation has no supported saved LTCook model selection. Start a new Session.',
         );
-      await runtimeJson('/v1/session/open', identity);
+      if (adopt) await runtimeJson('/v1/session/open', identity);
       const prepared = preparedSession.parse(
-        await runtimeJson('/v1/session/prepare', { ...identity, savedModel: savedModel.data }),
+        await runtimeJson('/v1/session/prepare', {
+          ...identity,
+          savedModel: savedModel.data,
+          ...(teamRequestId && { teamRequestId }),
+        }),
       );
       return {
         ...request,
@@ -1088,6 +1103,20 @@ export default function contribute(server: PluginServerContext) {
       await runtimeJson('/v1/mcp/revoke', { nativeAgentId: agent.id });
     }),
   ];
+  server.handle(activityChangeTeamRpc, async (input, { paseo }) => {
+    const current = (await paseo.agents.ref(input.nativeAgentId).refresh())?.agent;
+    if (!current || current.id !== input.nativeAgentId)
+      throw new Error('The native conversation is unavailable.');
+    return activityChangeTeamRpc.output.parse(await runtimeJson('/v1/session/change-team', input));
+  });
+  server.handle(activityCancelTeamChangeRpc, async (input, { paseo }) => {
+    const current = (await paseo.agents.ref(input.nativeAgentId).refresh())?.agent;
+    if (!current || current.id !== input.nativeAgentId)
+      throw new Error('The native conversation is unavailable.');
+    return activityCancelTeamChangeRpc.output.parse(
+      await runtimeJson('/v1/session/cancel-team-change', input),
+    );
+  });
   server.handle(activityTeamRpc, async ({ agentId }, { paseo }) => {
     const current = (await paseo.agents.ref(agentId).refresh())?.agent;
     if (!current || current.id !== agentId) return null;

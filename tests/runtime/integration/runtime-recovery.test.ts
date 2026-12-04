@@ -1614,3 +1614,212 @@ test('registry loads only known local Teams and validates nested contracts befor
     await runtime.close();
   }
 });
+
+test('Team replacement queues, cancels and retires only this Session’s checked members', async () => {
+  const agents = new LifecycleAgents();
+  const memory = lifecycleMemory();
+  const archived: string[] = [];
+  const released: string[] = [];
+  let busy = true;
+  let failReload = false;
+  const reloads: Array<string | null> = [];
+  const backend = Object.assign(agents, {
+    async inspectTeamOwner(id: string) {
+      return { provider: 'pi', providerSessionId: `pi-${id}` };
+    },
+    teamTransitions: {
+      async reserve(_requestId: string, agentIds: string[]) {
+        return busy
+          ? {
+              status: 'busy' as const,
+              blockers: [
+                { agentId: agentIds[0], reason: 'Native background work is still running.' },
+              ],
+            }
+          : { status: 'reserved' as const };
+      },
+      async reload(requestId: string, id: string, providerSessionId: string) {
+        const staged = runtime.teamPreparation(id, id, requestId);
+        if (!staged) throw new Error('No staged configuration');
+        reloads.push(staged.teamId);
+        if (failReload && staged.phase === 'apply') throw new Error('Provider failed to reopen');
+        runtime.teamLoaded(id, id, requestId, providerSessionId, staged.teamId);
+      },
+      async archive(_requestId: string, id: string) {
+        archived.push(id);
+        agents.archiveExternally(id);
+        return { archivedAt: '2026-11-30T09:00:00Z' };
+      },
+      async release(requestId: string) {
+        released.push(requestId);
+      },
+    },
+  });
+  const runtime = createRuntime({ databasePath: ':memory:', agents: backend, memory, team });
+  const workspaceRoot = '/fixture-team-change';
+  const first = 'native-owner-a';
+  const second = 'native-owner-b';
+  const waitFor = async (
+    id: string,
+    condition: (state: Awaited<ReturnType<typeof runtime.teamBinding>>) => boolean,
+  ) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const state = await runtime.teamBinding(id);
+      if (condition(state)) return state;
+      await Bun.sleep(5);
+    }
+    throw new Error('The Team change did not reach the expected state');
+  };
+  try {
+    for (const id of [first, second]) {
+      agents.agents.set(id, { id, status: 'ready' });
+      agents.observations.set(id, {
+        id,
+        state: 'present',
+        parentAgentId: null,
+        pendingWork: false,
+        descendants: 'clear',
+        workspaceRoot,
+      });
+      await runtime.openSession({ id, workspaceRoot, leaderAgentId: id });
+      await runtime.openSession({ id, workspaceRoot });
+    }
+    const before = runtime.snapshot(first);
+    const outgoing = before.members.find(
+      ({ member, binding }) => member.key !== before.ownerKey && binding?.nativeAgentId,
+    )?.binding?.nativeAgentId;
+    expect(outgoing).toBeDefined();
+    const otherMembers = runtime
+      .snapshot(second)
+      .members.map(({ binding }) => binding?.nativeAgentId);
+    expect(runtime.snapshot(second).session.teamInstanceId).toBe(before.session.teamInstanceId);
+    const input = {
+      nativeAgentId: first,
+      targetTeam: { kind: 'none' as const },
+      expectedRevision: 0,
+      requestId: 'cancel-me',
+    };
+    await runtime.changeTeam(input);
+    const queued = await waitFor(first, (state) => Boolean(state.change?.blockers.length));
+    expect(queued.change?.state).toBe('queued');
+    expect(queued.change?.blockers[0]?.reason).toContain('background work');
+    expect((await runtime.cancelTeamChange(first, input.requestId, 0)).change?.state).toBe(
+      'cancelled',
+    );
+    expect(reloads).toEqual([]);
+
+    busy = false;
+    failReload = true;
+    await runtime.changeTeam({ ...input, requestId: 'recovery' });
+    const restored = await waitFor(first, (state) => state.change?.state === 'failed');
+    expect(restored.applied).toEqual({ kind: 'team', teamId: team.definition.id });
+    expect(restored.revision).toBe(0);
+    expect(reloads).toEqual([null, team.definition.id]);
+    expect(archived).toEqual([]);
+    expect(released).toContain('recovery');
+
+    failReload = false;
+    const apply = { ...input, requestId: 'apply' };
+    await runtime.changeTeam(apply);
+    const done = await waitFor(first, (state) => state.change?.state === 'applied');
+    expect(done.applied).toEqual({ kind: 'none' });
+    expect(done.revision).toBe(1);
+    expect(runtime.teamBindingRevision(first)).toBe(1);
+    expect(runtime.snapshot(first).members[0]?.binding?.nativeAgentId).toBe(first);
+    expect(archived).toEqual([outgoing!]);
+    expect(runtime.sessionForConversation(outgoing!)).toBe(first);
+    expect(runtime.managedSessionForAgent(outgoing!)).toBeUndefined();
+    expect(runtime.historicalTeamMembers(first)[0]?.binding.state).toBe('closed');
+    expect(runtime.snapshot(second).members.map(({ binding }) => binding?.nativeAgentId)).toEqual(
+      otherMembers,
+    );
+    expect(runtime.snapshot(second).session.teamInstanceId).toBe(before.session.teamInstanceId);
+    await runtime.changeTeam(apply);
+    expect(reloads).toEqual([null, team.definition.id, null]);
+    await expect(async () => runtime.changeTeam({ ...apply, requestId: 'stale-revision' })).toThrow(
+      'revision changed',
+    );
+    expect(() => runtime.teamLoaded(first, first, 'apply', `pi-${first}`, null)).toThrow(
+      'does not match',
+    );
+  } finally {
+    await runtime.close();
+    memory.close();
+  }
+});
+
+test('a pending approved independent review blocks an incompatible Team before native reload', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ltcook-team-review-obligation-'));
+  temporaryDirectories.push(directory);
+  const databasePath = join(directory, 'coordination.sqlite');
+  const store = new CoordinationStore(databasePath);
+  const { id } = store.createSession({
+    id: 'pi-owner-review',
+    teamId: defaultTeam.definition.id,
+    workspaceRoot: directory,
+  });
+  store.putBinding({
+    sessionId: id,
+    nativeAgentId: id,
+    teamId: defaultTeam.definition.id,
+    memberKey: defaultTeam.definition.leaderKey,
+    workspaceRoot: directory,
+    state: 'bound',
+  });
+  const pending = store.createPass(
+    id,
+    { title: 'Approved independent review', planRef: 'approved-plan' },
+    { mode: 'independent', required: true },
+  );
+  store.close();
+  let reservations = 0;
+  const agents = Object.assign(new FakeAgents(), {
+    async inspectTeamOwner() {
+      return { provider: 'pi', providerSessionId: 'pi-history' };
+    },
+    teamTransitions: {
+      async reserve() {
+        reservations++;
+        return { status: 'reserved' as const };
+      },
+      async reload() {
+        throw new Error('Incompatible transitions must not reload the provider');
+      },
+      async archive() {
+        throw new Error('Incompatible transitions must not archive members');
+      },
+      async release() {},
+    },
+  });
+  const runtime = createRuntime({
+    databasePath,
+    agents,
+    teams: new TeamRegistry([defaultTeam, team]),
+  });
+  try {
+    const requestId = 'incompatible-review';
+    await runtime.changeTeam({
+      nativeAgentId: id,
+      targetTeam: { kind: 'team', teamId: team.definition.id },
+      expectedRevision: 0,
+      requestId,
+    });
+    let state = await runtime.teamBinding(id);
+    for (let attempt = 0; attempt < 20 && !state.change?.blockers.length; attempt++) {
+      await Bun.sleep(5);
+      state = await runtime.teamBinding(id);
+    }
+    expect(state.change?.blockers).toEqual([
+      {
+        passId: pending.id,
+        reason:
+          '“Approved independent review” requires independent review. This Team provides no eligible independent reviewer.',
+      },
+    ]);
+    expect(state.applied).toEqual({ kind: 'team', teamId: defaultTeam.definition.id });
+    expect(state.revision).toBe(0);
+    expect(reservations).toBe(0);
+  } finally {
+    await runtime.close();
+  }
+});

@@ -1,4 +1,15 @@
 import type { TeamDefinition, TeamMember, TeamPackage } from '../team-api/index.js';
+import type { CoordinationStore } from '../storage/coordination.js';
+import type {
+  AgentBackend,
+  NativeBinding,
+  Session,
+  SessionTeamBinding,
+  TeamChangeBlocker,
+  TeamChangeReceipt,
+  TeamChangeRequest,
+  TeamSelection,
+} from '../workflow-api/index.js';
 
 export const sessionOwnerKey = 'session-owner';
 
@@ -43,3 +54,454 @@ export function sessionWorkflow(team: TeamPackage | undefined): SessionWorkflow 
     selectAssignee: team.selectAssignee?.bind(team),
   };
 }
+
+const changes = 'session-team-change';
+const revisions = 'session-team-revision';
+const formerMembers = 'former-team-member';
+
+export type FormerTeamMember = {
+  id: string;
+  member: TeamMember;
+  binding: NativeBinding;
+};
+type StoredChange = TeamChangeReceipt & {
+  id: string;
+  owner?: NativeBinding;
+  providerSessionId?: string;
+  reservedAgents?: string[];
+  verified?: 'apply' | 'restore';
+  hostVerified?: 'apply' | 'restore';
+  releasePending?: true;
+};
+
+type TransitionDependencies = {
+  owner(session: Session): NativeBinding | undefined;
+  members(session: Session): NativeBinding[];
+  selected(session: Session): TeamPackage | undefined;
+  target(teamId: string): TeamPackage;
+  blockers(session: Session, target: TeamPackage | undefined): TeamChangeBlocker[];
+  retire(session: Session, owner: NativeBinding, requestId: string): Promise<void>;
+  changed(session: Session, applied: boolean): void;
+};
+
+function selection(teamId: string | null): TeamSelection {
+  return teamId === null ? { kind: 'none' } : { kind: 'team', teamId };
+}
+
+function teamId(selection: TeamSelection): string | null {
+  return selection.kind === 'team' ? selection.teamId : null;
+}
+
+export class SessionTeamChanges {
+  private readonly running = new Map<string, Promise<void>>();
+  private stopped = false;
+
+  constructor(
+    private readonly store: CoordinationStore,
+    private readonly backend: AgentBackend,
+    private readonly deps: TransitionDependencies,
+  ) {}
+
+  stop(): void {
+    this.stopped = true;
+  }
+
+  revision(sessionId: string): number {
+    return (
+      this.store.record<{ id: string; revision: number }>(sessionId, revisions, 'applied')
+        ?.revision ?? 0
+    );
+  }
+
+  historical(sessionId: string): FormerTeamMember[] {
+    return this.store.records(sessionId, formerMembers);
+  }
+
+  private latest(sessionId: string): StoredChange | undefined {
+    const record = this.store.record<{ id: string; requestId: string }>(
+      sessionId,
+      revisions,
+      'latest',
+    );
+    if (record) return this.store.record(sessionId, changes, record.requestId);
+  }
+
+  private save(sessionId: string, change: StoredChange): StoredChange {
+    this.store.putRecord(sessionId, revisions, { id: 'latest', requestId: change.requestId });
+    return this.store.putRecord(sessionId, changes, change);
+  }
+
+  private update(
+    session: Session,
+    change: StoredChange,
+    patch: Partial<StoredChange>,
+  ): StoredChange {
+    const next = { ...change, ...patch };
+    if (JSON.stringify(next) === JSON.stringify(change)) return change;
+    this.save(session.id, next);
+    this.deps.changed(session, false);
+    return next;
+  }
+
+  isPreparing(sessionId: string): boolean {
+    const state = this.latest(sessionId)?.state;
+    return state === 'applying' || state === 'recovering';
+  }
+
+  dispatchHeld(sessionId: string): boolean {
+    const change = this.latest(sessionId);
+    return Boolean(
+      change?.releasePending || change?.state === 'applying' || change?.state === 'recovering',
+    );
+  }
+
+  private async native(session: Session) {
+    const owner = this.deps.owner(session);
+    const info =
+      owner?.nativeAgentId &&
+      (await this.backend.inspectTeamOwner?.(owner.nativeAgentId).catch(() => undefined));
+    if (!info || !owner?.nativeAgentId || owner.state !== 'bound')
+      return {
+        supported: false,
+        reason: 'The owning native conversation cannot be verified.',
+      } as const;
+    if (info.provider !== 'pi' && info.provider !== 'ltcook')
+      return {
+        supported: false,
+        reason: 'This provider has no verified Team resource replacement support.',
+      } as const;
+    if (!this.backend.teamTransitions)
+      return {
+        supported: false,
+        reason: 'The connected Paseo host does not support a checked Team reload.',
+      } as const;
+    if (!info.providerSessionId)
+      return {
+        supported: false,
+        reason: 'Open the owning Pi conversation before changing its Team.',
+      } as const;
+    return { supported: true, owner, providerSessionId: info.providerSessionId } as const;
+  }
+
+  async snapshot(session: Session): Promise<SessionTeamBinding> {
+    const native = await this.native(session);
+    session = this.store.getSession(session.id);
+    const change = this.latest(session.id);
+    return {
+      applied: selection(session.teamId),
+      revision: this.revision(session.id),
+      provider: native.supported ? { supported: true } : native,
+      ...(change && {
+        change: {
+          requestId: change.requestId,
+          nativeAgentId: change.nativeAgentId,
+          expectedRevision: change.expectedRevision,
+          targetTeam: change.targetTeam,
+          state: change.state,
+          blockers: change.blockers,
+        },
+      }),
+    };
+  }
+
+  async request(session: Session, input: TeamChangeRequest): Promise<SessionTeamBinding> {
+    const previous = this.store.record<StoredChange>(session.id, changes, input.requestId);
+    if (previous) {
+      if (
+        previous.nativeAgentId !== input.nativeAgentId ||
+        previous.expectedRevision !== input.expectedRevision ||
+        teamId(previous.targetTeam) !== teamId(input.targetTeam)
+      )
+        throw new Error('The Team change request ID already identifies a different operation');
+      this.wake(session.id);
+      return this.snapshot(this.store.getSession(session.id));
+    }
+    if (this.revision(session.id) !== input.expectedRevision)
+      throw new Error('The applied Team revision changed. Refresh Activity and try again.');
+    const pending = this.latest(session.id);
+    if (pending?.state === 'queued' || this.dispatchHeld(session.id))
+      throw new Error('A Team change is pending. Cancel it or wait for it to settle.');
+    const id = teamId(input.targetTeam);
+    if (id !== null) {
+      const target = this.deps.target(id);
+      if (target.definition.id !== id) throw new Error('Select the installed Team by its ID');
+    }
+    const change: StoredChange = {
+      ...input,
+      id: input.requestId,
+      state: session.teamId === id ? 'applied' : 'queued',
+      blockers: [],
+    };
+    this.save(session.id, change);
+    this.deps.changed(session, false);
+    this.wake(session.id);
+    return this.snapshot(this.store.getSession(session.id));
+  }
+
+  async cancel(session: Session, requestId: string, revision: number): Promise<SessionTeamBinding> {
+    const change = this.latest(session.id);
+    if (!change || change.id !== requestId || this.revision(session.id) !== revision)
+      throw new Error('The pending Team change changed. Refresh Activity and try again.');
+    if (change.state === 'cancelled') return this.snapshot(session);
+    if (change.state !== 'queued') throw new Error('Only a queued Team change can be cancelled');
+    // The operation may be in the middle of the reservation request.
+    const reserving = this.running.get(session.id);
+    this.update(session, change, {
+      state: 'cancelled',
+      blockers: [],
+      ...(reserving && this.backend.teamTransitions && { releasePending: true }),
+    });
+    await reserving;
+    if (this.latest(session.id)?.releasePending) await this.advance(session.id);
+    return this.snapshot(this.store.getSession(session.id));
+  }
+
+  wake(sessionId: string): void {
+    void this.advance(sessionId).catch(() => undefined);
+  }
+
+  private advance(sessionId: string): Promise<void> {
+    const running = this.running.get(sessionId);
+    if (running) return running;
+    if (this.stopped || !this.latest(sessionId)) return Promise.resolve();
+    const operation = Promise.resolve()
+      .then(() => this.apply(sessionId))
+      .finally(() => this.running.delete(sessionId));
+    this.running.set(sessionId, operation);
+    return operation;
+  }
+
+  private target(change: StoredChange): TeamPackage | undefined {
+    const id = teamId(change.targetTeam);
+    return id === null ? undefined : this.deps.target(id);
+  }
+
+  preparation(session: Session, agentId: string, requestId: string) {
+    const change = this.latest(session.id);
+    if (!change || change.id !== requestId || change.owner?.nativeAgentId !== agentId) return;
+    if (change.state !== 'applying' && change.state !== 'recovering') return;
+    const phase: 'apply' | 'restore' = change.state === 'applying' ? 'apply' : 'restore';
+    const target = phase === 'apply' ? this.target(change) : this.deps.selected(session);
+    const workflow = sessionWorkflow(target);
+    const member = workflow.members.find(({ key }) => key === workflow.leaderKey);
+    if (!member) throw new Error('The Team does not declare its owner');
+    const id = target?.definition.id ?? null;
+    return {
+      phase,
+      requestId,
+      member,
+      teamId: id,
+      teamInstanceId: this.store.ensureTeamInstance(id, session.workspaceRoot),
+      revision: phase === 'apply' ? change.expectedRevision + 1 : change.expectedRevision,
+      providerSessionId: change.providerSessionId,
+    };
+  }
+
+  confirmLoaded(
+    session: Session,
+    agentId: string,
+    requestId: string,
+    providerSessionId: string,
+    team: string | null,
+  ) {
+    const prepared = this.preparation(session, agentId, requestId);
+    const change = this.latest(session.id);
+    if (
+      !prepared ||
+      !change ||
+      prepared.providerSessionId !== providerSessionId ||
+      prepared.teamId !== team
+    )
+      throw new Error('Native guidance receipt does not match the reserved Team transition');
+    this.update(session, change, { verified: prepared.phase });
+  }
+
+  private async apply(sessionId: string): Promise<void> {
+    const session = this.store.getSession(sessionId);
+    let change = this.latest(session.id);
+    const host = this.backend.teamTransitions;
+    if (!change || this.stopped) return;
+    if (change.releasePending) {
+      if (!host) return;
+      try {
+        await host.release(change.id);
+        this.update(session, change, {
+          releasePending: undefined,
+          blockers: change.blockers.filter(({ reason }) => reason !== releaseFailed),
+        });
+      } catch {
+        this.update(session, change, {
+          blockers: [
+            { reason: releaseFailed },
+            ...change.blockers.filter(({ reason }) => reason !== releaseFailed),
+          ],
+        });
+      }
+      return;
+    }
+    if (change.state === 'queued') {
+      const target = this.target(change);
+      const blocked = this.deps.blockers(session, target);
+      if (blocked.length) {
+        this.update(session, change, { blockers: blocked });
+        return;
+      }
+      const native = await this.native(session);
+      if (this.stopped || this.latest(session.id)?.state !== 'queued') return;
+      if (!native.supported || !host) {
+        this.update(session, change, {
+          blockers: [
+            { reason: native.supported ? 'The Paseo host is unavailable.' : native.reason },
+          ],
+        });
+        return;
+      }
+      const activeAgentIds = () =>
+        [
+          ...new Set([
+            native.owner.nativeAgentId!,
+            ...this.deps
+              .members(session)
+              .flatMap(({ nativeAgentId, state }) =>
+                nativeAgentId && state !== 'closed' ? [nativeAgentId] : [],
+              ),
+          ]),
+        ].sort();
+      const reservedAgents = activeAgentIds();
+      let result: Awaited<ReturnType<typeof host.reserve>>;
+      try {
+        result = await host.reserve(change.id, reservedAgents);
+        if (this.stopped) return;
+      } catch {
+        if (this.stopped) return;
+        const current = this.latest(session.id) ?? change;
+        if (current.state === 'cancelled') {
+          this.update(session, current, { releasePending: true });
+          return this.apply(sessionId);
+        }
+        this.update(session, current, {
+          blockers: [
+            { reason: 'Paseo has not confirmed the native reservation. Retry the same request.' },
+          ],
+        });
+        return;
+      }
+      const current = this.latest(session.id);
+      if (current?.state !== 'queued' || current.id !== change.id) {
+        if (result.status === 'reserved' && current?.id === change.id) {
+          this.update(session, current, { releasePending: true });
+          return this.apply(sessionId);
+        }
+        return;
+      }
+      const afterReserve = this.deps.blockers(session, target);
+      if (JSON.stringify(activeAgentIds()) !== JSON.stringify(reservedAgents))
+        afterReserve.push({ reason: 'Wait for the current Session members to settle.' });
+      if (result.status === 'busy' || afterReserve.length) {
+        this.update(session, current, {
+          blockers: result.status === 'busy' ? result.blockers : afterReserve,
+          ...(result.status === 'reserved' && { releasePending: true }),
+        });
+        if (result.status === 'reserved') return this.apply(sessionId);
+        return;
+      }
+      change = this.update(session, current, {
+        state: 'applying',
+        owner: native.owner,
+        providerSessionId: native.providerSessionId,
+        reservedAgents,
+        blockers: [],
+      });
+    }
+    if (
+      !host ||
+      !change.owner?.nativeAgentId ||
+      !change.providerSessionId ||
+      !change.reservedAgents
+    )
+      return;
+    if (change.state !== 'applying' && change.state !== 'recovering') return;
+    try {
+      const reserved = await host.reserve(change.id, change.reservedAgents);
+      if (this.stopped) return;
+      if (reserved.status === 'busy') {
+        this.update(session, change, { blockers: reserved.blockers });
+        return;
+      }
+      const phase = change.state === 'applying' ? 'apply' : 'restore';
+      const { id, owner, providerSessionId } = change;
+      change = this.update(session, change, { verified: undefined });
+      await host.reload(id, owner.nativeAgentId!, providerSessionId);
+      if (this.stopped) return;
+      const loaded = this.latest(session.id);
+      if (!loaded || loaded.verified !== phase)
+        throw new Error('Paseo resumed the conversation without a verified guidance receipt');
+      change = this.update(session, loaded, { hostVerified: phase });
+      if (phase === 'restore') {
+        change = this.update(session, change, { state: 'failed', releasePending: true });
+      } else {
+        await this.deps.retire(session, change.owner!, change.id);
+        if (this.stopped) return;
+        const stage = this.preparation(session, change.owner!.nativeAgentId!, change.id);
+        if (!stage) throw new Error('The staged Team changed before publication');
+        const next = { ...session, teamId: stage.teamId, teamInstanceId: stage.teamInstanceId };
+        const current = change;
+        change = { ...current, state: 'applied', blockers: [], releasePending: true };
+        const applied = this.store.applySessionTeam(
+          next,
+          {
+            ...current.owner!,
+            teamId: next.teamId,
+            memberKey: stage.member.key,
+          },
+          (bindings) => {
+            const members = sessionWorkflow(this.deps.selected(session)).members;
+            for (const binding of bindings) {
+              const member = members.find(({ key }) => key === binding.memberKey);
+              if (
+                member &&
+                binding.nativeAgentId &&
+                binding.nativeAgentId !== current.owner!.nativeAgentId &&
+                !this.store.retiredSessionForAgent(binding.nativeAgentId)
+              )
+                this.store.putRecord(session.id, formerMembers, {
+                  id: binding.nativeAgentId,
+                  member,
+                  binding: { ...binding, state: 'closed' },
+                });
+            }
+            this.store.putRecord(session.id, revisions, {
+              id: 'applied',
+              revision: stage.revision,
+            });
+            this.save(session.id, change!);
+          },
+        );
+        this.deps.changed(applied, true);
+      }
+      await host.release(change.id);
+      this.update(this.store.getSession(session.id), change, { releasePending: undefined });
+    } catch (error) {
+      if (this.stopped) return;
+      const current = this.latest(session.id) ?? change;
+      if (current.releasePending) {
+        this.update(this.store.getSession(session.id), current, {
+          blockers: [{ reason: releaseFailed }, ...current.blockers],
+        });
+        return;
+      }
+      const reason = error instanceof Error ? error.message : 'The native Team operation failed.';
+      if (current.state === 'applying' && current.hostVerified !== 'apply') {
+        this.update(session, current, {
+          state: 'recovering',
+          verified: undefined,
+          blockers: [{ reason }],
+        });
+        return this.apply(sessionId);
+      }
+      this.update(session, current, { blockers: [{ reason }] });
+    }
+  }
+}
+
+const releaseFailed = 'The Team is settled. Paseo has not confirmed release of waiting messages.';

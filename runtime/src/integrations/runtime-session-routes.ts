@@ -11,7 +11,10 @@ import { ResolvedModelSchema, type ResolvedModel } from '../models/aliases.js';
 import { isRuntimeCommand } from '../workflow-api/commands.js';
 import type { CreateAgentOptions, RuntimeActor, RuntimeController } from '../workflow-api/index.js';
 import { selectedTeamId, type SessionActivation } from './session-activation.js';
-import { TeamSelectionRequestSchema } from '../paseo-plugin/shared/team-catalog.js';
+import {
+  TeamSelectionRequestSchema,
+  TeamSelectionSchema,
+} from '../paseo-plugin/shared/team-catalog.js';
 import type { TeamSelection } from '../workflow-api/index.js';
 
 export class SessionRouteError extends Error {
@@ -45,6 +48,16 @@ type SessionRuntime = Pick<
   | 'isAgentBound'
   | 'managedCodexAgent'
   | 'managedSessionForAgent'
+  | 'sessionForConversation'
+  | 'historicalTeamMembers'
+  | 'scopedTeamMembers'
+  | 'teamBinding'
+  | 'teamBindingRevision'
+  | 'teamPreparing'
+  | 'teamPreparation'
+  | 'teamLoaded'
+  | 'changeTeam'
+  | 'cancelTeamChange'
 >;
 
 interface SessionRouteBody {
@@ -56,6 +69,7 @@ interface SessionRouteBody {
   leaderAgentId?: string;
   shellEnvironment?: unknown;
   savedModel?: unknown;
+  teamRequestId?: unknown;
   command?: unknown;
   planId?: unknown;
   passId?: unknown;
@@ -217,21 +231,30 @@ const sessionRoutes = {
         leader.binding?.nativeAgentId !== leaderAgentId
       )
         throw new SessionRouteError(403, 'Session preparation identity does not match its binding');
+      const requestId = typeof input.teamRequestId === 'string' ? input.teamRequestId : undefined;
+      const staged = requestId && runtime.teamPreparation(sessionId, leaderAgentId, requestId);
+      if ((requestId && !staged) || (!requestId && runtime.teamPreparing?.(sessionId)))
+        throw new SessionRouteError(409, 'Paseo has not reserved this native Team preparation');
       const savedModel = Object.hasOwn(input, 'savedModel')
         ? ResolvedModelSchema.parse(input.savedModel)
         : undefined;
+      const teamBindingRevision = staged
+        ? staged.revision
+        : runtime.teamBindingRevision?.(leaderAgentId);
       const prepared = await prepareSession(
         {
-          member: leader.member,
+          member: staged ? staged.member : leader.member,
           sessionId: snapshot.session.id,
-          teamInstanceId: snapshot.session.teamInstanceId,
-          teamId: snapshot.session.teamId,
+          teamInstanceId: staged ? staged.teamInstanceId : snapshot.session.teamInstanceId,
+          teamId: staged ? staged.teamId : snapshot.session.teamId,
+          ...(teamBindingRevision && { teamBindingRevision }),
           workspaceRoot: snapshot.session.workspaceRoot,
         },
         leaderAgentId,
         savedModel,
         input.useNativeModel === true,
       );
+      if (staged) prepared.env.LTCOOK_TEAM_REQUEST_ID = staged.requestId;
       const { LTCOOK_RESOLVED_MODEL: _model, ...nativeEnv } = prepared.env;
       response
         .writeHead(200)
@@ -243,19 +266,68 @@ const sessionRoutes = {
     },
     'user authentication required',
   ),
-  '/v1/session/team-context': sessionPost((input, response, _actor, { runtime }) => {
+  '/v1/session/change-team': sessionPost(async (input, response, _actor, { runtime }) => {
+    const request = z
+      .strictObject({
+        nativeAgentId: z.string().min(1),
+        requestId: z.string().min(1).max(128),
+        expectedRevision: z.number().int().nonnegative(),
+        targetTeam: TeamSelectionSchema,
+      })
+      .parse(input);
+    response.writeHead(200).end(JSON.stringify(await runtime.changeTeam(request)));
+  }, 'user authentication required'),
+  '/v1/session/cancel-team-change': sessionPost(async (input, response, _actor, { runtime }) => {
+    const { nativeAgentId, requestId, expectedRevision } = z
+      .strictObject({
+        nativeAgentId: z.string().min(1),
+        requestId: z.string().min(1).max(128),
+        expectedRevision: z.number().int().nonnegative(),
+      })
+      .parse(input);
+    response
+      .writeHead(200)
+      .end(
+        JSON.stringify(await runtime.cancelTeamChange(nativeAgentId, requestId, expectedRevision)),
+      );
+  }, 'user authentication required'),
+  '/v1/session/team-loaded': sessionPost((input, response, actor, { runtime }) => {
+    const { sessionId, nativeAgentId, requestId, providerSessionId, teamId } = z
+      .strictObject({
+        sessionId: z.string().min(1),
+        nativeAgentId: z.string().min(1),
+        requestId: z.string().min(1).max(128),
+        providerSessionId: z.string().min(1),
+        teamId: z.string().min(1).nullable(),
+      })
+      .parse(input);
+    if (actor.kind !== 'agent' || actor.nativeAgentId !== nativeAgentId)
+      throw new SessionRouteError(403, 'A verified native guidance receipt is required');
+    runtime.teamLoaded(sessionId, nativeAgentId, requestId, providerSessionId, teamId);
+    response.writeHead(200).end('{}');
+  }),
+  '/v1/session/team-context': sessionPost(async (input, response, _actor, { runtime }) => {
     if (typeof input.nativeAgentId !== 'string' || !input.nativeAgentId)
       throw new SessionRouteError(400, 'A native conversation identity is required');
-    const sessionId = runtime.managedSessionForAgent(input.nativeAgentId);
+    const sessionId = runtime.sessionForConversation(input.nativeAgentId);
     if (!sessionId) {
       response.writeHead(200).end('null');
       return;
     }
+    const teamBinding = await runtime.teamBinding(sessionId);
     const { session, members, ownerKey, definition, assignments, tasks, blockers } =
       runtime.snapshot(sessionId);
+    const appliedTeamId = teamBinding.applied.kind === 'team' ? teamBinding.applied.teamId : null;
+    if (session.teamId !== appliedTeamId)
+      throw new SessionRouteError(
+        409,
+        'The Team changed while Activity was loading. Refresh Activity.',
+      );
+    const retired = runtime.historicalTeamMembers(sessionId);
     if (
       !runtime.isAgentBound(sessionId, input.nativeAgentId) &&
-      !members.some(({ binding }) => binding?.nativeAgentId === input.nativeAgentId)
+      !members.some(({ binding }) => binding?.nativeAgentId === input.nativeAgentId) &&
+      !retired.some(({ id }) => id === input.nativeAgentId)
     ) {
       response.writeHead(200).end('null');
       return;
@@ -276,15 +348,19 @@ const sessionRoutes = {
         ownerAgentId: owner.nativeAgentId,
         teamId: session.teamId,
         teamName: definition?.name ?? null,
+        teamBinding,
         work: [...work].map(([agentId, title]) => ({ agentId, title })),
-        members: members.map(({ member, binding }) => ({
-          key: member.key,
-          name: member.name,
-          agentId: binding?.nativeAgentId ?? null,
-          roles: member.roles,
-          lifetime: member.lifetime,
-          readOnly: member.readOnly,
-        })),
+        members: [...members, ...runtime.scopedTeamMembers(sessionId), ...retired].map(
+          ({ member, binding }) => ({
+            key: member.key,
+            name: member.name,
+            agentId: binding?.nativeAgentId ?? null,
+            roles: member.roles,
+            lifetime: member.lifetime,
+            readOnly: member.readOnly,
+            binding: binding && { state: binding.state, blocker: binding.blocker },
+          }),
+        ),
         ...(definition && {
           review: {
             mode: definition.reviewPolicy.mode,

@@ -43,6 +43,7 @@ import { exerciseWorkflowControls } from './paseo-gui-workflow-controls.js';
 const root = path.resolve(import.meta.dir, '../../..');
 const directory = process.argv[2];
 const workflowOnly = process.argv[3] === '--workflow-controls';
+const teamSwitchOnly = process.argv[3] === '--team-switch';
 if (!directory || process.platform !== 'linux')
   throw new Error('Isolated Linux fixture directory required');
 const workspace = path.join(directory, 'workspace');
@@ -746,6 +747,7 @@ acceptance: try {
   const backend = await createPaseoAgentBackend({
     api: host.api,
     listProviderSubagents: host.listProviderSubagents,
+    teamTransitions: host.teamTransitions,
     python: 'unused-prepared-environment',
     runtimeApiUrl: endpoint,
     piHome,
@@ -754,8 +756,8 @@ acceptance: try {
     deploymentNode: node,
     browserAvailable: false,
     preparedEnvironment: environment,
-    identity(id) {
-      return { agentId: id, token: agentBearer(secret, id) };
+    identity(id, revision) {
+      return { agentId: id, token: agentBearer(secret, id, revision) };
     },
     reserveWorkflowAgent(agentId, sessionId, workspaceRoot) {
       assert(runtime);
@@ -1227,6 +1229,33 @@ acceptance: try {
   );
   assert(!nativeChat.includes('Team Overview'), 'No intermediary Team Overview replaces the chat');
   await inspectStage('native-leader-chat');
+  if (teamSwitchOnly) {
+    stage = 'native-activity-team-change';
+    const owner = host.api.agents.ref(leaderId);
+    const before = (await owner.refresh())?.agent.runtimeInfo?.sessionId;
+    await openExplorerPanel('Activity');
+    const card = '[data-testid="ltcook-activity-team"]';
+    await browser('wait', `${card} [aria-label="Team"]`);
+    await browser('click', `${card} [aria-label="Team"]`);
+    await browser('find', 'text', 'No Team', 'click', '--exact');
+    await browser(
+      'wait',
+      '--fn',
+      `document.querySelector('${card} [aria-label="Team"]')?.textContent?.includes('No Team')`,
+    );
+    assert.equal(runtime.snapshot(leaderId).session.teamId, null);
+    assert.equal((await owner.refresh())?.agent.runtimeInfo?.sessionId, before);
+    const retiredId = snapshot.members.find(({ member }) => member.key === 'adjutant')?.binding
+      ?.nativeAgentId;
+    assert(retiredId, 'The fixture has a bound Adjutant');
+    await browser('wait', `${card} [aria-label="Team details"]`);
+    await browser('click', `${card} [aria-label="Team details"]`);
+    await browser('wait', `${card} [aria-label="Open archived Adjutant conversation"]`);
+    await browser('click', `${card} [aria-label="Open archived Adjutant conversation"]`);
+    await browser('wait', `[data-testid="ltcook-activity-agent-${retiredId}"]`);
+    console.log(JSON.stringify({ result: 'passed', activity: 'Team switch and archived chat' }));
+    break acceptance;
+  }
   if (workflowOnly) {
     await exerciseWorkflowControls({
       directory,

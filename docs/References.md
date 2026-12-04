@@ -496,6 +496,14 @@ workflow authority. A Plan presentation includes the resolved review mode and
 requirement for each Pass. Approval stores those obligations independently of
 the agent later assigned to review the candidate.
 
+The authenticated Session Team operation accepts the focused native agent ID,
+a target Team selection, the expected binding revision, and a request ID.
+Activity reads the applied Team, pending request, provider support and any
+known blockers from Core. Pi reload verifies native identity and effective
+Team guidance before Core advances the revision. The outgoing authority is
+fenced at that revision. Archived members keep their native transcript IDs
+and existing Task and report references.
+
 `pass.create` records a Pass. See [domain terminology](Explanations.md#domain-terminology)
 for the definitions of Pass and Task. Task acceptance and workflow delivery
 criteria are separate from those definitions.
