@@ -282,7 +282,8 @@ function patchAgentManager(source, options) {
   source = replaceOnce(
     source,
     '        const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);',
-    `        let purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
+    `        let purpose = resumeOptions?.ltcookPassiveHistory
+            ? "history" : await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
         if (purpose === "interactive" && resumeOptions?.purpose === "history" &&
             ["pi", "codex"].includes(handle.provider)) {
             // A timeline can load without an interactive binding. A prompt still upgrades via the open hook.
@@ -358,8 +359,10 @@ function patchAgentManager(source, options) {
   source = addAtOpening(
     source,
     '    resumeAgentFromPersistence(handle, overrides, agentId, options, resumeOptions)',
-    `        const teamChange = resumeOptions?.purpose === "history" ? undefined : teamTransitions.waitForAgent(agentId);
-        if (teamChange) return teamChange.then(() => this.resumeAgentFromPersistence(handle, overrides, agentId, options, resumeOptions));`,
+    `        const teamChange = teamTransitions.waitForAgent(agentId);
+        if (teamChange && resumeOptions?.purpose !== "history")
+            return teamChange.then(() => this.resumeAgentFromPersistence(handle, overrides, agentId, options, resumeOptions));
+        if (teamChange) resumeOptions = { ...resumeOptions, ltcookPassiveHistory: true };`,
   );
   source = addAtOpening(
     source,

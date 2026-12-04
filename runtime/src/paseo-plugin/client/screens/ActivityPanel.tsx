@@ -496,7 +496,7 @@ function ObservedActivity(
                 ? [{ value: team.teamId, label: team.teamName }]
                 : []),
             ]}
-            disabled={sendingTeamChange || Boolean(changingTeam)}
+            disabled={sendingTeamChange || Boolean(changingTeam || teamChange?.awaitingRelease)}
             onValueChange={({ value }) => submitTeamChange(value)}
           />
         ) : (
@@ -541,6 +541,11 @@ function ObservedActivity(
             {reason}
           </ActivityText>
         ))}
+        {teamChange?.awaitingRelease && !changingTeam && !teamChange.blockers.length && (
+          <ActivityText theme={theme} tone="muted">
+            Waiting for Paseo to release queued messages
+          </ActivityText>
+        )}
         {teamChange?.blockers.some(({ passId, taskId }) => passId || taskId) && (
           <ActivityButton
             theme={theme}

@@ -1624,9 +1624,11 @@ test('Team replacement queues, cancels and retires only this Session’s checked
   const startupFailures: unknown[] = [];
   let busy = true;
   let failReload = false;
-  let failArchive = false;
+  let failArchiveFor: string | undefined;
   let loseReserveReply = false;
   let failRelease = false;
+  let failReleaseOnce = false;
+  let signalRelease: Gate | undefined;
   let checkStartupOnRelease = false;
   const reloads: Array<string | null> = [];
   const backend = Object.assign(agents, {
@@ -1654,12 +1656,16 @@ test('Team replacement queues, cancels and retires only this Session’s checked
         runtime.teamLoaded(id, id, requestId, providerSessionId, staged.teamId);
       },
       async archive(_requestId: string, id: string) {
-        if (failArchive) throw new Error('Native archive failed');
+        if (id === failArchiveFor) throw new Error('Native archive failed');
         archived.push(id);
         agents.archiveExternally(id);
         return { archivedAt: '2026-11-30T09:00:00Z' };
       },
       async release(requestId: string) {
+        if (failReleaseOnce) {
+          failReleaseOnce = false;
+          throw new Error('Transient release failure');
+        }
         if (failRelease) throw new Error('Release unavailable');
         const held = reservations.get(requestId);
         reservations.delete(requestId);
@@ -1675,10 +1681,20 @@ test('Team replacement queues, cancels and retires only this Session’s checked
             )
             .catch((error: unknown) => startupFailures.push(error));
         released.push(requestId);
+        signalRelease?.resolve();
       },
     },
   });
-  const runtime = createRuntime({ databasePath: ':memory:', agents: backend, memory, team });
+  const secondMember = { ...team.definition.members[1]!, key: 'other', name: 'Other member' };
+  const runtime = createRuntime({
+    databasePath: ':memory:',
+    agents: backend,
+    memory,
+    team: {
+      ...team,
+      definition: { ...team.definition, members: [...team.definition.members, secondMember] },
+    },
+  });
   const workspaceRoot = '/fixture-team-change';
   const first = 'native-owner-a';
   const second = 'native-owner-b';
@@ -1712,6 +1728,9 @@ test('Team replacement queues, cancels and retires only this Session’s checked
       ({ member, binding }) => member.key !== before.ownerKey && binding?.nativeAgentId,
     )?.binding?.nativeAgentId;
     expect(outgoing).toBeDefined();
+    const later = before.members.find(({ member }) => member.key === secondMember.key)?.binding
+      ?.nativeAgentId;
+    expect(later).toBeDefined();
     const otherMembers = runtime
       .snapshot(second)
       .members.map(({ binding }) => binding?.nativeAgentId);
@@ -1753,7 +1772,8 @@ test('Team replacement queues, cancels and retires only this Session’s checked
       first,
       (state) => state.change?.blockers.some(({ reason }) => reason.includes('release')) === true,
     );
-    await runtime.changeTeam({ ...reused, nativeAgentId: second });
+    const otherRequest = await runtime.changeTeam({ ...reused, nativeAgentId: second });
+    expect(otherRequest.change?.requestId).toBe(reused.requestId);
     await waitFor(
       second,
       (state) => state.change?.blockers.some(({ reason }) => reason.includes('release')) === true,
@@ -1777,23 +1797,46 @@ test('Team replacement queues, cancels and retires only this Session’s checked
     expect(reservations.size).toBe(0);
 
     failReload = false;
-    failArchive = true;
+    failArchiveFor = later!;
     await runtime.changeTeam({ ...input, requestId: 'archive-failed' });
     const failedArchive = await waitFor(first, (state) => state.change?.state === 'failed');
     expect(failedArchive.applied).toEqual({ kind: 'team', teamId: team.definition.id });
     expect(failedArchive.change?.blockers[0]?.reason).toContain('uncertain');
     expect(reloads).toEqual([null, team.definition.id, null, team.definition.id]);
     expect(reservations.size).toBe(0);
+    expect(archived).toEqual([outgoing!]);
+    expect(runtime.teamBindingRevision(outgoing!)).toBeUndefined();
+    expect(runtime.historicalTeamMembers(first)[0]?.binding.nativeAgentId).toBe(outgoing);
+    const replacement = () =>
+      runtime
+        .snapshot(first)
+        .members.find(
+          ({ member, binding }) =>
+            member.key === 'adjutant' &&
+            binding?.state === 'bound' &&
+            binding.nativeAgentId !== outgoing,
+        )?.binding?.nativeAgentId;
+    for (let attempt = 0; attempt < 100 && !replacement(); attempt++) await Bun.sleep(5);
+    const replacementId = replacement();
+    expect(replacementId).toBeDefined();
 
-    failArchive = false;
+    failArchiveFor = undefined;
+    failReleaseOnce = true;
+    signalRelease = new Gate();
     const apply = { ...input, requestId: 'apply' };
     await runtime.changeTeam(apply);
+    await Promise.race([
+      signalRelease.wait(),
+      Bun.sleep(2500).then(() => {
+        throw new Error('Core did not retry native release');
+      }),
+    ]);
     const done = await waitFor(first, (state) => state.change?.state === 'applied');
     expect(done.applied).toEqual({ kind: 'none' });
     expect(done.revision).toBe(1);
     expect(runtime.teamBindingRevision(first)).toBe(1);
     expect(runtime.snapshot(first).members[0]?.binding?.nativeAgentId).toBe(first);
-    expect(archived).toEqual([outgoing!]);
+    expect(new Set(archived)).toEqual(new Set([outgoing!, later!, replacementId!]));
     expect(runtime.sessionForConversation(outgoing!)).toBe(first);
     expect(runtime.managedSessionForAgent(outgoing!)).toBeUndefined();
     expect(runtime.historicalTeamMembers(first)[0]?.binding.state).toBe('closed');

@@ -227,6 +227,7 @@ export const SessionTeamBindingSchema = z.object({
   change: teamChangeRequest
     .extend({
       state: z.enum(['queued', 'applying', 'recovering', 'applied', 'cancelled', 'failed']),
+      awaitingRelease: z.literal(true).optional(),
       blockers: z.array(
         z.object({
           reason: id,

@@ -353,8 +353,8 @@ export class RuntimeController implements RuntimeControllerContract {
       retirementBlockers: (session, owner) => this.teamRetirementBlockers(session, owner),
       retire: (session, owner, requestId, onArchived) =>
         this.retireTeamMembers(session, owner, requestId, onArchived),
-      changed: (session, applied) => {
-        if (applied) {
+      changed: (session, reinitialize) => {
+        if (reinitialize) {
           this.sessions.set(session.id, session);
           this.initializedSessions.delete(session.id);
           void this.initializeSession(session, false).catch(() => {

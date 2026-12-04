@@ -75,6 +75,7 @@ export interface TeamChangeBlocker {
 export interface TeamChangeReceipt extends TeamChangeRequest {
   state: 'queued' | 'applying' | 'recovering' | 'applied' | 'cancelled' | 'failed';
   blockers: TeamChangeBlocker[];
+  awaitingRelease?: true;
 }
 export interface SessionTeamBinding {
   applied: TeamSelection;

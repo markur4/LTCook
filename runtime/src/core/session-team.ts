@@ -87,7 +87,7 @@ type TransitionDependencies = {
     reservationId: string,
     onArchived: (binding: NativeBinding) => void,
   ): Promise<void>;
-  changed(session: Session, applied: boolean): void;
+  changed(session: Session, reinitialize: boolean): void;
   released(session: Session): void;
 };
 
@@ -107,6 +107,10 @@ function nativeReservationId(sessionId: string, requestId: string): string {
 
 export class SessionTeamChanges {
   private readonly running = new Map<string, Promise<void>>();
+  private readonly releaseRetries = new Map<
+    string,
+    { attempts: number; timer?: ReturnType<typeof setTimeout> }
+  >();
   private stopped = false;
 
   constructor(
@@ -117,6 +121,20 @@ export class SessionTeamChanges {
 
   stop(): void {
     this.stopped = true;
+    for (const { timer } of this.releaseRetries.values()) clearTimeout(timer);
+    this.releaseRetries.clear();
+  }
+
+  private retryRelease(sessionId: string): void {
+    const retry = this.releaseRetries.get(sessionId) ?? { attempts: 0 };
+    if (this.stopped || retry.timer || retry.attempts >= 3) return;
+    retry.attempts++;
+    retry.timer = setTimeout(() => {
+      retry.timer = undefined;
+      this.wake(sessionId);
+    }, 1000 * retry.attempts);
+    retry.timer.unref();
+    this.releaseRetries.set(sessionId, retry);
   }
 
   revision(sessionId: string): number {
@@ -212,6 +230,7 @@ export class SessionTeamChanges {
           targetTeam: change.targetTeam,
           state: change.state,
           blockers: change.blockers,
+          ...(change.releasePending && { awaitingRelease: true }),
         },
       }),
     };
@@ -348,18 +367,23 @@ export class SessionTeamChanges {
       if (!host) return;
       try {
         await host.release(reservationId);
+        if (this.stopped) return;
+        clearTimeout(this.releaseRetries.get(session.id)?.timer);
+        this.releaseRetries.delete(session.id);
         this.update(session, change, {
           releasePending: undefined,
           blockers: change.blockers.filter(({ reason }) => reason !== releaseFailed),
         });
-        if (change.state === 'applied') this.deps.released(session);
+        if (change.state === 'applied' || change.state === 'failed') this.deps.released(session);
       } catch {
+        if (this.stopped) return;
         this.update(session, change, {
           blockers: [
             { reason: releaseFailed },
             ...change.blockers.filter(({ reason }) => reason !== releaseFailed),
           ],
         });
+        this.retryRelease(session.id);
       }
       return;
     }
@@ -487,6 +511,17 @@ export class SessionTeamChanges {
       change = loaded;
       if (phase === 'restore') {
         change = this.update(session, change, { state: 'failed', releasePending: true });
+        if (
+          this.deps
+            .members(session)
+            .some(
+              ({ state, nativeAgentId }) =>
+                state === 'closed' &&
+                nativeAgentId &&
+                this.store.retiredSessionForAgent(nativeAgentId) === session.id,
+            )
+        )
+          this.deps.changed(session, true);
       } else {
         const members = sessionWorkflow(this.deps.selected(session)).members;
         const preserve = (binding: NativeBinding) => {
@@ -524,10 +559,7 @@ export class SessionTeamChanges {
         );
         this.deps.changed(applied, true);
       }
-      await host.release(reservationId);
-      const currentSession = this.store.getSession(session.id);
-      this.update(currentSession, change, { releasePending: undefined });
-      if (change.state === 'applied') this.deps.released(currentSession);
+      await this.apply(sessionId);
     } catch (error) {
       if (this.stopped) return;
       const current = this.latest(session.id) ?? change;
@@ -535,6 +567,7 @@ export class SessionTeamChanges {
         this.update(this.store.getSession(session.id), current, {
           blockers: [{ reason: releaseFailed }, ...current.blockers],
         });
+        this.retryRelease(session.id);
         return;
       }
       const reason = error instanceof Error ? error.message : 'The native Team operation failed.';

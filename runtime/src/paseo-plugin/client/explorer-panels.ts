@@ -34,7 +34,10 @@ export function useSessionTeam(agentId?: string, status?: string | null, revisio
           if (!active) return;
           setResult({ agentId, context });
           const change = context?.teamBinding.change;
-          if (change && ['queued', 'applying', 'recovering'].includes(change.state))
+          if (
+            change &&
+            (change.awaitingRelease || ['queued', 'applying', 'recovering'].includes(change.state))
+          )
             next = setTimeout(read, 1400);
         },
         (failure: unknown) => {
