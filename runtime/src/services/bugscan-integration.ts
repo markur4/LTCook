@@ -477,7 +477,12 @@ export async function startBugHunter(input: {
     let checkingAssets = false;
     let nextAssetCheckAt = 0;
     const checkAssets = () => {
-      if (checkingAssets || Date.now() < nextAssetCheckAt || !preferences.enabled('bughunter'))
+      if (
+        process.env.LTCOOK_COLGREP_MODE === 'off' ||
+        checkingAssets ||
+        Date.now() < nextAssetCheckAt ||
+        !preferences.enabled('bughunter')
+      )
         return;
       checkingAssets = true;
       nextAssetCheckAt = Date.now() + 60_000;

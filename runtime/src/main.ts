@@ -802,7 +802,11 @@ async function run(): Promise<void> {
     api.setModelSelectionHandlers({
       async catalog({ teamSelection }) {
         const leader = leaderFor(teamSelection);
-        return catalogModelAliases(leader, await modelAliasSettings.environment());
+        return catalogModelAliases(
+          leader,
+          await modelAliasSettings.environment(),
+          localInference.enabled,
+        );
       },
       async resolve({ teamSelection, workspaceRoot, alias, reasoning }) {
         return backend.resolveSelection(workspaceRoot, leaderFor(teamSelection), alias, reasoning);

@@ -42,7 +42,6 @@ import type {
   TeamMember,
 } from '../workflow-api/index.js';
 import { localInferencePolicy, requireLocalInference } from './local-inference.js';
-import { prepareOllamaModel } from './ollama-models.js';
 import { resolveModel, type ResolvedModel } from '../models/aliases.js';
 import { piThinking } from '../models/adapters.js';
 import { RESOLVED_MODEL_METADATA_KEY } from '@ltcook/model-contracts';
@@ -1280,6 +1279,7 @@ export async function createPaseoAgentBackend(input: {
     sessionId: string,
   ): Record<string, string> | undefined;
   preparedEnvironment?: Record<string, string>;
+  ownsEvaluationModels?: true;
   workspacePreparationSignal?: AbortSignal;
   thinking?: string;
   telemetry?: Telemetry;
@@ -1448,14 +1448,7 @@ export async function createPaseoAgentBackend(input: {
         sessionReasoning: input.thinking,
       });
     const { env, mcpServers } = await prepareEnvironment(options, nativeAgentId, workspaceEnv);
-    if (model.provider === 'ollama') {
-      requireLocalInference(localInferencePolicy());
-      await prepareOllamaModel(
-        process.env.LTCOOK_OLLAMA_ENDPOINT ?? '',
-        model.model,
-        signal ?? AbortSignal.timeout(3_600_000),
-      );
-    }
+    if (model.provider === 'ollama' && !input.ownsEvaluationModels) requireLocalInference();
     return { env: { ...env, LTCOOK_RESOLVED_MODEL: JSON.stringify(model) }, model, mcpServers };
   };
   return {

@@ -152,8 +152,8 @@ function Diagnostics({
         repetitions: count,
         ...(!fixedCases && scenario ? { scenario } : {}),
         ...(preset === 'paseo-comparison' ? { deterministicOnly: !hosted } : {}),
-        ...(setup === 'current' && workspaceRoot ? { workspaceRoot } : {}),
-        ...(setup === 'current' && sessionId ? { sessionId } : {}),
+        ...(setup !== 'synthetic' && workspaceRoot ? { workspaceRoot } : {}),
+        ...(setup !== 'synthetic' && sessionId && teamId ? { sessionId } : {}),
       })) as { runId: string };
       setSelected(value.runId);
       setReport(undefined);

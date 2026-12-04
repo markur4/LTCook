@@ -24,6 +24,7 @@ import { comparePaseoManifests } from '../../../runtime/src/evals/instruction-au
 import { evaluatePaseoComparison } from '../../../runtime/src/evals/paseo-comparison.js';
 import type { EvaluationResult } from '../../../runtime/src/evals/runner.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
+import { evaluationRoutes } from '../../../runtime/src/integrations/runtime-eval-routes.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 
 const roots: string[] = [];
@@ -754,4 +755,33 @@ test('disabled local inference leaves explicitly local qualification pending wit
   expect(result.result).toMatchObject({
     results: { summarization: { deferred: true } },
   });
+});
+
+test('the implicit hosted default discards workspace context before starting the run', async () => {
+  const prior = process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE;
+  process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE = JSON.stringify({
+    requested: 'off',
+    enabled: false,
+    source: 'fixture',
+    reason: 'disabled',
+  });
+  const called = Promise.withResolvers<{ setup: string; workspaceRoot?: string }>();
+  const service = new EvalRunService(await stateRoot(), async (input) => {
+    called.resolve(input);
+    return { result: {}, trace: {} };
+  });
+  await service.initialize();
+  try {
+    const { runId } = await evaluationRoutes['/v1/evals/start'](
+      { preset: 'behavior', workspaceRoot: '/private-fixture', sessionId: 'private-session' },
+      { evaluations: service, runtime: undefined, registeredWorkspace: () => undefined },
+    );
+    const run = await called.promise;
+    expect(run.setup).toBe('synthetic');
+    expect(run.workspaceRoot).toBeUndefined();
+    await finish(service, runId);
+  } finally {
+    if (prior === undefined) delete process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE;
+    else process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE = prior;
+  }
 });

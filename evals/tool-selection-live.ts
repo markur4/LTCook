@@ -1,3 +1,4 @@
+import { prepareOllamaModel } from '../runtime/src/integrations/ollama-models.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -298,6 +299,7 @@ async function runCase(input: {
     if (attempt === 'local-fallback') {
       const endpoint = context.summarization?.endpoint ?? process.env.LTCOOK_OLLAMA_ENDPOINT;
       if (!endpoint) throw new Error('AppRC did not provide the local Ollama endpoint.');
+      await prepareOllamaModel(endpoint, model.model, signal);
       const result = await createLocalPiEvaluationSession({
         endpoint,
         model: model.model,

@@ -141,6 +141,9 @@ export function resolveModel(
 export function catalogModelAliases(
   member: { modelAlias: ModelAlias; thinking?: ReasoningEffort },
   environment: Record<string, string | undefined>,
+  localEnabled = environment.LTCOOK_INTERNAL_LOCAL_INFERENCE || environment.LTCOOK_LOCAL_INFERENCE
+    ? localInferencePolicy(environment).enabled
+    : true,
 ) {
   return {
     teamAlias: member.modelAlias,
@@ -148,11 +151,7 @@ export function catalogModelAliases(
       const selection = aliasModel(alias, environment);
       const reasoningChoices = reasoningOptions(selection);
       try {
-        if (
-          selection.provider === 'ollama' &&
-          (environment.LTCOOK_INTERNAL_LOCAL_INFERENCE || environment.LTCOOK_LOCAL_INFERENCE) &&
-          !localInferencePolicy(environment).enabled
-        )
+        if (selection.provider === 'ollama' && !localEnabled)
           throw new Error('Local LLM inference is disabled by installation policy.');
         return {
           ...resolveReasoning(selection, { teamReasoning: member.thinking }),

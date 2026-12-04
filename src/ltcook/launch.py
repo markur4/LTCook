@@ -474,16 +474,28 @@ def evaluation_context(
                 "guidanceDirectory": launch.environment["LTCOOK_GUIDANCE_DIR"],
                 "sharedSkillsDirectory": launch.environment["LTCOOK_SHARED_SKILLS_DIR"],
                 "smolModel": launch.environment["LTCOOK_MODEL_SMOL"],
-                "localEvalsModel": launch.environment["LTCOOK_MODEL_LOCAL_EVALS"],
                 "webConfiguration": web,
-                "summarization": {
-                    "endpoint": launch.environment["LTCOOK_OLLAMA_ENDPOINT"],
-                    "model": launch.environment["LTCOOK_MODEL_TINY_LOCAL"],
-                    "keepAlive": int(
-                        launch.environment["LTCOOK_SUMMARIZER_KEEP_ALIVE"]
-                    ),
-                    "generation": launch.environment["LTCOOK_SUMMARIZER_GENERATION"],
-                },
+                **(
+                    {
+                        "localEvalsModel": launch.environment[
+                            "LTCOOK_MODEL_LOCAL_EVALS"
+                        ],
+                        "summarization": {
+                            "endpoint": launch.environment["LTCOOK_OLLAMA_ENDPOINT"],
+                            "model": launch.environment["LTCOOK_MODEL_TINY_LOCAL"],
+                            "keepAlive": int(
+                                launch.environment["LTCOOK_SUMMARIZER_KEEP_ALIVE"]
+                            ),
+                            "generation": launch.environment[
+                                "LTCOOK_SUMMARIZER_GENERATION"
+                            ],
+                        },
+                    }
+                    if json.loads(
+                        launch.environment["LTCOOK_INTERNAL_LOCAL_INFERENCE"]
+                    )["enabled"]
+                    else {}
+                ),
                 "limitations": [
                     "Authenticated external tools are skipped; browser and authenticated MCP integrations are disabled."
                 ],

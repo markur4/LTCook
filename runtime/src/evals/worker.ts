@@ -715,6 +715,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
       deploymentNode: process.execPath,
       browserAvailable: false,
       preparedEnvironment: environment,
+      ownsEvaluationModels: true,
       thinking,
       identity: (id) => ({ agentId: id, token: agentBearer(secret, id) }),
     });

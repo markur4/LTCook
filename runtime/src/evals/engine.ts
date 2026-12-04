@@ -222,12 +222,12 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         };
       }
       if (scope && runSummary) {
-        if (selectedScenario === 'summarization' && summarySettings && options.prepareModel) {
-          progress({ event: 'suite.started', suite, completed, total });
-          await options.prepareModel(summarySettings.endpoint, summarySettings.model, signal);
-          await options.prepareModel(summarySettings.endpoint, EVAL_MODEL, signal);
-        }
         progress({ event: 'suite.started', suite, completed, total });
+        if (selectedScenario === 'summarization' && summarySettings && options.prepareModel) {
+          await options.prepareModel(summarySettings.endpoint, summarySettings.model, signal);
+          if (summarizationGrader !== 'gpt-6-luna')
+            await options.prepareModel(summarySettings.endpoint, EVAL_MODEL, signal);
+        }
         const report = await evaluateSummarization({
           scope,
           code: summarizationCode,
