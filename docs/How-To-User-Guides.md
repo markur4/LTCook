@@ -1063,8 +1063,9 @@ Passes use their assigned checkout and current Task permissions.
 
 In a managed Codex conversation, select **Codex permission details** in the
 **LTCook Mode** menu. Paseo shows the approval policy, reviewer, sandbox, and
-profile reported by Codex at thread start or resume. It labels the last turn
-request separately. Missing native evidence appears as unknown.
+profile reported by Codex at thread start or resume. The snapshot labels the
+turn request separately and shows missing native evidence as unknown. Select
+**Codex permission details** again to refresh the snapshot.
 
 The CLI can also open a managed Codex Leader with
 `ltcook planning open-codex --session SESSION --workspace ROOT`. Managed Pi and

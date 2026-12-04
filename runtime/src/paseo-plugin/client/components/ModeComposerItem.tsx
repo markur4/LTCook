@@ -255,11 +255,12 @@ function ModeControls({
       </Text>
       {codex && permissions && (
         <Text style={{ color: theme.colors.foregroundMuted }}>
+          {'Permission details from the last check\n'}
           {observed
             ? `Confirmed at thread ${observed.source} · policy ${observed.policy ?? 'unknown'} · reviewer ${observed.reviewer ?? 'unknown'} · sandbox ${observed.sandbox ?? 'unknown'} · profile ${observed.profile ?? 'unknown'}${observed.parentProfile ? ` · parent ${observed.parentProfile}` : ''}`
             : 'Confirmed native permissions are unknown.'}
           {requested &&
-            `\nLast turn request · policy ${requested.policy ?? 'unknown'} · reviewer ${requested.reviewer ?? 'unknown'} · profile ${requested.profile ?? 'unknown'}`}
+            `\nTurn request at check · policy ${requested.policy ?? 'unknown'} · reviewer ${requested.reviewer ?? 'unknown'} · profile ${requested.profile ?? 'unknown'}`}
         </Text>
       )}
     </View>
