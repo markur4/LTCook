@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 
 export interface OllamaSettings {
+  prepareModel?: (endpoint: string, model: string, signal: AbortSignal) => Promise<void>;
   endpoint: string;
   model: string;
   keepAlive: number;
@@ -310,6 +311,7 @@ export async function ollamaChat(
     throw new Error(
       'Configure a summarizer model and a keep-alive value of -1 or nonnegative seconds.',
     );
+  await settings.prepareModel?.(endpoint.origin, modelName, signal);
   const timeout = AbortSignal.timeout(CHAT_TIMEOUT_MS);
   const bounded = AbortSignal.any([signal, timeout]);
   const request = async (think: boolean | undefined) => {

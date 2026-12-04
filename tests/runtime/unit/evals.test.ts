@@ -728,3 +728,30 @@ describe('Paseo tool and education comparison', () => {
     }
   });
 });
+
+test('disabled local inference leaves explicitly local qualification pending without probing or preparing', async () => {
+  const root = await stateRoot();
+  const fail = async () => {
+    throw new Error('Unexpected local or hosted operation');
+  };
+  const engine = createEvalEngine({
+    resources: root,
+    localInferenceEnabled: false,
+    gpuModel: fail,
+    prepareModel: fail,
+    prepareHostedRelay: fail,
+  });
+  const result = await engine({
+    preset: 'behavior',
+    scenario: 'summarization',
+    setup: 'current',
+    staticOnly: false,
+    signal: new AbortController().signal,
+    runDirectory: root,
+    progress: () => {},
+  });
+  expect(result.pending).toBe(true);
+  expect(result.result).toMatchObject({
+    results: { summarization: { deferred: true } },
+  });
+});

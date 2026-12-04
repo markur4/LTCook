@@ -20,6 +20,7 @@ export async function residentGpuModel(
   signal: AbortSignal,
   contextWindow?: number,
   deviceCatalog = createOllamaDeviceCatalog(endpoint),
+  prepare?: (endpoint: string, model: string, signal: AbortSignal) => Promise<void>,
 ): Promise<string | undefined> {
   const request = async (route: string, timeout: number, body?: object): Promise<unknown> => {
     const response = await fetch(`${ollamaEndpoint(endpoint).origin}${route}`, {
@@ -67,6 +68,7 @@ export async function residentGpuModel(
     const catalog = await deviceCatalog();
     signal.throwIfAborted();
     if (!catalog.devices.length) return;
+    await prepare?.(endpoint, model, signal);
     const installed = z
       .object({ models: z.array(z.object({ name: z.string() })) })
       .safeParse(await request('/api/tags', 5000));

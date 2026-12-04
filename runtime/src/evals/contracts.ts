@@ -62,7 +62,7 @@ export type EvalStatus = z.infer<typeof EvalStatusSchema>;
 export const EvalStartRequestSchema = z
   .object({
     preset: EvalPresetSchema,
-    setup: EvalSetupSchema.default('current'),
+    setup: EvalSetupSchema.optional(),
     workspaceRoot: z.string().min(1).optional(),
     sessionId: z.string().min(1).optional(),
     staticOnly: z.boolean().optional(),
@@ -87,7 +87,7 @@ export const EvalStartRequestSchema = z
       message: 'Summarization requires the Behavior Evaluation or full preset',
     },
   )
-  .refine((input) => !input.environmentOverrides || input.setup === 'current', {
+  .refine((input) => !input.environmentOverrides || input.setup !== 'synthetic', {
     message: 'Environment overrides require Current Setup',
   })
   .refine((input) => !input.summarizationGrader || input.scenario === 'summarization', {

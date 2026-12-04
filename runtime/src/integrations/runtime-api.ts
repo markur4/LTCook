@@ -60,6 +60,8 @@ import {
 import { observeSessionMemory, pasteSessionDocument } from './runtime-memory-routes.js';
 import { evaluationRoutes } from './runtime-eval-routes.js';
 export interface RuntimeLifecycleIdentity {
+  localInference?: import('./local-inference.js').LocalInferencePolicy;
+  colgrepMode?: string;
   instanceId: string;
   deploymentRoot: string;
   databasePath: string;

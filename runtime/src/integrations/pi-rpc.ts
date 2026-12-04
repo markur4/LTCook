@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { requireLocalInference } from './local-inference.js';
+import { prepareOllamaModel } from './ollama-models.js';
 import { sessionWorkflow } from '../core/session-team.js';
 import {
   NativeGuidance,
@@ -138,6 +140,34 @@ async function sessionManagerFor(
   return existing
     ? SessionManager.open(existing, sessionDir)
     : SessionManager.create(cwd, sessionDir, { id: parsed.sessionId });
+}
+
+/** Check native Ollama use before opening a provider request, including compaction. */
+function guardLocalModelRuntime(runtime: Pick<ModelRuntime, 'stream' | 'streamSimple'>): void {
+  const localOptions = <Options extends ModelsRequestTransforms & { signal?: AbortSignal }>(
+    model: { provider: string; id: string },
+    options: Options | undefined,
+  ): Options | undefined => {
+    if (model.provider !== 'ollama') return options;
+    requireLocalInference();
+    const transformHeaders: NonNullable<ModelsRequestTransforms['transformHeaders']> = async (
+      headers,
+    ) => {
+      await prepareOllamaModel(
+        process.env.LTCOOK_OLLAMA_ENDPOINT ?? '',
+        model.id,
+        options?.signal ?? AbortSignal.timeout(3_600_000),
+      );
+      return options?.transformHeaders?.(headers) ?? headers;
+    };
+    return { ...options, transformHeaders } as Options;
+  };
+  const stream = runtime.stream.bind(runtime);
+  runtime.stream = (model, context, options) =>
+    stream(model, context, localOptions(model, options));
+  const streamSimple = runtime.streamSimple.bind(runtime);
+  runtime.streamSimple = (model, context, options) =>
+    streamSimple(model, context, localOptions(model, options));
 }
 
 /** Enforce the evaluation model at the SDK stream boundary, including default compaction calls. */
@@ -422,7 +452,10 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       configurePaseoHostedPiRuntime(modelRuntime, hostedEvaluation);
     } else if (process.env.LTCOOK_EVAL_ARM)
       guardEvaluationModelRuntime(modelRuntime, process.env.LTCOOK_EVAL_ENDPOINT);
-    else useCodexOpenAiAuth(modelRuntime);
+    else {
+      useCodexOpenAiAuth(modelRuntime);
+      guardLocalModelRuntime(modelRuntime);
+    }
     if (budgetIdentity) {
       const { endpoint, token, sessionId, nativeAgentId } = budgetIdentity;
       if (!endpoint || !token || !sessionId || !nativeAgentId)

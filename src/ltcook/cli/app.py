@@ -162,49 +162,33 @@ def _setup_app_logging(level: str | int = "INFO", **_: object) -> None:
 
 def _ollama_resource_diagnostics(appdata: Path) -> dict[str, object]:
     """Expose local inference readiness in AppRC's existing application doctor."""
-    receipt = appdata / "deployment" / "ollama.json"
-    if not receipt.is_file():
-        raise ValueError("Ollama setup receipt is missing.")
-    try:
-        data = json.loads(receipt.read_text(encoding="utf-8"))
-        from ltcook_distr.payload.app_lifecycle.prepare_ollama import (
-            CONTEXT_TOKENS,
-            ENDPOINT,
-            EVAL_MODEL,
-            _has_expected_context,
-            _json,
-            summarizer_readiness,
-        )
+    from dataclasses import asdict
 
-        version = _json(f"{ENDPOINT}/api/version").get("version")
-        models = _json(f"{ENDPOINT}/api/tags").get("models", [])
-        model_details = _json(
-            f"{ENDPOINT}/api/show", data={"name": EVAL_MODEL, "verbose": False}
-        )
-        names = {item.get("name") for item in models if isinstance(item, dict)}
-        ready = (
-            data.get("ready") is True
-            and data.get("eval_model") == EVAL_MODEL
-            and data.get("context_tokens") == CONTEXT_TOKENS
-            and EVAL_MODEL in names
-            and _has_expected_context(model_details.get("modelfile"))
-            and version == data.get("version")
-        )
-        if not ready:
-            raise ValueError("Ollama service or required Bonsai model is not ready.")
-        return {
-            "ollama": {
-                "ready": True,
-                "version": version,
-                "eval_model": EVAL_MODEL,
-                "eval_model_present": True,
-                "context_tokens": CONTEXT_TOKENS,
-                "endpoint": ENDPOINT,
-            },
-            "summarizer": summarizer_readiness(),
-        }
-    except (OSError, RuntimeError, ValueError) as error:
-        raise ValueError(f"Ollama readiness check failed: {error}") from error
+    from ltcook.config.local_inference import resolve_local_inference
+    from ltcook.config.pi_config import resolve_global_config
+    from ltcook.config.sections.runtime import RuntimeSettings
+    from ltcook_distr.payload.app_lifecycle.prepare_ollama import (
+        _installed,
+        local_ollama_endpoint,
+    )
+
+    shell = _shell_environment(os.environ)
+    config = resolve_global_config(environment=shell).build(RuntimeSettings)
+    policy = resolve_local_inference(config, shell)
+    report: dict[str, object] = {
+        "local_inference": asdict(policy),
+        "colgrep_mode": config.colgrep_mode,
+    }
+    if policy.enabled:
+        try:
+            endpoint = local_ollama_endpoint(config.ollama_endpoint)
+            report["ollama"] = {
+                "endpoint": endpoint,
+                "summarizer_cached": _installed(endpoint, config.tiny_local_model),
+            }
+        except (OSError, RuntimeError, ValueError) as error:
+            report["ollama"] = {"available": False, "reason": str(error)}
+    return report
 
 
 runtime = rc.cli.CliRuntime(

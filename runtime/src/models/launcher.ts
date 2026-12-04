@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import type { ExtensionFactory, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { modelCommand, piThinking } from './adapters.js';
+import { prepareOllamaModel } from '../integrations/ollama-models.js';
+import { requireLocalInference } from '../integrations/local-inference.js';
 import { resolveModel, type ResolvedModel } from './aliases.js';
 import { agentEnvironment } from '../integrations/native-policy.js';
 import {
@@ -103,6 +105,8 @@ export async function launchModel(argv: string[]): Promise<void> {
     );
   validateNativeArgs(harness, nativeArgs);
   const selection = resolveModel(alias, process.env, { sessionReasoning: reasoning || undefined });
+  const inspection = harness === 'pi' && nativeArgs[0] === '--list-models';
+  if (selection.provider === 'ollama' && !inspection) requireLocalInference();
   const safeEnv = agentEnvironment(
     Object.fromEntries(
       Object.entries(process.env).filter((item): item is [string, string] => item[1] !== undefined),
@@ -126,9 +130,33 @@ export async function launchModel(argv: string[]): Promise<void> {
       ModelRuntime,
     );
     const command = modelCommand(harness, { ...selection, provider: providerId }, process.env);
-    await main([...command.args, ...nativeArgs], { extensionFactories });
+    const localModelPolicy: ExtensionFactory = (pi) => {
+      pi.on('before_provider_request', async (_event, context) => {
+        if (context.model?.provider !== 'ollama') return;
+        try {
+          requireLocalInference();
+          await prepareOllamaModel(
+            process.env.LTCOOK_OLLAMA_ENDPOINT ?? '',
+            context.model.id,
+            AbortSignal.timeout(3_600_000),
+          );
+        } catch (error) {
+          context.abort();
+          throw error;
+        }
+      });
+    };
+    await main([...command.args, ...nativeArgs], {
+      extensionFactories: [...extensionFactories, localModelPolicy],
+    });
     return;
   }
+  if (selection.provider === 'ollama')
+    await prepareOllamaModel(
+      process.env.LTCOOK_OLLAMA_ENDPOINT ?? '',
+      selection.model,
+      AbortSignal.timeout(3_600_000),
+    );
   const command = modelCommand(harness, selection, process.env);
   const child = spawn(command.command, [...command.args, ...nativeArgs], {
     env: { ...codexEnvironment(safeEnv), ...command.env },

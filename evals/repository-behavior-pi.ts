@@ -1,3 +1,4 @@
+import { prepareOllamaModel } from '../runtime/src/integrations/ollama-models.js';
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Value } from 'typebox/value';
 import { sanitizeEvaluationText } from '../runtime/src/evals/diagnostics.js';
@@ -109,6 +110,7 @@ function decodeAnswer(text: string): unknown {
 
 /** Identify the installed Ollama model before running either arm. */
 export async function repositoryPiModel(model: string | undefined, signal: AbortSignal) {
+  await prepareOllamaModel(endpoint, model ?? EVAL_MODEL, signal);
   const installed = (await listEvaluationModels(endpoint, signal)).find(
     ({ name }) => modelTag(name) === modelTag(model ?? EVAL_MODEL),
   );

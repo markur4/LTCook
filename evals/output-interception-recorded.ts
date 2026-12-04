@@ -1,3 +1,4 @@
+import { prepareOllamaModel } from '../runtime/src/integrations/ollama-models.js';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { CHARS_PER_TOKEN, countCharacters, estimateTokens } from '@ltcook/model-contracts';
@@ -123,6 +124,7 @@ async function post(origin: URL, route: string, body: object, timeout: number) {
   return response.json();
 }
 
+await prepareOllamaModel(endpoint.origin, model, AbortSignal.timeout(3_600_000));
 const modelInfo = localModel.parse(await post(endpoint, '/api/show', { model }, 5_000));
 assert(
   /^FROM .*sha256-[a-f0-9]{64}$/m.test(modelInfo.modelfile),

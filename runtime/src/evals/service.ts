@@ -215,7 +215,7 @@ export class EvalRunService {
     limitations: string[] = [],
   ): Promise<string> {
     const request = EvalStartRequestSchema.parse(input);
-    const { preset, setup, staticOnly = false } = request;
+    const { preset, setup = 'current', staticOnly = false } = request;
     if (this.active && this.requireRun(this.active.runId).status !== 'running')
       await this.active.task;
     if (this.active || this.starting) throw new Error('An Agent Evals run is already active.');

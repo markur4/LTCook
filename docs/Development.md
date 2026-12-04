@@ -662,30 +662,26 @@ Run the existing local Traditional Tests before merge and the relevant
 
 ## Local Ollama and Agent Evals
 
-Normal LTCook application setup detects a local Ollama installation or uses the
-official platform installer when missing, then prepares
-`ltcook-bonsai-2-27b-ctx65536:latest` (about 8.3 GB). This is separate from `just sync`,
-editable registration, tests, and CI. Setup records readiness
-under AppRC ownership and reuses a healthy user-managed service. It does not bind
-Ollama beyond loopback or stop a user-owned service.
+Application setup and repair prepare the Ollama service when local LLM inference
+is enabled. Model weights download only when an admitted operation needs them.
+Set `LTCOOK_LOCAL_INFERENCE=auto|off|on` at installation scope. The default `auto`
+enables local use when a model-free compute probe confirms a supported GPU.
+An inconclusive result disables local use. An explicit `on` allows local models,
+including CPU-only workloads explicitly selected by the user. Restart the
+runtime after changing this setting.
 
-Ollama's [Linux installer](https://docs.ollama.com/linux) may require `sudo`;
-the [Windows installer](https://docs.ollama.com/windows) is user-scoped; the
-[macOS application](https://docs.ollama.com/macos) requires a GUI install/consent
-handoff. Model storage stays under Ollama's own platform-specific location.
-Windows and macOS installation behavior requires verification on those platforms.
+ColGREP has a separate installation setting, `LTCOOK_COLGREP_MODE=auto|off|cpu|gpu`.
+Enabled modes prepare pinned ColGREP assets during setup. Automatic mode lets
+the pinned backend pick its device. Forced GPU requires an installed backend
+that supports it. Literal repository search remains available with ColGREP off.
 
-Agent Evals uses the shared installed CLI and Paseo run service. Static audit
-needs no model. Eligible local evaluations use the prepared Bonsai model
-`ltcook-bonsai-2-27b-ctx65536:latest` on GPU. The normal runner can use an
-authorized hosted equivalent for routine qualification. Evaluation runs use
-models that are already available.
-If the configured model is missing, setup uses `bonsai-2:27b` to create it with
-`num_ctx` set to 65,536, pulling the base tag if needed. Once the configured model
-exists, setup and `ltcook app doctor` work with that tag alone.
-The run checks the saved model configuration; use `ollama ps` while it is loaded
-to inspect the context and GPU allocation actually provided by Ollama. Previous
-model setup receipts need the normal setup or repair flow to prepare Bonsai.
+Agent Evals uses the installed CLI and the Paseo run service. Static audit needs
+no model. Local routine qualification checks GPU eligibility, prepares
+`ltcook-bonsai-2-27b-ctx65536:latest` from `bonsai-2:27b` if needed, and checks
+the actual context and VRAM allocation. The base tag uses about 8.3 GB. When
+local LLM inference is disabled, an omitted setup selects Synthetic Setup with
+the authorized hosted route. Explicit Current Setup retains its workspace
+authorization requirements.
 
 ```shell
 ltcook eval audit --static-only
@@ -735,7 +731,7 @@ benchmarks on their assigned models and inference settings. The built-in hosted
 fallback uses packaged Synthetic Setup and the managed Codex subscription route.
 Current Setup can contain a registered checkout and user guidance. Its no-GPU
 case remains pending when there is no applicable hosted workspace authorization.
-An explicitly local summarization case can still be run separately. For Renamer's
+When local LLM inference is enabled, an explicitly local summarization case can run separately. For Renamer's
 workspace and agent-tab title instructions, `bun evals/renamer.ts` runs one
 synthetic case through hosted `@tiny` with GPT-6 Luna at low reasoning.
 
@@ -1021,8 +1017,8 @@ historical reference.
 
 Run the paired comparison through native Pi with `rg` on `PATH`, loopback
 Ollama running, and `LTCOOK_COLGREP_DEPLOYMENT` pointing to installed assets.
-The runner uses the installed LTCook Bonsai model by default. Pass
-`--model MODEL` to select another installed Ollama model for both arms.
+The runner prepares the LTCook Bonsai model on first use. Pass
+`--model MODEL` to select another local Ollama model for both arms.
 
 ```shell
 bun evals/repository-behavior-live.ts > pi-repository-behavior.json

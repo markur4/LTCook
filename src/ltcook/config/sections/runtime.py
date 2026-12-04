@@ -50,6 +50,9 @@ class RuntimeSettings(rc.Config):
     context7_url: str = rc.field(
         "LTCOOK_CONTEXT7_URL", default="https://mcp.context7.com/mcp"
     )
+
+    local_inference: str = rc.field("LTCOOK_LOCAL_INFERENCE", default="auto")
+    colgrep_mode: str = rc.field("LTCOOK_COLGREP_MODE", default="auto")
     ollama_endpoint: str = rc.field(
         "LTCOOK_OLLAMA_ENDPOINT", default="http://127.0.0.1:11434"
     )

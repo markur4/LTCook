@@ -272,8 +272,10 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_INSPECT_ENABLED` | `runtime.inspect_enabled`. Enables file exploration for agents with an existing workspace file-read grant. Defaults to `true`. Set `false` to opt out. |
 | `LTCOOK_COLGREP_CACHE_DIR` | Launch-derived `<AppRC cache>/colgrep`, holding workspace-scoped ColGREP indexes. |
 | `LTCOOK_COLGREP_DEPLOYMENT` | Launch-derived `<global AppRC appdata>/deployment/colgrep`, holding the verified ColGREP executable, ONNX Runtime, and model snapshot. |
+| `LTCOOK_LOCAL_INFERENCE` | Installation-wide local LLM policy. `auto` (default) uses a model-free compute GPU probe, `off` disables managed local LLMs, and `on` enables first-use preparation and local calls. |
+| `LTCOOK_COLGREP_MODE` | Independent ColGREP mode at installation scope. `auto` (default) delegates device selection, `off` disables provisioning and ranked search, and `cpu` or `gpu` requires the selected backend. |
 | `LTCOOK_OLLAMA_ENDPOINT` | Global `runtime.ollama_endpoint`. Ollama loopback HTTP URL with a port, default `http://127.0.0.1:11434`. Used by local model launchers, summarization, and summarizer readiness. |
-| `LTCOOK_MODEL_TINY_LOCAL` | Global `runtime.tiny_local_model`. Ollama tag for `@local-tiny` and `ltcook_summarize`. Defaults to `hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0`. Pull it explicitly. |
+| `LTCOOK_MODEL_TINY_LOCAL` | Global `runtime.tiny_local_model`. Ollama tag for `@local-tiny` and `ltcook_summarize`. Defaults to `hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0`. LTCook prepares the tag on first use. |
 | `LTCOOK_MODEL_LOCAL_CPU` | Global `runtime.local_cpu_model`. Ollama tag for `@local-CPU`. Defaults to `lfm3:1.7b-qad-q4_0`. |
 | `LTCOOK_MODEL_LOCAL_EVALS` | Global `runtime.local_evals_model`. Ollama tag for `@local-evals`. Defaults to `bonsai-2:27b`. |
 | `LTCOOK_SUMMARIZER_KEEP_ALIVE` | Global `runtime.summarizer_keep_alive`. Default `-1` keeps the loaded model resident. Use `0` to unload or a positive number of seconds. |
@@ -653,7 +655,7 @@ During an initial build or recovery, hybrid search can return partial
 reports that ranked retrieval is unavailable until a generation is published.
 Lexical search uses an existing `rg` on the runtime's trusted executable path.
 
-LTCook setup installs ColGREP 1.8.5, ONNX Runtime 1.23.0, and the
+When ColGREP is enabled, LTCook setup installs ColGREP 1.8.5, ONNX Runtime 1.23.0, and the
 `lightonai/LateOn-Code-edge` snapshot
 `4bcdf5ed93f791259eb130b577a240f753d68dd8`. Asset failures affect repository
 search only. Repeat [LTCook setup](How-To-User-Guides.md#install-from-a-checkout)
@@ -1040,7 +1042,7 @@ the checkout's TypeScript entrypoint. They do not launch the packaged runtime.
 | `just eval audit` | Run the local Bonsai semantic Instruction Audit. |
 | `just eval behavior` | Run read-only, no-op and targeted-fix Behavior Evaluation once with full instructions; fall back once to low reasoning on failure. |
 | `just eval bottlenecks` | Run full-instruction cases once by default and report Bottleneck Attribution from their Perfetto-compatible traces. |
-| `ltcook app doctor --verbose --json` | Inspect AppRC paths and local Ollama/Bonsai readiness. |
+| `ltcook app doctor --verbose --json` | Inspect AppRC paths, effective inference policy, and optional Ollama readiness. |
 | `just check` | Enforce Prettier/Ruff formatting, TypeScript types, Python lint, and Pyright. |
 | `just test` | Run Bun unit/native/integration and team contract tests, plus Python tests excluding `integration` and `system`. |
 | `just test-integration` | Run marked Python and TypeScript integration tests. |

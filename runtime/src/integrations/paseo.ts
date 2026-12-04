@@ -31,6 +31,8 @@ import type {
   RuntimeController,
   TeamMember,
 } from '../workflow-api/index.js';
+import { localInferencePolicy, requireLocalInference } from './local-inference.js';
+import { prepareOllamaModel } from './ollama-models.js';
 import { resolveModel, type ResolvedModel } from '../models/aliases.js';
 import { piThinking } from '../models/adapters.js';
 import { RESOLVED_MODEL_METADATA_KEY } from '@ltcook/model-contracts';
@@ -1324,6 +1326,8 @@ export async function createPaseoAgentBackend(input: {
       LTCOOK_RUNTIME_API_URL: input.runtimeApiUrl,
       LTCOOK_AGENT_API_TOKEN: identity.token,
       LTCOOK_NATIVE_AGENT_ID: nativeAgentId,
+      LTCOOK_INTERNAL_LOCAL_INFERENCE: JSON.stringify(localInferencePolicy()),
+      LTCOOK_COLGREP_MODE: process.env.LTCOOK_COLGREP_MODE ?? 'auto',
       LTCOOK_RESOLVED_MODEL: '',
       LTCOOK_SESSION: options.sessionId,
       LTCOOK_SESSION_ID: options.sessionId,
@@ -1374,6 +1378,14 @@ export async function createPaseoAgentBackend(input: {
         sessionReasoning: input.thinking,
       });
     const { env, mcpServers } = await prepareEnvironment(options, nativeAgentId, workspaceEnv);
+    if (model.provider === 'ollama') {
+      requireLocalInference(localInferencePolicy());
+      await prepareOllamaModel(
+        process.env.LTCOOK_OLLAMA_ENDPOINT ?? '',
+        model.model,
+        signal ?? AbortSignal.timeout(3_600_000),
+      );
+    }
     return { env: { ...env, LTCOOK_RESOLVED_MODEL: JSON.stringify(model) }, model, mcpServers };
   };
   return {
@@ -1393,10 +1405,12 @@ export async function createPaseoAgentBackend(input: {
     },
     async resolveSelection(workspaceRoot, member, alias, reasoning) {
       const environment = await environmentFor(workspaceRoot, '');
-      return resolveModel(alias ?? member.modelAlias, environment, {
+      const selection = resolveModel(alias ?? member.modelAlias, environment, {
         teamReasoning: member.thinking,
         sessionReasoning: reasoning,
       });
+      if (selection.provider === 'ollama') requireLocalInference(localInferencePolicy());
+      return selection;
     },
     async list() {
       const agents: NativeAgent[] = [];

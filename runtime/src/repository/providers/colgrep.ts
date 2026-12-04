@@ -70,6 +70,7 @@ const NATIVE_RESULT = Type.Object({
 });
 
 interface ColgrepOptions {
+  mode?: 'auto' | 'off' | 'cpu' | 'gpu';
   deploymentDirectory?: string;
   cacheDirectory?: string;
   timeoutMs?: number;
@@ -206,13 +207,14 @@ function execute(
   indices: string,
   signal: AbortSignal,
   indexing = false,
+  deviceArgs: string[] = [],
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   signal.throwIfAborted();
   const windows = process.platform === 'win32';
   const systemRoot = process.env.SystemRoot;
   const privateHome = path.dirname(indices);
   return new Promise((resolve, reject) => {
-    const child = spawn(assets.binary, args, {
+    const child = spawn(assets.binary, [...deviceArgs, ...args], {
       cwd: assets.root,
       env: {
         ...(windows && systemRoot ? { SystemRoot: systemRoot } : {}),
@@ -280,7 +282,12 @@ function execute(
   });
 }
 
-function searchFailure(stderr: string): Error {
+function searchFailure(stderr: string, mode = 'auto'): Error {
+  if (mode === 'gpu' && /gpu|cuda|coreml|directml|execution provider/i.test(stderr)) {
+    return new Error(
+      'ColGREP GPU mode is unavailable with this backend. Use LTCOOK_COLGREP_MODE=auto or cpu.',
+    );
+  }
   if (
     /index lock|permission denied|read.only file system|not a directory|no space left/i.test(stderr)
   ) {
@@ -486,6 +493,11 @@ async function normalizeResults(
 
 /** Build and query separate native index generations for an authorized worktree. */
 export function createColgrepProvider(options: ColgrepOptions = {}) {
+  const mode = options.mode ?? process.env.LTCOOK_COLGREP_MODE ?? 'auto';
+  const unavailable = 'ColGREP is disabled by installation policy.';
+  if (!['auto', 'off', 'cpu', 'gpu'].includes(mode))
+    throw new Error('Set LTCOOK_COLGREP_MODE to auto, off, cpu, or gpu.');
+  const deviceArgs = mode === 'cpu' ? ['--force-cpu'] : mode === 'gpu' ? ['--force-gpu'] : [];
   const verifiedFiles = new Map<string, VerifiedFile>();
   const deployment = options.deploymentDirectory ?? process.env.LTCOOK_COLGREP_DEPLOYMENT;
   const cache = options.cacheDirectory ?? process.env.LTCOOK_COLGREP_CACHE_DIR;
@@ -499,6 +511,8 @@ export function createColgrepProvider(options: ColgrepOptions = {}) {
     { progressDeadlineMs: indexTimeoutMs, onDiagnostic: options.onIndexDiagnostic },
   );
 
+  if (mode === 'off') indexService.setEnabled(false);
+
   async function buildIndex(
     workspace: RepositoryWorkspace,
     callerSignal: AbortSignal,
@@ -506,6 +520,7 @@ export function createColgrepProvider(options: ColgrepOptions = {}) {
   ): Promise<{ elapsedMs: number; generation?: string }> {
     const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(indexTimeoutMs)]);
     signal.throwIfAborted();
+    if (mode === 'off') throw new Error(unavailable);
     await workspace.assertUnchanged();
     const started = performance.now();
     const assets = await loadAssets(deployment, verifiedFiles, signal).catch((error: unknown) => {
@@ -578,9 +593,10 @@ export function createColgrepProvider(options: ColgrepOptions = {}) {
           candidate.indices,
           signal,
           true,
+          deviceArgs,
         );
         if (result.code !== 0) {
-          const error = searchFailure(result.stderr);
+          const error = searchFailure(result.stderr, mode);
           if (/no (index|files indexed)|no indexable files/i.test(result.stderr))
             throw new RepositoryIndexError(error.message, true, error);
           throw error;
@@ -648,11 +664,13 @@ export function createColgrepProvider(options: ColgrepOptions = {}) {
     },
 
     setIndexingEnabled(enabled: boolean): void {
-      indexService.setEnabled(enabled);
+      indexService.setEnabled(mode !== 'off' && enabled);
     },
 
     /** Inspect the already published generation without opening a native process. */
     async readStatus(workspace: RepositoryWorkspace): Promise<ColgrepStatus> {
+      if (mode === 'off')
+        return { availability: 'unavailable', activity: 'idle', diagnostic: unavailable };
       let failure = 'The authorized worktree is unavailable.';
       try {
         await workspace.assertUnchanged();
@@ -707,6 +725,12 @@ export function createColgrepProvider(options: ColgrepOptions = {}) {
       const timeout = AbortSignal.timeout(timeoutMs);
       const signal = AbortSignal.any([callerSignal, timeout]);
       const outcome = rankedResult();
+      if (mode === 'off') {
+        outcome.value.status = 'unavailable';
+        outcome.freshness = 'unknown';
+        report(outcome, 'index-unavailable', unavailable);
+        return outcome;
+      }
       let queriedStore: ColgrepIndexStore | undefined;
       try {
         const filtered = filter?.hasPathRules || filter?.hasContentRules;
@@ -771,11 +795,11 @@ export function createColgrepProvider(options: ColgrepOptions = {}) {
             workspace.root,
           ];
           await workspace.assertUnchanged();
-          const result = await execute(assets, args, published.indices, signal);
+          const result = await execute(assets, args, published.indices, signal, false, deviceArgs);
           signal.throwIfAborted();
           if (result.code !== 0) {
             if (nativeIndexFailure(result.stderr)) await retireDamagedIndex();
-            throw searchFailure(result.stderr);
+            throw searchFailure(result.stderr, mode);
           }
           await workspace.assertUnchanged();
           await normalizeResults(

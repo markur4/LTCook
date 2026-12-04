@@ -531,3 +531,90 @@ test('a real ColGREP validator rejection becomes an installation finding during 
       await service.close();
     }
   }));
+
+test('disabled ColGREP reports unavailable without starting an index and retains literal search', () =>
+  fixture(async (root, source) => {
+    await writeFile(path.join(source, 'hello.ts'), 'export const greeting = "hello";\n');
+    const workspace = await openRepositoryWorkspace(source);
+    const provider = createColgrepProvider({
+      deploymentDirectory: path.join(root, 'missing-assets'),
+      background: true,
+      mode: 'off',
+    });
+    try {
+      expect(await provider.readStatus(workspace)).toMatchObject({
+        availability: 'unavailable',
+        diagnostic: 'ColGREP is disabled by installation policy.',
+      });
+      const result = await provider.search(
+        workspace,
+        { query: 'hello', mode: 'semantic' },
+        new AbortController().signal,
+      );
+      expect(result.value.status).toBe('unavailable');
+      expect(provider.isIndexingEnabled()).toBe(false);
+      const search = createRepoSearchTool(provider);
+      const lexical = await search.search(
+        workspace,
+        { query: 'greeting', mode: 'literal' },
+        new AbortController().signal,
+      );
+      expect(lexical.results.map(({ path }) => path)).toContain('hello.ts');
+    } finally {
+      await provider.indexService.close();
+    }
+  }));
+
+test.each([
+  ['auto', 'init'],
+  ['cpu', '--force-cpu'],
+  ['gpu', '--force-gpu'],
+] as const)('ColGREP mode %s reaches the index command', (mode, firstArgument) =>
+  fixture(async (root, source) => {
+    const files: Record<string, string> = {};
+    async function asset(name: string, value: string, permissions = 0o600) {
+      await writeFile(path.join(root, name), value, { mode: permissions });
+      files[name] = createHash('sha256').update(value).digest('hex');
+    }
+    await mkdir(path.join(root, 'model'));
+    for (const name of [
+      'config.json',
+      'config_sentence_transformers.json',
+      'onnx_config.json',
+      'tokenizer.json',
+      'model.onnx',
+      'model_int8.onnx',
+    ])
+      await asset('model/' + name, 'fixture');
+    await asset('library', 'fixture');
+    const invoked = path.join(root, 'invoked');
+    await asset(
+      'colgrep',
+      '#!' +
+        process.execPath +
+        '\nawait Bun.write(' +
+        JSON.stringify(invoked) +
+        ', process.argv[2]); console.error("GPU backend unavailable"); process.exit(1);\n',
+      0o700,
+    );
+    await writeFile(
+      path.join(root, 'assets.json'),
+      JSON.stringify({ binary: 'colgrep', library: 'library', model: 'model', files }),
+    );
+    await writeFile(path.join(source, 'sample.ts'), 'export const value = 1;\n');
+    const provider = createColgrepProvider({
+      deploymentDirectory: root,
+      cacheDirectory: path.join(root, 'cache'),
+      mode,
+    });
+    try {
+      const workspace = await openRepositoryWorkspace(source);
+      await expect(provider.buildIndex(workspace, new AbortController().signal)).rejects.toThrow(
+        mode === 'gpu' ? 'ColGREP GPU mode is unavailable' : 'ColGREP search failed',
+      );
+      expect(await Bun.file(invoked).text()).toBe(firstArgument);
+    } finally {
+      await provider.indexService.close();
+    }
+  }),
+);

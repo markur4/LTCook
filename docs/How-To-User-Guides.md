@@ -415,16 +415,16 @@ and shells use their harness permissions for operations in other checkouts.
   focus tells the summarizer what to emphasize. Check consequential details
   such as identifiers and negated actions against the source.
 
-The summarizer uses `@local-tiny`, which defaults to Spark X2.6 4B Q8_0 with
-reasoning off. Pull it on the configured Ollama instance before the first
-summary. Setup checks readiness without downloading Spark.
+The summarizer uses `@local-tiny`, which defaults to Spark X2.6 4B Q8_0.
+When local LLM inference is enabled, the first summary downloads that model
+on the configured Ollama instance if necessary. Set
+`LTCOOK_LOCAL_INFERENCE=off` to disable managed local LLMs or `on` to enable
+them explicitly, then restart LTCook. The default `auto` uses a model-free GPU
+probe. Run `ltcook app doctor --verbose --json` to see the effective policy.
 
-```shell
-ollama pull hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0
-```
-
-Run `ltcook app doctor --verbose --json` to check readiness. RIED and ordinary
-hosted chats work without Spark. AppRC's global
+ColGREP uses its own `LTCOOK_COLGREP_MODE` setting. Choose `auto`, `off`, `cpu`,
+or `gpu` at installation scope. Setup prepares its embedding assets for
+enabled modes. Forced GPU requires a supported backend. AppRC's global
 [summarizer settings](References.md#environment-variables) apply when the runtime
 starts. A keep-alive of `-1` keeps the model resident after use. Set it to `0`
 to unload after a request or to a positive number of seconds for timed residency.
@@ -587,10 +587,10 @@ or instruction loading is known.
 
 Agent Evals provides **Instruction Audit**, **Behavior Evaluation**, and
 **Bottleneck Attribution** through the CLI and the Paseo diagnostics panel.
-Choose **Current Setup** (the default) to evaluate the active team and installed
-guidance under local Bonsai, or **Synthetic Setup** for the packaged scenarios.
-Current Setup uses the selected registered workspace when available, otherwise
-global configuration. It does not measure the team's normal cloud model.
+Choose **Current Setup** to evaluate active Team guidance or **Synthetic
+Setup** for packaged scenarios. When the setup is omitted, LTCook selects
+Current Setup with local LLMs enabled and Synthetic Setup with them disabled.
+Current Setup uses the selected registered workspace when available.
 
 Both setups have completed with Bonsai. Results vary between runs; failed
 attempts retain diagnostics for investigation. See the [backlog](../BACKLOG.md)
@@ -615,11 +615,12 @@ ltcook eval cancel RUN_ID
 ltcook eval delete RUN_ID
 ```
 
-Static Instruction Audit works without Ollama. The team Behavior Evaluation and
-semantic Instruction Audit require local Ollama and the prepared Bonsai model.
-Existing installations prepared for another model need the normal
-setup or repair flow to prepare Bonsai. `ollama ps` shows the context and GPU
-allocation while the model is loaded. Behavior Evaluation uses full instructions in the selected setup. It runs the
+Static Instruction Audit works without Ollama. An eligible local evaluation
+prepares Bonsai on first use. On a host with local LLMs disabled, Synthetic Setup
+uses the authorized hosted route and defers local summarization. Explicit
+Current Setup remains pending without applicable hosted workspace authorization.
+`ollama ps` shows the context and GPU allocation while a local model is loaded.
+Behavior Evaluation uses full instructions in the selected setup. It runs the
 read-only, no-op and targeted-fix agent cases once each unless `--case` selects
 one or `--repetitions N` requests more agent executions. These agent cases start
 with reasoning off and may fall back once to low reasoning on Bonsai. If the
@@ -848,8 +849,8 @@ Change the physical model slots in
 [AppRC](References.md#environment-variables). For hosted slots enter
 `provider/model` and set effort through the Team or session. Drop any previous
 `:effort` suffix. `@plan` shares the smart slot and `@tiny` shares the smol
-slot. Local slots accept Ollama tags including quantization suffixes. Pull
-the configured tag if it is missing from your Ollama instance. Ollama can
+slot. Local slots accept Ollama tags including quantization suffixes. LTCook pulls
+the configured tag on first use when local LLM inference is enabled. Ollama can
 use available GPU acceleration with any local alias, including `@local-CPU`.
 
 ## Authenticate with Pi

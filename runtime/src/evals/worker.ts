@@ -690,6 +690,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
       LTCOOK_MODEL_LOCAL_EVALS: EVAL_MODEL,
       LTCOOK_BROWSER_ENABLED: 'false',
       LTCOOK_CODESEARCH_ENABLED: 'false',
+      LTCOOK_COLGREP_MODE: 'off',
       LTCOOK_CONTEXT7_ENABLED: 'false',
       LTCOOK_EVAL_ARM: job.arm,
       LTCOOK_EVAL_ENDPOINT: inferenceEndpoint,
