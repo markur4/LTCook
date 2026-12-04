@@ -346,6 +346,13 @@ managed tools directly. Codex receives its scoped MCP toolset and may discover
 tools through tool search. The grants by harness are listed in the
 [feature support matrix](Feature-Support.md#essential-workflow-functionality).
 
+In managed Codex, enabled servers from your Codex configuration are available
+in **Full Access in Chat**, including with **No Team**. Read-only and scoped
+Modes disable those servers for the conversation and retain the LTCook tools
+allowed by the current grant. A switch between these access levels can
+reconnect Codex to the same conversation before the next prompt. LTCook
+reserves the server name `ltcook_workspace` for its scoped tools.
+
 LTCook adds tool-choice guidance to the launch instructions for both harnesses.
 Agents see when to choose Search or Locate before they start looking for tools.
 
@@ -1103,6 +1110,8 @@ In a managed Codex conversation, select **Codex permission details** in the
 profile reported by Codex at thread start or resume. The snapshot labels the
 turn request separately and shows missing native evidence as unknown. Select
 **Codex permission details** again to refresh the snapshot.
+New conversations show their first confirmed snapshot after Codex starts the
+thread for the first prompt.
 
 The CLI can also open a managed Codex Leader with
 `ltcook planning open-codex --session SESSION --workspace ROOT`. Managed Pi and

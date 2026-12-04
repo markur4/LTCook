@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
 import { realpathSync, statSync } from 'node:fs';
-import { guardCodexRequests } from '../../../paseo-patches/idle-restart/workflow-policy.mjs';
+import {
+  guardCodexRequests,
+  managedCodexConfig,
+} from '../../../paseo-patches/idle-restart/workflow-policy.mjs';
 import type {
   PluginServerContext,
   PluginHookContext,
@@ -362,32 +365,37 @@ test('binds a fresh regular managed Codex launch before requesting the workspace
   ]);
 });
 
-test.each(['lost-admission', 'host-refused'] as const)(
+test.each(['lost-admission', 'host-refused', 'unverified-mcp', 'new-host-mcp'] as const)(
   'managed Codex stops the client without fallback when %s',
   async (failure) => {
     const workspaceRoot = realpathSync(process.cwd());
     const { dev, ino } = statSync(workspaceRoot, { bigint: true });
+    const restricted = failure === 'unverified-mcp' || failure === 'new-host-mcp';
     const policy = {
       managed: true,
       sessionId: 'native-leader',
-      mode: 'chat',
+      mode: restricted ? 'design' : 'chat',
       revision: 0,
       workspaceRoot,
       workspaceIdentity: `${dev}:${ino}`,
-      access: { kind: 'full-access' },
+      access: { kind: restricted ? 'read-only' : 'full-access' },
       accessKey: 'full-access',
       reason: 'Writable Chat',
       guidance: 'Managed Chat',
     };
     process.env.LTCOOK_RUNTIME_API_URL = 'http://127.0.0.1:1';
     process.env.LTCOOK_RUNTIME_USER_TOKEN = 'fixture';
+    let admissions = 0;
     globalThis.fetch = (async (_url, init) => {
       const admission = JSON.parse(String(init?.body)).admission;
+      if (admission?.action === 'admit') admissions++;
       if (admission?.action === 'admit' && failure === 'lost-admission')
         throw new Error('Connection closed after Core accepted the admission');
       return Response.json(policy);
     }) as typeof fetch;
     let disposed = 0;
+    let readConfig = 0;
+    let recovered = false;
     const requested: { method: string; permissions?: string }[] = [];
     const session = {
       agentId: 'native-leader',
@@ -395,38 +403,109 @@ test.each(['lost-admission', 'host-refused'] as const)(
       providerOptions: {},
       ltcookLaunchPolicy: policy,
       ltcookPermissionProfiles: { read: 'read', chat: ':danger-full-access' },
+      currentThreadId: null as string | null,
+      savedCurrentThreadId: () => null,
+      ltcookHostConfig: managedCodexConfig(
+        { userAgent: 'codex/0.171.0' },
+        { config: { mcp_servers: { configured: { enabled: true } } }, layers: [] },
+      ),
       async disposeClient() {
         disposed++;
       },
     };
     const client = {
       child: { pid: process.pid },
-      async request(method: string, params: { permissions?: string; threadId?: string }) {
+      async request(
+        method: string,
+        params: { permissions?: string; threadId?: string; config?: unknown },
+      ) {
         requested.push({ method, permissions: params.permissions });
-        if (method === 'thread/start')
+        if (method === 'thread/start') {
+          expect(params.config).toEqual(
+            restricted
+              ? {
+                  mcp_servers: {
+                    configured: { enabled: false },
+                    beforeStart: { enabled: false },
+                    ...(recovered && { added: { enabled: false } }),
+                  },
+                }
+              : {},
+          );
           return {
-            thread: { id: 'thread' },
+            thread: { id: recovered ? 'replacement' : 'thread' },
             activePermissionProfile: { id: 'read' },
             approvalPolicy: 'never',
             cwd: workspaceRoot,
             runtimeWorkspaceRoots: [workspaceRoot],
           };
+        }
+        if (method === 'config/read') {
+          readConfig++;
+          return {
+            config: {
+              mcp_servers: {
+                configured: { enabled: true },
+                beforeStart: { enabled: true },
+                ...(readConfig > 1 && failure === 'new-host-mcp' && { added: { enabled: true } }),
+              },
+            },
+          };
+        }
+        if (method === 'mcpServerStatus/list')
+          return {
+            data: [{ name: 'configured', runtimeStatus: recovered ? 'disabled' : 'connected' }],
+            nextCursor: null,
+          };
+        if (recovered && method === 'turn/start') return { turn: { id: 'first-turn' } };
         throw new Error('The host refused Full Access');
       },
     };
+    const nativeRequest = client.request;
     guardCodexRequests(session, client);
     await client.request('thread/start', {});
+    session.currentThreadId = 'thread';
     await expect(client.request('turn/start', { threadId: 'thread' })).rejects.toThrow(
-      failure === 'lost-admission' ? 'safe managed Codex permissions' : 'host refused Full Access',
+      restricted
+        ? 'could not verify MCP isolation'
+        : failure === 'lost-admission'
+          ? 'safe managed Codex permissions'
+          : 'host refused Full Access',
     );
+    expect(admissions).toBe(restricted ? 0 : 1);
+    expect(session.currentThreadId).toBe(failure === 'host-refused' ? 'thread' : null);
     expect(disposed).toBe(1);
     expect(requested).toEqual(
-      failure === 'lost-admission'
-        ? [{ method: 'thread/start', permissions: 'read' }]
-        : [
+      restricted
+        ? [
+            { method: 'config/read', permissions: undefined },
             { method: 'thread/start', permissions: 'read' },
-            { method: 'turn/start', permissions: ':danger-full-access' },
-          ],
+            { method: 'config/read', permissions: undefined },
+            ...(failure === 'unverified-mcp'
+              ? [{ method: 'mcpServerStatus/list', permissions: undefined }]
+              : []),
+          ]
+        : failure === 'lost-admission'
+          ? [
+              { method: 'config/read', permissions: undefined },
+              { method: 'thread/start', permissions: 'read' },
+            ]
+          : [
+              { method: 'config/read', permissions: undefined },
+              { method: 'thread/start', permissions: 'read' },
+              { method: 'turn/start', permissions: ':danger-full-access' },
+            ],
     );
+    if (failure === 'new-host-mcp') {
+      recovered = true;
+      const replacement = { ...client, request: nativeRequest };
+      guardCodexRequests(session, replacement);
+      await replacement.request('thread/start', {});
+      session.currentThreadId = 'replacement';
+      expect(await replacement.request('turn/start', { threadId: 'replacement' })).toEqual({
+        turn: { id: 'first-turn' },
+      });
+      expect(admissions).toBe(1);
+    }
   },
 );

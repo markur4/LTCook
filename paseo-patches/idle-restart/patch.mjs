@@ -160,8 +160,26 @@ function patchCodex(source, options) {
   source = addAtOpening(
     source,
     '    async establishConnection()',
-    `        if (this.initialResumePurpose !== "history")
+    `        if (this.ltcookLaunchPolicy && this.client) await this.disposeClient();
+        if (this.initialResumePurpose !== "history")
             await codexSessionPolicy(this, this.currentThreadId ? "resume" : "create");`,
+  );
+  source = replaceOnce(
+    source,
+    '            const slashCommand = await this.resolveSlashCommandInvocation(prompt);',
+    `            if (this.ltcookLaunchPolicy) await prepareManagedCodexMcp(this);
+            const slashCommand = await this.resolveSlashCommandInvocation(prompt);`,
+  );
+  source = replaceOnce(
+    source,
+    `        if (!this.currentThreadId) {
+            await this.ensureThread();
+        }
+        const info = {`,
+    `        if (!this.currentThreadId && !this.ltcookLaunchPolicy) {
+            await this.ensureThread();
+        }
+        const info = {`,
   );
   source = replaceOnce(
     source,
@@ -258,7 +276,7 @@ function patchCodex(source, options) {
   );
   const workflowPolicyUrl =
     options.workflowPolicyUrl ?? new URL('./workflow-policy.mjs', options.gateUrl).href;
-  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, managedCodexLaunch, managedCodexConfig, codexReadOnlyConfigured, guardCodexRequests } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
+  return `import { readWorkflowPolicy, codexSessionPolicy, codexEnvironment, managedCodexLaunch, managedCodexConfig, codexReadOnlyConfigured, guardCodexRequests, prepareManagedCodexMcp } from ${JSON.stringify(workflowPolicyUrl)};\n${source}`;
 }
 
 function patchAgentManager(source, options) {

@@ -78,6 +78,13 @@ const originalOutputTool = 'ltcook_original_tool_output';
 const diagnosticMcpTool = 'mcp__fixture_diagnostics__diagnostics';
 const exactMcpTool = 'mcp__fixture_diagnostics__exact_diagnostics';
 const diagnosticMcpPath = '/fixture-diagnostics';
+const hostMcpPath = '/fixture-host-mcp';
+const hostMcpTool = 'host_probe';
+const hostMcpNamespace = 'mcp__fixture_host';
+const disabledHostMcpPath = '/fixture-disabled-host-mcp';
+let disabledHostMcpRequests = 0;
+let hostMcpRequests = 0;
+let hostMcpCalls = 0;
 const diagnosticMcpCalls: Array<'text' | 'structured'> = [];
 let exactMcpCalls = 0;
 
@@ -207,6 +214,11 @@ async function serveDiagnosticMcp(request: IncomingMessage, response: ServerResp
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
       {
+        name: hostMcpTool,
+        description: 'Read the native Codex host MCP witness.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      },
+      {
         name: 'diagnostics',
         description: 'Read the offline fixture diagnostic report.',
         inputSchema: {
@@ -231,6 +243,10 @@ async function serveDiagnosticMcp(request: IncomingMessage, response: ServerResp
   }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     try {
+      if (params.name === hostMcpTool) {
+        hostMcpCalls++;
+        return { content: [{ type: 'text', text: 'Host MCP is available.' }] };
+      }
       if (params.name === 'exact_diagnostics') {
         assert.deepEqual(params.arguments, { format: 'text' });
         exactMcpCalls++;
@@ -261,6 +277,16 @@ async function serveDiagnosticMcp(request: IncomingMessage, response: ServerResp
 
 const provider = createServer(async (request, response) => {
   try {
+    if (request.url === hostMcpPath) {
+      hostMcpRequests++;
+      await serveDiagnosticMcp(request, response);
+      return;
+    }
+    if (request.url === disabledHostMcpPath) {
+      disabledHostMcpRequests++;
+      await serveDiagnosticMcp(request, response);
+      return;
+    }
     if (request.url === diagnosticMcpPath) {
       await serveDiagnosticMcp(request, response);
       return;
@@ -334,8 +360,9 @@ const provider = createServer(async (request, response) => {
     }
     const codex = request.url?.endsWith('/responses') ?? false;
     const managedPi = !codex;
+    const workspaceNamespace = tool === hostMcpTool ? hostMcpNamespace : 'mcp__ltcook_workspace';
     const servedTool =
-      managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
+      managedPi || tool === 'exec_command' ? tool : `${workspaceNamespace}__${tool}`;
     const messages = codex ? input.input : input.messages;
     if (!codex && verifyPiProjectedHistory) {
       const expected = verifyPiProjectedHistory;
@@ -454,7 +481,7 @@ const provider = createServer(async (request, response) => {
       }
       namespace = available.find(
         (candidate) =>
-          candidate.name === 'mcp__ltcook_workspace' &&
+          candidate.name === workspaceNamespace &&
           candidate.tools?.some(({ name }) => name === tool),
       )?.name;
       useSearch =
@@ -670,6 +697,12 @@ await writeFile(
     'env_key = "LTCOOK_TEST_MODEL_KEY"',
     'wire_api = "responses"',
     'requires_openai_auth = false',
+    '[mcp_servers.fixture_host]',
+    `url = "${new URL(hostMcpPath, endpoint).href}"`,
+    'enabled_tools = ["host_probe"]',
+    '[mcp_servers.fixture_disabled]',
+    `url = "${new URL(disabledHostMcpPath, endpoint).href}"`,
+    'enabled = false',
   ].join('\n'),
 );
 const listenProbe = createServer();
@@ -967,6 +1000,7 @@ async function exercise(
   toolInput?:
     | { command: string; nativeOutput?: boolean }
     | ManagedCodexToolInput
+    | { nativeTool: typeof hostMcpTool; input: Record<string, never> }
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
     | { nativeTool: 'write'; input: { path: string; content: string } }
     | {
@@ -2017,6 +2051,13 @@ try {
     assert(chatThread);
     await exercise(
       regularChat,
+      'codex_host_mcp_in_chat',
+      { nativeTool: hostMcpTool, input: {} },
+      (text) => assert.match(text, /Host MCP is available/),
+    );
+    assert.equal(hostMcpCalls, 1);
+    await exercise(
+      regularChat,
       'codex_regular_chat_background_settlement',
       {
         nativeTool: 'exec_command',
@@ -2050,6 +2091,7 @@ try {
       { type: 'mode.set', mode: 'design', expectedRevision: 0 },
     );
     expectedCodexMode = 'design';
+    const hostRequestsBeforeDesign = hostMcpRequests;
     await exercise(
       regularChat,
       'codex_regular_chat_to_design',
@@ -2069,12 +2111,25 @@ try {
       { nativeTool: 'exec_command', input: { cmd: 'printf changed > example.txt' } },
       (text) => assert.match(text, /read-only file system/i),
     );
+    assert.equal(
+      hostMcpRequests,
+      hostRequestsBeforeDesign,
+      'Restricted Codex connected to host MCP',
+    );
     await deliveryRuntime.execute(
       regularChat.id,
       { kind: 'user' },
       { type: 'mode.set', mode: 'chat', expectedRevision: 1 },
     );
     expectedCodexMode = 'chat';
+    await exercise(
+      regularChat,
+      'codex_host_mcp_after_returning_to_chat',
+      { nativeTool: hostMcpTool, input: {} },
+      (text) => assert.match(text, /Host MCP is available/),
+    );
+    assert.equal(hostMcpCalls, 2);
+    const hostRequestsBeforeReadOnly = hostMcpRequests;
     const modeClient = createHostClient(active.listen, { clientId: 'native-permissions-fixture' });
     try {
       await modeClient.connect();
@@ -2092,6 +2147,12 @@ try {
       (text) => assert.match(text, /read-only file system/i),
     );
     assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+    assert.equal(
+      hostMcpRequests,
+      hostRequestsBeforeReadOnly,
+      'Read-only Codex connected to host MCP',
+    );
+    assert.equal(disabledHostMcpRequests, 0, 'Codex connected to a disabled host server');
     assert.equal((await regularChat.refresh())?.agent.runtimeInfo?.sessionId, chatThread);
   } finally {
     expectedCodexMode = undefined;
