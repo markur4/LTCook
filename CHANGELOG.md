@@ -541,6 +541,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- Focused summaries reinforce the requested exclusions after long source text
+  and account for the complete prompt in the input allowance.
+  [#104](https://github.com/markur4/LTCook/issues/104)
+
 - Managed Plans distinguish abandonment from completion. Required repository
   delivery needs accepted integration and cleanup evidence.
 

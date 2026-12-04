@@ -197,8 +197,12 @@ async function runFixture(
         const material = String(input.messages[1].content);
         const hasFocus = material.startsWith('Focus: ');
         const [header, ...parts] = hasFocus ? material.split('\n\nMaterial:\n') : ['', material];
-        const source = parts.join('\n\nMaterial:\n');
-        const fixture = findFixture(source, hasFocus ? header!.slice(7) : undefined);
+        const materialBody = parts.join('\n\nMaterial:\n');
+        const focus = hasFocus ? header!.slice(7) : undefined;
+        const ending = focus === undefined ? '' : `\n\nEnd of material.\nFocus: ${focus}`;
+        if (ending) expect(materialBody.endsWith(ending)).toBe(true);
+        const source = ending ? materialBody.slice(0, -ending.length) : materialBody;
+        const fixture = findFixture(source, focus);
         if (!fixture) throw new Error('Unexpected summarization input.');
         if (mode === 'profile') {
           expect({
