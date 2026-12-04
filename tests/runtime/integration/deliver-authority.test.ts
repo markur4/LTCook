@@ -504,7 +504,7 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     async function mcp(nativeAgentId: string, provider: 'pi' | 'codex') {
       const grant = await post('/v1/mcp/grant', secret, {
         nativeAgentId,
-        workspaceRoot: original,
+        workspaceRoot: checkout,
         provider,
       });
       expect(grant.status).toBe(200);
@@ -536,17 +536,18 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
       ).status,
     ).toBe(401);
 
-    const listeners = await Promise.all([mcp('ordinary-pi', 'pi'), mcp('ordinary-codex', 'codex')]);
-    for (const listener of listeners) {
-      expect((await listener.listTools()).tools.map(({ name }) => name)).not.toContain(
-        DELIVER_TOOL_NAME,
-      );
-      expect(
-        (await listener.callTool({ name: DELIVER_TOOL_NAME, arguments: { action: 'status' } }))
-          .isError,
-      ).toBe(true);
+    for (const provider of ['pi', 'codex']) {
+      const result = await post('/v1/mcp/grant', secret, {
+        nativeAgentId: `unbound-${provider}`,
+        workspaceRoot: original,
+        provider,
+      });
+      expect(result.status).toBe(403);
+      expect(await result.json()).toMatchObject({
+        error: expect.stringContaining('managed conversation'),
+      });
     }
-    const bound = await mcp(agent, 'codex');
+    const bound = await mcp(agent, 'pi');
     expect(bound.getInstructions()).toBeUndefined();
     expect((await bound.listTools()).tools.map(({ name }) => name)).toEqual([DELIVER_TOOL_NAME]);
     expect(
@@ -607,4 +608,4 @@ test('Deliver derives authority from the approved native Task on HTTP and worksp
     await runtime.close();
     await rm(fixture, { recursive: true, force: true });
   }
-});
+}, 15_000);

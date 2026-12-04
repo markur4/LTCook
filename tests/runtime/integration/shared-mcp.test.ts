@@ -178,7 +178,7 @@ test('waits for the unloaded Ollama runner to disappear before reusing the model
   }
 });
 
-test('ordinary Pi and Codex share workspace tool access across reconnect and enforce workspace boundaries', async () => {
+test('authenticated workspace grants persist across reconnect and enforce workspace boundaries', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'ltcook-mcp-'));
   const first = path.join(root, 'first');
   const second = path.join(root, 'second');
@@ -199,6 +199,7 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
   const base = `http://${authority}`;
   const secret = 'fixture-runtime-authority';
   const worktrees = new SessionWorktrees(process.env.PATH ?? '');
+  let mcp: WorkspaceMcp;
   const createApi = async () => {
     const api = new RuntimeApi(undefined, secret, authority, new SessionActivation());
     const ried = new RiedService(path.join(root, 'cache'), undefined, () => ({ PATH: '' }));
@@ -207,22 +208,21 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
       createSessionWorktreeTool(worktrees),
       createInspectTool(),
     ]);
-    api.setWorkspaceMcp(
-      new WorkspaceMcp(
-        tools,
-        authority,
-        undefined,
-        undefined,
-        undefined,
-        async (workspace) => {
-          if (workspace !== canonicalOptOut) return true;
-          if (inspectSettingUnavailable) throw new Error('Fixture setting unavailable.');
-          return !inspectOptedOut;
-        },
-        undefined,
-        () => readInspectGuidance(path.resolve(import.meta.dir, '../../../runtime/resources')),
-      ),
+    mcp = new WorkspaceMcp(
+      tools,
+      authority,
+      undefined,
+      undefined,
+      undefined,
+      async (workspace) => {
+        if (workspace !== canonicalOptOut) return true;
+        if (inspectSettingUnavailable) throw new Error('Fixture setting unavailable.');
+        return !inspectOptedOut;
+      },
+      undefined,
+      () => readInspectGuidance(path.resolve(import.meta.dir, '../../../runtime/resources')),
     );
+    api.setWorkspaceMcp(mcp);
     await api.listen();
     return api;
   };
@@ -240,9 +240,8 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
       body: JSON.stringify(body),
     });
   async function grant(agentId: string, workspaceRoot: string, provider?: 'pi' | 'codex') {
-    const response = await admin('grant', { nativeAgentId: agentId, workspaceRoot, provider });
-    expect(response.status).toBe(200);
-    return ((await response.json()) as { token: string }).token;
+    const scoped = provider !== undefined;
+    return mcp.grant(agentId, workspaceRoot, scoped, scoped);
   }
   async function client(token: string) {
     const sdk = new Client({ name: 'ordinary-fixture', version: '1.0.0' });
@@ -562,13 +561,8 @@ test('ordinary Pi and Codex share workspace tool access across reconnect and enf
     const beforeOptOut = await grant('codex-opt-out', optOutWorkspace, 'codex');
     expect((await inspect((await client(beforeOptOut)).sdk)).isError).not.toBe(true);
     inspectOptedOut = true;
-    const optOutGrant = await admin('grant', {
-      nativeAgentId: 'codex-opt-out',
-      workspaceRoot: optOutWorkspace,
-      provider: 'codex',
-    });
-    expect(optOutGrant.status).toBe(200);
-    const optOut = (await optOutGrant.json()) as { token: string; inspectGuidance?: string };
+    const optOutToken = await grant('codex-opt-out', optOutWorkspace, 'codex');
+    const optOut = { token: optOutToken, inspectGuidance: await mcp.inspectGuidance(optOutToken) };
     expect(optOut.inspectGuidance).toBeUndefined();
     expect(optOut.token).not.toBe(beforeOptOut);
     expect(
@@ -1103,16 +1097,7 @@ test('MCP summarization enforces workspace grants and cancels local Ollama reque
   const clients: Client[] = [];
   api.setWorkspaceMcp(mcp);
   async function session(agentId: string, provider?: 'pi' | 'codex') {
-    const response = await fetch(`http://${authority}/v1/mcp/grant`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${secret}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ nativeAgentId: agentId, workspaceRoot: workspace, provider }),
-    });
-    expect(response.status).toBe(200);
-    const { token } = (await response.json()) as { token: string };
+    const token = await mcp.grant(agentId, workspace, provider !== undefined);
     const client = new Client({ name: agentId, version: '1.0.0' });
     const transport = new StreamableHTTPClientTransport(new URL(`http://${authority}/mcp`), {
       requestInit: { headers: { authorization: `Bearer ${token}` } },

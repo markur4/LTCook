@@ -552,22 +552,18 @@ function readWorkflowState(
       scope.resourceId === plan?.id &&
       scope.revision === plan?.revision,
   );
-  const codexChat =
-    snapshot.sessionMode.mode === 'chat' &&
-    runtime.managedCodexAgent?.(input.nativeAgentId, leader.workspaceRoot);
-  const policy =
-    codexChat &&
-    runtime.nativeWorkflowPolicy?.({
-      nativeAgentId: input.nativeAgentId,
-      workspaceRoot: leader.workspaceRoot,
-      operation: 'turn',
-    });
+  const access = runtime.nativeWorkflowPolicy?.({
+    nativeAgentId: input.nativeAgentId,
+    workspaceRoot: leader.workspaceRoot,
+    operation: 'turn',
+  });
   return WorkflowControlStateSchema.parse({
     sessionId,
     leaderAgentId: input.nativeAgentId,
     sessionMode: snapshot.sessionMode,
-    ...(policy &&
-      policy.managed && { chatCheckoutAccess: policy.chatWrite ? 'checkout-write' : 'read-only' }),
+    ...(access?.managed && {
+      nativeAccess: { kind: access.access.kind, reason: access.reason },
+    }),
     blockingDecisions: snapshot.decisions.filter(
       ({ planId, blocking, answer }) => planId === plan?.id && blocking && answer === undefined,
     ),

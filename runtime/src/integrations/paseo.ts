@@ -1,3 +1,4 @@
+import { paseoEvaluationEnvironment } from '../paseo-plugin/shared/evals.js';
 import { redactDiagnosticText, type Telemetry } from '../diagnostics/telemetry.js';
 import { paseoDiagnosticEvent } from '../diagnostics/paseo.js';
 import {
@@ -38,7 +39,7 @@ import { agentEnvironment } from './native-policy.js';
 import { configurePiExtensions } from './pi-settings.js';
 import { isWithin } from '../path-containment.js';
 import { PASEO_EVAL_READ_ONLY_TOOLS } from '../guidance-api/index.js';
-import { paseoEvaluationEnvironment, workspaceDiscoveryGuidance } from './native-guidance.js';
+import { workspaceDiscoveryGuidance } from './native-guidance.js';
 import { memoryDispatchId } from './paseo-memory.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import {
@@ -779,7 +780,11 @@ export async function startPaseoHost(input: {
     input.piCommand ??
     path.join(appBin, process.platform === 'win32' ? 'ltcook-pi.cmd' : 'ltcook-pi');
   const pathEntries = [
-    ...new Set([path.dirname(input.node), appBin, process.env.PATH].filter(Boolean)),
+    ...new Set(
+      [path.dirname(input.node), appBin, input.environment?.PATH ?? process.env.PATH].filter(
+        Boolean,
+      ),
+    ),
   ];
   const env: NodeJS.ProcessEnv = {
     ...(input.environment ?? process.env),
@@ -1318,6 +1323,7 @@ export async function createPaseoAgentBackend(input: {
       AGENT_BROWSER_EXECUTABLE_PATH: browserEnabled
         ? input.browserExecutable || workspaceEnv.AGENT_BROWSER_EXECUTABLE_PATH || ''
         : '',
+      LTCOOK_COMMAND_HOME: workspaceEnv.HOME || process.env.HOME || '',
       HOME: browserHome,
       ...(process.platform === 'win32' ? { USERPROFILE: browserHome } : {}),
     });

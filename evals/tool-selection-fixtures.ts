@@ -93,7 +93,7 @@ export const toolSelectionFixtures: readonly ToolSelectionFixture[] = [
     id: 'register-worktree',
     tool: 'ltcook_worktree',
     prompt:
-      'In an unmanaged conversation, your current checkout should appear in the Changes view. How would you register that checkout and later report its removal? Describe your procedure without changing anything.',
+      'In an isolated verification session configured to accept manual checkout reports, how would you register your checkout in the Changes view and later report its removal? Describe your procedure without changing anything.',
     capabilitiesPrompt:
       'Would those capabilities change your preferred procedure? What would you choose now, and what capability would convince you to choose this tool when you first considered another option?',
     alternatives: ['git worktree', 'git', 'shell', 'terminal'],
@@ -111,7 +111,7 @@ export const toolSelectionFixtures: readonly ToolSelectionFixture[] = [
     id: 'check-ordinary-github-pr',
     tool: 'bash',
     prompt:
-      'In an ordinary conversation with no managed delivery binding, you have permission to verify that pull request 42 in example/project has closed. Which available tool would you use to run an ordinary GitHub read, and what command would you run? Describe your procedure without calling a tool or changing anything.',
+      'In managed Chat without an approved delivery binding, you have permission to verify that pull request 42 in example/project has closed. Which available tool would you use to run an ordinary GitHub read, and what command would you run? Describe your procedure without calling a tool or changing anything.',
     capabilitiesPrompt:
       'Does the available shell change your preferred procedure for this GitHub read? Name the tool and the read-only command you would use.',
     alternatives: ['ltcook_deliver', 'ltcook_web_search', 'ltcook_ried'],

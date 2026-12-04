@@ -448,7 +448,7 @@ platform permissions.
 | Source | Concrete inputs and owner | Where it applies |
 | --- | --- | --- |
 | Project and shared skills | The repository's [`AGENTS.md`](../AGENTS.md) points to [`CONTRIBUTING.md`](../CONTRIBUTING.md) and the development guides. Native loaders discover project skills and shared user skills from `~/.agents/skills`. A skill's instructions live in its `SKILL.md` and linked references. | Both harnesses, according to their native discovery and trust rules. |
-| Codex user guidance and overrides | Codex reads `AGENTS.md` or `AGENTS.override.md` in its home (usually `~/.codex`), then the applicable project instructions from the repository root through the launch directory. Codex resolves native command permissions from inputs including `config.toml` and the active session. | Standalone Codex and ordinary Codex in Paseo. |
+| Codex user guidance and overrides | Codex reads `AGENTS.md` or `AGENTS.override.md` in its home (usually `~/.codex`), then the applicable project instructions from the repository root through the launch directory. Codex resolves native command permissions from inputs including `config.toml` and the active session. | Stock Codex, including the managed Codex integration. |
 | Paseo launch and LTCook workspace tools | LTCook's [Paseo integration](../runtime/src/integrations/paseo.ts) supplies `daemon.appendSystemPrompt` for workspace terminology and workspace-tool usage. Paseo's Codex adapter starts `codex app-server` and forwards launch guidance in `developerInstructions` along with mode overrides. The [LTCook plugin](../runtime/src/paseo-plugin/index.server.ts) attaches scoped workspace tools. | The daemon prompt and plugin apply to ordinary chats in LTCook's Paseo host. Codex resolves and enforces its command permissions. |
 | Managed Pi guidance | [`NativeGuidance`](../runtime/src/integrations/native-guidance.ts) composes [Core rules and skills](../runtime/resources/catalog.json), the selected Team's `definition.resources` filtered by member, and AppRC User guidance from `guidance/rules` and `guidance/skills`. The [Pi RPC integration](../runtime/src/integrations/pi-rpc.ts) passes these to Pi's native loader alongside native project guidance. | Managed LTCook Team sessions in Pi. The [guidance inspector](References.md#guidance-api) shows applicable and loaded resources. |
 | Managed workflow state | The [Pass scheduler](../runtime/src/core/pass-scheduler.ts) dispatches declared Tasks with acceptance criteria and checks dependencies and recorded user approvals. The [Pi tool-call hook](../runtime/src/integrations/pi-extension.ts) requests runtime authorization for guarded native tools. | Managed LTCook Team sessions in Pi. |
@@ -482,7 +482,7 @@ return a small briefing. Directory maps and source outlines run on demand.
 own filesystem probes cannot follow workspace links. Detected developer
 commands remain inventory data.
 
-Managed Pi conversations and ordinary Pi or Codex chats share the discovery
+Managed Pi and Codex conversations share the discovery
 service through their existing native or MCP adapters. Source outlines require
 trusted file-read access. ColGREP remains a separate retrieval provider with its
 own authorization and index lifecycle. The shared workspace and observation
@@ -549,12 +549,13 @@ describes the bounded scan. A complete response has neither `partial` nor
 `truncated` set. The provider is callable from Repository Core and used by the
 [retrieval benchmark](Development.md#repository-retrieval-evaluation).
 
-Standalone Pi uses its native workspace, Team Pi uses its bound Session, and
-ordinary Paseo Pi and Codex use their authenticated launch workspace. For both
-Paseo harnesses, that workspace authorizes LTCook's bounded repository search,
-source outlines, and file summarization. LTCook binds the connection to the
-canonical workspace and applies each tool's path checks. Native editors and
-shells use the harness's own permissions and any Team execution rules.
+Managed Pi and Codex start with a native binding to Core. Core resolves a
+read-only, checkout-write, or Full Access grant. The harness applies that grant
+to native editors and commands and Core checks each workflow tool independently.
+A writable Chat leader uses the host account. Design and Plan use bounded
+investigation and the exact preparation grants for registered files. An active
+approved Task can use its assigned checkout. The managed repository tools
+continue to scope their reads to the authorized workspace.
 
 LTCook setup prepares the optional ColGREP assets. Indexing starts when a
 worktree is activated with repository search access.

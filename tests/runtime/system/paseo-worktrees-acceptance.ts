@@ -6,19 +6,20 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { buildAgentDeepLinkRoute } from '@getpaseo/protocol/agent-deep-link';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
-import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
-import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
+import team from '@ltcook/team-default-minimal';
+import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
-import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
+import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
+import type { PassWorktreeResolution } from '../../../runtime/src/workflow-api/index.js';
+import { FakeAgents } from '../integration/runtime-fixtures.js';
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const directory = process.argv[2];
 assert(directory && process.platform === 'linux', 'Isolated Linux fixture directory required');
+const guidance = path.join(directory, 'guidance');
 const gitWorkspace = path.join(directory, 'repository');
 const deployment = path.join(directory, 'deployment');
 const piHome = path.join(directory, 'pi');
@@ -51,7 +52,7 @@ async function clickButton(name: string): Promise<void> {
   await browser('find', 'role', 'button', 'click', '--name', name, '--exact');
 }
 
-await Promise.all([mkdir(gitWorkspace), mkdir(deployment), mkdir(piHome)]);
+await Promise.all([mkdir(gitWorkspace), mkdir(deployment), mkdir(piHome), mkdir(guidance)]);
 await writeFile(
   path.join(piHome, 'models.json'),
   JSON.stringify({
@@ -89,19 +90,39 @@ await new Promise<void>((resolve) => socket.close(() => resolve()));
 assert(address && typeof address !== 'string');
 const listen = `127.0.0.1:${address.port}`;
 const endpoint = `http://${listen}`;
-const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-const tools = new ToolCatalog([createSessionWorktreeTool(worktrees)]);
+const agents = new FakeAgents();
+const runtime = createRuntime({ databasePath: ':memory:', agents, team });
+const assigned = new Map<string, Extract<PassWorktreeResolution, { kind: 'assigned' }>>();
+const worktrees = new SessionWorktrees(process.env.PATH ?? '', () => ({
+  managedSessionForAgent: (id) => runtime.managedSessionForAgent(id),
+  snapshot: (id) => runtime.snapshot(id),
+  async resolvePassWorktree(sessionId, agentId) {
+    return (
+      assigned.get(agentId) ?? {
+        kind: 'original',
+        path: runtime.snapshot(sessionId).session.workspaceRoot,
+      }
+    );
+  },
+}));
 function createApi() {
-  const instance = new RuntimeApi(
-    undefined,
-    secret,
-    listen,
-    new SessionActivation(environment),
-    environment,
-    undefined,
-    { worktrees },
+  const activation = new SessionActivation(environment);
+  activation.setWorkspaceActivator(({ sessionId, workspaceRoot, teamSelection, leaderAgentId }) =>
+    runtime.openSession({ id: sessionId, workspaceRoot, teamSelection, leaderAgentId }),
   );
-  instance.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
+  const instance = new RuntimeApi(runtime, secret, listen, activation, environment, undefined, {
+    worktrees,
+  });
+  instance.setPrepareSessionHandler(async (options, nativeAgentId) => ({
+    env: {
+      LTCOOK_NATIVE_AGENT_ID: nativeAgentId,
+      LTCOOK_SESSION_ID: options.sessionId,
+      LTCOOK_MEMBER_KEY: options.member.key,
+      LTCOOK_GUIDANCE_DIR: guidance,
+      LTCOOK_AGENT_API_TOKEN: agentBearer(secret, nativeAgentId),
+      LTCOOK_RUNTIME_API_URL: endpoint,
+    },
+  }));
   return instance;
 }
 let api = createApi();
@@ -129,6 +150,7 @@ try {
         config: { provider: 'pi/fixture/test' },
         env: environment,
       });
+      agents.agents.set(agent.id, { id: agent.id, status: 'ready', workspaceRoot: gitWorkspace });
       return { name, agent, checkout: path.join(directory, `changes-${name}`) };
     }),
   );
@@ -142,33 +164,15 @@ try {
       path.join(checkout, `${name}-session.txt`),
       name === 'first' ? 'First worktree\n' : 'Second worktree\nwith\nfour\nlines\n',
     );
-    const grant = await fetch(`${endpoint}/v1/mcp/grant`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        nativeAgentId: agent.id,
-        workspaceRoot: gitWorkspace,
-        provider: 'pi',
-      }),
-      signal: AbortSignal.timeout(5000),
+    const { identity } = await openRepositoryWorkspace(checkout);
+    assigned.set(agent.id, {
+      kind: 'assigned',
+      passId: `fixture-${name}`,
+      path: checkout,
+      identity,
+      branch: `changes/${name}`,
+      repositoryRoot: gitWorkspace,
     });
-    assert.equal(grant.status, 200);
-    const { token } = (await grant.json()) as { token: string };
-    const client = new Client({ name: 'worktree-fixture', version: '1.0.0' });
-    try {
-      await client.connect(
-        new StreamableHTTPClientTransport(new URL(`${endpoint}/mcp`), {
-          requestInit: { headers: { authorization: `Bearer ${token}` } },
-        }),
-      );
-      const registration = await client.callTool({
-        name: 'ltcook_worktree',
-        arguments: { operation: 'use', path: checkout },
-      });
-      assert.deepEqual(registration.structuredContent, { ok: true });
-    } finally {
-      await client.close();
-    }
   }
   const extraFile = path.join(first.checkout, 'first-extra.txt');
   await writeFile(extraFile, 'Another change in the first worktree\n');
@@ -302,8 +306,9 @@ try {
   await openTree();
   await Promise.all([unlink(path.join(first.checkout, 'first-session.txt')), unlink(extraFile)]);
   await run('git', ['worktree', 'remove', first.checkout], { cwd: gitWorkspace });
-  await browser('wait', '--text', 'The reported worktree is no longer available.');
-  await worktrees.clear({ agentId: first.agent.id, workspaceRoot: gitWorkspace }, first.checkout);
+  await browser('wait', '--text', 'The assigned worktree is no longer available.');
+  assigned.delete(first.agent.id);
+  worktrees.changed(first.agent.id);
   await browser('wait', '[data-testid="changes-branch-switcher"]');
   assert.equal(
     (await run('git', ['branch', '--show-current'], { cwd: gitWorkspace })).stdout.trim(),
@@ -322,5 +327,6 @@ try {
 } finally {
   await browser('close').catch(() => undefined);
   await host?.close();
+  await runtime.close();
   if (apiListening) await api.close();
 }

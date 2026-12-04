@@ -1,4 +1,12 @@
 import { z } from 'zod';
+export const paseoEvaluationEnvironment = {
+  arm: 'LTCOOK_PASEO_EVAL_ARM',
+  capture: 'LTCOOK_PASEO_EVAL_CAPTURE',
+  education: 'LTCOOK_PASEO_EVAL_EDUCATION',
+  reference: 'LTCOOK_PASEO_EVAL_REFERENCE',
+  referenceDigest: 'LTCOOK_PASEO_EVAL_REFERENCE_DIGEST',
+} as const;
+
 export const EvalRequestSchema = z.object({
   action: z.enum(['start', 'list', 'status', 'report', 'cancel', 'delete']),
   preset: z

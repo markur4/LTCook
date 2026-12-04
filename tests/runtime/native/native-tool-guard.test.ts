@@ -220,6 +220,8 @@ test.skipIf(process.platform !== 'linux')(
     let mode = 'design';
     let aborted = 0;
     let workspaceRoot = cwd;
+    let access: 'read-only' | 'full-access' = 'read-only';
+    const admissions: string[] = [];
     const server = Bun.serve({
       port: 0,
       fetch: async (request) => {
@@ -232,11 +234,13 @@ test.skipIf(process.platform !== 'linux')(
           return Response.json({});
         }
         if (resource === '/v1/workflow/native-policy') {
-          expect(await request.json()).toMatchObject({
+          const requestBody = (await request.json()) as { admission?: { action: string } };
+          expect(requestBody).toMatchObject({
             operation: 'turn',
             nativeAgentId: 'native',
             workspaceRoot: cwd,
           });
+          if (requestBody.admission) admissions.push(requestBody.admission.action);
           return failure
             ? new Response('Unavailable', { status: 503 })
             : Response.json({
@@ -245,7 +249,10 @@ test.skipIf(process.platform !== 'linux')(
                 workspaceRoot,
                 revision,
                 mode,
-                execution: false,
+                workspaceIdentity: 'fixture',
+                access: { kind: access },
+                accessKey: access,
+                reason: 'Fixture permits bounded investigation.',
                 guidance: `Current Mode is ${mode}.`,
               });
         }
@@ -357,7 +364,7 @@ test.skipIf(process.platform !== 'linux')(
         operations: BashOperations;
       };
       await expect(shell.operations.exec('anything', cwd, { onData() {} })).rejects.toThrow(
-        'Native shell commands require an active approved Pass checkout.',
+        'Fixture permits bounded investigation.',
       );
       expect(requests.some(({ toolName }) => toolName === 'bash')).toBe(false);
       revision++;
@@ -374,6 +381,30 @@ test.skipIf(process.platform !== 'linux')(
       expect(await startTurn()).toBeUndefined();
       expect(aborted).toBe(1);
       expect(await call('read', { path: 'Plan.md' })).toMatchObject({ block: true });
+      await handlers.get('agent_settled')![0]!({}, ctx);
+      failure = false;
+      allowed = true;
+      access = 'full-access';
+      mode = 'chat';
+      revision++;
+      let output = '';
+      await expect(
+        shell.operations.exec('test -z "${LTCOOK_AGENT_API_TOKEN+x}" && printf user-shell', cwd, {
+          onData: (data) => {
+            output += data.toString();
+          },
+        }),
+      ).resolves.toEqual({ exitCode: 0 });
+      expect(output).toBe('user-shell');
+      expect(admissions).toEqual(['admit', 'settle']);
+      const cancellation = new AbortController();
+      await expect(
+        shell.operations.exec('printf running; sleep 40', cwd, {
+          onData: () => cancellation.abort(),
+          signal: cancellation.signal,
+        }),
+      ).rejects.toThrow('aborted');
+      expect(admissions).toEqual(['admit', 'settle', 'admit', 'settle']);
     } finally {
       server.stop(true);
     }
@@ -403,7 +434,10 @@ test.skipIf(process.platform !== 'linux')(
             workspaceRoot: project,
             revision: 1,
             mode: 'plan',
-            execution: false,
+            workspaceIdentity: 'fixture',
+            access: { kind: 'read-only' },
+            accessKey: 'read-only',
+            reason: 'Fixture permits bounded investigation.',
             guidance: 'Prepare the Plan.',
           });
         const { toolName, input } = (await request.json()) as {
@@ -483,7 +517,10 @@ test.skipIf(process.platform !== 'linux' || !Bun.which('bwrap'))(
         workspaceRoot,
         revision: 1,
         mode: 'goal',
-        execution: true,
+        workspaceIdentity: 'fixture',
+        access: { kind: 'checkout-write', assignmentId: 'assignment', taskId: 'task', attempt: 1 },
+        accessKey: 'checkout-write',
+        reason: 'Current approved Task',
         guidance: 'Execute the approved Pass.',
       }));
       process.env.LTCOOK_RUNTIME_USER_TOKEN = 'owner environment canary';
@@ -556,7 +593,10 @@ test.each(['explorer', 'explorer-tmp'])(
             workspaceRoot: cwd,
             revision: 1,
             mode: 'chat',
-            execution: false,
+            workspaceIdentity: 'fixture',
+            access: { kind: 'read-only' },
+            accessKey: 'read-only',
+            reason: 'Fixture permits bounded investigation.',
             guidance: 'Chat',
           });
         calls.push({ path, toolName: body.toolName });
@@ -701,7 +741,10 @@ test('evaluation standing context requires matching authenticated runtime scope 
           workspaceRoot: cwd,
           revision: 1,
           mode: 'chat',
-          execution: false,
+          workspaceIdentity: 'fixture',
+          access: { kind: 'read-only' },
+          accessKey: 'read-only',
+          reason: 'Fixture permits bounded investigation.',
           guidance: 'Chat',
         });
       if (new URL(request.url).pathname === '/v1/tool/authorize')

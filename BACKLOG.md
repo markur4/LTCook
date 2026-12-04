@@ -171,10 +171,10 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 - **Issue:** https://github.com/markur4/LTCook/issues/94
 - **Area:** Paseo's Codex app-server adapter and [LTCook's Paseo host configuration](runtime/src/integrations/paseo.ts).
 - **Observed while:** Diagnosing a blocked default-branch integration.
-- **Why not fixed now:** [PR #209](https://github.com/markur4/LTCook/pull/209) delivered effective managed Chat permission display. Ordinary and resumed settings still need comparison against the original issue.
+- **Why not fixed now:** [PR #209](https://github.com/markur4/LTCook/pull/209) delivered effective managed Chat permission display. The remaining scope is effective managed settings and provenance, including after resume.
 - **Evidence:** A Paseo agent’s active mode can override the CLI defaults.
 - **Context:** Expose the mode’s source alongside the effective approval and sandbox choices.
-- **Suggested next step:** [Reconcile residual scope](https://github.com/markur4/LTCook/issues/94#issuecomment-7386653827). Close the issue if #209 covers the original request. Otherwise expose the missing effective settings and their provenance in existing diagnostics.
+- **Suggested next step:** [Reconcile residual scope](https://github.com/markur4/LTCook/issues/94#issuecomment-7386653827). Close the issue if #209 covers the original request. Otherwise expose the missing managed settings and their provenance in existing diagnostics.
 
 <br>
 

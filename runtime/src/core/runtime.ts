@@ -42,6 +42,7 @@ import type {
   AgentBackend,
   Assignment,
   ManagedCodexLaunch,
+  NativeToolContext,
   NativeWorkflowPolicy,
   NativeWorkflowPolicyRequest,
   SessionMode,
@@ -172,7 +173,7 @@ export class RuntimeController implements RuntimeControllerContract {
       planning: () => this.planning,
       isEvaluationPass: (passId) => this.evaluationPass?.passId === passId,
       hasGoal: (sessionId, passId) => Boolean(this.goalForPass(sessionId, passId)),
-      assertNoChatTurn: (workspace) => this.nativeAuthority.assertNoChatTurn(workspace),
+      assertNoNativeWork: (workspace) => this.nativeAuthority.assertNoNativeWork(workspace),
       passCanRelease: (sessionId, passId, worktree) =>
         this.passCanRelease(sessionId, passId, worktree),
       hasDeliverRemovalCheckpoint: (sessionId, passId) =>
@@ -2280,11 +2281,11 @@ Task to register: ${input.description}`,
     if (
       current.mode !== mode &&
       nativeAgentId &&
-      this.nativeAuthority.hasChatTurn(session.id, nativeAgentId)
+      this.nativeAuthority.hasNativeWork(session.id, nativeAgentId)
     )
       throw new CommandRejectedError(
         'state-conflict',
-        'Wait for the managed Codex Chat turn to finish before changing Mode',
+        'Wait for managed native work to finish before changing Mode',
       );
     if (readSessionMode(this.store, session.id).revision !== expectedRevision)
       throw new CommandRejectedError(
@@ -2882,7 +2883,7 @@ Task to register: ${input.description}`,
     nativeAgentId: string,
     toolName: string,
     input: Record<string, unknown>,
-    nativeContext?: { cwd: string; policyRevision: number },
+    nativeContext?: NativeToolContext,
   ): ToolAuthorization {
     this.assertOpen();
     const binding = this.nativeAuthority.boundAgent(sessionId, nativeAgentId);
@@ -2893,8 +2894,7 @@ Task to register: ${input.description}`,
       input,
       binding,
     );
-    if (!nativeContext || !authorization.allowed)
-      return { allowed: authorization.allowed, reason: authorization.reason };
+    if (!nativeContext) return { allowed: authorization.allowed, reason: authorization.reason };
 
     let policy: NativeWorkflowPolicy;
     try {
@@ -2911,16 +2911,34 @@ Task to register: ${input.description}`,
         reason: error instanceof Error ? error.message : 'Native policy is unavailable',
       };
     }
-    if (!policy.managed) return { allowed: true, reason: authorization.reason };
+    if (!policy.managed) return { allowed: authorization.allowed, reason: authorization.reason };
     if (policy.sessionId !== sessionId || policy.revision !== nativeContext.policyRevision)
       return { allowed: false, reason: 'The Session Mode changed before tool execution' };
-    if (toolName === 'bash' && !policy.execution)
-      return { allowed: false, reason: 'Shell execution requires a current approved assignment' };
+    if (
+      (nativeContext.accessKey !== undefined && nativeContext.accessKey !== policy.accessKey) ||
+      (nativeContext.workspaceIdentity !== undefined &&
+        nativeContext.workspaceIdentity !== policy.workspaceIdentity)
+    )
+      return {
+        allowed: false,
+        reason: 'The native checkout or Task grant changed before tool execution',
+      };
     const modifiesFile = toolName === 'write' || toolName === 'edit';
+    if (policy.access.kind === 'full-access') {
+      if (toolName === 'bash')
+        return { allowed: true, reason: policy.reason, workspaceRoot: policy.workspaceRoot };
+      if (modifiesFile || toolName === 'read') {
+        if (typeof input.path !== 'string' || !path.isAbsolute(input.path))
+          return { allowed: false, reason: 'Use an absolute native file path' };
+        return { allowed: true, reason: policy.reason, workspaceRoot: path.parse(input.path).root };
+      }
+    }
+    if (toolName === 'bash' && policy.access.kind === 'read-only')
+      return { allowed: false, reason: policy.reason };
+    if (!authorization.allowed) return { allowed: false, reason: authorization.reason };
     const session = this.session(sessionId);
-    if (modifiesFile && !policy.execution) {
-      if (policy.mode === 'chat')
-        return { allowed: false, reason: 'Select a preparation Mode to edit registered files' };
+    if (modifiesFile && policy.access.kind !== 'checkout-write') {
+      if (policy.mode === 'chat') return { allowed: false, reason: policy.reason };
       if (
         typeof input.path !== 'string' ||
         !this.preparationFileAllowed(
@@ -3419,7 +3437,6 @@ Task to register: ${input.description}`,
     for (const { id, workspaceRoot } of this.store.listSessions()) {
       if (
         id !== event.sessionId &&
-        this.store.record(id, 'native-provider', 'codex') &&
         readSessionMode(this.store, id).mode === 'chat' &&
         paths.some((checkout) => workspacesOverlap(workspaceRoot, checkout))
       )

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import type { BashOperations } from '@earendil-works/pi-coding-agent';
+import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
 import { isWithin } from '../path-containment.js';
 import { isolatedLinuxSandboxArgs, linuxBubblewrap } from '../services/bugfix-verification.js';
@@ -29,7 +29,19 @@ const nativeWorkflowPolicySchema = z.object({
   mode: z.enum(['chat', 'design', 'plan', 'goal']),
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   workspaceRoot: z.string(),
-  execution: z.boolean(),
+  workspaceIdentity: z.string().min(1),
+  access: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('read-only') }),
+    z.object({ kind: z.literal('full-access') }),
+    z.object({
+      kind: z.literal('checkout-write'),
+      assignmentId: z.string().min(1),
+      taskId: z.string().min(1),
+      attempt: z.number().int().positive(),
+    }),
+  ]),
+  accessKey: z.string().min(1),
+  reason: z.string().min(1),
   guidance: z.string().min(1),
 }) satisfies z.ZodType<ManagedNativePolicy>;
 
@@ -38,9 +50,16 @@ export async function activeNativeWorkflowPolicy(
   sessionId: string,
   cwd: string,
 ): Promise<ManagedNativePolicy> {
-  const policy = response.ok
-    ? nativeWorkflowPolicySchema.safeParse(await response.json())
-    : undefined;
+  const payload: unknown = await response.json().catch(() => undefined);
+  if (
+    !response.ok &&
+    payload &&
+    typeof payload === 'object' &&
+    'error' in payload &&
+    typeof payload.error === 'string'
+  )
+    throw new Error(payload.error);
+  const policy = response.ok ? nativeWorkflowPolicySchema.safeParse(payload) : undefined;
   if (
     !policy?.success ||
     policy.data.sessionId !== sessionId ||
@@ -53,7 +72,7 @@ export async function activeNativeWorkflowPolicy(
 }
 
 /** Use the same literal path in Core authorization and the native operation. */
-export function literalNativeFile(cwd: string, file: unknown): string {
+export function literalNativeFile(cwd: string, file: unknown, fullAccess = false): string {
   if (
     typeof file !== 'string' ||
     !file ||
@@ -62,7 +81,7 @@ export function literalNativeFile(cwd: string, file: unknown): string {
   )
     throw new Error('Use a literal path for a managed file operation.');
   const absolute = path.resolve(cwd, file);
-  if (absolute.split(path.sep).some((part) => part.toLowerCase() === '.git'))
+  if (!fullAccess && absolute.split(path.sep).some((part) => part.toLowerCase() === '.git'))
     throw new Error('Git metadata is unavailable to managed native file tools.');
   return absolute;
 }
@@ -203,16 +222,30 @@ export function managedFileOperations(
   };
 }
 
-/** Run only in the approved checkout and give the child its own PID, network and mount view. */
+/** Run Chat commands through Pi's host shell and isolate approved checkout commands. */
 export function managedPiShell(
   authorize: (cwd: string, command: string) => Promise<ManagedNativePolicy>,
 ): BashOperations {
+  const local = createLocalBashOperations();
   return {
-    async exec(command, cwd, { onData, signal, timeout }) {
+    async exec(command, cwd, { onData, signal, timeout, env }) {
       signal?.throwIfAborted();
       const policy = await authorize(cwd, command);
-      if (!policy.execution)
-        throw new Error('Native shell commands require an active approved Pass checkout.');
+      if (policy.access.kind === 'read-only') throw new Error(policy.reason);
+      if (policy.access.kind === 'full-access') {
+        const environment = Object.fromEntries(
+          Object.entries({ ...process.env, ...env }).filter(
+            ([key]) => !key.startsWith('LTCOOK_') && !key.startsWith('PASEO_'),
+          ),
+        );
+        if (process.env.LTCOOK_COMMAND_HOME) environment.HOME = process.env.LTCOOK_COMMAND_HOME;
+        return local.exec(command, policy.workspaceRoot, {
+          onData,
+          signal,
+          timeout,
+          env: environment,
+        });
+      }
       const sandbox = await linuxBubblewrap();
       if (!sandbox) throw new Error('Managed shell execution requires Linux Bubblewrap.');
       const workspace = policy.workspaceRoot;

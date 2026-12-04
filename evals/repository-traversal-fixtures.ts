@@ -11,23 +11,24 @@ const cases = [
     id: 'workspace-grant',
     question: [
       'Trace repository-tool access from the authenticated launch to a later workspace tool call.',
-      'Give the grant HTTP route (grantRoute), the other native provider besides Pi that receives repository search access in an ordinary Paseo session (otherProvider), and the error returned if the workspace directory no longer has its original identity (workspaceError).',
-      'Give the identifier passed to Locate in the system fixture that exercises ordinary Codex’s lexical lookup (fixtureSymbol).',
+      'Give the grant HTTP route (grantRoute), the provider that receives a managed repository search MCP grant (otherProvider), and the error returned if the workspace directory no longer has its original identity (workspaceError).',
+      'Give the identifier passed to Locate in the system fixture that exercises managed Codex’s lexical lookup (fixtureSymbol).',
     ].join(' '),
     facts: [
       {
         id: 'grantRoute',
         value: '/v1/mcp/grant',
         path: 'runtime/src/paseo-plugin/index.server.ts',
-        lines: ["await runtimeJson('/v1/mcp/grant', {"],
+        lines: [".parse(await runtimeJson('/v1/mcp/grant', { ...workspace, provider: 'codex' }));"],
       },
       {
         id: 'otherProvider',
         value: 'codex',
         path: 'runtime/src/integrations/runtime-api.ts',
         lines: [
-          'const workspaceFileAccess =',
-          "!deliveryOnly && !workflowManaged && (provider === 'pi' || provider === 'codex');",
+          'const workflowManaged =',
+          "provider === 'codex' &&",
+          'this.runtime?.managedCodexAgent?.(input.nativeAgentId, input.workspaceRoot) === true;',
         ],
       },
       {

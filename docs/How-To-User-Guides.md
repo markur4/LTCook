@@ -192,9 +192,9 @@ logs. WSL host navigation requires working interop and localhost forwarding.
 Use Paseo’s **New agent** flow and choose **Pi** or **Codex**. The first
 message creates the conversation. New Pi chats start managed with **No Team**.
 Use the draft’s **Team** control to choose an installed Team or keep **No Team**.
-Either choice retains LTCook Modes and managed checkout permissions. Select
-**Unmanaged Pi** to use Pi’s native workflow and permissions. Managed Codex
-also offers **No Team** and has a separate **Unmanaged Codex** choice.
+Both choices retain LTCook Modes and managed access. Codex currently offers
+**No Team**. Existing unmanaged histories remain available as history. Start a
+new managed conversation to continue working with either harness.
 For hosted models, [authenticate with Pi](#authenticate-with-pi).
 
 After creation, **Activity** shows the Session’s Team above **Agent** and
@@ -276,9 +276,8 @@ Services**, and **Open Tasks panel**. Activity links to **Agent Evals**.
 
 In the bundled Paseo web app, **Changes** follows the focused agent's verified
 checkout. LTCook prepares and records the shared checkout for a managed Git Pass
-before implementation and review. For an ordinary Pi or Codex conversation in
-Paseo, Changes can follow the native working directory or a checkout reported
-with `ltcook_worktree`.
+before implementation and review. For managed Chat, Changes follows the verified
+native checkout.
 
 Use **Worktree** to pin a checkout for review, and **Follow session** to resume
 automatic selection. The chat diff count opens Changes for the same checkout
@@ -323,11 +322,10 @@ usage when Paseo reports it.
 
 ## Use workspace tools in Pi or Codex
 
-Open an ordinary Pi or Codex chat in a workspace through LTCook's Paseo host.
-Paseo attaches the local tool connection when it opens or resumes the chat.
-Both harnesses get the same enabled LTCook workspace tools. Pi shows them
-directly, and Codex may discover them through tool search. Some Codex modes ask
-for permission before calling an MCP tool.
+Open a managed Pi or Codex chat in the bundled Paseo app. Pi registers the
+managed tools directly. Codex receives its scoped MCP toolset and may discover
+tools through tool search. The grants by harness are listed in the
+[feature support matrix](Feature-Support.md#essential-workflow-functionality).
 
 LTCook adds tool-choice guidance to the launch instructions for both harnesses.
 Agents see when to choose Search or Locate before they start looking for tools.
@@ -339,7 +337,7 @@ and shells use their harness permissions for operations in other checkouts.
 
 - Use `ltcook_web_search` for SearXNG, `ltcook_web_fetch` for URLs, and
   `ltcook_web_content` for stored search/page results. All three use the
-  shared workspace catalog in Pi and Codex. Keep the response ID in the
+  shared workspace catalog when the harness offers them. Keep the response ID in the
   same chat to read or page through results.
 - Ask for a repository and environment inventory to use `ltcook_ried`. Ask
   for the repository section to see the source and test layout, project
@@ -1056,13 +1054,12 @@ a cross-repository Goal requires a verified private anchor. The exact approved
 documents also remain readable through the managed Session after checkout
 retirement. Recover an interrupted document publication before cleanup.
 
-In the bundled Paseo app, new Codex conversations start in managed Chat on a
-supported LTCook host. You can read, edit and run local tests inside the verified
-checkout with **Workspace write**, or select **Read-only**. Active workflow
-ownership and protected documents can restrict access further. Select
-**Unmanaged Codex** in the new conversation composer for native Codex controls
-and permissions such as Full Access. Existing conversations keep their
-management status.
+In the bundled Paseo app, new Pi and Codex conversations start in managed Chat.
+A writable leader can use **Full Access** after LTCook verifies the binding.
+The shell uses the host account's filesystem, network, and development tools.
+Design and Plan narrow access for the next turn. Tracked commands must settle
+before switching Modes. Detached host jobs can continue independently. Approved
+Passes use their assigned checkout and current Task permissions.
 
 The CLI can also open a managed Codex Leader with
 `ltcook planning open-codex --session SESSION --workspace ROOT`. Managed Pi and
@@ -1162,8 +1159,7 @@ work pending.
 
 ## Configure guidance
 
-For ordinary Codex chats in Paseo, use Codex's native user and repository
-guidance. See [instruction sources in Codex and Pi](Explanations.md#instruction-sources-in-codex-and-pi)
+Managed Codex loads its native user and repository guidance. See [instruction sources in Codex and Pi](Explanations.md#instruction-sources-in-codex-and-pi)
 for what Paseo supplies and which resources apply to a managed Team.
 
 User guidance defaults to `<AppRC config>/guidance/rules/` and `skills/`. Set its

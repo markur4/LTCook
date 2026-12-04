@@ -9,10 +9,8 @@ import {
   type PluginComposerItemProps,
   type PluginButton,
 } from '@getpaseo/plugin/client';
-import { Select, useToast } from '@getpaseo/plugin/client/ui';
+import { useToast } from '@getpaseo/plugin/client/ui';
 import {
-  codexCreationMetadataKey,
-  piCreationMetadataKey,
   workflowAgentMetadataKey,
   workflowControlRpc,
   workflowStateSubscription,
@@ -87,43 +85,6 @@ type ModeComposerProps = PluginComposerItemProps & {
 
 export function ModeComposerItem(props: ModeComposerProps) {
   const composer = useComposer();
-  const toast = useToast();
-  const provider = composer.agent.provider?.split('/')[0];
-  if (composer.context !== 'agent' && (provider === 'pi' || provider === 'codex')) {
-    const name = provider === 'pi' ? 'Pi' : 'Codex';
-    const metadataKey = provider === 'pi' ? piCreationMetadataKey : codexCreationMetadataKey;
-    const unmanaged = composer.agent.metadata[metadataKey] === 'unmanaged';
-    return (
-      <Select
-        title={`${name} conversation`}
-        icon="Layers"
-        value={unmanaged ? 'unmanaged' : 'managed'}
-        options={[
-          {
-            value: 'managed',
-            label: `Managed ${name}`,
-            description: 'Chat, Design, Plan and Goal with checkout-scoped permissions',
-          },
-          {
-            value: 'unmanaged',
-            label: `Unmanaged ${name}`,
-            description: `Use native ${name} permissions and controls`,
-          },
-        ]}
-        onValueChange={async ({ value }) => {
-          try {
-            await composer.setMetadata({ [metadataKey]: value });
-          } catch (failure) {
-            toast.error(
-              failure instanceof Error
-                ? failure.message
-                : `Could not change ${name} creation preference.`,
-            );
-          }
-        }}
-      />
-    );
-  }
   const metadata = composer.agent.metadata[workflowAgentMetadataKey];
   return composer.context === 'agent' && typeof metadata === 'string' && metadata ? (
     <BoundModeComposer
@@ -246,11 +207,19 @@ function ModeControls({
     return () => pill.remove();
   }, [agentId, client, goalLabel, workspaceId]);
 
-  if (!snapshot?.chatCheckoutAccess || state.stale || !agent.mode) return null;
-  const canWrite = snapshot.chatCheckoutAccess === 'checkout-write' && agent.mode === 'auto';
+  if (!snapshot?.nativeAccess || state.stale) return null;
+  const { kind, reason } = snapshot.nativeAccess;
+  const nativeReadOnly = agent.mode === 'read-only';
+  const label =
+    nativeReadOnly || kind === 'read-only'
+      ? 'Read-only'
+      : kind === 'full-access'
+        ? 'Full Access'
+        : 'Checkout write';
+  const detail = nativeReadOnly ? 'Native Codex permissions are read-only' : reason;
   return (
     <Text style={{ color: theme.colors.foregroundMuted }}>
-      {canWrite ? 'Chat access · Checkout write' : 'Chat access · Read-only'}
+      {label} · {detail}
     </Text>
   );
 }

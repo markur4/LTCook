@@ -81,8 +81,11 @@ function patchCodex(source, options) {
       body,
       anchor,
       `${declaration}
-        const ltcookPolicy = await readWorkflowPolicy(launchContext?.agentId, ${cwd}, "${operation}");
-        const goalsEnabled = !ltcookPolicy && await this.resolveGoalsEnabled();`,
+        const ltcookHistory = ${operation === 'resume' ? 'options?.purpose === "history"' : 'false'};
+        const ltcookPolicy = ltcookHistory ? null : await readWorkflowPolicy(launchContext?.agentId, ${cwd}, "${operation}");
+        if (!ltcookHistory && launchContext?.agentId && !ltcookPolicy)
+            throw new Error("This Codex conversation has no managed binding. Start a new managed conversation.");
+        const goalsEnabled = !ltcookHistory && !ltcookPolicy && await this.resolveGoalsEnabled();`,
     );
     updated = replaceOnce(
       updated,
@@ -120,7 +123,7 @@ function patchCodex(source, options) {
                 agentId: options.agentId,
                 provider: CODEX_PROVIDER,`,
     `        const spawn = () => {
-            const ltcookConfig = ltcookLaunch?.config();
+            const ltcookConfig = ltcookLaunch;
             this.logger.trace({
                 agentId: options.agentId,
                 provider: CODEX_PROVIDER,`,
@@ -138,7 +141,6 @@ function patchCodex(source, options) {
     }
     async startAppServer`,
     `            assertChildWithPipes(child);
-            if (ltcookConfig) child.ltcookChatDocuments = ltcookConfig.documents;
             return child;
         };
         spawn.ltcookPermissionProfiles = ltcookLaunch?.profile;
@@ -154,7 +156,8 @@ function patchCodex(source, options) {
   source = addAtOpening(
     source,
     '    async establishConnection()',
-    `        await codexSessionPolicy(this, this.currentThreadId ? "resume" : "create");`,
+    `        if (this.initialResumePurpose !== "history")
+            await codexSessionPolicy(this, this.currentThreadId ? "resume" : "create");`,
   );
   source = replaceOnce(
     source,
@@ -176,7 +179,7 @@ function patchCodex(source, options) {
     source,
     '    async setMode(modeId)',
     `        if (this.ltcookLaunchPolicy && modeId !== "read-only" && modeId !== "auto") {
-            throw new Error("Managed Codex supports read-only and checkout-scoped workspace writes.");
+            throw new Error("Managed Codex supports Full Access in Chat and Read-only.");
         }`,
   );
   source = addAtOpening(
@@ -186,7 +189,7 @@ function patchCodex(source, options) {
             const readOnly = { id: "read-only", label: "Read-only", description: "Read the verified checkout." };
             return codexReadOnlyConfigured(this) ? [readOnly] : [
                 readOnly,
-                { id: "auto", label: "Workspace write", description: "Write inside the verified checkout when LTCook authorizes it." },
+                { id: "auto", label: "Full Access in Chat", description: "Use the host development environment in managed Chat. LTCook applies the permissions for the active Mode." },
             ];
         }`,
   );
@@ -242,10 +245,28 @@ function patchAgentManager(source, options) {
   source = addAtOpening(
     source,
     '    async createAgentInternal(config, resolvedAgentId, options)',
-    `        if (options.metadata?.["ltcook.codexCreation"] === "managed" &&
-            await this.requireRegistry().get(resolvedAgentId)) {
-            const { "ltcook.codexCreation": _intent, ...metadata } = options.metadata;
-            options = { ...options, metadata };
+    `        const ltcookOpenReason = await this.requireRegistry().get(resolvedAgentId)
+            ? "resume" : "create";`,
+  );
+  source = replaceOnce(
+    source,
+    '            reason: "create",\n            purpose: "interactive",',
+    '            reason: ltcookOpenReason,\n            purpose: "interactive",',
+  );
+  source = replaceOnce(
+    source,
+    '        await this.deleteAgentState(resolvedAgentId);\n        const { storedConfig',
+    '        if (ltcookOpenReason === "create" || !["pi", "codex"].includes(config.provider))\n            await this.deleteAgentState(resolvedAgentId);\n        const { storedConfig',
+  );
+  source = replaceOnce(
+    source,
+    '        const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);',
+    `        let purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
+        if (purpose === "interactive" && resumeOptions?.purpose === "history" &&
+            ["pi", "codex"].includes(handle.provider)) {
+            // A timeline can load without an interactive binding. A prompt still upgrades via the open hook.
+            const policy = await readWorkflowPolicy(resolvedAgentId, mergedConfig.cwd, "resume").catch(() => null);
+            if (!policy) purpose = "history";
         }`,
   );
   source = replaceOnce(
@@ -397,7 +418,9 @@ ${titleWrite}`,
     }
 ${record}`,
   );
-  return importNaming(importGate(source, gateUrl), options);
+  const workflowPolicyUrl =
+    options.workflowPolicyUrl ?? new URL('./workflow-policy.mjs', gateUrl).href;
+  return `import { readWorkflowPolicy } from ${JSON.stringify(workflowPolicyUrl)};\n${importNaming(importGate(source, gateUrl), options)}`;
 }
 
 function patchAgentPrompt(source, { gateUrl }) {
