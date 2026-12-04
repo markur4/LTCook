@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import select
@@ -13,7 +14,7 @@ import time
 import zipfile
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from apprc.definition.installation import EditableCheckout
@@ -335,3 +336,237 @@ def test_native_and_editable_uninstall_remove_selected_resources(
         str(editable_environment.resolve()),
         binding.version,
     ]
+
+
+@pytest.mark.system
+@pytest.mark.skipif(sys.platform != "linux", reason="Native setup smoke is Linux-only.")
+def test_native_reinstall_reopens_selected_conversation(tmp_path: Path) -> None:
+    """Retain a real native chat and its worktree while replacing runtime authority."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    setup = Path(
+        os.environ.get(
+            "LTCOOK_NATIVE_SETUP", str(ROOT / "dist/ltcook-setup-linux-x86_64")
+        )
+    ).resolve()
+    if not setup.is_file():
+        pytest.skip("Build the Linux native setup before running this system smoke.")
+
+    class OllamaFixture(BaseHTTPRequestHandler):
+        def _json(self, body: dict[str, object]) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self) -> None:
+            if self.path == "/api/version":
+                self._json({"version": "fixture"})
+            elif self.path == "/api/tags":
+                self._json(
+                    {
+                        "models": [
+                            {"name": "ltcook-bonsai-2-27b-ctx65536:latest"},
+                            {"name": "retention-fixture"},
+                        ]
+                    }
+                )
+            else:
+                self.send_error(404)
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/api/show":
+                self._json({"modelfile": "PARAMETER num_ctx 65536\n"})
+                return
+            self.send_error(404)
+
+        def log_message(self, _format: str, *args: object) -> None:
+            pass
+
+    home, commands = tmp_path / "home", tmp_path / "commands"
+    home.mkdir()
+    commands.mkdir()
+    repository = tmp_path / "fixture-repo"
+    repository.mkdir()
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key
+        not in {
+            "CODEX_HOME",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "VIRTUAL_ENV",
+            "UV_PROJECT_ENVIRONMENT",
+        }
+        and not key.startswith(("LTCOOK_", "PASEO_", "PI_", "OPENAI_", "ANTHROPIC_"))
+    }
+    environment.update(
+        HOME=str(home),
+        USERPROFILE=str(home),
+        XDG_DATA_HOME=str(home / "data"),
+        XDG_CONFIG_HOME=str(home / "config"),
+        XDG_CACHE_HOME=str(home / "cache"),
+        XDG_STATE_HOME=str(home / "state"),
+        PATH=str(commands) + os.pathsep + environment.get("PATH", ""),
+        LTCOOK_SERVICE_CONNECTION="direct",
+        LTCOOK_BROWSER_ENABLED="false",
+        LTCOOK_MODEL_LOCAL_CPU="retention-fixture",
+        LTCOOK_MODEL_TINY_LOCAL="retention-fixture",
+        PI_OFFLINE="1",
+    )
+
+    def run(*args: str, cwd: Path = tmp_path, timeout: int = 120) -> str:
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    run("git", "init", "-b", "main", cwd=repository)
+    (repository / "README.md").write_text("Local retention fixture\n")
+    run("git", "add", "README.md", cwd=repository)
+    run(
+        "git",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "Fixture",
+        cwd=repository,
+    )
+    authority = installation_directory("ltcook", environment=environment)
+    install = (
+        str(setup),
+        "--yes",
+        "--skip-setup",
+        "--command-directory",
+        str(commands),
+    )
+
+    def start(generation: UUID) -> None:
+        with socket.socket() as api, socket.socket() as paseo:
+            for listener in (api, paseo):
+                listener.bind(("127.0.0.1", 0))
+            environment.update(
+                LTCOOK_API_LISTEN=f"127.0.0.1:{api.getsockname()[1]}",
+                LTCOOK_PASEO_LISTEN=f"127.0.0.1:{paseo.getsockname()[1]}",
+            )
+        run(
+            "ltcook",
+            "launch",
+            "runtime",
+            "--restart-instance-id",
+            str(uuid4()),
+            "--restart-generation",
+            str(generation),
+            "--detach-runtime",
+        )
+
+    bun = shutil.which(os.environ.get("BUN", "bun"), path=environment["PATH"])
+    assert bun, "Bun is required for the native Paseo system fixture."
+    client = (bun, "tests/runtime/system/conversation-retention.ts")
+    try:
+        scripted_provider = ThreadingHTTPServer(("127.0.0.1", 11434), OllamaFixture)
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            pytest.skip(
+                "Run the native retention test with an isolated Ollama loopback port."
+            )
+        raise
+    with scripted_provider as provider:
+        environment["LTCOOK_OLLAMA_ENDPOINT"] = (
+            f"http://127.0.0.1:{provider.server_port}"
+        )
+        serving = Thread(target=provider.serve_forever)
+        serving.start()
+        try:
+            run(*install, timeout=600)
+            previous = inspect_installation(authority, app_id="ltcook").require_usable()
+            assert (
+                previous
+                and previous.placement.appdata_dir
+                and previous.placement.state_dir
+            )
+            deployment = previous.placement.appdata_dir / "deployment"
+            pi_home = deployment / "pi"
+            start(previous.generation_id)
+            try:
+                created = json.loads(
+                    run(
+                        *client,
+                        "create",
+                        environment["LTCOOK_PASEO_LISTEN"],
+                        str(repository),
+                        str(pi_home),
+                        cwd=ROOT,
+                    )
+                )
+            finally:
+                run("ltcook", "stop")
+            worktree = Path(created["directory"])
+            broken = deployment / "paseo/agents/unreadable-fixture.json"
+            broken.write_bytes(b"malformed retained agent")
+            removed_runtime = (
+                previous.placement.state_dir / ".ltcook-runtime/owner.json"
+            )
+            preview = json.loads(
+                run(
+                    "ltcook",
+                    "app",
+                    "uninstall",
+                    "--dry-run",
+                    "--json",
+                    "--keep",
+                    "conversations",
+                )
+            )
+            assert str(worktree) in {target["path"] for target in preview["preserved"]}
+            run("ltcook", "app", "uninstall", "--yes", "--keep", "conversations")
+            _wait_for_removal(authority, "ltcook")
+            assert not removed_runtime.exists()
+            assert not (deployment / "runtime.json").exists()
+            assert broken.read_bytes() == b"malformed retained agent"
+            assert (
+                worktree / "uncommitted.txt"
+            ).read_text() == "Keep working copy changes.\n"
+            for record in (deployment / "paseo/agents").rglob("*.json"):
+                assert b"old-fixture-launch-token" not in record.read_bytes()
+
+            run(*install, timeout=600)
+            current = inspect_installation(authority, app_id="ltcook").require_usable()
+            assert current and current.generation_id != previous.generation_id
+            assert json.loads(removed_runtime.read_text()) == {
+                "generation": str(current.generation_id),
+                "owner": None,
+            }
+            start(current.generation_id)
+            try:
+                run(
+                    *client,
+                    "reopen",
+                    environment["LTCOOK_PASEO_LISTEN"],
+                    str(repository),
+                    str(pi_home),
+                    created["agentId"],
+                    cwd=ROOT,
+                )
+                (quarantined,) = broken.parent.glob(broken.name + ".unreadable-*")
+                assert quarantined.read_bytes() == b"malformed retained agent"
+            finally:
+                run("ltcook", "stop")
+        finally:
+            provider.shutdown()
+            serving.join()

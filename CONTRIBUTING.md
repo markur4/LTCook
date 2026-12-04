@@ -326,11 +326,12 @@ formats and caches. Do not add migration code, compatibility readers, aliases or
 dual implementations. Reject unsupported saved state unchanged and give explicit
 reset or reinstall guidance.
 
-Reinstall local LTCook instances as clean installations. Remove the previous
-instance's LTCook-owned program, configuration, credentials, sessions, histories,
-caches and records before installing the current version. Do not retain, archive,
-migrate or keep references to old versions or their data. Independent
-installations, shared services and external workspaces are outside the instance.
+Reinstall local LTCook instances as clean installations. Retire the old
+program, installation authority, and runtime state. Uninstall can explicitly
+retain configuration and native conversations, including referenced managed
+worktrees, for the current readers. The installation can start with empty
+history when retained files are unreadable. Independent installations,
+shared services, and external workspaces are outside the instance.
 
 - Keep changes focused and follow the [repository layout](docs/Development.md#repository-routing).
   Ask before creating a top-level directory if an existing owner fits.

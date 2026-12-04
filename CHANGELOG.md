@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Keep native conversations and their referenced managed worktrees through an
+  opt-in fresh reinstall. Interactive uninstall offers the choice, and
+  `--keep conversations` selects it for dry runs and unattended removal.
+
 - Offer qualified Teams when creating new managed Codex conversations. Default
   and Default Minimal contribute Leader instructions alongside native Codex
   resources. Drafts show which Team resources stock Codex cannot apply.
