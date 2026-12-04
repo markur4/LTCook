@@ -72,26 +72,29 @@ async function run(signal, command, args, cwd, env = process.env) {
   let cancel;
   try {
     await new Promise((done, fail) => {
-      cancel = () => {
-        if (child.pid === undefined) {
-          fail(signal.reason);
+      let settling = false;
+      const finish = async (commandError) => {
+        if (settling) return;
+        settling = true;
+        try {
+          // A command can exit before the other processes in its group.
+          if (managesBuildGroups && child.pid !== undefined) await stopBuildGroup(child.pid);
+        } catch (error) {
+          child.unref();
+          if (commandError) console.error(commandError);
+          fail(error);
           return;
         }
-        stopBuildGroup(child.pid).then(
-          () => fail(signal.reason),
-          (error) => {
-            child.unref();
-            fail(error);
-          },
-        );
+        const error = commandError ?? signal.reason;
+        if (error) fail(error);
+        else done();
       };
-      child.once('error', (error) => {
-        if (!signal.aborted) fail(error);
-      });
+      cancel = () => void finish(signal.reason);
+      child.once('error', finish);
       child.once('close', (code, childSignal) => {
-        if (signal.aborted) return;
-        if (code === 0) done();
-        else fail(new Error(`${command} exited with ${childSignal ?? code}`));
+        void finish(
+          code === 0 ? undefined : new Error(`${command} exited with ${childSignal ?? code}`),
+        );
       });
       signal.addEventListener('abort', cancel, { once: true });
     });

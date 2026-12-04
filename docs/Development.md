@@ -1271,10 +1271,11 @@ After the build, remove the empty parent with `rmdir -- "$scratch_parent"`.
 The builder removes its scratch on success, on failure, and after stopping its
 subprocesses on Linux cancellation. The command output carries build diagnostics.
 Set `LTCOOK_PASEO_KEEP_SCRATCH=1` before a run to retain the scratch on failure or
-cancellation. The builder prints its path when it retains scratch. A forced kill
-can bypass cleanup. Before removing such a directory, confirm its exact path and
-ownership and that the build and its subprocesses have exited. A shared temporary
-directory can hold scratch from concurrent builds.
+cancellation. The builder also retains scratch if it cannot confirm all build
+processes have exited. In either case it prints the directory's path. A forced
+kill can bypass cleanup. Before removing an abandoned directory, confirm its
+exact path and ownership and that the build and its subprocesses have exited.
+A shared temporary directory can hold scratch from concurrent builds.
 
 `just build-native` uses the exact committed tree and `uv.lock`, builds assets
 inside its private export and calls the SDK snapshot/native APIs. It emits
