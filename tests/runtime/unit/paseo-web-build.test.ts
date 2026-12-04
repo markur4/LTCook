@@ -11,6 +11,7 @@ const builder = fileURLToPath(new URL('../../../paseo-patches/build.mjs', import
 const downloadFixture = `#!/bin/sh
 set -eu
 printf 'download in progress' > source.tar.gz
+printf 'download tool cache' > "$TMPDIR/download.cache"
 if [ "$BUILD_TEST_MODE" = fail ]; then
   echo 'download fixture failed' >&2
   exit 23
@@ -107,6 +108,7 @@ describe.skipIf(process.platform !== 'linux')('Paseo web build scratch', () => {
       const retained = join(root, 'scratch', entries[0]);
       expect(await debug.stderr).toContain(`Paseo build scratch retained at ${retained}`);
       expect(await readFile(join(retained, 'source.tar.gz'), 'utf8')).toBe('download in progress');
+      expect(await readFile(join(retained, 'download.cache'), 'utf8')).toBe('download tool cache');
     });
   });
 

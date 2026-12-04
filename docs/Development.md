@@ -1267,9 +1267,10 @@ scratch_parent=$(mktemp -d /var/tmp/ltcook-paseo-build.XXXXXXXX)
 TMPDIR="$scratch_parent" bun run build:paseo-web
 ```
 
-The builder removes its scratch on success, on failure, and after stopping its
-subprocesses on Linux cancellation. The command output carries build diagnostics.
-After the build, inspect the private parent for tool caches before removing it.
+The builder gives its subprocesses the same private temporary directory and
+removes it on success, on failure, and after stopping those subprocesses on
+Linux cancellation. The command output carries build diagnostics. After the
+build, inspect the private parent for caches before removing it.
 Set `LTCOOK_PASEO_KEEP_SCRATCH=1` before a run to retain the scratch on failure or
 cancellation. The builder also retains scratch if it cannot confirm all build
 processes have exited. In either case it prints the directory's path. A forced

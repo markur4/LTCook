@@ -60,7 +60,7 @@ async function stopBuildGroup(pid) {
   }
 }
 
-async function run(signal, command, args, cwd, env = process.env) {
+async function run(signal, command, args, cwd, env) {
   signal.throwIfAborted();
   const child = spawn(command, args, {
     cwd,
@@ -147,7 +147,8 @@ async function build(signal) {
   }
 
   signal.throwIfAborted();
-  const scratch = await mkdtemp(join(tmpdir(), 'ltcook-paseo-web-'));
+  const scratch = await mkdtemp(join(resolve(tmpdir()), 'ltcook-paseo-web-'));
+  const environment = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch };
   let stage;
   let failure;
   try {
@@ -161,15 +162,22 @@ async function build(signal) {
         'source.tar.gz',
       ],
       scratch,
+      environment,
     );
     if (sha256(await readFile(join(scratch, 'source.tar.gz'))) !== archiveSha256) {
       throw new Error('Paseo source archive checksum mismatch');
     }
     const source = join(scratch, `paseo-${revision}`);
-    await run(signal, 'tar', ['-xzf', 'source.tar.gz'], scratch);
-    await run(signal, 'git', ['apply', ...patches.map((patch) => fileURLToPath(patch))], source);
+    await run(signal, 'tar', ['-xzf', 'source.tar.gz'], scratch, environment);
+    await run(
+      signal,
+      'git',
+      ['apply', ...patches.map((patch) => fileURLToPath(patch))],
+      source,
+      environment,
+    );
     const env = {
-      ...process.env,
+      ...environment,
       CI: '1',
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
       EXPO_NO_TELEMETRY: '1',
