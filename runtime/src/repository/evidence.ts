@@ -53,6 +53,7 @@ export class RepositorySourceReader {
   constructor(
     private readonly workspace: RepositoryWorkspace,
     private readonly options: {
+      openSource?: (file: string) => Promise<import('node:fs/promises').FileHandle>;
       preserveLineEndings?: boolean;
       allowEmpty?: boolean;
       maxSourceBytes?: number;
@@ -64,7 +65,7 @@ export class RepositorySourceReader {
     signal: AbortSignal,
   ): Promise<CapturedSource | EvidenceFailure> {
     const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-    const file = await open(target.absolute, flags);
+    const file = await (this.options.openSource?.(target.absolute) ?? open(target.absolute, flags));
     try {
       const identity = await file.stat({ bigint: true });
       if (

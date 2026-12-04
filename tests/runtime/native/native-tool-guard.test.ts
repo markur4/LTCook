@@ -233,6 +233,7 @@ test.skipIf(process.platform !== 'linux')(
           });
           return Response.json({});
         }
+        if (resource === '/v1/inspect') return new Response(null, { status: 403 });
         if (resource === '/v1/workflow/native-policy') {
           const requestBody = (await request.json()) as { admission?: (typeof admissions)[number] };
           expect(requestBody).toMatchObject({
@@ -285,6 +286,8 @@ test.skipIf(process.platform !== 'linux')(
         registerTool(tool: Parameters<ExtensionAPI['registerTool']>[0]) {
           registeredTools.set(tool.name, tool);
         },
+        getActiveTools: () => [],
+        setActiveTools() {},
       } as unknown as ExtensionAPI;
       await activate(pi, () => ({ resources: [], diagnostics: [] }));
       const guard = handlers.get('tool_call')![0]!;
@@ -296,10 +299,7 @@ test.skipIf(process.platform !== 'linux')(
       const registered = registeredTools.get('ltcook_team');
       if (!registered) throw new Error('Coordination tool was not registered');
       expect(registeredTools.has('ltcook_ried')).toBe(true);
-      expect(registeredTools.has('ltcook_explore_file')).toBe(false);
-      expect(await call('ltcook_explore_file', { file: 'fixture.json' })).toMatchObject({
-        block: true,
-      });
+      expect(registeredTools.get('ltcook_explore_file')?.defaultActive).toBe(false);
       expect(
         Value.Check(registered.parameters, {
           command: {
@@ -760,8 +760,8 @@ test('evaluation standing context requires matching authenticated runtime scope 
           reason: 'Fixture permits bounded investigation.',
           guidance: 'Chat',
         });
-      if (new URL(request.url).pathname === '/v1/tool/authorize')
-        return Response.json({ allowed: false });
+      if (['/v1/tool/authorize', '/v1/inspect'].includes(new URL(request.url).pathname))
+        return Response.json({ allowed: false }, { status: 403 });
       observed.push(body);
       return body.kind === 'scope.request'
         ? Response.json(confirmation, { status })

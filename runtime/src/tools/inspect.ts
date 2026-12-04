@@ -236,6 +236,7 @@ export function createInspectTool(
           preserveLineEndings: true,
           allowEmpty: true,
           maxSourceBytes,
+          openSource: context.openWorkspaceFile,
         });
         const snapshot = await reader.readSnapshot(input.file, context.signal);
         if (typeof snapshot === 'string')

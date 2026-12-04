@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Offer Inspect in managed Pi when the current checkout allows file reads and
+  Inspect is enabled. [#248](https://github.com/markur4/LTCook/issues/248)
+
 - Migrate coordination databases from schema 4 to schema 5 on runtime startup,
   preserving existing records and rejecting invalid migrations transactionally.
 

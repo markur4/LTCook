@@ -189,6 +189,10 @@ export class WorkspaceMcp {
     this.descriptors.push(...this.workflowTools);
   }
 
+  async inspectEnabled(workspaceRoot: string): Promise<boolean> {
+    return (await this.resolveInspectEnabled?.(workspaceRoot).catch(() => false)) ?? true;
+  }
+
   async grant(
     agentId: string,
     cwd: string,
@@ -206,7 +210,7 @@ export class WorkspaceMcp {
       (!deliveryOnly || workflowManaged) &&
       workspaceFileAccess &&
       this.descriptors.some(({ name }) => name === INSPECT_TOOL_NAME) &&
-      ((await this.resolveInspectEnabled?.(workspaceRoot).catch(() => false)) ?? true);
+      (await this.inspectEnabled(workspaceRoot));
     // > Inspect resolution can outlast a checkout transition. Validate before replacing a grant.
     if (
       workflowManaged &&

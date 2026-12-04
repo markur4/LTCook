@@ -597,7 +597,11 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
                       await activate(
                         pi,
                         () => guidance!.inspection,
-                        { nativeSessionId: sessionManager.getSessionId(), servers: mcpServers },
+                        {
+                          nativeSessionId: sessionManager.getSessionId(),
+                          servers: mcpServers,
+                          noTools: parsed.noTools,
+                        },
                         !parsed.noTools
                           ? {
                               ...(builtinSelected('bash') && {

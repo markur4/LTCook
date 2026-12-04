@@ -1,3 +1,4 @@
+import { readInspectGuidance } from './native-guidance.js';
 import type { GuidanceInspection } from '../guidance-api/index.js';
 import {
   createBashToolDefinition,
@@ -177,7 +178,11 @@ function registerManagedPiFileTools(
 export default async function activate(
   pi: ExtensionAPI,
   inspection?: () => GuidanceInspection,
-  catalog?: { nativeSessionId: string; servers: readonly { name: string; config: unknown }[] },
+  catalog?: {
+    nativeSessionId: string;
+    servers: readonly { name: string; config: unknown }[];
+    noTools?: boolean;
+  },
   outputSources?: Parameters<typeof installPiToolOutputCompression>[2],
 ): Promise<void> {
   const nativeAgentId = process.env.LTCOOK_NATIVE_AGENT_ID;
@@ -204,22 +209,39 @@ export default async function activate(
     pathname: string,
     payload: Record<string, unknown>,
     timeoutMs = 3000,
-  ): Promise<Response> =>
-    fetch(`${endpoint}${pathname}`, {
-      signal: globalThis.AbortSignal.timeout(
-        pathname === '/v1/ried' ? 30000 : timeoutMs,
-      ) as NonNullable<Parameters<typeof fetch>[1]>['signal'],
+    signal?: AbortSignal,
+  ): Promise<Response> => {
+    const timeout = AbortSignal.timeout(pathname === '/v1/ried' ? 30000 : timeoutMs);
+    return fetch(`${endpoint}${pathname}`, {
+      signal: (signal ? AbortSignal.any([timeout, signal]) : timeout) as NonNullable<
+        Parameters<typeof fetch>[1]
+      >['signal'],
       method: 'POST',
       redirect: 'error',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ sessionId, nativeAgentId, ...payload }),
     });
+  };
   const evaluation = Boolean(process.env.LTCOOK_EVAL_ARM);
   const hostedEvaluation = evaluation
     ? readPaseoHostedModel(process.env.LTCOOK_EVAL_HOSTED)
     : undefined;
   const managedWorkflow = !evaluation && !bugScan;
   const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
+  const inspectTool = managedWorkflow && !catalog?.noTools ? createInspectTool() : undefined;
+  const inspectRequest = (policy: ManagedNativePolicy, toolArgs?: unknown, signal?: AbortSignal) =>
+    rpc(
+      '/v1/inspect',
+      {
+        cwd: policy.workspaceRoot,
+        policyRevision: policy.revision,
+        accessKey: policy.accessKey,
+        workspaceIdentity: policy.workspaceIdentity,
+        toolArgs,
+      },
+      toolArgs === undefined ? 3000 : 125_000,
+      signal,
+    );
   const policyError = 'LTCook workflow policy is unavailable or has changed. Start a new turn.';
   type NativeWork = { id: string; cwd: string; receipt?: string };
   let turnPolicy: ManagedNativePolicy | undefined;
@@ -582,6 +604,23 @@ export default async function activate(
     }
     return undefined;
   });
+  if (inspectTool)
+    pi.registerTool({
+      name: inspectTool.name,
+      label: 'Explore file',
+      description: inspectTool.description,
+      parameters: inspectTool.inputSchema,
+      defaultActive: false,
+      async execute(_id, input, signal, _update, context) {
+        const response = await inspectRequest(await currentPolicy(context.cwd), input, signal);
+        const result = await response.json();
+        if (!response.ok) {
+          const message = result && typeof result === 'object' && 'error' in result && result.error;
+          throw new Error(typeof message === 'string' ? message : 'Inspect is unavailable.');
+        }
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+      },
+    });
   pi.on('before_agent_start', async (event, context) => {
     if (managedWorkflow) {
       turnPolicy = undefined;
@@ -591,10 +630,21 @@ export default async function activate(
         const { work, admitted } = await admit(policy, 'prompt');
         turnWork = work;
         turnPolicy = admitted;
+        const inspectOffered =
+          inspectTool &&
+          (await inspectRequest(admitted).then(
+            (response) => response.ok,
+            () => false,
+          ));
+        if (inspectTool) {
+          const tools = pi.getActiveTools().filter((name) => name !== inspectTool.name);
+          pi.setActiveTools(inspectOffered ? [...tools, inspectTool.name] : tools);
+        }
         return {
           systemPrompt: [
             appendNativeModeGuidance(event.systemPrompt, admitted),
             admitted.documentEdits?.text,
+            inspectOffered ? readInspectGuidance() : undefined,
           ]
             .filter(Boolean)
             .join('\n\n'),
@@ -762,8 +812,8 @@ export default async function activate(
   pi.on('tool_call', async (event, ctx) => {
     if (passWorktree && path.resolve(ctx.cwd) !== passWorktree)
       return { block: true, reason: 'The native session is outside its assigned Pass checkout.' };
-    if (event.toolName === INSPECT_TOOL_NAME)
-      return { block: true, reason: 'This managed session has no file explorer read grant.' };
+    if (event.toolName === INSPECT_TOOL_NAME && !inspectTool)
+      return { block: true, reason: 'Inspect is unavailable in this managed session.' };
     if (bugScan && !['read', 'write', 'edit', 'ltcook_team'].includes(event.toolName))
       return {
         block: true,

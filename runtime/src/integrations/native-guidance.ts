@@ -76,7 +76,7 @@ export async function managedProjectContext(workspace: string) {
   return [];
 }
 
-/** Managed Pi lacks the workspace file-read grant for Inspect. */
+/** Inspect guidance is supplied per turn when the verified checkout offers it. */
 export function nativePiIncludesCoreGuidance(resourcePath: string): boolean {
   return resourcePath !== INSPECT_GUIDANCE;
 }
@@ -140,7 +140,7 @@ export class NativeGuidance {
     const names = new Map<string, string>();
     for (const resource of resources) {
       const file = resource.url.startsWith('file:') ? fileURLToPath(resource.url) : resource.path;
-      // > Managed Pi has no workspace file-read grant for Inspect.
+      // > Inspect is offered after managed turn admission and checkout verification.
       const applicable =
         resource.scope === 'core'
           ? nativePiIncludesCoreGuidance(resource.path)

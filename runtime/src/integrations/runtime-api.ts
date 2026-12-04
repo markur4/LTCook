@@ -880,6 +880,7 @@ export class RuntimeApi {
             runtime,
             catalog: this.workspaceTools?.catalog,
             registeredWorkspace: (id) => this.activation.registeredWorkspace(id),
+            inspectEnabled: (root) => this.workspaceTools?.mcp?.inspectEnabled(root),
           });
         },
       };

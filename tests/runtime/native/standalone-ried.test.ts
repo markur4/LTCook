@@ -5,6 +5,14 @@ import { join, resolve } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { createPiRpcRuntime } from '../../../runtime/src/integrations/pi-rpc.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
+import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
+import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
+import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
+import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
+import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
+import { createInspectTool } from '../../../runtime/src/tools/inspect.js';
+import type { RuntimeController } from '../../../runtime/src/workflow-api/index.js';
+import { freePort } from './native-boundary-fixtures.js';
 
 const environment = { ...process.env };
 const originalCwd = process.cwd();
@@ -215,5 +223,136 @@ test('standalone Pi exposes Inspect and its guidance for eligible trusted sessio
     expect(JSON.stringify(result.content)).toContain('authorized-inspect-value');
   } finally {
     await trusted.dispose();
+  }
+});
+
+test('managed native Pi offers Inspect only for the current enabled checkout', async () => {
+  const f = fixture();
+  const agentId = 'inspect-pi';
+  const sessionId = 'inspect-session';
+  const master = 'inspect-fixture';
+  const toolName = 'ltcook_explore_file';
+  const workspace = await openRepositoryWorkspace(f.workspace);
+  mkdirSync(join(f.root, 'guidance'));
+  writeFileSync(join(workspace.root, 'fixture.json'), '{\n  "nested": { "values": [42, 43] }\n}\n');
+  writeFileSync(join(f.other, 'private.json'), '{"value":"outside"}');
+  const policy = {
+    managed: true,
+    sessionId,
+    mode: 'chat',
+    revision: 1,
+    workspaceRoot: workspace.root,
+    workspaceIdentity: workspace.identity,
+    access: { kind: 'read-only' },
+    accessKey: 'read-only',
+    reason: 'Read-only fixture checkout',
+    guidance: 'Investigate the fixture.',
+  } as const;
+  let enabled = true;
+  let granted = true;
+  let authorizedRevision = policy.revision as number;
+  const controller = {
+    isAgentBound: (id, nativeId) => id === sessionId && nativeId === agentId,
+    managedSessionForAgent: (id) => (id === agentId ? sessionId : undefined),
+    nativeWorkflowPolicy: () => policy,
+    execute: async () => undefined,
+    authorizeTool: (id, nativeId, name, _input, context) => {
+      const current =
+        id === sessionId &&
+        nativeId === agentId &&
+        context?.cwd === workspace.root &&
+        context.workspaceIdentity === workspace.identity &&
+        context.policyRevision === authorizedRevision;
+      return name === 'read' || (name === toolName && granted && current)
+        ? { allowed: true, reason: 'Read fixture', workspaceRoot: workspace.root }
+        : { allowed: false, reason: 'Fixture grant is no longer current' };
+    },
+  } satisfies Partial<RuntimeController>;
+  const authority = `127.0.0.1:${await freePort()}`;
+  const api = new RuntimeApi(
+    controller as RuntimeController,
+    master,
+    authority,
+    new SessionActivation(),
+  );
+  api.setWorkspaceMcp(
+    new WorkspaceMcp(
+      new ToolCatalog([createInspectTool()]),
+      authority,
+      undefined,
+      undefined,
+      undefined,
+      async (root) => enabled && root === workspace.root,
+    ),
+  );
+  try {
+    Object.assign(process.env, {
+      LTCOOK_JS_ROOT: resolve(import.meta.dir, '../../..'),
+      LTCOOK_GUIDANCE_DIR: join(f.root, 'guidance'),
+      LTCOOK_SHARED_SKILLS_DIR: '',
+      LTCOOK_NATIVE_AGENT_ID: agentId,
+      LTCOOK_SESSION_ID: sessionId,
+      LTCOOK_MEMBER_KEY: 'session-owner',
+      LTCOOK_TEAM_INSTANCE_ID: '',
+      LTCOOK_TEAM_ID: '',
+      LTCOOK_TEAM: '',
+      LTCOOK_RUNTIME_API_URL: await api.listen(),
+      LTCOOK_AGENT_API_TOKEN: agentBearer(master, agentId),
+    });
+    const native = await createPiRpcRuntime(['--offline', '--no-session']);
+    try {
+      const { session } = native;
+      const startTurn = () =>
+        session.extensionRunner.emitBeforeAgentStart(
+          { messageType: 'user', prompt: 'Read the fixture.' },
+          { cwd: workspace.root, customPrompt: 'Fixture prompt.' },
+        );
+      const context = session.extensionRunner.createContext();
+      const tool = session.getToolDefinition(toolName);
+      if (!tool) throw new Error('Inspect schema was not registered in managed Pi');
+      const inspect = (file: string) =>
+        tool.execute(
+          'inspect-fixture',
+          { file, mode: 'get', paths: ['$.nested.values[*]'], limit: 1 },
+          undefined,
+          undefined,
+          context,
+        );
+      const turn = await startTurn();
+      expect(session.getActiveToolNames()).toContain(toolName);
+      expect(turn.systemPromptOptions.forceSystemPrompt).toContain(toolName);
+      expect((await inspect('fixture.json')).details).toMatchObject({
+        file: 'fixture.json',
+        format: 'json',
+        outputOmitted: true,
+        entries: [{ value: 42, span: { startLine: 2, endLine: 2 } }],
+      });
+      await expect(inspect('../other/private.json')).rejects.toThrow('authorized workspace');
+      authorizedRevision++;
+      await expect(inspect('fixture.json')).rejects.toThrow('unavailable for this checkout');
+      authorizedRevision--;
+      granted = false;
+      await expect(inspect('fixture.json')).rejects.toThrow('unavailable for this checkout');
+      granted = true;
+      enabled = false;
+      await expect(inspect('fixture.json')).rejects.toThrow('unavailable for this checkout');
+      const disabled = await startTurn();
+      expect(session.getActiveToolNames()).not.toContain(toolName);
+      expect(disabled.systemPromptOptions.forceSystemPrompt).not.toContain(toolName);
+      const read = session.getToolDefinition('read');
+      if (!read) throw new Error('Native read was not registered');
+      const result = await read.execute(
+        'ordinary-read',
+        { path: 'fixture.json' },
+        undefined,
+        undefined,
+        context,
+      );
+      expect(JSON.stringify(result.content)).toContain('values');
+    } finally {
+      await native.dispose();
+    }
+  } finally {
+    await api.close();
   }
 });
