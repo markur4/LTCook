@@ -1061,6 +1061,11 @@ Design and Plan narrow access for the next turn. Tracked commands must settle
 before switching Modes. Detached host jobs can continue independently. Approved
 Passes use their assigned checkout and current Task permissions.
 
+In a managed Codex conversation, select **Codex permission details** in the
+**LTCook Mode** menu. Paseo shows the approval policy, reviewer, sandbox, and
+profile reported by Codex at thread start or resume. It labels the last turn
+request separately. Missing native evidence appears as unknown.
+
 The CLI can also open a managed Codex Leader with
 `ltcook planning open-codex --session SESSION --workspace ROOT`. Managed Pi and
 Codex use the same Core workflow state. Managed native permissions require

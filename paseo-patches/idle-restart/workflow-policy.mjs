@@ -393,6 +393,12 @@ export function guardCodexRequests(session, client) {
           if (typeof result?.turn?.id !== 'string') throw new Error(unavailable);
           resolveNativeId(result.turn.id);
         }
+        session.ltcookCodexPermissionRequest = {
+          policy: input.approvalPolicy,
+          reviewer: input.approvalsReviewer,
+          profile,
+        };
+        session.cachedRuntimeInfo = null;
         return result;
       } catch (error) {
         resolveNativeId?.(undefined);
@@ -416,6 +422,16 @@ export function guardCodexRequests(session, client) {
       throw new Error(unavailable);
     }
     scopedThreadId = result.thread.id;
+    session.ltcookCodexPermissionObservation = {
+      source: method === 'thread/resume' ? 'resume' : 'start',
+      policy: result.approvalPolicy,
+      reviewer: result.approvalsReviewer,
+      sandbox: result.sandbox?.type,
+      profile: result.activePermissionProfile.id,
+      parentProfile: result.activePermissionProfile.extends ?? undefined,
+    };
+    session.ltcookCodexPermissionRequest = undefined;
+    session.cachedRuntimeInfo = null;
     return result;
   };
 }

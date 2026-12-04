@@ -337,6 +337,12 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('set', 'viewport', '1440', '1000');
   await openAgent(codexId);
   await browser('wait', '[aria-label="LTCook Mode: Chat"]');
+  await clickButton('LTCook Mode: Chat');
+  await browser('find', 'text', 'Codex permission details', 'click', '--exact');
+  await browser('wait', '--text', 'Confirmed at thread start');
+  const permissions = await browser('snapshot');
+  assert.match(permissions, /policy never · reviewer user · sandbox [a-z]+ · profile /i);
+  assert.match(permissions, /Last turn request · policy never · reviewer user · profile /);
   await browser('wait', '--text', 'Verified writable managed Chat leader');
   await showNativeFeatures();
   assert.doesNotMatch(

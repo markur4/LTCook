@@ -198,6 +198,23 @@ function patchCodex(source, options) {
     '    async getCurrentMode()',
     `        if (this.ltcookLaunchPolicy && codexReadOnlyConfigured(this)) return "read-only";`,
   );
+  source = replaceOnce(
+    source,
+    `            extra: this.resolvedCollaborationMode
+                ? { collaborationMode: this.resolvedCollaborationMode.name }
+                : undefined,`,
+    `            extra: this.ltcookLaunchPolicy
+                ? {
+                    ...(this.resolvedCollaborationMode && { collaborationMode: this.resolvedCollaborationMode.name }),
+                    ltcookCodexPermissions: {
+                        observed: this.ltcookCodexPermissionObservation,
+                        turnRequest: this.ltcookCodexPermissionRequest,
+                    },
+                }
+                : this.resolvedCollaborationMode
+                    ? { collaborationMode: this.resolvedCollaborationMode.name }
+                    : undefined,`,
+  );
   source = addAtOpening(
     source,
     '    async applyOptions(options)',
