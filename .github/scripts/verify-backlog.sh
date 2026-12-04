@@ -61,10 +61,19 @@ def governing_text(document):
 
 try:
     backlog = read_at(head, "BACKLOG.md")
-    original = governing_text(read_at(base, "BACKLOG.md"))
-    eligible = original is not None and original == governing_text(backlog)
 except (subprocess.CalledProcessError, UnicodeError):
-    eligible = False
+    if action == "classify":
+        print("normal")
+        sys.exit(0)
+    sys.exit("Backlog is missing or could not be read as UTF-8.")
+
+eligible = False
+if action in ("classify", "check"):
+    try:
+        original = governing_text(read_at(base, "BACKLOG.md"))
+        eligible = original is not None and original == governing_text(backlog)
+    except (subprocess.CalledProcessError, UnicodeError):
+        pass
 
 if action == "classify":
     print("bookkeeping" if eligible else "normal")

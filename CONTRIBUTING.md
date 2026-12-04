@@ -236,7 +236,7 @@ result, search for the created issue before retrying. Preserve source evidence
 until the issue exists and covers its scope. Link related work in both issues
 when useful.
 
-Use the repository's work item template for findings. Keep the existing priority,
+Use the repository’s [Work item form](.github/ISSUE_TEMPLATE/work-item.yml) for findings. Keep the existing priority,
 effort, and type format. Record concrete evidence and preserve useful detail. Do
 not require new reproduction before transferring findings already supported by
 recorded evidence. Create an issue only for real, actionable work not already
@@ -275,8 +275,9 @@ succeeded or discard the only copy of a finding. If GitHub is unavailable, keep
 the finding locally as pending publication and continue independent authorized
 work.
 
-Preserve the backlog's existing report fields and Ignore exclusions. Use its
-heading format and add the canonical GitHub Issue URL to every actionable entry.
+Use the [backlog entry format](#backlog-entry) and preserve issue-number
+anchors and Ignore exclusions. Keep the heading classification and add the
+canonical GitHub Issue URL to every actionable entry.
 Keep full issue details in GitHub and concise summaries and planning context in
 the backlog.
 

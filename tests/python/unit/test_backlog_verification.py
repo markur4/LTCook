@@ -160,7 +160,7 @@ def test_invalid_bookkeeping_fails(
         (ENTRY.replace("**Revisit when:**", "**Other:**"), "ordered field"),
         (ENTRY + "- **Problem:** Duplicate.\n", "ordered field"),
         (
-            ENTRY.replace("The active work links to the operative issue.", ""),
+            ENTRY.replace(" The active work links to the operative issue.", ""),
             "Empty Expected outcome",
         ),
     ],
@@ -174,6 +174,22 @@ def test_backlog_rejects_malformed_fields(
     result = verify(backlog_repo, "check", base)
     assert result.returncode != 0
     assert message in result.stderr
+
+
+@pytest.mark.parametrize("contents", [None, b"\xff"])
+def test_validate_reports_unreadable_backlogs(
+    backlog_repo: Path, contents: bytes | None
+) -> None:
+    base = git(backlog_repo, "rev-parse", "HEAD")
+    backlog = backlog_repo / "BACKLOG.md"
+    if contents is None:
+        backlog.unlink()
+    else:
+        backlog.write_bytes(contents)
+    commit(backlog_repo)
+    result = verify(backlog_repo, "validate", base)
+    assert result.returncode != 0
+    assert "missing or could not be read as UTF-8" in result.stderr
 
 
 def test_committed_backlog_passes_structural_validation() -> None:
