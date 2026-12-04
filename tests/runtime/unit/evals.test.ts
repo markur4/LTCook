@@ -24,6 +24,7 @@ import { comparePaseoManifests } from '../../../runtime/src/evals/instruction-au
 import { evaluatePaseoComparison } from '../../../runtime/src/evals/paseo-comparison.js';
 import type { EvaluationResult } from '../../../runtime/src/evals/runner.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
+import { evaluationRoutes } from '../../../runtime/src/integrations/runtime-eval-routes.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 
 const roots: string[] = [];
@@ -727,4 +728,89 @@ describe('Paseo tool and education comparison', () => {
       ).toBe(false);
     }
   });
+});
+
+test('disabled local inference leaves explicitly local qualification pending without probing or preparing', async () => {
+  const root = await stateRoot();
+  const fail = async () => {
+    throw new Error('Unexpected local or hosted operation');
+  };
+  const engine = createEvalEngine({
+    resources: root,
+    localInferenceEnabled: false,
+    gpuModel: fail,
+    prepareModel: fail,
+    prepareHostedRelay: fail,
+  });
+  const result = await engine({
+    preset: 'behavior',
+    scenario: 'summarization',
+    setup: 'current',
+    staticOnly: false,
+    signal: new AbortController().signal,
+    runDirectory: root,
+    progress: () => {},
+  });
+  expect(result.pending).toBe(true);
+  expect(result.result).toMatchObject({
+    results: { summarization: { deferred: true } },
+  });
+});
+
+test('the implicit hosted default discards workspace context before starting the run', async () => {
+  const prior = process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE;
+  process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE = JSON.stringify({
+    requested: 'off',
+    enabled: false,
+    source: 'fixture',
+    reason: 'disabled',
+  });
+  const called = Promise.withResolvers<{ setup: string; workspaceRoot?: string }>();
+  const service = new EvalRunService(await stateRoot(), async (input) => {
+    called.resolve(input);
+    return { result: {}, trace: {} };
+  });
+  await service.initialize();
+  try {
+    const { runId } = await evaluationRoutes['/v1/evals/start'](
+      { preset: 'behavior', workspaceRoot: '/private-fixture', sessionId: 'private-session' },
+      { evaluations: service, runtime: undefined, registeredWorkspace: () => undefined },
+    );
+    const run = await called.promise;
+    expect(run.setup).toBe('synthetic');
+    expect(run.workspaceRoot).toBeUndefined();
+    await finish(service, runId);
+  } finally {
+    if (prior === undefined) delete process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE;
+    else process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE = prior;
+  }
+});
+
+test('GPU readiness recognizes the canonical tag after preparing an untagged model', async () => {
+  const name = 'summary-fixture:latest';
+  const fetchSpy = spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ models: [] }))
+    .mockResolvedValueOnce(Response.json({ models: [{ name }] }))
+    .mockResolvedValueOnce(Response.json({ modelfile: 'fixture' }))
+    .mockResolvedValueOnce(Response.json({ done: true }))
+    .mockResolvedValueOnce(
+      Response.json({ models: [{ name, digest: 'resident-fixture', size_vram: 100 }] }),
+    );
+  try {
+    const prepare = async (_endpoint: string, model: string) => {
+      expect(model).toBe('summary-fixture');
+    };
+    await expect(
+      residentGpuModel(
+        'http://127.0.0.1:11434',
+        'summary-fixture',
+        new AbortController().signal,
+        undefined,
+        async () => ({ devices: [{ id: 'fixture', label: 'Fixture GPU' }] }),
+        prepare,
+      ),
+    ).resolves.toBe('resident-fixture');
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });

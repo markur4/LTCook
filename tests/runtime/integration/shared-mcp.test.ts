@@ -1,3 +1,4 @@
+import { localInferencePolicy } from '../../../runtime/src/integrations/local-inference.js';
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
@@ -1264,7 +1265,7 @@ test('MCP summarization enforces workspace grants and cancels local Ollama reque
 
 const liveEndpoint = process.env.LTCOOK_TEST_LIVE_OLLAMA;
 
-test.skipIf(!liveEndpoint)(
+test.skipIf(!liveEndpoint || !localInferencePolicy().enabled)(
   'live summarizer inference can coexist with Bonsai',
   async () => {
     if (!liveEndpoint) throw new Error('Set an explicit local Ollama endpoint.');

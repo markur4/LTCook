@@ -94,7 +94,7 @@ function Diagnostics({
   sessionId?: string;
   teamId?: string | null;
 }) {
-  const [setup, setSetup] = useState<'current' | 'synthetic'>('current');
+  const [setup, setSetup] = useState<'current' | 'synthetic' | 'default'>('default');
   const [repetitions, setRepetitions] = useState('1');
   const [scenario, setScenario] = useState<
     'read-only' | 'no-op' | 'targeted-fix' | 'summarization'
@@ -148,12 +148,12 @@ function Diagnostics({
       const value = (await call({
         action: 'start',
         preset,
-        setup,
+        ...(setup !== 'default' ? { setup } : {}),
         repetitions: count,
         ...(!fixedCases && scenario ? { scenario } : {}),
         ...(preset === 'paseo-comparison' ? { deterministicOnly: !hosted } : {}),
-        ...(setup === 'current' && workspaceRoot ? { workspaceRoot } : {}),
-        ...(setup === 'current' && sessionId ? { sessionId } : {}),
+        ...(setup !== 'synthetic' && workspaceRoot ? { workspaceRoot } : {}),
+        ...(setup !== 'synthetic' && sessionId ? { sessionId } : {}),
       })) as { runId: string };
       setSelected(value.runId);
       setReport(undefined);
@@ -173,11 +173,17 @@ function Diagnostics({
         Interactive Plan approval is outside evaluation coverage.
       </Label>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {(['current', 'synthetic'] as const).map((value) => (
+        {(['default', 'current', 'synthetic'] as const).map((value) => (
           <Action
             key={value}
             theme={theme}
-            title={value === 'current' ? 'Current Setup' : 'Synthetic Setup'}
+            title={
+              {
+                default: 'Use runtime default',
+                current: 'Current Setup',
+                synthetic: 'Synthetic Setup',
+              }[value]
+            }
             selected={setup === value}
             onPress={() => setSetup(value)}
           />

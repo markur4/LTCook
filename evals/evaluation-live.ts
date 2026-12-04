@@ -5,10 +5,10 @@ import {
   EvalSetupSchema,
   EvalScenarioSchema,
   SummarizationGraderSchema,
-  summarizationScope,
   type EvalScenario,
   type SummarizationGrader,
 } from '../runtime/src/evals/contracts.js';
+import { prepareOllamaModel } from '../runtime/src/integrations/ollama-models.js';
 import { createEvalEngine } from '../runtime/src/evals/engine.js';
 import { EvalRunService } from '../runtime/src/evals/service.js';
 import { resolveEvaluationContext } from '../runtime/src/evals/setup.js';
@@ -41,9 +41,9 @@ const root = path.resolve(import.meta.dir, '..');
 const state = path.resolve(stateInput);
 const python = path.join(root, '.venv/bin/python');
 const teamSelection = process.env.LTCOOK_TEAM ?? 'default-minimal';
-const context = summarizationScope({ preset, scenario })
-  ? resolveEvaluationContext({ python, setup: 'current', teamSelection })
-  : undefined;
+const context = resolveEvaluationContext({ python, setup: 'current', teamSelection });
+process.env.LTCOOK_PYTHON ??= python;
+
 const service = new EvalRunService(
   state,
   createEvalEngine({
@@ -51,7 +51,10 @@ const service = new EvalRunService(
     appRoot: root,
     python,
     teamSelection,
-    summarization: context?.summarization,
+    summarization: context.summarization,
+    endpoint: context.summarization?.endpoint,
+    localInferenceEnabled: context.localInferenceEnabled === true,
+    prepareModel: prepareOllamaModel,
   }),
 );
 await service.initialize();

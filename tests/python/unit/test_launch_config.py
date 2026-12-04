@@ -545,6 +545,8 @@ def test_workspace_launch_uses_shell_provenance_before_resolving(monkeypatch, tm
             state_dir="",
             guidance_dir="",
             database="",
+            local_inference="off",
+            colgrep_mode="auto",
             ollama_endpoint="http://127.0.0.1:11434",
             tiny_local_model="fixture-model",
             local_cpu_model="global-cpu-model",
@@ -633,6 +635,8 @@ def test_production_javascript_root_defaults_under_deployment(monkeypatch, tmp_p
             state_dir="",
             guidance_dir="",
             database="",
+            local_inference="off",
+            colgrep_mode="auto",
             ollama_endpoint="http://127.0.0.1:11434",
             tiny_local_model="fixture-model",
             local_cpu_model="fixture-cpu-model",
@@ -1345,8 +1349,18 @@ def test_explicit_global_runtime_reuses_ready_owner_without_session_or_spawn(
         "/deployment/logs/backend.log",
         "/deployment/paseo/daemon.log",
         "/deployment/logs/runtime.jsonl",
+        local_inference={"requested": "off", "enabled": False},
+        colgrep_mode="auto",
     )
-    configuration = launch.LaunchConfig({"LTCOOK_TEAM": "default-minimal"}, None, None)
+    configuration = launch.LaunchConfig(
+        {
+            "LTCOOK_TEAM": "default-minimal",
+            "LTCOOK_INTERNAL_LOCAL_INFERENCE": '{"requested":"off","enabled":false}',
+            "LTCOOK_COLGREP_MODE": "auto",
+        },
+        None,
+        None,
+    )
     monkeypatch.setattr(
         launch, "_shell_environment", lambda _environment: secret_start_environment
     )
@@ -1403,7 +1417,7 @@ def test_start_persists_missing_secrets_before_the_child_uses_them(
     from ltcook.config.app import APP_RC
     from ltcook.config.bundle import LtcookConfig
 
-    shell = secret_start_environment
+    shell = {**secret_start_environment, "LTCOOK_LOCAL_INFERENCE": "off"}
     monkeypatch.setenv("LTCOOK_SHELL_PROVENANCE", json.dumps(shell))
     monkeypatch.setenv("LTCOOK_API_TOKEN", "overlay-must-not-be-used")
     captured = []
@@ -1415,6 +1429,8 @@ def test_start_persists_missing_secrets_before_the_child_uses_them(
         "/deployment/logs/backend.log",
         "/deployment/paseo/daemon.log",
         "/deployment/logs/runtime.jsonl",
+        local_inference={"requested": "off", "enabled": False},
+        colgrep_mode="auto",
     )
 
     def probe(environment):
@@ -1598,8 +1614,9 @@ def test_timeout_on_unowned_port_allows_startup(monkeypatch, tmp_path):
     assert client.probe_runtime(environment) is None
 
 
+@pytest.mark.parametrize("mode", ["on", "off"])
 def test_evaluation_context_excludes_credentials_and_does_not_write_native_state(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, mode
 ):
     for key in tuple(os.environ):
         if key.startswith(("LTCOOK_", "PI_", "PASEO_")):
@@ -1616,6 +1633,7 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
         "OPENAI_API_KEY": "evaluation-secret-sentinel",
         "ANTHROPIC_API_KEY": "evaluation-secret-sentinel",
         "LTCOOK_API_TOKEN": "evaluation-secret-sentinel",
+        "LTCOOK_LOCAL_INFERENCE": mode,
         "LTCOOK_MODEL_LOCAL_EVALS": "fixture-local-evals:latest",
         "LTCOOK_SUMMARIZER_GENERATION": '{"think":false,"options":{"num_ctx":4096,"num_predict":128,"temperature":0.1}}',
     }.items():
@@ -1627,11 +1645,19 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
     assert context["sharedSkillsDirectory"]
     assert context["guidanceDirectory"]
     assert "webConfiguration" in context
-    assert context["localEvalsModel"] == "fixture-local-evals:latest"
-    assert context["summarization"]["model"] == "hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0"
-    assert (
-        json.loads(context["summarization"]["generation"])["options"]["num_ctx"] == 4096
-    )
+    assert context["localInferenceEnabled"] is (mode == "on")
+    if mode == "on":
+        assert context["localEvalsModel"] == "fixture-local-evals:latest"
+        assert (
+            context["summarization"]["model"] == "hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0"
+        )
+        assert (
+            json.loads(context["summarization"]["generation"])["options"]["num_ctx"]
+            == 4096
+        )
+    else:
+        assert "localEvalsModel" not in context
+        assert "summarization" not in context
     assert "evaluation-secret-sentinel" not in output
     assert not list(tmp_path.rglob("models.json"))
     assert not list(tmp_path.rglob("auth.json"))
@@ -1730,6 +1756,8 @@ def test_runtime_requests_never_forward_credentials_across_redirects(
         environment = {
             "LTCOOK_API_LISTEN": f"127.0.0.1:{source.server_port}",
             "LTCOOK_API_TOKEN": "private-test-token",
+            "LTCOOK_INTERNAL_LOCAL_INFERENCE": '{"requested":"off","enabled":false}',
+            "LTCOOK_COLGREP_MODE": "auto",
             "LTCOOK_SESSION": "session",
             "LTCOOK_TEAM": "default",
         }
@@ -1746,7 +1774,10 @@ def test_runtime_requests_never_forward_credentials_across_redirects(
             eval_cli._call(environment, "/malformed")
         with pytest.raises(RuntimeClientError, match="redirect"):
             eval_cli._call(environment, "/v1/evals/list")
-        monkeypatch.setattr(launch, "probe_runtime", lambda _environment: object())
+        status = SimpleNamespace(
+            local_inference={"requested": "off", "enabled": False}, colgrep_mode="auto"
+        )
+        monkeypatch.setattr(launch, "probe_runtime", lambda _environment: status)
         config = SimpleNamespace(environment=environment, workspace_root=tmp_path)
         with pytest.raises(RuntimeClientError, match="redirect"):
             launch._open_existing_runtime(config, {})
@@ -1853,3 +1884,23 @@ def test_model_alias_settings_share_launch_precedence_and_save_only_user_values(
     )
     assert "LTCOOK_TEAM=kept-team" in user_file.read_text(encoding="utf-8")
     assert marker.read_text(encoding="utf-8") == marker_text
+
+
+def test_running_policy_conflict_requires_restart():
+    from ltcook._runtime_client import (
+        RuntimeClientError,
+        check_runtime_inference_policy,
+    )
+
+    status = SimpleNamespace(
+        local_inference={"requested": "on", "enabled": True},
+        colgrep_mode="cpu",
+    )
+    environment = {
+        "LTCOOK_INTERNAL_LOCAL_INFERENCE": '{"requested":"off","enabled":false}',
+        "LTCOOK_COLGREP_MODE": "cpu",
+    }
+    with pytest.raises(
+        RuntimeClientError, match="Restart LTCook.*LTCOOK_LOCAL_INFERENCE"
+    ):
+        check_runtime_inference_policy(status, environment)

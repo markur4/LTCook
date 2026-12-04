@@ -20,6 +20,8 @@ import { PaseoWorkspaceServices } from './integrations/paseo-workspace-services.
 import { SessionWorktrees } from './integrations/session-worktrees.js';
 import { createColgrepProvider } from './repository/providers/colgrep.js';
 import { startPaseoInstructionAudit } from './integrations/paseo-instruction-audit.js';
+import { localInferencePolicy } from './integrations/local-inference.js';
+import { prepareOllamaModel } from './integrations/ollama-models.js';
 import { createPaseoCatalog } from './integrations/paseo.js';
 import {
   repositoryIndexDiagnosticEvent,
@@ -336,6 +338,7 @@ async function run(): Promise<void> {
         ? `source:${sourceRevision}`
         : `entrypoint:${entrypointDigest}`;
     telemetry.setBuildIdentity(runningBuildIdentity, sourceRevision);
+    const localInference = localInferencePolicy();
     let summarizerModel = '';
     try {
       summarizerModel = resolveModel('local-tiny', process.env).model;
@@ -344,6 +347,7 @@ async function run(): Promise<void> {
     }
     const summarization = {
       endpoint: process.env.LTCOOK_OLLAMA_ENDPOINT ?? '',
+      prepareModel: prepareOllamaModel,
       model: summarizerModel,
       keepAlive: Number(process.env.LTCOOK_SUMMARIZER_KEEP_ALIVE ?? '-1'),
       generation: process.env.LTCOOK_SUMMARIZER_GENERATION,
@@ -358,6 +362,8 @@ async function run(): Promise<void> {
         teamSelection,
         endpoint: summarization.endpoint,
         summarization,
+        localInferenceEnabled: localInference.enabled,
+        prepareModel: prepareOllamaModel,
       }),
     );
     await evals.initialize();
@@ -379,7 +385,7 @@ async function run(): Promise<void> {
           });
       },
     });
-    repositoryIndex = colgrep.indexService;
+    repositoryIndex = process.env.LTCOOK_COLGREP_MODE === 'off' ? undefined : colgrep.indexService;
     const preferences = new ActivityPreferences(
       path.join(stateDirectory, 'activity-settings.json'),
     );
@@ -534,7 +540,7 @@ async function run(): Promise<void> {
     const deliver = managedDeliverTool(() => runtime?.delivery, stateDirectory);
     const tools = createTools(
       ried,
-      summarization,
+      localInference.enabled ? summarization : undefined,
       web,
       memory,
       colgrep,
@@ -796,7 +802,11 @@ async function run(): Promise<void> {
     api.setModelSelectionHandlers({
       async catalog({ teamSelection }) {
         const leader = leaderFor(teamSelection);
-        return catalogModelAliases(leader, await modelAliasSettings.environment());
+        return catalogModelAliases(
+          leader,
+          await modelAliasSettings.environment(),
+          localInference.enabled,
+        );
       },
       async resolve({ teamSelection, workspaceRoot, alias, reasoning }) {
         return backend.resolveSelection(workspaceRoot, leaderFor(teamSelection), alias, reasoning);
@@ -840,6 +850,8 @@ async function run(): Promise<void> {
         paseoLogPath: host.logPath,
         telemetryLogPath: path.resolve(logs),
         buildFingerprint,
+        localInference,
+        colgrepMode: process.env.LTCOOK_COLGREP_MODE ?? 'auto',
       },
       () => cleanup('API stop', 0),
       reserveIdleRestart,

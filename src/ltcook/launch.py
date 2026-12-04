@@ -12,7 +12,7 @@ import sys
 import time
 import urllib.error
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired, TypedDict
 from uuid import UUID, uuid4
@@ -24,6 +24,7 @@ from apprc.definition.installation import EditableCheckout
 from ltcook._runtime_client import (
     RuntimeClientError,
     RuntimeStatus,
+    check_runtime_inference_policy,
     follow_runtime_logs,
     open_runtime_request,
     probe_runtime,
@@ -36,6 +37,7 @@ from ltcook._runtime_lifecycle import (
 )
 from ltcook.config.app import APP_RC
 from ltcook.config.bundle import LtcookConfig
+from ltcook.config.local_inference import resolve_local_inference
 from ltcook.config.model_aliases import (
     edit_model_alias_setting,
     global_model_alias_environment,
@@ -318,6 +320,13 @@ def resolve_launch(
     environment["LTCOOK_PI_AUTH_DIR"] = str(
         _user_path(global_config.runtime.pi_auth_dir, home)
     )
+    policy = resolve_local_inference(global_config.runtime, shell)
+    environment["LTCOOK_LOCAL_INFERENCE"] = policy.requested
+    environment["LTCOOK_INTERNAL_LOCAL_INFERENCE"] = json.dumps(asdict(policy))
+    colgrep = global_config.runtime.colgrep_mode
+    if colgrep not in {"auto", "off", "cpu", "gpu"}:
+        raise ValueError("Set LTCOOK_COLGREP_MODE to auto, off, cpu, or gpu.")
+    environment["LTCOOK_COLGREP_MODE"] = colgrep
     environment["LTCOOK_OLLAMA_ENDPOINT"] = global_config.runtime.ollama_endpoint
     environment.update(global_model_alias_environment(global_config.runtime))
     environment["LTCOOK_SUMMARIZER_KEEP_ALIVE"] = str(
@@ -455,6 +464,9 @@ def evaluation_context(
         owned_dir=Path(launch.environment["LTCOOK_DEPLOYMENT_DIR"]) / "app",
         runtime_environment=launch.environment,
     )
+    local_enabled = json.loads(launch.environment["LTCOOK_INTERNAL_LOCAL_INFERENCE"])[
+        "enabled"
+    ]
     web = next(
         value for target, value in documents.items() if target.name == "web-search.json"
     )
@@ -465,16 +477,27 @@ def evaluation_context(
                 "guidanceDirectory": launch.environment["LTCOOK_GUIDANCE_DIR"],
                 "sharedSkillsDirectory": launch.environment["LTCOOK_SHARED_SKILLS_DIR"],
                 "smolModel": launch.environment["LTCOOK_MODEL_SMOL"],
-                "localEvalsModel": launch.environment["LTCOOK_MODEL_LOCAL_EVALS"],
                 "webConfiguration": web,
-                "summarization": {
-                    "endpoint": launch.environment["LTCOOK_OLLAMA_ENDPOINT"],
-                    "model": launch.environment["LTCOOK_MODEL_TINY_LOCAL"],
-                    "keepAlive": int(
-                        launch.environment["LTCOOK_SUMMARIZER_KEEP_ALIVE"]
-                    ),
-                    "generation": launch.environment["LTCOOK_SUMMARIZER_GENERATION"],
-                },
+                "localInferenceEnabled": local_enabled,
+                **(
+                    {
+                        "localEvalsModel": launch.environment[
+                            "LTCOOK_MODEL_LOCAL_EVALS"
+                        ],
+                        "summarization": {
+                            "endpoint": launch.environment["LTCOOK_OLLAMA_ENDPOINT"],
+                            "model": launch.environment["LTCOOK_MODEL_TINY_LOCAL"],
+                            "keepAlive": int(
+                                launch.environment["LTCOOK_SUMMARIZER_KEEP_ALIVE"]
+                            ),
+                            "generation": launch.environment[
+                                "LTCOOK_SUMMARIZER_GENERATION"
+                            ],
+                        },
+                    }
+                    if local_enabled
+                    else {}
+                ),
                 "limitations": [
                     "Authenticated external tools are skipped; browser and authenticated MCP integrations are disabled."
                 ],
@@ -577,6 +600,7 @@ def _open_existing_runtime(
         return False
     if status == "starting":
         status = wait_for_runtime(environment, None, timeout=60)
+    check_runtime_inference_policy(status, environment)
     request = {
         "workspaceRoot": str(workspace_root),
         "sessionId": environment["LTCOOK_SESSION"],
@@ -724,6 +748,8 @@ def launch_runtime(
             )
         if status == "starting":
             status = wait_for_runtime(launch.environment, None)
+        if isinstance(status, RuntimeStatus):
+            check_runtime_inference_policy(status, launch.environment)
         if isinstance(status, RuntimeStatus) and (
             workspace is None or _open_existing_runtime(launch, shell)
         ):
@@ -765,6 +791,7 @@ def desktop_command(*, verbose: bool = False) -> int:
             )
         if status is None or status == "starting":
             status = wait_for_runtime(launch.environment, child)
+        check_runtime_inference_policy(status, launch.environment)
         from ltcook._browser import open_paseo_url, paseo_url
 
         url = paseo_url(status.paseo_listen)

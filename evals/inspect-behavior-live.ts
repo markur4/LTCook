@@ -1,3 +1,4 @@
+import { prepareOllamaModel } from '../runtime/src/integrations/ollama-models.js';
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -725,6 +726,11 @@ if (import.meta.main) {
       const audit = full ? await auditCatalog(directory, prepared) : undefined;
       let report: Awaited<ReturnType<typeof runMatrix>>;
       if (mode === '--local') {
+        await prepareOllamaModel(
+          process.env.LTCOOK_OLLAMA_ENDPOINT ?? 'http://127.0.0.1:11434',
+          EVAL_MODEL,
+          AbortSignal.timeout(3_600_000),
+        );
         report = await runMatrix(
           openLocalSession,
           { provider: 'ollama', model: EVAL_MODEL, reasoning: 'none' },

@@ -37,6 +37,10 @@ All notable changes to `ltcook` will be documented in this file.
   opt-in fresh reinstall. Interactive uninstall offers the choice, and
   `--keep conversations` selects it for dry runs and unattended removal.
 
+- Configure managed local LLM use with `LTCOOK_LOCAL_INFERENCE` and select
+  ColGREP devices independently with `LTCOOK_COLGREP_MODE`. A CPU-only host
+  can use hosted Synthetic Agent Evals alongside local code search.
+
 - Offer qualified Teams when creating new managed Codex conversations. Default
   and Default Minimal contribute Leader instructions alongside native Codex
   resources. Drafts show which Team resources stock Codex cannot apply.
@@ -372,6 +376,9 @@ All notable changes to `ltcook` will be documented in this file.
   unchanged, and redirected output stays uncolored.
 
 ### 🛠️ Changed
+
+- Prepare local LLM weights on first use. Setup and repair no longer pull
+  Bonsai or build the derived 65,536-token eval model.
 
 - **Breaking:** 💥 Optional Team binding and approval-time review requirements
   use a new coordination schema. Start with a clean store for the new build.

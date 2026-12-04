@@ -1,3 +1,4 @@
+import { prepareOllamaModel } from '../runtime/src/integrations/ollama-models.js';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { CHARS_PER_TOKEN, countCharacters, estimateTokens } from '@ltcook/model-contracts';
@@ -79,7 +80,8 @@ const localModel = z.object({
   remote_model: z.null().optional(),
 });
 
-const endpoint = new URL(process.argv[2] ?? 'http://127.0.0.1:11434');
+const configuredEndpoint = process.argv[2] ?? 'http://127.0.0.1:11434';
+const endpoint = new URL(configuredEndpoint);
 assert(
   endpoint.origin === endpoint.href.slice(0, -1) &&
     endpoint.protocol === 'http:' &&
@@ -123,6 +125,7 @@ async function post(origin: URL, route: string, body: object, timeout: number) {
   return response.json();
 }
 
+await prepareOllamaModel(configuredEndpoint, model, AbortSignal.timeout(3_600_000));
 const modelInfo = localModel.parse(await post(endpoint, '/api/show', { model }, 5_000));
 assert(
   /^FROM .*sha256-[a-f0-9]{64}$/m.test(modelInfo.modelfile),

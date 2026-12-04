@@ -40,6 +40,10 @@ def initialize(context: OperationContext) -> None:
     :param context: Pending operation with SDK-initialized resource placement.
     :return: None.
     """
+    from ltcook.config.local_inference import resolve_local_inference
+    from ltcook.config.pi_config import resolve_global_config
+    from ltcook.config.sections.runtime import RuntimeSettings
+
     from .prepare_ollama import prepare_ollama
     from .prepare_runtime import prepare_runtime
     from .prepare_services import prepare_services
@@ -50,6 +54,10 @@ def initialize(context: OperationContext) -> None:
     if context.placement.state_dir is not None:
         initialize_runtime_ownership(context)
     environment = dict(os.environ)
+    settings = resolve_global_config(environment=environment).build(RuntimeSettings)
+    policy = resolve_local_inference(settings, environment)
+    environment["LTCOOK_COLGREP_MODE"] = settings.colgrep_mode
+    environment["LTCOOK_OLLAMA_ENDPOINT"] = settings.ollama_endpoint
     payload = resources.files("ltcook_distr").joinpath("bundle.zip")
     with (
         resources.as_file(payload) as archive,
@@ -59,7 +67,8 @@ def initialize(context: OperationContext) -> None:
         extract_archive(archive, bundle)
         prepare_runtime(bundle, appdata, environment=environment)
     prepare_services(appdata, environment=environment)
-    prepare_ollama(appdata, environment=environment)
+    if policy.enabled:
+        prepare_ollama(appdata, environment=environment)
 
 
 def cleanup(context: OperationContext) -> None:
