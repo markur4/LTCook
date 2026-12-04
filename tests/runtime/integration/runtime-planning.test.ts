@@ -49,9 +49,11 @@ describe('authoritative planning workflow', () => {
     const user = { kind: 'user' } as const;
     const digest = (markdown: string) => createHash('sha256').update(markdown).digest('hex');
     const exact = '# Plan\n';
-    const first = '# Plan\n\nKeep the first user decision.\n';
+    const firstExternal = `${exact}External text before the first save.\n`;
+    const first = `${firstExternal}Keep the first user decision.\n`;
     const external = `${first}Unattributed external line.\n`;
-    const second = `${external}Keep the second user decision.\n`;
+    const second = `${first}User edit before external context.\nUnattributed external line.\nKeep the second user decision.\n`;
+    const committedBeforeCrash = `${second}Saved immediately before interruption.\n`;
     let runtime = f.runtime;
     try {
       await answerMandatory(f);
@@ -97,14 +99,46 @@ describe('authoritative planning workflow', () => {
         }),
       ).toMatchObject({ kind: 'busy' });
       agents.observations.set(leaderId, leader);
+      const request = {
+        nativeAgentId: leaderId,
+        workspaceRoot: f.original,
+        operation: 'turn' as const,
+      };
+      const admitPrompt = () => {
+        const policy = runtime.nativeWorkflowPolicy(request);
+        if (!policy.managed) throw new Error('Expected the managed native Mode');
+        const id = randomUUID();
+        const result = runtime.nativeWorkflowPolicy({
+          ...request,
+          admission: {
+            action: 'admit',
+            purpose: 'prompt',
+            id,
+            pid: process.pid,
+            revision: policy.revision,
+            workspaceIdentity: policy.workspaceIdentity,
+            accessKey: policy.accessKey,
+          },
+        });
+        if (!result.managed || !result.documentEdits)
+          throw new Error('Expected pending user edits');
+        return { id, ...result.documentEdits };
+      };
+      const settlePrompt = (id: string) =>
+        runtime.nativeWorkflowPolicy({ ...request, admission: { action: 'settle', id } });
+      writeFileSync(file, firstExternal);
       expect(
         await runtime.userWorkflowFile({
           action: 'write',
           file,
-          expectedDigest: digest(exact),
+          expectedDigest: digest(firstExternal),
           markdown: first,
         }),
       ).toEqual({ kind: 'written' });
+      const firstOffer = admitPrompt();
+      expect(firstOffer.text).toContain('unknown authorship');
+      expect(firstOffer.text).not.toContain('+External text before the first save.');
+      settlePrompt(firstOffer.id);
       writeFileSync(file, external);
       expect(
         await runtime.userWorkflowFile({
@@ -130,6 +164,33 @@ describe('authoritative planning workflow', () => {
       });
 
       await runtime.close();
+      // > Simulate interruption after the atomic file write and before the durable receipt.
+      const database = new Database(f.databasePath);
+      try {
+        const row = database
+          .query<{ value: string }, [string, string]>(
+            "SELECT value FROM workflow_records WHERE session_id=? AND kind='working-document-edits' AND id=?",
+          )
+          .get(id, working!.id)!;
+        const record = JSON.parse(row.value);
+        database.run(
+          "UPDATE workflow_records SET value=? WHERE session_id=? AND kind='working-document-edits' AND id=?",
+          [
+            JSON.stringify({
+              ...record,
+              writing: {
+                before: { digest: digest(second), markdown: second },
+                after: { digest: digest(committedBeforeCrash), markdown: committedBeforeCrash },
+              },
+            }),
+            id,
+            working!.id,
+          ],
+        );
+      } finally {
+        database.close();
+      }
+      writeFileSync(file, committedBeforeCrash);
       runtime = createRuntime({
         databasePath: f.databasePath,
         stateDirectory: f.stateDirectory,
@@ -137,51 +198,32 @@ describe('authoritative planning workflow', () => {
         agents,
       });
       await runtime.openSession({ id, workspaceRoot: f.original });
-
-      const request = {
-        nativeAgentId: leaderId,
-        workspaceRoot: f.original,
-        operation: 'turn' as const,
-      };
-      const policy = runtime.nativeWorkflowPolicy(request);
-      if (!policy.managed) throw new Error('Expected the managed native Mode');
-      const admit = {
-        action: 'admit' as const,
-        purpose: 'prompt' as const,
-        id: randomUUID(),
-        pid: process.pid,
-        revision: policy.revision,
-        workspaceIdentity: policy.workspaceIdentity,
-        accessKey: policy.accessKey,
-      };
-      const offered = runtime.nativeWorkflowPolicy({ ...request, admission: admit });
-      if (!offered.managed || !offered.documentEdits)
-        throw new Error('Expected recovered user edits');
-      expect(offered.documentEdits.text).toContain('+Keep the first user decision.');
-      expect(offered.documentEdits.text).toContain('+Keep the second user decision.');
-      expect(offered.documentEdits.text).not.toContain('+Unattributed external line.');
-      expect(offered.documentEdits.text).toContain('unknown authorship');
-      runtime.nativeWorkflowPolicy({ ...request, admission: { action: 'settle', id: admit.id } });
+      const offered = admitPrompt();
+      expect(offered.text).toContain('+Keep the first user decision.');
+      expect(offered.text).toContain('+Keep the second user decision.');
+      expect(offered.text).not.toContain('+Unattributed external line.');
+      expect(offered.text).toContain('unknown authorship');
+      expect(offered.text).toContain('+Saved immediately before interruption.');
+      settlePrompt(offered.id);
       expect(await runtime.userWorkflowFile({ action: 'status', file })).toMatchObject({
         kind: 'tracked',
         pending: 2,
       });
-      const retry = { ...admit, id: randomUUID() };
-      runtime.nativeWorkflowPolicy({ ...request, admission: retry });
+      const retry = admitPrompt();
       runtime.nativeWorkflowPolicy({
         ...request,
         admission: {
           action: 'acknowledge-documents',
           id: retry.id,
-          receipt: offered.documentEdits.receipt,
+          receipt: retry.receipt,
         },
       });
-      runtime.nativeWorkflowPolicy({ ...request, admission: { action: 'settle', id: retry.id } });
+      settlePrompt(retry.id);
       expect(
         await runtime.userWorkflowFile({
           action: 'review',
           file,
-          expectedDigest: digest(second),
+          expectedDigest: digest(committedBeforeCrash),
         }),
       ).toMatchObject({ kind: 'tracked', pending: 0, diff: '', external: false });
       expect(runtime.workflowDocument(id, selection)).toEqual({ kind: 'local', markdown: exact });

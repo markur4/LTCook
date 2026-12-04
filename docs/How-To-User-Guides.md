@@ -1129,8 +1129,8 @@ to the Design, scope or authorization requires a new user decision.
 In a managed Session, entering Design, Plan, or Goal opens the registered
 working Markdown once it exists. Paseo reuses the native file tab. In a split
 layout it opens beside the conversation. Use **Tasks** to open the working
-checklist or reopen a document, and **Review Plan** to read the exact approval
-revision. The native file tab has **Source** for editing and **Preview** for
+checklist and reopen it after preparation moves it to a checkout. Use **Review
+Plan** to read the exact approval revision. The native file tab has **Source** for editing and **Preview** for
 reading rendered Markdown.
 
 A working file is editable while its Mode owns it and relevant managed work has
@@ -1144,7 +1144,8 @@ Use **Show changes since review** to inspect the file relative to your review
 baseline. **Mark current revision reviewed** updates that baseline without
 clearing pending user edits. Core batches authenticated saves into the next
 applicable managed request and retains them until the native adapter confirms
-delivery. A save leaves the conversation idle. Editing the working Plan or Goal
+delivery. If a large diff exceeds the selected model’s request capacity, the
+changes stay pending. A save leaves the conversation idle. Editing the working Plan or Goal
 leaves its approved revision pinned. Material changes still go through the
 existing review and approval process.
 

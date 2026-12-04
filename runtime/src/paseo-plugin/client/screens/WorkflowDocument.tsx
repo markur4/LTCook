@@ -54,14 +54,15 @@ export function useOpenWorkingFile(open: OpenWorkingFile | undefined, workspaceI
       if (!open) return false;
       const result = await request({ ...selection, action: 'locate' });
       if (result.kind !== 'file' || !relevant()) return false;
+      const bound = { ...selection, expectedFile: result.file };
       open({
         workspaceId,
         path: result.file,
         managed: {
           agentId: selection.leaderAgentId,
           automatic,
-          read: () => request({ ...selection, action: 'status' }),
-          review: (expectedDigest) => request({ ...selection, action: 'review', expectedDigest }),
+          read: () => request({ ...bound, action: 'status' }),
+          review: (expectedDigest) => request({ ...bound, action: 'review', expectedDigest }),
         },
       });
       return true;

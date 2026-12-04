@@ -1200,6 +1200,7 @@ export default function contribute(server: PluginServerContext) {
       .parse(await response.json());
     if (!locator) return { kind: 'unavailable' } as const;
     if (input.action === 'locate') return { kind: 'file', file: locator.file } as const;
+    if (input.expectedFile !== locator.file) return { kind: 'unavailable' } as const;
     const result = await runtimeJson('/v1/workflow/editor', {
       action: input.action,
       file: locator.file,

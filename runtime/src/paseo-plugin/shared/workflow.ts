@@ -77,6 +77,7 @@ export const workingWorkflowFileRpc = defineRpc({
   name: 'ltcook.team.working-document',
   input: WorkflowDocumentRequestSchema.required({ leaderAgentId: true }).extend({
     action: z.enum(['locate', 'status', 'review']),
+    expectedFile: z.string().min(1).max(4096).optional(),
     expectedDigest: z
       .string()
       .regex(/^[a-f0-9]{64}$/)

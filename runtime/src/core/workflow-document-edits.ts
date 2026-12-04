@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createPatch } from 'diff';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type { WorkingWorkflowDocument } from '../workflow-api/index.js';
 import {
@@ -18,6 +19,8 @@ interface Revision {
 interface Edit {
   before: Revision;
   after: Revision;
+  external?: boolean;
+  uncertain?: boolean;
 }
 interface DocumentEdits {
   id: string;
@@ -59,21 +62,48 @@ function revision(file: string): Revision | undefined {
 
 function diff(before: Revision, after: Revision): string {
   if (before.digest === after.digest) return '';
-  const oldLines = before.markdown.split('\n');
-  const newLines = after.markdown.split('\n');
-  let first = 0;
-  let oldEnd = oldLines.length;
-  let newEnd = newLines.length;
-  while (first < oldEnd && first < newEnd && oldLines[first] === newLines[first]) first++;
-  while (oldEnd > first && newEnd > first && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
-    oldEnd--;
-    newEnd--;
-  }
-  return [
-    `@@ lines ${first + 1} (-${oldEnd - first} +${newEnd - first}) @@`,
-    ...oldLines.slice(first, oldEnd).map((line) => `-${line}`),
-    ...newLines.slice(first, newEnd).map((line) => `+${line}`),
-  ].join('\n');
+  const patch = createPatch(
+    'working document',
+    before.markdown,
+    after.markdown,
+    undefined,
+    undefined,
+    {
+      context: 3,
+      timeout: 100,
+    },
+  );
+  return (
+    patch ??
+    [
+      'The edits could not be rendered as a line diff within the comparison budget.',
+      `Before revision ${before.digest}`,
+      before.markdown,
+      `After revision ${after.digest}`,
+      after.markdown,
+    ].join('\n')
+  );
+}
+
+function recordSave(state: DocumentEdits, edit: Edit): DocumentEdits {
+  const { before, after } = edit;
+  const external = (state.lastSaved ?? state.reviewed.digest) !== before.digest;
+  const pending = state.pending.slice();
+  const previous = pending.at(-1);
+  if (!external && !previous?.uncertain && previous?.after.digest === before.digest)
+    pending.splice(pending.length - 1, 1, {
+      before: previous.before,
+      after,
+      external: previous.external,
+    });
+  else pending.push({ before, after, external });
+  return {
+    ...state,
+    pending,
+    lastSaved: after.digest,
+    externalSinceReview: state.externalSinceReview || external,
+    writing: undefined,
+  };
 }
 
 /** Stores only the review baseline, pending authenticated saves and an in-flight save intent. */
@@ -88,6 +118,17 @@ export class WorkflowDocumentEdits {
     return this.store.record<DocumentEdits>(sessionId, recordKind, id);
   }
 
+  private recover(sessionId: string, document: WorkingWorkflowDocument, current: Revision) {
+    const state = this.get(sessionId, document.id);
+    const intent = state?.writing;
+    if (!state || !intent) return state;
+    if (current.digest === intent.after.digest)
+      return this.store.putRecord(sessionId, recordKind, recordSave(state, intent));
+    if (current.digest === intent.before.digest)
+      return this.store.putRecord(sessionId, recordKind, { ...state, writing: undefined });
+    return state;
+  }
+
   status(
     sessionId: string,
     document: WorkingWorkflowDocument,
@@ -97,7 +138,7 @@ export class WorkflowDocumentEdits {
     if (!current) return { kind: 'conflict' };
     if (!this.knowsPath(sessionId, document.file))
       this.store.putRecord(sessionId, pathRecordKind, { id: document.file });
-    const previous = this.get(sessionId, document.id);
+    const previous = this.recover(sessionId, document, current);
     // > The first view provides a baseline. Later views retain the last explicit review.
     const state =
       previous ??
@@ -107,7 +148,7 @@ export class WorkflowDocumentEdits {
         pending: [],
       });
     const lastKnown = state.lastSaved ?? state.reviewed.digest;
-    const uncertain = state.writing && state.writing.before.digest !== current.digest;
+    const uncertain = state.writing !== undefined;
     return {
       kind: 'tracked',
       writable: !reason && !uncertain,
@@ -125,11 +166,12 @@ export class WorkflowDocumentEdits {
   review(sessionId: string, document: WorkingWorkflowDocument, expected: string) {
     const current = revision(document.file);
     if (!current || current.digest !== expected) return { kind: 'conflict' } as const;
-    const state = this.get(sessionId, document.id);
+    const state = this.recover(sessionId, document, current);
+    const pending = state?.pending ?? [];
     this.store.putRecord<DocumentEdits>(sessionId, recordKind, {
       id: document.id,
       reviewed: current,
-      pending: state?.pending ?? [],
+      pending: state?.writing ? [...pending, { ...state.writing, uncertain: true }] : pending,
     });
     return this.status(sessionId, document);
   }
@@ -143,67 +185,72 @@ export class WorkflowDocumentEdits {
   ): UserWorkflowFileResult {
     const before = revision(document.file);
     if (!before || before.digest !== expected) return { kind: 'conflict' };
-    const after = { digest: digest(markdown), markdown };
-    if (after.digest === before.digest) {
-      try {
-        writeDocumentMarkdown(document.file, markdown, before.digest, expectedNativeRevision);
-      } catch (error) {
-        if (error instanceof DocumentRevisionConflict) return { kind: 'conflict' };
-        throw error;
-      }
-      return { kind: 'written' };
-    }
-    const state = this.get(sessionId, document.id) ?? {
+    const state = this.recover(sessionId, document, before) ?? {
       id: document.id,
       reviewed: before,
       pending: [],
     };
-    if (state.writing && before.digest !== state.writing.before.digest)
+    if (state.writing)
       return { kind: 'busy', reason: 'Review the current file after the interrupted save.' };
-    const pending = state.pending.slice();
-    const previous = pending.at(-1);
-    if (previous?.after.digest === before.digest)
-      pending.splice(pending.length - 1, 1, { before: previous.before, after });
-    else pending.push({ before, after });
-    if (Buffer.byteLength(JSON.stringify(pending)) > maxPendingBytes)
+    const after = { digest: digest(markdown), markdown };
+    const intent = { before, after };
+    const changed = before.digest !== after.digest;
+    const saved = changed ? recordSave(state, intent) : state;
+    if (changed && Buffer.byteLength(JSON.stringify(saved.pending)) > maxPendingBytes)
       return { kind: 'busy', reason: 'Send the pending edits in the workflow before saving more.' };
-    this.store.putRecord(sessionId, recordKind, { ...state, writing: { before, after } });
+    if (!this.knowsPath(sessionId, document.file))
+      this.store.putRecord(sessionId, pathRecordKind, { id: document.file });
+    if (changed) this.store.putRecord(sessionId, recordKind, { ...state, writing: intent });
     try {
       writeDocumentMarkdown(document.file, markdown, before.digest, expectedNativeRevision);
     } catch (error) {
-      this.store.putRecord(sessionId, recordKind, { ...state, writing: undefined });
+      if (changed) this.store.putRecord(sessionId, recordKind, state);
       if (error instanceof DocumentRevisionConflict) return { kind: 'conflict' };
       throw error;
     }
-    this.store.putRecord(sessionId, recordKind, {
-      ...state,
-      pending,
-      lastSaved: after.digest,
-      externalSinceReview:
-        state.externalSinceReview || (state.lastSaved ?? state.reviewed.digest) !== before.digest,
-      writing: undefined,
-    });
+    if (changed) this.store.putRecord(sessionId, recordKind, saved);
     return { kind: 'written' };
   }
 
   offer(sessionId: string, documents: readonly WorkingWorkflowDocument[]) {
     const edits = documents.flatMap((document) => {
-      const row = this.get(sessionId, document.id);
+      const current = revision(document.file);
+      const row = current
+        ? this.recover(sessionId, document, current)
+        : this.get(sessionId, document.id);
       if (!row?.pending.length) return [];
-      return [{ document, pending: row.pending }];
+      return [
+        {
+          document,
+          pending: row.pending,
+          current: current?.digest,
+          external: row.externalSinceReview === true,
+        },
+      ];
     });
     if (!edits.length) return;
-    const receipt = digest(JSON.stringify(edits));
-    const changes = edits.map(({ document, pending }) => {
-      const current = revision(document.file);
+    const receipt = digest(
+      JSON.stringify(edits.map(({ document, pending }) => ({ document, pending }))),
+    );
+    const changes = edits.map(({ document, pending, current, external }) => {
       const separatelyChanged =
-        current?.digest !== pending.at(-1)?.after.digest ||
+        external ||
+        current !== pending.at(-1)?.after.digest ||
         pending.some(
-          (edit, index) => index > 0 && pending[index - 1]?.after.digest !== edit.before.digest,
+          (edit, index) =>
+            edit.external || (index > 0 && pending[index - 1]?.after.digest !== edit.before.digest),
         );
       const body = pending
-        .map(({ before, after }) =>
-          [`${before.digest} → ${after.digest}`, diff(before, after)].join('\n'),
+        .map(({ before, after, uncertain }) =>
+          [
+            uncertain
+              ? 'Interrupted save with uncertain application. Compare with current disk before using this edit.'
+              : '',
+            `${before.digest} → ${after.digest}`,
+            diff(before, after),
+          ]
+            .filter(Boolean)
+            .join('\n'),
         )
         .join('\n');
       return [
