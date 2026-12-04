@@ -142,9 +142,11 @@ The installer uses Python 3.13 through `uv`. If `uv` is not available,
 it installs the official user-scoped `uv` executable and lets `uv` provision a
 compatible Python; no system Python or administrator access is required.
 
-Application setup also prepares Node, selected web-service prerequisites, and
-local Ollama with Bonsai 2 27B (about 8.3 GB) for Agent Evals. `just sync` does
-not provision these application services.
+Application setup prepares Node, selected web-service prerequisites, and optional
+ColGREP assets. When local LLM inference is enabled, LTCook can prepare Ollama.
+Managed LLM weights download on first use. See
+[local model settings](docs/References.md#environment-variables) for the two
+independent inference and code-search controls.
 Installing a missing Podman may require the host's normal elevation or package
 manager. Merely entering this repository or inspecting status must not install
 software or start services.

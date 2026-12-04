@@ -50,6 +50,22 @@ class RuntimeStatus:
     telemetry_log_path: str
     idle_restart: bool = False
     build_fingerprint: str | None = None
+    local_inference: dict[str, object] | None = None
+    colgrep_mode: str | None = None
+
+
+def check_runtime_inference_policy(
+    status: RuntimeStatus, environment: Mapping[str, str]
+) -> None:
+    """Reject policy drift when a managed runtime is reused."""
+    requested = json.loads(environment["LTCOOK_INTERNAL_LOCAL_INFERENCE"])
+    if status.local_inference is None or any(
+        status.local_inference.get(key) != requested[key]
+        for key in ("requested", "enabled")
+    ):
+        raise RuntimeClientError("Restart LTCook to apply LTCOOK_LOCAL_INFERENCE.")
+    if status.colgrep_mode != environment["LTCOOK_COLGREP_MODE"]:
+        raise RuntimeClientError("Restart LTCook to apply LTCOOK_COLGREP_MODE.")
 
 
 @dataclass(frozen=True)
@@ -247,6 +263,16 @@ def _status(
         payload["paseoLogPath"],
         payload["telemetryLogPath"],
         idle_restart=payload.get("idleRestart") is True,
+        local_inference=(
+            payload["localInference"]
+            if isinstance(payload.get("localInference"), dict)
+            else None
+        ),
+        colgrep_mode=(
+            payload["colgrepMode"]
+            if isinstance(payload.get("colgrepMode"), str)
+            else None
+        ),
         build_fingerprint=(
             payload["buildFingerprint"]
             if isinstance(payload.get("buildFingerprint"), str)

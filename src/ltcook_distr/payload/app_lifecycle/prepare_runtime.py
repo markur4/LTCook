@@ -104,8 +104,18 @@ def _prepare_brief(deployment: Path, record: dict[str, Any]) -> None:
     write_json(deployment / "runtime.json", record)
 
 
-def _prepare_repo_search(deployment: Path, record: dict[str, Any]) -> None:
+def _prepare_repo_search(deployment: Path, record: dict[str, Any], mode: str) -> None:
     """Report optional repository-search readiness without invalidating Node."""
+    if mode not in {"auto", "off", "cpu", "gpu"}:
+        raise SetupError("Set LTCOOK_COLGREP_MODE to auto, off, cpu, or gpu.")
+    if mode == "off":
+        record.pop("colgrep_version", None)
+        record.pop("colgrep_assets", None)
+        record["colgrep_unavailable_reason"] = (
+            "ColGREP is disabled by installation policy."
+        )
+        write_json(deployment / "runtime.json", record)
+        return
     try:
         assets = prepare_colgrep(deployment)
         record["colgrep_version"] = COLGREP_VERSION
@@ -349,6 +359,9 @@ def prepare_runtime(
     deployment = owned_directory(appdata / "deployment")
     env = dict(os.environ if environment is None else environment)
     browser_enabled = env.get("LTCOOK_BROWSER_ENABLED", "true") != "false"
+    colgrep_mode = env.get("LTCOOK_COLGREP_MODE", "auto")
+    if colgrep_mode not in {"auto", "off", "cpu", "gpu"}:
+        raise SetupError("Set LTCOOK_COLGREP_MODE to auto, off, cpu, or gpu.")
     attempt = env.get(UPDATE_ATTEMPT_ENV)
     if attempt is not None and re.fullmatch(r"[a-f0-9]{32}", attempt) is None:
         raise SetupError("The runtime update attempt identifier is invalid.")
@@ -366,7 +379,7 @@ def prepare_runtime(
             ):
                 _retry_browser(deployment, record, env)
             _prepare_brief(deployment, record)
-            _prepare_repo_search(deployment, record)
+            _prepare_repo_search(deployment, record, colgrep_mode)
             return deployment
         with tempfile.TemporaryDirectory(
             prefix="runtime-stage-", dir=deployment
@@ -487,7 +500,7 @@ def prepare_runtime(
                 record["browser_unavailable_reason"] = browser_error
             _publish_runtime(deployment, stage, staged_app, staged_node, record)
         _prepare_brief(deployment, record)
-        _prepare_repo_search(deployment, record)
+        _prepare_repo_search(deployment, record, colgrep_mode)
     return deployment
 
 

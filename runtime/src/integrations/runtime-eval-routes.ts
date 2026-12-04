@@ -1,3 +1,4 @@
+import { localInferencePolicy } from './local-inference.js';
 import { SessionRouteError } from './runtime-session-routes.js';
 import { canonicalWorkspace } from '../core/workspace.js';
 import type { EvalRunService } from '../evals/service.js';
@@ -17,7 +18,15 @@ interface EvaluationRoutesServices {
 
 export const evaluationRoutes = {
   async '/v1/evals/start'(parsed, { evaluations, runtime, registeredWorkspace }) {
-    const request = EvalStartRequestSchema.parse(parsed);
+    const input = EvalStartRequestSchema.parse(parsed);
+    const setup = input.setup ?? (localInferencePolicy().enabled ? 'current' : 'synthetic');
+    const request = EvalStartRequestSchema.parse({
+      ...input,
+      setup,
+      ...(input.setup === undefined && setup === 'synthetic'
+        ? { sessionId: undefined, workspaceRoot: undefined, environmentOverrides: undefined }
+        : {}),
+    });
     let teamSelection: string | undefined;
     const limitations: string[] = [];
     const requestedTeam = request.environmentOverrides?.LTCOOK_TEAM;

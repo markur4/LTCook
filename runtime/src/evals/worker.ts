@@ -229,6 +229,7 @@ async function qualifyComparison(input: {
       LTCOOK_PI_AUTH_DIR: environment.LTCOOK_PI_AUTH_DIR!,
       PI_CODING_AGENT_DIR: environment.PI_CODING_AGENT_DIR!,
       PI_OFFLINE: '1',
+      LTCOOK_EVAL_ENDPOINT: fixture.endpoint,
     },
     background: true,
   });
@@ -690,6 +691,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
       LTCOOK_MODEL_LOCAL_EVALS: EVAL_MODEL,
       LTCOOK_BROWSER_ENABLED: 'false',
       LTCOOK_CODESEARCH_ENABLED: 'false',
+      LTCOOK_COLGREP_MODE: 'off',
       LTCOOK_CONTEXT7_ENABLED: 'false',
       LTCOOK_EVAL_ARM: job.arm,
       LTCOOK_EVAL_ENDPOINT: inferenceEndpoint,
@@ -714,6 +716,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
       deploymentNode: process.execPath,
       browserAvailable: false,
       preparedEnvironment: environment,
+      ownsEvaluationModels: true,
       thinking,
       identity: (id) => ({ agentId: id, token: agentBearer(secret, id) }),
     });

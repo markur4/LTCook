@@ -1,3 +1,4 @@
+import { launchModel } from '../../../runtime/src/models/launcher.js';
 import { describe, expect, test } from 'bun:test';
 import {
   ModelCatalogRequestSchema,
@@ -121,4 +122,26 @@ test('running Paseo settings display a native override while retaining the alias
     reasoning: 'none',
     reasoningSource: 'session',
   });
+});
+
+test('a disabled local alias is rejected before its native process is launched', async () => {
+  const prior = process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE;
+  process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE = JSON.stringify({
+    requested: 'off',
+    enabled: false,
+    source: 'fixture',
+    reason: 'disabled',
+  });
+  const tag = process.env.LTCOOK_MODEL_TINY_LOCAL;
+  process.env.LTCOOK_MODEL_TINY_LOCAL = 'fixture';
+  try {
+    await expect(launchModel(['pi', '@local-tiny', '', '--'])).rejects.toThrow(
+      'Local LLM inference is disabled',
+    );
+  } finally {
+    if (tag === undefined) delete process.env.LTCOOK_MODEL_TINY_LOCAL;
+    else process.env.LTCOOK_MODEL_TINY_LOCAL = tag;
+    if (prior === undefined) delete process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE;
+    else process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE = prior;
+  }
 });

@@ -59,6 +59,8 @@ type EngineOptions = {
   codexExecutable?: string;
   prepareHostedRelay?: typeof prepareRoutineHostedRelay;
   gpuModel?: typeof residentGpuModel;
+  localInferenceEnabled?: boolean;
+  prepareModel?: NonNullable<OllamaSettings['prepareModel']>;
 };
 
 function nativeNodeExecutable(configured: string | undefined): string {
@@ -180,25 +182,52 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
       });
     try {
       signal.throwIfAborted();
-      const gpuModel = options.gpuModel ?? residentGpuModel;
+      const localEnabled = options.localInferenceEnabled !== false;
+      const gpuModel: typeof residentGpuModel = (endpoint, model, signal, contextWindow) =>
+        localEnabled
+          ? (options.gpuModel ?? residentGpuModel)(
+              endpoint,
+              model,
+              signal,
+              contextWindow,
+              undefined,
+              options.prepareModel,
+            )
+          : Promise.resolve(undefined);
       const suite = 'summarization';
       const scope = summarizationScope({ preset, scenario: selectedScenario });
       const summarySettings = options.summarization;
       const runSummary =
         scope &&
+        localEnabled &&
         (selectedScenario === 'summarization' ||
           (summarySettings &&
             (await gpuModel(summarySettings.endpoint, summarySettings.model, signal)) &&
             (await gpuModel(summarySettings.endpoint, EVAL_MODEL, signal, EVAL_CONTEXT_WINDOW))));
       if (scope && !runSummary) {
-        const reason =
-          'Local summarization qualification requires usable GPU inference in routine runs. Run the explicitly local summarization case separately.';
+        const reason = !localEnabled
+          ? 'Local LLM inference is disabled by installation policy.'
+          : 'Local summarization qualification requires usable GPU inference in routine runs. Run the explicitly local summarization case separately.';
         results.summarization = { deferred: true, reason };
         metadata.limitations.push(reason);
         total--;
       }
+      if (selectedScenario === 'summarization' && !localEnabled) {
+        await flush();
+        return {
+          result: { preset, setup, results },
+          trace: { traceEvents },
+          metadata,
+          pending: true,
+        };
+      }
       if (scope && runSummary) {
         progress({ event: 'suite.started', suite, completed, total });
+        if (selectedScenario === 'summarization' && summarySettings && options.prepareModel) {
+          await options.prepareModel(summarySettings.endpoint, summarySettings.model, signal);
+          if (summarizationGrader !== 'gpt-6-luna')
+            await options.prepareModel(summarySettings.endpoint, EVAL_MODEL, signal);
+        }
         const report = await evaluateSummarization({
           scope,
           code: summarizationCode,

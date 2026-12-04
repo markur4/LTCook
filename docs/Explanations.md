@@ -557,8 +557,10 @@ investigation and the exact preparation grants for registered files. An active
 approved Task can use its assigned checkout. The managed repository tools
 continue to scope their reads to the authorized workspace.
 
-LTCook setup prepares the optional ColGREP assets. Indexing starts when a
-worktree is activated with repository search access.
+LTCook setup prepares ColGREP assets when its independent mode is enabled.
+Indexing starts when a worktree is activated with repository search access.
+ColGREP can run on a supported CPU or GPU independently of the local LLM
+policy.
 
 ## Coordination and recovery
 

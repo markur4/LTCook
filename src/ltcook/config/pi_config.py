@@ -166,52 +166,56 @@ def pi_documents(
                 },
             }
         )
-    models: dict[str, object] = {
-        "providers": {
-            "openai-codex": {
-                "models": [
-                    {
-                        **sol,
-                        "api": "openai-codex-responses",
-                        "baseUrl": "https://chatgpt.com/backend-api",
+    providers: dict[str, object] = {
+        "openai-codex": {
+            "models": [
+                {
+                    **sol,
+                    "api": "openai-codex-responses",
+                    "baseUrl": "https://chatgpt.com/backend-api",
+                },
+                {
+                    "id": "gpt-6.1-terra",
+                    "name": "GPT-6.1 Terra",
+                    "api": "openai-codex-responses",
+                    "baseUrl": "https://chatgpt.com/backend-api",
+                    "reasoning": True,
+                    "input": ["text"],
+                    "thinkingLevelMap": {
+                        "off": None,
+                        "minimal": None,
+                        "low": None,
+                        "medium": None,
+                        "high": "high",
+                        "xhigh": None,
+                        "max": None,
                     },
-                    {
-                        "id": "gpt-6.1-terra",
-                        "name": "GPT-6.1 Terra",
-                        "api": "openai-codex-responses",
-                        "baseUrl": "https://chatgpt.com/backend-api",
-                        "reasoning": True,
-                        "input": ["text"],
-                        "thinkingLevelMap": {
-                            "off": None,
-                            "minimal": None,
-                            "low": None,
-                            "medium": None,
-                            "high": "high",
-                            "xhigh": None,
-                            "max": None,
-                        },
-                    },
-                ],
-            },
-            "openai": {
-                "models": [
-                    {
-                        **sol,
-                        "api": "openai-responses",
-                        "baseUrl": "https://api.openai.com/v1",
-                    }
-                ],
-            },
-            "ollama": {
-                "baseUrl": f"{ENDPOINT}/v1",
-                "api": "openai-completions",
-                "apiKey": "ollama",
-                "models": ollama_models,
-            },
-        }
+                },
+            ],
+        },
+        "openai": {
+            "models": [
+                {
+                    **sol,
+                    "api": "openai-responses",
+                    "baseUrl": "https://api.openai.com/v1",
+                }
+            ],
+        },
+        "ollama": {
+            "baseUrl": f"{ENDPOINT}/v1",
+            "api": "openai-completions",
+            "apiKey": "ollama",
+            "models": ollama_models,
+        },
     }
-    return {agent_home / "web-search.json": web, agent_home / "models.json": models}
+    policy = json.loads(effective.get("LTCOOK_INTERNAL_LOCAL_INFERENCE", "null"))
+    if isinstance(policy, dict) and policy.get("enabled") is False:
+        providers.pop("ollama", None)
+    return {
+        agent_home / "web-search.json": web,
+        agent_home / "models.json": {"providers": providers},
+    }
 
 
 def _merge_model_providers(old: dict, new: dict) -> dict:
@@ -253,6 +257,8 @@ def _merge_existing_models(
         existing_providers = existing.get("providers", {})
         new_providers = document.get("providers", {})
         if isinstance(existing_providers, dict) and isinstance(new_providers, dict):
+            if "ollama" not in new_providers:
+                existing_providers.pop("ollama", None)
             return {
                 **existing,
                 "providers": _merge_model_providers(existing_providers, new_providers),

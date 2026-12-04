@@ -172,7 +172,9 @@ def test_cli_current_setup_passes_registered_workspace(monkeypatch):
         ),
     )
     monkeypatch.setattr(cli, "_follow", lambda environment, run_id: None)
-    result = CliRunner().invoke(cli.eval_cli, ["audit", "--static-only"])
+    result = CliRunner().invoke(
+        cli.eval_cli, ["audit", "--static-only", "--setup", "current"]
+    )
     assert result.exit_code == 0, result.output
     assert calls == [
         {
@@ -315,14 +317,19 @@ def test_eval_runtime_preserves_shell_provenance_on_cold_start_and_reuse(monkeyp
     monkeypatch.setenv("LTCOOK_TEAM", "overlay-must-not-win")
     resolved = []
     started = []
-    status = object()
+    policy = {"requested": "off", "enabled": False}
+    status = SimpleNamespace(local_inference=policy, colgrep_mode="auto")
     monkeypatch.setattr(
         cli,
         "resolve_launch",
         lambda workspace, *, original_environment: (
             resolved.append((workspace, dict(original_environment)))
             or SimpleNamespace(
-                environment={"LTCOOK_TEAM": original_environment["LTCOOK_TEAM"]}
+                environment={
+                    "LTCOOK_TEAM": original_environment["LTCOOK_TEAM"],
+                    "LTCOOK_INTERNAL_LOCAL_INFERENCE": json.dumps(policy),
+                    "LTCOOK_COLGREP_MODE": "auto",
+                }
             )
         ),
     )

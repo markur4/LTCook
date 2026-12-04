@@ -22,6 +22,7 @@ from rich.table import Table
 
 from ltcook._runtime_client import (
     RuntimeClientError,
+    check_runtime_inference_policy,
     open_runtime_request,
     probe_runtime,
     redact_runtime_token,
@@ -94,6 +95,7 @@ def _runtime():
         status = wait_for_runtime(launch.environment, child)
     elif status == "starting":
         status = wait_for_runtime(launch.environment, None)
+    check_runtime_inference_policy(status, launch.environment)
     return launch.environment, status
 
 
@@ -359,7 +361,7 @@ def _print_report(report: dict) -> None:
 def _start_and_follow(
     preset: str,
     *,
-    setup: EvalSetup = EvalSetup.current,
+    setup: EvalSetup | None = None,
     static_only: bool = False,
     repetitions: int = 1,
     scenario: EvalCase | None = None,
@@ -369,17 +371,22 @@ def _start_and_follow(
     try:
         environment, _ = _runtime()
         shell = _shell_environment(os.environ)
+        policy = json.loads(environment.get("LTCOOK_INTERNAL_LOCAL_INFERENCE", "{}"))
+        effective_setup = setup or (
+            EvalSetup.current if policy.get("enabled", True) else EvalSetup.synthetic
+        )
         workspace = (
             APP_RC.manage(environment=shell).inspect().resolved.workspace
-            if setup == EvalSetup.current
+            if effective_setup == EvalSetup.current
             else None
         )
         request: dict[str, object] = {
             "preset": preset,
-            "setup": setup.value,
             "staticOnly": static_only,
             "repetitions": repetitions,
         }
+        if setup is not None:
+            request["setup"] = setup.value
         if scenario is not None:
             request["scenario"] = scenario.value
         if summarization_grader is not None:
@@ -388,7 +395,7 @@ def _start_and_follow(
             request["workspaceRoot"] = str(workspace.root)
         if deterministic_only or preset == "paseo-comparison":
             request["deterministicOnly"] = deterministic_only is not False
-        if setup == EvalSetup.current and preset != "paseo-comparison":
+        if effective_setup == EvalSetup.current and preset != "paseo-comparison":
             overrides = {
                 key: shell[key] for key in _EVALUATION_ENVIRONMENT_KEYS if key in shell
             }
@@ -413,8 +420,11 @@ def _start_and_follow(
 @eval_cli.command("run")
 def run(
     setup: Annotated[
-        EvalSetup, typer.Option("--setup", help="Evaluation setup.")
-    ] = EvalSetup.current,
+        EvalSetup | None,
+        typer.Option(
+            "--setup", help="Evaluation setup. Defaults to the runtime policy."
+        ),
+    ] = None,
     all_categories: bool = typer.Option(
         False,
         "--all",
@@ -465,8 +475,11 @@ def run(
 @eval_cli.command("audit")
 def audit(
     setup: Annotated[
-        EvalSetup, typer.Option("--setup", help="Evaluation setup.")
-    ] = EvalSetup.current,
+        EvalSetup | None,
+        typer.Option(
+            "--setup", help="Evaluation setup. Defaults to the runtime policy."
+        ),
+    ] = None,
     static_only: bool = typer.Option(
         False, "--static-only", help="Run the static audit without Ollama."
     ),
@@ -478,8 +491,11 @@ def audit(
 @eval_cli.command("paseo-comparison")
 def paseo_comparison(
     setup: Annotated[
-        EvalSetup, typer.Option("--setup", help="Evaluation setup.")
-    ] = EvalSetup.current,
+        EvalSetup | None,
+        typer.Option(
+            "--setup", help="Evaluation setup. Defaults to the runtime policy."
+        ),
+    ] = None,
     hosted: Annotated[
         bool,
         typer.Option(
@@ -494,8 +510,11 @@ def paseo_comparison(
 @eval_cli.command("analyze")
 def analyze(
     setup: Annotated[
-        EvalSetup, typer.Option("--setup", help="Evaluation setup.")
-    ] = EvalSetup.current,
+        EvalSetup | None,
+        typer.Option(
+            "--setup", help="Evaluation setup. Defaults to the runtime policy."
+        ),
+    ] = None,
     repetitions: Annotated[
         int, typer.Option("--repetitions", min=1, help="Number of executions per case.")
     ] = 1,

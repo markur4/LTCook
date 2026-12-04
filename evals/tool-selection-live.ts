@@ -1,3 +1,4 @@
+import { prepareOllamaModel } from '../runtime/src/integrations/ollama-models.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -288,6 +289,16 @@ async function runCase(input: {
     ...timingIdentity,
     phase: 'initial',
   });
+  const localEndpoint = context.summarization?.endpoint ?? process.env.LTCOOK_OLLAMA_ENDPOINT;
+  let preparationFailure: Error | undefined;
+  if (attempt === 'local-fallback') {
+    try {
+      if (!localEndpoint) throw new Error('AppRC did not provide the local Ollama endpoint.');
+      await prepareOllamaModel(localEndpoint, model.model, signal);
+    } catch (error) {
+      preparationFailure = error instanceof Error ? error : new Error(String(error));
+    }
+  }
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(initialBudget.timeoutMs)]);
   const started = performance.now();
   let session: Awaited<ReturnType<typeof createLocalPiEvaluationSession>>['session'] | undefined;
@@ -295,11 +306,11 @@ async function runCase(input: {
   try {
     bounded.throwIfAborted();
     if (input.hostFailure) throw new Error(input.hostFailure);
+    if (preparationFailure) throw preparationFailure;
     if (attempt === 'local-fallback') {
-      const endpoint = context.summarization?.endpoint ?? process.env.LTCOOK_OLLAMA_ENDPOINT;
-      if (!endpoint) throw new Error('AppRC did not provide the local Ollama endpoint.');
+      if (!localEndpoint) throw new Error('AppRC did not provide the local Ollama endpoint.');
       const result = await createLocalPiEvaluationSession({
-        endpoint,
+        endpoint: localEndpoint,
         model: model.model,
         directory: agentDirectory,
         cwd: catalogWorkspace,

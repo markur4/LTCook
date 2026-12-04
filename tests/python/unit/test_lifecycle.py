@@ -365,7 +365,7 @@ def test_colgrep_setup_failure_preserves_core_runtime_receipt(
     record: dict[str, object] = {"schema": 1, "node": "fixture"}
     monkeypatch.setattr(_colgrep.platform, "system", lambda: "Plan9")
 
-    prepare_runtime._prepare_repo_search(deployment, record)
+    prepare_runtime._prepare_repo_search(deployment, record, "auto")
 
     updated = json.loads((deployment / "runtime.json").read_text(encoding="utf-8"))
     assert updated["node"] == "fixture"
@@ -586,8 +586,9 @@ def test_service_secrets_preserve_shell_values(tmp_path: Path) -> None:
     assert configuration.searxng.secret == "existing-search-secret"
 
 
+@pytest.mark.parametrize("mode", ["on", "off"])
 def test_initialize_uses_pending_appdata_and_keeps_extracted_bundle_alive(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     import zipfile
     from types import SimpleNamespace
@@ -626,11 +627,12 @@ def test_initialize_uses_pending_appdata_and_keeps_extracted_bundle_alive(
         lambda root, *, environment: observed.update(ollama_appdata=root),
     )
 
+    monkeypatch.setenv("LTCOOK_LOCAL_INFERENCE", mode)
     actions.initialize(context)
 
     assert observed["appdata"] == appdata
     assert observed["services_appdata"] == appdata
-    assert observed["ollama_appdata"] == appdata
+    assert observed.get("ollama_appdata") == (appdata if mode == "on" else None)
     assert not observed["bundle"].exists()
     assert owner.read_text(encoding="utf-8") == "pending-owner"
     assert not (tmp_path / "config").exists()
