@@ -576,6 +576,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- Cancelling a Paseo web build on Linux stops its subprocesses and removes its
+  temporary build files.
+
 - A Goal must pause and settle managed writers before its working documents
   become editable. Bundled Paseo saves the open drafts before resuming the Goal.
   [#202](https://github.com/markur4/LTCook/issues/202)

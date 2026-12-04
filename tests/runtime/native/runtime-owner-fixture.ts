@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
+import { localInferencePolicy } from '../../../runtime/src/integrations/local-inference.js';
 import { CoordinationStore } from '../../../runtime/src/storage/coordination.js';
 import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
@@ -125,6 +126,8 @@ async function run(): Promise<void> {
       backendLogPath,
       paseoLogPath,
       telemetryLogPath,
+      localInference: localInferencePolicy(),
+      colgrepMode: process.env.LTCOOK_COLGREP_MODE ?? 'auto',
     },
     stop,
   );

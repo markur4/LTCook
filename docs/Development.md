@@ -1253,6 +1253,27 @@ The pinned source patch and builder live in [paseo-patches](../paseo-patches/REA
 Run `bun run build:paseo-web` before the packaged Paseo browser acceptance.
 The runtime serves those assets through Paseo's web UI distribution option.
 
+The Paseo web builder extracts upstream source and installs its npm dependencies
+in a private directory under the system temporary directory. A build can use
+several GiB. If `/tmp` is memory-backed, point `TMPDIR` at a private, disk-backed
+directory for the invocation. On Linux, for example:
+
+```sh
+scratch_parent=$(mktemp -d /var/tmp/ltcook-paseo-build.XXXXXXXX)
+TMPDIR="$scratch_parent" bun run build:paseo-web
+```
+
+The builder gives its subprocesses the same private temporary directory and
+removes it on success, on failure, and after stopping those subprocesses on
+Linux cancellation. The command output carries build diagnostics. After the
+build, inspect the private parent for caches before removing it.
+Set `LTCOOK_PASEO_KEEP_SCRATCH=1` before a run to retain the scratch on failure or
+cancellation. The builder also retains scratch if it cannot confirm all build
+processes have exited. In either case it prints the directory's path. A forced
+kill can bypass cleanup. Before removing an abandoned directory, confirm its
+exact path and ownership and that the build and its subprocesses have exited.
+A shared temporary directory can hold scratch from concurrent builds.
+
 `just build-native` uses the exact committed tree and `uv.lock`, builds assets
 inside its private export and calls the SDK snapshot/native APIs. It emits
 `dist/ltcook-setup-linux-x86_64` and `dist/SHA256SUMS`, with intermediates under
