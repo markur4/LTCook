@@ -1,3 +1,4 @@
+import type { WorktreeRetirement } from '../integrations/worktree-retirement.js';
 import { randomUUID } from 'node:crypto';
 import { assertRepositoryPathVisible, readBoundedFile } from '../repository/filesystem.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
@@ -78,13 +79,17 @@ type Checkpoint = {
   publicationRequest?: DeliverPublicationRequest;
   publication?: DeliverPublicationState;
 };
+type RetirementReceipt = WorktreeRetirement & { associationReleased?: boolean };
+
 type OperationResult = DeliverResult & {
+  retirement?: RetirementReceipt;
   integration?: DeliverIntegrationProof;
   publication?: DeliverPublicationState;
   observedMerge?: DeliverRemoteResult['observedMerge'];
 };
 
 type JournalOutcome = {
+  retirement?: RetirementReceipt;
   status: DeliverResult['status'];
   code?: string;
   revision?: string;
@@ -179,7 +184,11 @@ export interface DeliverServiceOptions extends RemotePorts {
     proof: DeliverIntegrationProof,
     signal: AbortSignal,
   ): Promise<DeliverResult>;
-  cleanupAbandoned?(binding: DeliverBinding, signal: AbortSignal): Promise<boolean>;
+  cleanupAbandoned?(
+    binding: DeliverBinding,
+    signal: AbortSignal,
+    previous?: RetirementReceipt,
+  ): Promise<RetirementReceipt>;
 }
 
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -237,6 +246,7 @@ function outcome(result: OperationResult): JournalOutcome {
       : {}),
     ...(result.publication && { publication: result.publication }),
     ...(result.observedMerge && { observedMerge: result.observedMerge }),
+    ...(result.retirement && { retirement: result.retirement }),
   };
 }
 
@@ -1014,29 +1024,37 @@ export function createDeliverService(options: DeliverServiceOptions) {
       }
       const retireAbandoned =
         binding.phase === 'abandoned' && abandoned && result.status === 'success';
-      if (!active) {
-        if (retireAbandoned && options.cleanupAbandoned)
-          return {
-            ...result,
-            worktreeRetired: await options.cleanupAbandoned(binding, signal).catch(() => false),
-          };
-        return result;
+      if (active) {
+        const preservePublication =
+          result.status === 'blocked' && active.checkpoint.publicationRequest?.kind === 'document';
+        const saved = outcome(
+          result.recoveryRequired === true || preservePublication
+            ? { ...result, status: 'unknown' }
+            : result,
+        );
+        options.save(binding, { ...active, outcome: saved });
+        result = { ...result, operationId: active.id };
       }
-      const preservePublication =
-        result.status === 'blocked' && active.checkpoint.publicationRequest?.kind === 'document';
-      const saved = outcome(
-        result.recoveryRequired === true || preservePublication
-          ? { ...result, status: 'unknown' }
-          : result,
-      );
-      options.save(binding, { ...active, outcome: saved });
-      if (retireAbandoned && options.cleanupAbandoned)
-        return {
-          ...result,
-          operationId: active.id,
-          worktreeRetired: await options.cleanupAbandoned(binding, signal).catch(() => false),
-        };
-      return { ...result, operationId: active.id };
+      if (retireAbandoned && options.cleanupAbandoned) {
+        const prior = records().findLast(({ outcome }) => outcome.retirement !== undefined);
+        const retirement = await options
+          .cleanupAbandoned(binding, signal, prior?.outcome.retirement)
+          .catch(() => ({
+            removed: false,
+            blocker: 'Managed checkout retirement failed before it could be confirmed.',
+          }));
+        const record =
+          active ??
+          (result.operationId
+            ? records().find(({ id }) => id === result.operationId)
+            : records().findLast(
+                ({ action, outcome }) => action === 'abandon' && outcome.status === 'success',
+              ));
+        if (record)
+          options.save(binding, { ...record, outcome: { ...outcome(result), retirement } });
+        return { ...result, retirement, worktreeRetired: retirement.removed };
+      }
+      return result;
     } finally {
       if (exclusive) locked.delete(binding.repositoryIdentity);
     }

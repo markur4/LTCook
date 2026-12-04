@@ -797,6 +797,27 @@ def service_action(action: str, workspace: Path) -> None:
         launch = _prepare_runtime_launch(workspace, shell, services_only=True)
     else:
         launch = resolve_launch(workspace, original_environment=shell)
+    _run_native_action(launch, ["service-action", action])
+
+
+def retire_linked_worktree(repository: Path, checkout: Path) -> None:
+    """Archive a linked checkout using the current shell's filesystem permissions.
+
+    :param repository: The repository root outside the checkout.
+    :param checkout: The absolute path of the linked checkout.
+    """
+    if not checkout.is_absolute():
+        raise typer.BadParameter("Pass the absolute path of the linked checkout.")
+    if Path.cwd().is_relative_to(checkout.resolve()):
+        raise typer.BadParameter("Run retirement from outside the linked checkout.")
+    shell = _shell_environment(os.environ)
+    config = resolve_launch(repository, original_environment=shell)
+    _run_native_action(
+        config, ["worktree-retire", str(repository.resolve()), str(checkout)]
+    )
+
+
+def _run_native_action(launch: LaunchConfig, arguments: list[str]) -> None:
     assert launch.workspace_root is not None
     native = Path(launch.environment["LTCOOK_JS_ROOT"]) / "runtime" / "dist" / "main.js"
     node = launch.environment["LTCOOK_NODE_EXECUTABLE"]
@@ -804,10 +825,8 @@ def service_action(action: str, workspace: Path) -> None:
         raise typer.BadParameter(
             "Runtime prerequisites are not prepared; re-run the LTCook installer to prepare prerequisites."
         )
-    import subprocess
-
     completed = subprocess.run(
-        [node, str(native), "service-action", action],
+        [node, str(native), *arguments],
         cwd=launch.workspace_root,
         env=launch.environment,
         capture_output=True,
