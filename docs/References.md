@@ -504,6 +504,14 @@ Team guidance before Core advances the revision. The outgoing authority is
 fenced at that revision. Archived members keep their native transcript IDs
 and existing Task and report references.
 
+Managed Codex projects compatible Leader rules as developer instructions for
+the native thread. Core checks the installed Team before opening the Session
+and reports the affected resource when stock Codex cannot apply it. Codex keeps
+its native personal and project discovery. Tests with stock Codex 0.171.0
+observed both old and new developer instructions after same-thread resume and
+found that a Team skill outside the native discovery roots stayed unavailable.
+Activity therefore keeps Codex Team changes unavailable on that thread.
+
 `pass.create` records a Pass. See [domain terminology](Explanations.md#domain-terminology)
 for the definitions of Pass and Task. Task acceptance and workflow delivery
 criteria are separate from those definitions.

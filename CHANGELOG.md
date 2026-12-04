@@ -33,6 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Offer qualified Teams when creating new managed Codex conversations. Default
+  and Default Minimal contribute Leader instructions alongside native Codex
+  resources. Drafts show which Team resources stock Codex cannot apply.
+  [#215](https://github.com/markur4/LTCook/issues/215)
+
 - Switch the Team of a managed Pi Session in Activity. LTCook waits for native
   work to settle, verifies the same conversation after reload, and archives
   outgoing members with their transcripts available in Team details.

@@ -13,6 +13,8 @@ import type {
 } from '../workflow-api/index.js';
 
 export const sessionOwnerKey = 'session-owner';
+export const stockCodexTeamSwitchReason =
+  'Stock Codex retains Team instructions in the native thread. Choose a Team when creating a conversation.';
 
 export type SessionWorkflow = Pick<
   TeamDefinition,
@@ -194,6 +196,11 @@ export class SessionTeamChanges {
       return {
         supported: false,
         reason: 'The owning native conversation cannot be verified.',
+      } as const;
+    if (info.provider === 'codex')
+      return {
+        supported: false,
+        reason: stockCodexTeamSwitchReason,
       } as const;
     if (info.provider !== 'pi' && info.provider !== 'ltcook')
       return {

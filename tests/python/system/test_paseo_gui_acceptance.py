@@ -46,6 +46,18 @@ def test_native_paseo_team_switch(
 
 @pytest.mark.system
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux Chromium acceptance")
+def test_native_paseo_codex_team_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Offer qualified Teams in the managed Codex draft before creating an agent."""
+    _configure_browser(monkeypatch)
+    _run_native_acceptance(
+        tmp_path, "paseo-gui-acceptance.ts", str(tmp_path), "--codex-teams"
+    )
+
+
+@pytest.mark.system
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Chromium acceptance")
 def test_native_paseo_session_worktrees(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

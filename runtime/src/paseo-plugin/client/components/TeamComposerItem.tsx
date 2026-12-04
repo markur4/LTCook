@@ -15,16 +15,17 @@ export function TeamComposerItem({ theme }: PluginComposerItemProps) {
   const composer = useComposer();
   const provider = composer.agent.provider?.split('/')[0];
   const profile = provider === 'ltcook';
-  const showTeam =
-    composer.context !== 'agent' && (profile || provider === 'pi' || provider === 'codex');
-  const catalog = useTeamCatalog(showTeam && provider !== 'codex');
+  const codex = provider === 'codex';
+  const showTeam = composer.context !== 'agent' && (profile || provider === 'pi' || codex);
+  const catalog = useTeamCatalog(showTeam);
   const [error, setError] = useState<string>();
   if (!showTeam) return null;
 
   const metadataKey =
     provider === 'pi' || provider === 'codex' ? nativeTeamMetadataKey[provider] : teamMetadataKey;
   const stored = TeamSelectionSchema.safeParse(composer.agent.metadata[metadataKey]);
-  const selected = stored.success && provider === 'pi' ? stored.data : noTeam;
+  const selected = stored.success && !profile ? stored.data : noTeam;
+  const installed = catalog.teams.filter((team) => team.status === 'installed');
   const options = [
     ...(!profile
       ? [
@@ -35,15 +36,13 @@ export function TeamComposerItem({ theme }: PluginComposerItemProps) {
           },
         ]
       : []),
-    ...(provider !== 'codex'
-      ? catalog.teams
-          .filter((team) => team.status === 'installed')
-          .map(({ teamId, selection, name, description }) => ({
-            value: profile ? selection : teamId,
-            label: name,
-            description,
-          }))
-      : []),
+    ...installed
+      .filter((team) => !codex || team.codexCreation?.supported)
+      .map(({ teamId, selection, name, description }) => ({
+        value: profile ? selection : teamId,
+        label: name,
+        description,
+      })),
   ];
   const profileSelection = composer.agent.metadata[teamMetadataKey];
   const value =
@@ -75,11 +74,15 @@ export function TeamComposerItem({ theme }: PluginComposerItemProps) {
           }
         }}
       />
-      {provider === 'codex' && (
-        <Text style={{ color: theme.colors.foreground }}>
-          Stock Codex Team-resource support is unavailable for new conversations.
-        </Text>
-      )}
+      {codex &&
+        installed.map(
+          ({ teamId, name, codexCreation }) =>
+            codexCreation?.supported === false && (
+              <Text key={teamId} style={{ color: theme.colors.foreground }}>
+                {name} · {codexCreation.reason}
+              </Text>
+            ),
+        )}
       {catalog.status === 'error' && (
         <Action title="Retry Teams" icon="RefreshCw" onPress={catalog.refresh} />
       )}
