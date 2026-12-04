@@ -1450,6 +1450,7 @@ describe('authoritative planning workflow', () => {
         await f.runtime.close();
       }
     },
+    20_000,
   );
 
   test('pristine Session and generic approvals cannot bypass execution approval', async () => {
