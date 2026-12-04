@@ -167,6 +167,7 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
         "runtime/dist/paseo-idle-restart/register.mjs": "export {};\n",
         "runtime/dist/paseo-idle-restart/patch.mjs": "export {};\n",
         "runtime/dist/paseo-idle-restart/gate.mjs": "export {};\n",
+        "runtime/dist/paseo-idle-restart/team-transition.mjs": "export {};\n",
         "runtime/dist/paseo-idle-restart/workspace-naming.mjs": "export {};\n",
         "runtime/dist/paseo-idle-restart/workflow-policy.mjs": "export {};\n",
         "runtime/dist/tools/web-mcp.js": "// snapshot web MCP bridge\n",

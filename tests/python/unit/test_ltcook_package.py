@@ -27,6 +27,7 @@ def _asset_source(root: Path) -> Path:
         "register.mjs",
         "patch.mjs",
         "gate.mjs",
+        "team-transition.mjs",
         "workspace-naming.mjs",
         "workflow-policy.mjs",
     ):

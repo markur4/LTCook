@@ -147,6 +147,9 @@ let calls = 0;
 let providerError: unknown;
 let verifyRepositoryResult: ((content: string) => void | Promise<void>) | undefined;
 const verifiedRepositoryCases: string[] = [];
+const piTurnEntries = new Map<string, number>();
+let heldPiTurn:
+  { entered: ReturnType<typeof Promise.withResolvers<void>>; finish: Promise<void> } | undefined;
 
 function verifyRetryEvidence(content: string) {
   assert.match(content, /"provider"\s*:\s*"ripgrep"/);
@@ -268,7 +271,14 @@ const provider = createServer(async (request, response) => {
     for await (const data of request) text += data;
     const input = JSON.parse(text);
     if (marker === 'native_pi_no_team') {
-      assert.match(JSON.stringify(input.messages), /Managed Pi No Team fixture/);
+      const latestUser = input.messages.findLast(({ role }: { role: string }) => role === 'user');
+      const message = JSON.stringify(latestUser?.content);
+      assert.match(message, /Managed Pi (?:No Team fixture|before reservation|during reservation)/);
+      piTurnEntries.set(message, (piTurnEntries.get(message) ?? 0) + 1);
+      if (message.includes('before reservation') && heldPiTurn) {
+        heldPiTurn.entered.resolve();
+        await heldPiTurn.finish;
+      }
       const instructions = JSON.stringify(
         input.messages.filter(({ role }: { role: string }) => role === 'system'),
       );
@@ -1576,6 +1586,51 @@ try {
   assert.equal((await soloPi.reload())?.agent.id, soloPi.id);
   assert.equal((await soloPi.refresh())?.agent.runtimeInfo?.sessionId, soloNativeId);
   verifiedRepositoryCases.push('native_pi_no_team');
+
+  const transition = active.teamTransitions;
+  assert(transition, 'The pinned host exposes authenticated native Team admission');
+  const admittedMessage = 'Managed Pi before reservation';
+  const queuedMessage = 'Managed Pi during reservation';
+  const requestId = randomUUID();
+  const finishPiTurn = Promise.withResolvers<void>();
+  heldPiTurn = { entered: Promise.withResolvers<void>(), finish: finishPiTurn.promise };
+  const admittedTurn = soloPi.run(admittedMessage, { timeoutMs: 20_000 });
+  // Observe the admitted turn at the fixture endpoint before attempting a reservation.
+  try {
+    await Promise.race([
+      heldPiTurn.entered.promise,
+      admittedTurn.then((receipt) => {
+        throw new Error(receipt.error ?? 'The Pi turn finished before reaching the fixture.');
+      }),
+    ]);
+    assert.equal((await transition.reserve(requestId, [soloPi.id])).status, 'busy');
+  } finally {
+    finishPiTurn.resolve();
+    heldPiTurn = undefined;
+  }
+  assert.equal((await admittedTurn).status, 'idle');
+  const untilIdle = Date.now() + 5000;
+  while ((await transition.reserve(requestId, [soloPi.id])).status === 'busy') {
+    assert(Date.now() < untilIdle, 'The admitted native turn did not settle');
+    await Bun.sleep(10);
+  }
+  const queuedTurn = soloPi.run(queuedMessage, { timeoutMs: 20_000 });
+  try {
+    await transition.reload(requestId, soloPi.id, soloNativeId);
+    assert(![...piTurnEntries.keys()].some((text) => text.includes(queuedMessage)));
+    assert.equal((await soloPi.refresh())?.agent.runtimeInfo?.sessionId, soloNativeId);
+  } finally {
+    await transition.release(requestId);
+  }
+  assert.equal((await queuedTurn).status, 'idle');
+  const nativeVisits = (needle: string) =>
+    [...piTurnEntries.entries()].filter(([text]) => text.includes(needle));
+  for (const prompt of [admittedMessage, queuedMessage])
+    assert.deepEqual(
+      nativeVisits(prompt).map(([, count]) => count),
+      [1],
+    );
+  verifiedRepositoryCases.push('native_pi_admission');
 
   const codexRepository = path.join(fixture, 'codex-repository');
   await mkdir(codexRepository);

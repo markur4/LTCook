@@ -148,3 +148,60 @@ export async function connectPaseoWorkspaceNaming(
     },
   };
 }
+
+const teamTransitionReady = z.object({ status: z.literal('ready') });
+const teamTransitionReservation = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('reserved') }),
+  z.object({
+    status: z.literal('busy'),
+    blockers: z.array(z.object({ agentId: z.string().optional(), reason: z.string() })),
+  }),
+]);
+
+/** A patched host serializes these operations with native turn admission. */
+export async function connectPaseoTeamTransitions(listen: string, token: string) {
+  const base = loopbackControlUrl(listen);
+  if (!base) return undefined;
+  const url = new URL('/api/ltcook/team-transition', base);
+  async function request(body: object, timeout = 2500): Promise<unknown> {
+    const response = await fetch(url, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeout) as NonNullable<RequestInit['signal']>,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error('Paseo could not verify the native Team operation.');
+    return response.json();
+  }
+  if (
+    !teamTransitionReady.safeParse(await request({ operation: 'status' }).catch(() => undefined))
+      .success
+  )
+    return undefined;
+  return {
+    async reserve(requestId: string, agentIds: string[]) {
+      return teamTransitionReservation.parse(
+        await request({ operation: 'reserve', requestId, agentIds }),
+      );
+    },
+    async reload(requestId: string, agentId: string, providerSessionId: string) {
+      const receipt = z
+        .object({
+          status: z.literal('reloaded'),
+          agentId: z.string(),
+          providerSessionId: z.string(),
+        })
+        .parse(
+          await request({ operation: 'reload', requestId, agentId, providerSessionId }, 30_000),
+        );
+      if (receipt.agentId !== agentId || receipt.providerSessionId !== providerSessionId)
+        throw new Error('Paseo returned a different native conversation identity.');
+    },
+    async release(requestId: string) {
+      z.object({ status: z.literal('released') }).parse(
+        await request({ operation: 'release', requestId }),
+      );
+    },
+  };
+}

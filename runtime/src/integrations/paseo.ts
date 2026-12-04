@@ -70,6 +70,7 @@ import { workflowAgentMetadataKey } from '../paseo-plugin/shared/workflow.js';
 import { WorkspacePreparationCache, type WorkspacePreparation } from './workspace-preparation.js';
 import {
   connectPaseoMaintenance,
+  connectPaseoTeamTransitions,
   connectPaseoWorkspaceNaming,
   type IdleRestartReservation,
 } from './paseo-idle-restart.js';
@@ -618,6 +619,7 @@ export interface PaseoHost {
   api: PaseoApi;
   workspaceMutations: WorkspaceNativeMutations;
   workspaceNaming?: Awaited<ReturnType<typeof connectPaseoWorkspaceNaming>>;
+  teamTransitions?: Awaited<ReturnType<typeof connectPaseoTeamTransitions>>;
   archiveWorkspacePreservingFiles?: (workspaceId: string, signal?: AbortSignal) => Promise<boolean>;
   listen: string;
   logPath: string;
@@ -947,10 +949,11 @@ export async function startPaseoHost(input: {
         return handle;
       };
     }
-    const [maintenance, workspaceNaming] = hasMaintenanceLoader
+    const [maintenance, workspaceNaming, teamTransitions] = hasMaintenanceLoader
       ? await Promise.all([
           connectPaseoMaintenance(instance.listen, input.userToken),
           connectPaseoWorkspaceNaming(instance.listen, input.userToken),
+          connectPaseoTeamTransitions(instance.listen, input.userToken),
         ])
       : [];
     const reserveIdleRestart =
@@ -963,6 +966,7 @@ export async function startPaseoHost(input: {
         updateWorkspaceLabel: connectedClient.updateWorkspaceLabel.bind(connectedClient),
       },
       workspaceNaming,
+      teamTransitions,
       reserveIdleRestart,
       archiveWorkspacePreservingFiles: maintenance?.archiveWorkspacePreservingFiles,
       listen: instance.listen,
