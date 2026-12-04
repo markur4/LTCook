@@ -239,10 +239,10 @@ diff --git a/packages/app/src/file-panels/source/editor/view.web.tsx b/packages/
      content: snapshot.content,
      onReady,
    });
-   const onCursorChangeRef = useRef(onCursorChange);
-   onCursorChangeRef.current = onCursorChange;
 +  const inputHeldRef = useRef(inputHeld);
 +  inputHeldRef.current = inputHeld;
+   const onCursorChangeRef = useRef(onCursorChange);
+   onCursorChangeRef.current = onCursorChange;
 @@ -70,6 +78,10 @@
          extensions: [
            vimCompartment.of(values.vimEnabled ? vim() : []),
