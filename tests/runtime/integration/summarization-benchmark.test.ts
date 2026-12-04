@@ -18,7 +18,8 @@ test.each([false, true])(
         if (request.url === '/api/chat') {
           expect(input.model).toBe(summarizer);
           expect(input.messages.at(-1).content).toBe(
-            `Focus: ${CODING_SESSION_CASE.focus}\n\nMaterial:\n${CODING_SESSION_CASE.source}`,
+            `Focus: ${CODING_SESSION_CASE.focus}\n\nMaterial:\n${CODING_SESSION_CASE.source}` +
+              `\n\nEnd of material.\nFocus: ${CODING_SESSION_CASE.focus}`,
           );
           calls.push('ollama-summary');
           response.setHeader('content-type', 'application/json');
