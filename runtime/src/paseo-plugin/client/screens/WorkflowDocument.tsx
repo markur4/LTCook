@@ -5,18 +5,22 @@ import {
   useTabState,
   type PluginAgentPanelProps,
   type PluginClientContext,
+  type PluginTimelineItemProps,
 } from '@getpaseo/plugin/client';
 import { Markdown, ScrollView } from '@getpaseo/plugin/client/ui';
 import { z } from 'zod';
 import {
   WorkflowDocumentRequestSchema,
+  WORKFLOW_QUESTION_PREVIEW_LENGTH,
   workflowControlRpc,
   workflowDocumentRpc,
   workingWorkflowFileRpc,
   type WorkingWorkflowFile,
   workflowReviewRpc,
   type WorkflowControlCommand,
+  type WorkflowControlState,
   type WorkflowDecision,
+  type WorkflowChatRequest,
   type WorkflowDocumentResultSchema,
 } from '../../shared/workflow';
 import { Action, Label, type Theme } from '../components/PanelChrome';
@@ -24,13 +28,7 @@ import { Action, Label, type Theme } from '../components/PanelChrome';
 export const WORKFLOW_DOCUMENT_PANEL_ID = 'workflow-document';
 
 const documentSelection = WorkflowDocumentRequestSchema.required({ leaderAgentId: true });
-const reviewSelection = z.object({
-  kind: z.literal('review'),
-  leaderAgentId: z.string().min(1),
-  planId: z.string().min(1),
-});
-const selectionSchema = z.union([documentSelection, reviewSelection]);
-type Selection = z.infer<typeof selectionSchema>;
+const selectionSchema = documentSelection;
 type DocumentSelection = z.infer<typeof documentSelection>;
 export type OpenWorkingFile = (input: {
   workspaceId: string;
@@ -76,7 +74,6 @@ export function useOpenWorkingFile(open: OpenWorkingFile | undefined, workspaceI
   );
 }
 
-type ReviewSelection = z.infer<typeof reviewSelection>;
 type Review = z.infer<typeof workflowReviewRpc.output>;
 type DocumentResult = z.infer<typeof WorkflowDocumentResultSchema>;
 
@@ -87,7 +84,7 @@ export const workflowDocumentTitles = {
   tasks: 'Tasks',
 } as const;
 
-const pendingSelections = new Map<string, Selection>();
+const pendingSelections = new Map<string, DocumentSelection>();
 
 function selectionKey(hostId: string, workspaceId: string, leaderAgentId: string): string {
   return JSON.stringify([hostId, workspaceId, leaderAgentId]);
@@ -97,7 +94,7 @@ function openSelection(
   client: Pick<PluginClientContext, 'openPanel'>,
   hostId: string,
   workspaceId: string,
-  selection: Selection,
+  selection: DocumentSelection,
 ): void {
   const { leaderAgentId: agentId } = selection;
   const key = selectionKey(hostId, workspaceId, agentId);
@@ -117,15 +114,6 @@ export function openWorkflowDocument(
   selection: DocumentSelection,
 ): void {
   openSelection(client, hostId, workspaceId, selection);
-}
-
-export function openWorkflowReview(
-  client: Pick<PluginClientContext, 'openPanel'>,
-  hostId: string,
-  workspaceId: string,
-  selection: Omit<ReviewSelection, 'kind'>,
-): void {
-  openSelection(client, hostId, workspaceId, { ...selection, kind: 'review' });
 }
 
 export function clearPendingWorkflowDocuments(): void {
@@ -232,7 +220,17 @@ export function WorkflowDecisionInput({
   );
 }
 
-function WorkflowReview({ selection, theme }: { selection: ReviewSelection; theme: Theme }) {
+function WorkflowReview({
+  agentId,
+  planId,
+  presentationId,
+  theme,
+}: {
+  agentId: string;
+  planId: string;
+  presentationId: string;
+  theme: Theme;
+}) {
   const request = useRpc(workflowReviewRpc);
   const control = useRpc(workflowControlRpc);
   const [attempt, setAttempt] = useState(0);
@@ -242,13 +240,14 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
   const [refreshRequired, setRefreshRequired] = useState(false);
   const [confirmation, setConfirmation] = useState<string>();
   const inFlight = useRef(false);
-  const { leaderAgentId: agentId, planId } = selection;
 
   useEffect(() => {
     let active = true;
     void request({ agentId, planId }).then(
       (value) => {
-        if (active && value.planId === planId) setReview(value);
+        if (!active) return;
+        if (value.planId === planId && value.presentationId === presentationId) setReview(value);
+        else setError('This Plan has a newer revision. Review the latest request in chat.');
       },
       (failure: unknown) => {
         if (active)
@@ -258,7 +257,7 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
     return () => {
       active = false;
     };
-  }, [agentId, attempt, planId, request]);
+  }, [agentId, attempt, planId, presentationId, request]);
 
   function refresh() {
     setReview(undefined);
@@ -306,8 +305,13 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
     }
     inFlight.current = true;
     setBusy(true);
+    setError(undefined);
     try {
       await control({ agentId, command });
+      if (action === 'revise') setReview(undefined);
+      else if (action === 'reject') setReview({ ...review, stage: 'rejected' });
+      else setReview({ ...review, stage: 'approved' });
+      setRefreshRequired(action !== 'approve');
       setConfirmation(
         action === 'revise'
           ? 'Plan revision started. Open the Tasks or Activity panel to follow preparation.'
@@ -321,31 +325,6 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
       setError(
         failure instanceof Error ? failure.message : 'Could not confirm the workflow change.',
       );
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-      setRefreshRequired(true);
-    }
-  }
-
-  async function answer(decision: WorkflowDecision, value: string) {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
-    try {
-      await control({
-        agentId,
-        command: {
-          type: 'decision.answer',
-          planId,
-          decisionId: decision.id,
-          expectedPrompt: decision.prompt,
-          answer: value,
-        },
-      });
-      refresh();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not record the decision.');
       setRefreshRequired(true);
     } finally {
       inFlight.current = false;
@@ -355,13 +334,15 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
 
   const blockers = review?.blockingDecisions ?? [];
   const awaiting = review?.stage === 'awaiting-approval';
+  const rejected = review?.stage === 'rejected';
+  const stageLabel = awaiting ? 'Awaiting approval' : rejected ? 'Rejected' : 'Approved';
   const actionsDisabled = refreshRequired || busy;
   return (
     <View testID="ltcook-workflow-review" style={{ gap: 12 }}>
       <Label theme={theme} heading>
         Review Plan
       </Label>
-      {!review && !error && (
+      {!review && !error && !confirmation && (
         <Label theme={theme} muted>
           Loading Plan review…
         </Label>
@@ -369,7 +350,7 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
       {review && (
         <>
           <Label theme={theme} muted>
-            {awaiting ? 'Awaiting approval' : 'Approved'} · Revision {review.revision.slice(0, 12)}
+            {stageLabel} · Revision {review.revision.slice(0, 12)}
           </Label>
           <Markdown>{review.markdown}</Markdown>
           <Label theme={theme} heading>
@@ -402,15 +383,6 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
               </Text>
             </>
           )}
-          {blockers.map((decision) => (
-            <WorkflowDecisionInput
-              key={JSON.stringify([decision.id, decision.prompt])}
-              decision={decision}
-              theme={theme}
-              disabled={actionsDisabled}
-              submit={(value) => void answer(decision, value)}
-            />
-          ))}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {awaiting && (
               <>
@@ -430,19 +402,21 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
                 )}
                 <Action
                   theme={theme}
-                  title="Revise Plan"
-                  disabled={busy || !!confirmation}
-                  onPress={() => void submit('revise')}
-                />
-                <Action
-                  theme={theme}
                   title="Reject Plan"
                   disabled={actionsDisabled}
                   onPress={() => void submit('reject')}
                 />
               </>
             )}
-            {!awaiting && review.goal && !review.goal.approved && (
+            {(awaiting || rejected) && (
+              <Action
+                theme={theme}
+                title="Revise Plan"
+                disabled={busy || (!!confirmation && !rejected)}
+                onPress={() => void submit('revise')}
+              />
+            )}
+            {review.stage === 'approved' && review.goal && !review.goal.approved && (
               <Action
                 theme={theme}
                 title="Start Goal"
@@ -467,6 +441,131 @@ function WorkflowReview({ selection, theme }: { selection: ReviewSelection; them
           </Text>
           {!review && <Action theme={theme} title="Refresh review" onPress={refresh} />}
         </>
+      )}
+    </View>
+  );
+}
+
+export function WorkflowChat({
+  agentId,
+  item,
+  theme,
+}: PluginTimelineItemProps<WorkflowChatRequest>) {
+  const data = item.data;
+  const [expanded, setExpanded] = useState(false);
+  const [answer, setAnswer] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const control = useRpc(workflowControlRpc);
+  const [current, setCurrent] = useState<WorkflowControlState>();
+  useEffect(() => {
+    let active = true;
+    void control({ agentId }).then(
+      (value) => {
+        if (active) setCurrent(value);
+      },
+      (failure: unknown) => {
+        if (active)
+          setError(failure instanceof Error ? failure.message : 'Could not check this request.');
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [agentId, control]);
+
+  if (data.kind === 'approval') {
+    const isCurrent =
+      current?.workflow?.planId === data.planId && current.presentationId === data.presentationId;
+    const heading = !current
+      ? 'Plan review'
+      : !isCurrent
+        ? 'Earlier Plan revision'
+        : current.approval === 'rejected'
+          ? 'Plan rejected'
+          : current.approval === 'approved'
+            ? 'Plan approved'
+            : 'Plan ready for review';
+    return (
+      <View style={{ gap: 6 }} testID={`ltcook-approval-${data.presentationId}`}>
+        {expanded ? (
+          <WorkflowReview
+            agentId={agentId}
+            planId={data.planId}
+            presentationId={data.presentationId}
+            theme={theme}
+          />
+        ) : (
+          <>
+            <Label theme={theme} heading>
+              {heading}
+            </Label>
+            {(!current || isCurrent) && (
+              <Action theme={theme} title="Review Plan" onPress={() => setExpanded(true)} />
+            )}
+          </>
+        )}
+      </View>
+    );
+  }
+  const pending =
+    current?.workflow?.planId === data.planId
+      ? current.pendingDecisions?.find(
+          ({ id, prompt }) =>
+            id === data.decisionId &&
+            prompt.slice(0, WORKFLOW_QUESTION_PREVIEW_LENGTH) === data.promptPreview,
+        )
+      : undefined;
+  async function respond(value: string) {
+    if (busy || !pending) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await control({
+        agentId,
+        command: {
+          type: 'decision.answer',
+          planId: data.planId,
+          decisionId: pending.id,
+          expectedPrompt: pending.prompt,
+          answer: value,
+        },
+      });
+      setAnswer(value);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not save your answer.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <View style={{ gap: 6 }} testID="ltcook-workflow-question">
+      {pending && !answer ? (
+        <WorkflowDecisionInput
+          decision={pending}
+          theme={theme}
+          disabled={busy}
+          submit={(value) => void respond(value)}
+        />
+      ) : (
+        <>
+          <Label theme={theme}>{pending?.prompt ?? data.promptPreview}</Label>
+          {answer && (
+            <Label theme={theme} muted>
+              Answered · {answer}
+            </Label>
+          )}
+          {current && !pending && !answer && (
+            <Label theme={theme} muted>
+              Question closed
+            </Label>
+          )}
+        </>
+      )}
+      {error && (
+        <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>
+          {error}
+        </Text>
       )}
     </View>
   );
@@ -502,41 +601,33 @@ export function WorkflowDocument({
       testID="ltcook-workflow-document"
     >
       {selection?.leaderAgentId === params.agentId ? (
-        'kind' in selection ? (
-          <WorkflowReview
+        <View style={{ gap: 10 }}>
+          <Text
+            accessibilityRole="header"
+            style={{ color: theme.colors.foreground, fontWeight: '600', fontSize: 18 }}
+          >
+            {workflowDocumentTitles[selection.document]}
+          </Text>
+          {open && (
+            <Action
+              theme={theme}
+              title={`Open working ${workflowDocumentTitles[selection.document]}`}
+              onPress={() => {
+                setUnavailable(false);
+                void openWorking(selection).then(
+                  (opened) => setUnavailable(!opened),
+                  () => setUnavailable(true),
+                );
+              }}
+            />
+          )}
+          {unavailable && <Label theme={theme}>The working file is unavailable.</Label>}
+          <WorkflowMarkdown
             key={JSON.stringify([key, revision, selection])}
             selection={selection}
             theme={theme}
           />
-        ) : (
-          <View style={{ gap: 10 }}>
-            <Text
-              accessibilityRole="header"
-              style={{ color: theme.colors.foreground, fontWeight: '600', fontSize: 18 }}
-            >
-              {workflowDocumentTitles[selection.document]}
-            </Text>
-            {open && (
-              <Action
-                theme={theme}
-                title={`Open working ${workflowDocumentTitles[selection.document]}`}
-                onPress={() => {
-                  setUnavailable(false);
-                  void openWorking(selection).then(
-                    (opened) => setUnavailable(!opened),
-                    () => setUnavailable(true),
-                  );
-                }}
-              />
-            )}
-            {unavailable && <Label theme={theme}>The working file is unavailable.</Label>}
-            <WorkflowMarkdown
-              key={JSON.stringify([key, revision, selection])}
-              selection={selection}
-              theme={theme}
-            />
-          </View>
-        )
+        </View>
       ) : (
         <Text style={{ color: theme.colors.foregroundMuted }}>Open a document from Tasks.</Text>
       )}

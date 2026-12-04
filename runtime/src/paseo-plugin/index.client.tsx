@@ -1,3 +1,5 @@
+import { WORKFLOW_CHAT_KIND, WorkflowChatSchema } from './shared/workflow';
+import { WorkflowChat } from './client/screens/WorkflowDocument';
 import { useState } from 'react';
 import { useWindowDimensions } from 'react-native';
 import { Icon, ScrollView, SidebarRow } from '@getpaseo/plugin/client/ui';
@@ -228,6 +230,12 @@ export default function contribute(client: PluginClientContext) {
       icon: 'BookOpen',
       locations: ['workspace'],
       Component: WorkflowDocument,
+    }),
+    client.addTimelineRenderer({
+      kind: WORKFLOW_CHAT_KIND,
+      version: 1,
+      schema: WorkflowChatSchema,
+      Component: WorkflowChat,
     }),
     client.addTimelineRenderer({
       kind: TURN_SKILLS_TIMELINE_KIND,

@@ -177,6 +177,7 @@ export const WorkflowControlStateSchema = z.object({
   canRevise: z.boolean().optional(),
   presentationId: workflowId.optional(),
   blockingDecisions: z.array(WorkflowDecisionSchema).optional(),
+  pendingDecisions: z.array(WorkflowDecisionSchema).optional(),
   approval: z.enum(['none', 'pending', 'approved', 'rejected', 'revoked']).optional(),
   activePasses: z.array(z.object({ id: workflowId, title: z.string() })).optional(),
   goal: z
@@ -202,6 +203,19 @@ export const WorkflowControlStateSchema = z.object({
   workflow: WorkflowSnapshotSchema.optional(),
 });
 export type WorkflowControlState = z.infer<typeof WorkflowControlStateSchema>;
+
+export const WORKFLOW_CHAT_KIND = 'workflow-request';
+export const WORKFLOW_QUESTION_PREVIEW_LENGTH = 2_000;
+export const WorkflowChatSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('question'),
+    planId: workflowId,
+    decisionId: workflowId,
+    promptPreview: z.string().max(WORKFLOW_QUESTION_PREVIEW_LENGTH),
+  }),
+  z.object({ kind: z.literal('approval'), planId: workflowId, presentationId: workflowId }),
+]);
+export type WorkflowChatRequest = z.infer<typeof WorkflowChatSchema>;
 
 const focused = z.strictObject({ agentId: workflowId });
 export const workflowStateSubscription = defineSubscription({
@@ -274,7 +288,7 @@ export const WorkflowControlCommandSchema = z.discriminatedUnion('type', [
 export type WorkflowControlCommand = z.infer<typeof WorkflowControlCommandSchema>;
 export const workflowControlRpc = defineRpc({
   name: 'ltcook.session.workflow-control',
-  input: focused.extend({ command: WorkflowControlCommandSchema }),
+  input: focused.extend({ command: WorkflowControlCommandSchema.optional() }),
   output: WorkflowControlStateSchema,
 });
 
@@ -306,7 +320,7 @@ export const workflowReviewRpc = defineRpc({
     ...planConsent,
     markdown: z.string(),
     passSpecs: WorkflowPassScopeSchema,
-    stage: z.enum(['awaiting-approval', 'approved']),
+    stage: z.enum(['awaiting-approval', 'approved', 'rejected']),
     goal: z
       .object({
         ...WorkflowGoalPursuitSchema.shape,

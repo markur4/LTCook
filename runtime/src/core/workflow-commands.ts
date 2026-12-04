@@ -221,7 +221,8 @@ export function createWorkflowCommands(
           planning.get(session.id, command.planId).stage !== 'approved' &&
           !(await deps.modeLeaderIsIdle(session))
         )
-          throw new Error(
+          throw new CommandRejectedError(
+            'state-conflict',
             'Wait for the native Leader to reach an idle boundary before starting Goal',
           );
         return runPlanning(context, command);

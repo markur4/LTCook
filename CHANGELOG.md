@@ -582,6 +582,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- Use one compact Mode selector by the chat input, open Design as a working
+  tab, and answer questions and review exact Plan approvals in the conversation.
+- Give new Tasks and Assignments short IDs such as `T-a14f092c` and `A-123b0c9d`.
+
 - Managed Codex accepts enabled host MCP servers in Full Access Chat,
   including with No Team, and verifies their isolation before restricted turns.
 

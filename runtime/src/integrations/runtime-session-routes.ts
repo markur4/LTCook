@@ -659,6 +659,9 @@ function readWorkflowState(
     blockingDecisions: snapshot.decisions.filter(
       ({ planId, blocking, answer }) => planId === plan?.id && blocking && answer === undefined,
     ),
+    pendingDecisions: snapshot.decisions.filter(
+      ({ planId, answer }) => planId === plan?.id && answer === undefined,
+    ),
     canRevise: plan?.stage === 'awaiting-approval' || plan?.stage === 'rejected',
     presentationId: plan?.presentationId,
     canContinue: plan?.stage === 'preparing' && plan.preparationOnly === true,
@@ -719,6 +722,8 @@ export async function handleSessionWorktrees(
   return;
 }
 
+const startingPreparation = new Set<string>();
+
 export async function handleWorkflowState(
   parsed: object,
   response: ServerResponse,
@@ -764,7 +769,44 @@ export async function handleWorkflowState(
         409,
         'The active Goal changed. Refresh the workflow before retrying.',
       );
-    await runtime.execute(snapshot.sessionId, { kind: 'user' }, command);
+    const actor = { kind: 'user' } as const;
+    const sessionId = snapshot.sessionId;
+    if (command.type === 'mode.set' && startingPreparation.has(sessionId))
+      throw new SessionRouteError(409, 'Wait for the current preparation to open.');
+    if (
+      command.type === 'mode.set' &&
+      command.expectedRevision === snapshot.sessionMode.revision &&
+      (command.mode === 'design' || command.mode === 'plan') &&
+      (!snapshot.workflow || snapshot.workflow.mode === 'complete') &&
+      (!snapshot.goal ||
+        snapshot.goal.status === 'preparing' ||
+        snapshot.goal.status === 'completed' ||
+        snapshot.goal.status === 'abandoned')
+    ) {
+      startingPreparation.add(sessionId);
+      try {
+        // An explicit switch also opens the working document when a Goal is preparing.
+        await runtime.execute(sessionId, actor, command);
+        const selected = read();
+        if (
+          selected?.sessionId !== sessionId ||
+          selected.sessionMode.mode !== command.mode ||
+          (selected.workflow && selected.workflow.mode !== 'complete')
+        )
+          throw new SessionRouteError(
+            409,
+            'The active preparation changed. Open the current document.',
+          );
+        await runtime.execute(sessionId, actor, {
+          type: command.mode === 'design' ? 'planning.design.start' : 'planning.start',
+          title: command.mode === 'design' ? 'Design' : 'Plan',
+          ...(selected.goal?.status === 'preparing' &&
+            !selected.goal.planId && { goalId: selected.goal.id }),
+        });
+      } finally {
+        startingPreparation.delete(sessionId);
+      }
+    } else await runtime.execute(sessionId, actor, command);
     response.writeHead(200).end(JSON.stringify(read() ?? { kind: 'unavailable' }));
     return;
   }

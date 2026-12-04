@@ -91,11 +91,9 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     assert(selected, 'The fixture has a confirmed Session Mode');
     const currentLabel = selected.charAt(0).toUpperCase() + selected.slice(1);
     await clickButton(`LTCook Mode: ${currentLabel}`);
-    await browser('find', 'text', label, 'click', '--exact');
+    await browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact');
     await waitForState(label, () => runtime.snapshot(leaderId).sessionMode?.mode === mode);
   };
-  await chooseMode('Design', 'design');
-  await chooseMode('Plan', 'plan');
   await chooseMode('Goal', 'goal');
   await openExplorerPanel('Tasks');
   await browser('wait', card);
@@ -187,9 +185,8 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   setStage('native-workflow-controls');
   await clickButton(leaderTitle);
   await browser('wait', card);
-  await clickButton('Start Plan');
-  await browser('find', 'placeholder', 'Plan title', 'fill', 'Verify the managed workflow');
-  await clickButton('Create Plan');
+  await clickButton('LTCook Mode: Goal');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'Plan', '--exact');
   await waitForState('assigned Plan', () => {
     const plan = runtime.snapshot(leaderId).planning[0];
     return plan?.stage === 'prefill' && !!plan.assignmentId;
@@ -227,19 +224,9 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   };
   plan = await submit(plan, false);
   plan = await submit(plan, true);
-  const review = '[data-testid="ltcook-workflow-review"]';
+  const reviewFor = (record: PlanningRecord) =>
+    `[data-testid="ltcook-approval-${record.presentationId}"]`;
   const title = leaderTitle;
-  await clickButton('Review Plan');
-  await browser('wait', review);
-  await browser('wait', '--text', 'Verify this exact Native Modes Plan');
-  assert.match(
-    await browser('get', 'text', review),
-    /Execution scope[\s\S]*Verify the authorized Goal/,
-  );
-  assert.match(
-    await browser('get', 'text', review),
-    /Goal pursuit strategy and required evidence[\s\S]*sequential/,
-  );
   const labels = {
     intent: 'Intent',
     'breaking-changes': 'Breaking changes',
@@ -254,12 +241,13 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   assert(pending.length > 0);
   for (const decision of pending) {
     const label = labels[decision.category];
+    const input = `[data-testid="ltcook-workflow-question"] [aria-label="Answer · ${label}"]`;
+    await browser('wait', input);
+    await browser('fill', input, `Explicit browser answer for ${label}`);
     await browser(
-      'fill',
-      `${review} [aria-label="Answer · ${label}"]`,
-      `Explicit browser answer for ${label}`,
+      'click',
+      `[data-testid="ltcook-workflow-question"] [aria-label="Submit answer · ${label}"]`,
     );
-    await browser('click', `${review} [aria-label="Submit answer · ${label}"]`);
     await waitForState(`recorded ${label}`, () =>
       runtime
         .snapshot(leaderId)
@@ -268,37 +256,66 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
             id === decision.id && answer === `Explicit browser answer for ${label}`,
         ),
     );
-    await browser('wait', '--text', 'Verify this exact Native Modes Plan');
   }
-  const previousPresentation = plan.presentationId;
+  let review = reviewFor(plan);
+  await browser('wait', `${review} [aria-label="Review Plan"]`);
+  await browser('click', `${review} [aria-label="Review Plan"]`);
+  await browser('wait', review);
+  await browser('wait', '--text', 'Verify this exact Native Modes Plan');
+  assert.match(
+    await browser('get', 'text', review),
+    /Execution scope[\s\S]*Verify the authorized Goal/,
+  );
+  assert.match(
+    await browser('get', 'text', review),
+    /Goal pursuit strategy and required evidence[\s\S]*sequential/,
+  );
+  async function revisePresentedPlan() {
+    const previousPresentation = plan.presentationId;
+    await browser('click', `${review} [aria-label="Revise Plan"]`);
+    await waitForState('assigned revision', () => {
+      const revised = runtime.snapshot(leaderId).planning[0];
+      return revised?.stage === 'finalize' && !!revised.assignmentId;
+    });
+    const finalizer = runtime
+      .snapshot(leaderId)
+      .assignments.find(({ id }) => id === runtime.snapshot(leaderId).planning[0]?.assignmentId)!;
+    await waitForState('delivered revision assignment', () =>
+      runtime
+        .snapshot(leaderId)
+        .assignments.some(({ id, status }) => id === finalizer.id && status === 'sent'),
+    );
+    plan = await submit(runtime.snapshot(leaderId).planning[0]!, true);
+    assert.notEqual(plan.presentationId, previousPresentation);
+    review = reviewFor(plan);
+    await browser('wait', `${review} [aria-label="Review Plan"]`);
+    await browser('click', `${review} [aria-label="Review Plan"]`);
+  }
+  async function waitForIdleLeader() {
+    const idleDeadline = Date.now() + 10_000;
+    for (;;) {
+      const observation = await backend.inspectLifecycle?.(leaderId);
+      if (observation?.state === 'present' && observation.pendingWork === false) break;
+      assert(Date.now() < idleDeadline, 'The native Leader settles the Plan preparation turn');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  await browser('click', `${review} [aria-label="Reject Plan"]`);
+  await browser('wait', '--text', 'Plan rejected.');
+  assert.equal(runtime.snapshot(leaderId).planning[0]?.stage, 'rejected');
+  await revisePresentedPlan();
+  await browser('wait', `${review} [aria-label="Approve & Start Goal"]`);
   await writeFile(plan.plan.path, '# Changed after presentation\n');
+  await waitForIdleLeader();
   await browser('click', `${review} [aria-label="Approve & Start Goal"]`);
   await browser('wait', '--text', 'changed after presentation');
-  assert.equal(runtime.snapshot(leaderId).approvals.length, 0);
-  await browser('click', `${review} [aria-label="Revise Plan"]`);
-  await waitForState('assigned revision', () => {
-    const revised = runtime.snapshot(leaderId).planning[0];
-    return revised?.stage === 'finalize' && !!revised.assignmentId;
-  });
-  const finalizer = runtime
-    .snapshot(leaderId)
-    .assignments.find(({ id }) => id === runtime.snapshot(leaderId).planning[0]?.assignmentId)!;
-  await waitForState('delivered revision assignment', () =>
-    runtime
-      .snapshot(leaderId)
-      .assignments.some(({ id, status }) => id === finalizer.id && status === 'sent'),
+  assert.equal(
+    runtime.snapshot(leaderId).approvals.filter(({ decision }) => decision === 'approved').length,
+    0,
   );
-  plan = await submit(runtime.snapshot(leaderId).planning[0]!, true);
-  assert.notEqual(plan.presentationId, previousPresentation);
-  await browser('click', `${review} [aria-label="Refresh review"]`);
+  await revisePresentedPlan();
   await browser('wait', '--text', 'Changed after presentation');
-  const idleDeadline = Date.now() + 10_000;
-  for (;;) {
-    const observation = await backend.inspectLifecycle?.(leaderId);
-    if (observation?.state === 'present' && observation.pendingWork === false) break;
-    assert(Date.now() < idleDeadline, 'The native Leader settles the revised Plan turn');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  await waitForIdleLeader();
   await browser('click', `${review} [aria-label="Approve & Start Goal"]`);
   await waitForState('approved Goal', () => runtime.snapshot(leaderId).goal?.status === 'pursuing');
   await clickButton(title);
@@ -499,9 +516,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('wait', '--text', 'Confirmed at thread start');
   const permissions = await browser('snapshot');
   assert.match(permissions, /policy never · reviewer user · sandbox [a-z]+ · profile /i);
-  assert.match(permissions, /Permission details from the last check/);
-  assert.match(permissions, /Turn request at check · policy never · reviewer user · profile /);
-  await browser('wait', '--text', 'Verified writable managed Chat leader');
+  assert.match(permissions, /Turn request · policy never · reviewer user · profile /);
   await showNativeFeatures();
   assert.doesNotMatch(
     await browser('snapshot'),
@@ -510,12 +525,16 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   assert.equal(runtime.snapshot(managed.session.id).sessionMode?.mode, 'chat');
   await browser('press', 'Escape');
   await clickButton('LTCook Mode: Chat');
-  await browser('find', 'text', 'Design', 'click', '--exact');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'Design', '--exact');
   await waitForState(
     'Codex Design Mode',
     () => runtime.snapshot(managed.session.id).sessionMode?.mode === 'design',
   );
   await browser('wait', '[aria-label="LTCook Mode: Design"]');
+  await browser('wait', working);
+  await browser('wait', '--text', 'DESIGN.md');
+  const codexDesign = runtime.snapshot(managed.session.id).planning[0]!;
+  assert.equal(await readFile(codexDesign.design.path, 'utf8'), '');
 
   setStage('managed-codex-document-delivery');
   const codexGoal = (await runtime.execute(managed.session.id, user, {
@@ -568,14 +587,14 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   )?.agent;
   assert(regular?.runtimeInfo?.sessionId, 'Regular creation returns a managed native thread');
   assert.equal(runtime.managedSessionForAgent(regular.id), regular.id);
+  assert.equal(codex.calls(), 3);
   await clickButton('LTCook Mode: Chat');
-  await browser('find', 'text', 'Plan', 'click', '--exact');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'Plan', '--exact');
   await browser('wait', '[aria-label="LTCook Mode: Plan"]');
   assert.equal(
     (await host.api.agents.ref(regular.id).refresh())?.agent.runtimeInfo?.sessionId,
     regular.runtimeInfo.sessionId,
   );
-  assert.equal(codex.calls(), 3);
 
   const newAgentTab = async () => {
     const newTab =
@@ -598,7 +617,26 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   )?.agent;
   assert(inExistingWorkspace?.runtimeInfo?.sessionId);
   assert.equal(runtime.managedSessionForAgent(inExistingWorkspace.id), inExistingWorkspace.id);
-  assert.equal(codex.calls(), 4);
+  assert(codex.calls() >= 4, 'Both normal Codex conversations completed their first prompt');
+  setStage('native-design-to-plan');
+  await clickButton('LTCook Mode: Chat');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'Design', '--exact');
+  await browser('wait', working);
+  await browser('wait', '--text', 'DESIGN.md');
+  const draft = runtime.snapshot(inExistingWorkspace.id).planning[0]!;
+  assert(draft.preparationOnly);
+  assert.equal(await readFile(draft.design.path, 'utf8'), '');
+  await clickButton('Continue to Plan');
+  await waitForState(
+    'the same preparation entering Plan',
+    () =>
+      runtime.snapshot(inExistingWorkspace.id).sessionMode?.mode === 'plan' &&
+      runtime.snapshot(inExistingWorkspace.id).planning[0]?.preparationOnly !== true,
+  );
+  const advanced = runtime.snapshot(inExistingWorkspace.id).planning[0]!;
+  assert.equal(advanced.id, draft.id);
+  assert.equal(advanced.design.path, draft.design.path);
+  assert(!advanced.preparationOnly);
 
   assert.doesNotMatch(await browser('snapshot'), /Unmanaged Codex/);
   console.log(

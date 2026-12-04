@@ -16,7 +16,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { PlanningRecord } from '../workflow-api/index.js';
 import { AgentRuntimeCommandInputSchema } from '../workflow-api/commands.js';
 import { riedToolDefinition } from '../tools/ried.js';
 import { RiedService } from '../repository/discovery.js';
@@ -36,6 +35,7 @@ import { repositoryEvidenceText } from '../tools/repository-evidence-text.js';
 import type { ToolDefinition } from '../tools/types.js';
 import {
   INSPECT_TOOL_NAME,
+  managedCodeModeTool,
   REPO_LOCATE_TOOL_NAME,
   REPO_SEARCH_TIMEOUT_MS,
   SESSION_MEMORY_TOOL_NAME,
@@ -59,7 +59,6 @@ import {
 import { installPiToolOutputCompression } from './pi-tool-output.js';
 import { appendNativeModeGuidance } from './native-guidance.js';
 import { paseoEvaluationEnvironment } from '../paseo-plugin/shared/evals.js';
-import { decisionTitle, formatPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
 
 export { registerMcpOutputTool } from './pi-tool-output.js';
@@ -827,6 +826,16 @@ export default async function activate(
         block: true,
         reason: 'BugHunter permits only its approved source and Task operations.',
       };
+    if (managedWorkflow && event.toolName === 'codemode') {
+      try {
+        await currentPolicy(ctx.cwd);
+        return;
+      } catch {
+        return { block: true, reason: 'Managed Code Mode requires a current LTCook grant.' };
+      }
+    }
+    if (managedWorkflow && event.parentToolCallId && !managedCodeModeTool(event.toolName))
+      return { block: true, reason: 'This tool is unavailable inside managed Code Mode.' };
     if (!nativeToolAllowed(member.readOnly, event.toolName))
       return { block: true, reason: 'This team member is restricted to read-only exploration.' };
     const fileTool = ['read', 'write', 'edit'].includes(event.toolName);
@@ -954,41 +963,6 @@ export default async function activate(
         );
       }
       const result: unknown = await response.json();
-      const value = (
-        result as {
-          value?: {
-            id?: string;
-            stage?: string;
-            answer?: string;
-            presented?: PlanningRecord['presented'];
-          };
-        }
-      ).value;
-      if (command.type === 'decision.create' && value?.id && value.answer === undefined) {
-        await ctx.ui.input(
-          decisionTitle(
-            { sessionId, planId: command.planId, decisionId: value.id, kind: 'question' },
-            command.prompt,
-          ),
-        );
-      } else if (command.type === 'planning.submit' && value?.stage === 'awaiting-approval') {
-        if (!value.presented)
-          throw new Error('Registered Plan revision is unavailable; approval remains pending.');
-        await ctx.ui.confirm(
-          decisionTitle(
-            {
-              sessionId,
-              planId: command.planId,
-              decisionId: '',
-              kind: 'approval',
-              revision: value.presented.revision,
-              presentationId: value.presented.id,
-            },
-            `Approve Plan ${command.planId}?`,
-          ),
-          formatPlanForApproval(value.presented),
-        );
-      }
       const serialized = JSON.stringify(result);
       if (serialized === undefined) throw new Error('Coordination response could not be encoded.');
       return { content: [{ type: 'text', text: serialized }], details: result };

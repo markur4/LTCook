@@ -29,7 +29,6 @@ import {
 } from './services/repository-index.js';
 import { createSessionWorktreeTool } from './tools/session-worktree.js';
 import { isWithin } from './path-containment.js';
-import { connectPlanningDialogs } from './integrations/planning-dialogs.js';
 import { EvalRunService } from './evals/service.js';
 import { createEvalEngine } from './evals/engine.js';
 import { createPaseoMemorySource } from './integrations/paseo-memory.js';
@@ -680,14 +679,9 @@ async function run(): Promise<void> {
         ? result.agent.workspaceId
         : null;
     });
-    const disconnectPlanning = connectPlanningDialogs(host, runtimeController);
-    const disconnectRestartApproval = requestRestart
+    disconnectPlanningDialogs = requestRestart
       ? host.subscribePlanningDialogs(async (event) => workspaceMcp.observeRestartApproval(event))
       : undefined;
-    disconnectPlanningDialogs = () => {
-      disconnectRestartApproval?.();
-      disconnectPlanning();
-    };
     api.setRuntime(runtimeController);
     runtimeController.recoverSubagentCleanup();
     const catalogOptions = {

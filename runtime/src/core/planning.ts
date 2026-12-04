@@ -544,7 +544,10 @@ export class PlanningWorkflow {
       if (designPath && !designBytes)
         throw new CommandRejectedError('invalid-request', 'Design document does not exist');
       await this.dependencies.selectPreparationMode?.(session, prepareOnly ? 'design' : 'plan');
-      const design = this.registerDocument('design', designBytes);
+      const design = this.registerDocument(
+        'design',
+        designBytes ?? (prepareOnly ? Buffer.alloc(0) : undefined),
+      );
       const plan = this.registerDocument('plan');
       let record = this.save({
         id: plan.id,
@@ -561,7 +564,7 @@ export class PlanningWorkflow {
       recordStoredCommand(recordCommit, command.type, record);
       if (command.goalId) this.dependencies.linkGoal?.(session, command.goalId, record.id);
       // > Persist registration and questions before the first externally visible dispatch.
-      this.registerMandatoryDecisions(record, prior);
+      if (!prepareOnly) this.registerMandatoryDecisions(record, prior);
       if (record.stage === 'preparing') {
         record = await this.prepare(session, record);
         if (!prepareOnly) record = this.save({ ...record, stage: 'prefill' });
@@ -723,6 +726,7 @@ export class PlanningWorkflow {
         recordStoredCommand(recordCommit, command.type, authorized);
         const prepared = await this.prepare(session, authorized);
         const next = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
+        this.registerMandatoryDecisions(next);
         await this.advance(session, next);
         return this.get(sessionId, next.id);
       }
@@ -1041,7 +1045,7 @@ export class PlanningWorkflow {
         }
         record = this.get(session.id, record.id);
       }
-      if (['preparing', 'prefill', 'finalize'].includes(record.stage))
+      if (!record.preparationOnly && ['preparing', 'prefill', 'finalize'].includes(record.stage))
         this.registerMandatoryDecisions(record);
       if (record.assignmentId && ['prefill', 'finalize'].includes(record.stage)) {
         const assignment = this.store.getAssignment(session.id, record.assignmentId);

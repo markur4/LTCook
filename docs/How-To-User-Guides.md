@@ -1105,6 +1105,10 @@ Design and Plan narrow access for the next turn. Tracked commands must settle
 before switching Modes. Detached host jobs can continue independently. Approved
 Passes use their assigned checkout and current Task permissions.
 
+Both providers support native Code Mode for combining tool calls. Pi uses
+`codemode` for managed repository tools, and Codex uses its native `exec` tool.
+Each nested call follows the permissions of its managed turn.
+
 In a managed Codex conversation, select **Codex permission details** in the
 **LTCook Mode** menu. Paseo shows the approval policy, reviewer, sandbox, and
 profile reported by Codex at thread start or resume. The snapshot labels the
@@ -1118,16 +1122,18 @@ The CLI can also open a managed Codex Leader with
 Codex use the same Core workflow state. Managed native permissions require
 Linux and a compatible Codex binary and configuration. If managed startup is
 unavailable, the creation error explains the prerequisite. The CLI remains
-available for approval when a native dialog is interrupted.
+available for approval when chat controls are unavailable.
 
-In a managed Paseo conversation, choose **LTCook Mode** in the message
-composer. Open **Tasks** to start a Design or Plan, register a Goal, and see
-the current Phase, Pass progress, blockers, and document links. In Design
-preparation, use **Continue to Plan** to keep the registered Design and
-checkout. **Review Plan** opens the exact stored presentation. After answering
-any outstanding questions, choose **Approve & Start Goal** to authorize the
-displayed revision and start the linked Goal. The approval covers all Passes
-listed in that revision.
+Use the colored Mode selector beside the chat input. Select **Design** to
+open an editable `DESIGN.md` beside the chat, then use **Continue to Plan** to
+carry that Design and checkout forward. **Tasks** shows progress, blockers,
+and links to the working documents.
+
+Answer workflow questions where they appear in chat. Open **Review Plan** in
+the conversation to see the exact Plan and Pass scope before choosing
+**Approve Plan** or **Approve & Start Goal**. An ordinary chat message such as
+“approved” is conversation text. The approval action records the exact
+revision and, when selected, starts the linked Goal.
 
 Use **Pause Goal** and **Resume Goal** in Tasks or Activity. Paseo shows the
 pause while admitted native work or delivery settles. The bundled web app
@@ -1137,8 +1143,8 @@ the composer or Activity. Native provider permission controls remain available.
 `show` reads the presented Markdown and workflow state. Add `--json` for
 structured state.
 Adjutant writes the proposed Plan, then Leader investigates and finalizes the same
-file. Pending questions use native Paseo dialogs. If a dialog is interrupted,
-inspect `questions` and answer explicitly through the authenticated CLI:
+file. If a question card is unavailable, inspect `questions` and answer
+explicitly through the authenticated CLI:
 
 ```shell
 ltcook planning answer --session SESSION --plan PLAN_ID --decision DECISION_ID --answer 'Use clean breaking changes'
@@ -1175,7 +1181,8 @@ In a managed Session, entering Design, Plan, or Goal opens the registered
 working Markdown once it exists. Paseo reuses the native file tab. In a split
 layout it opens beside the conversation. Use **Tasks** to open the working
 checklist and reopen it after preparation moves it to a checkout. Use **Review
-Plan** to read the exact approval revision. The native file tab has **Source** for editing and **Preview** for
+Plan** to read the exact approval revision. The native file tab has **Source**
+for editing and **Preview** for
 reading rendered Markdown.
 
 A working file is editable while its Mode owns it and relevant managed work has

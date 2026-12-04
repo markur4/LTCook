@@ -11,7 +11,8 @@ for the working documents. Preserve the presented Plan revision. Record
 routine progress in the Tasks and Pass report.
 
 In Paseo, the authenticated user can select Design or Plan in the LTCook Mode
-selector and use **Start Design** or **Start Plan**. The user can also start
+selector. Design opens the working document and **Continue to Plan** advances
+with the same Design. The user can also start
 with `ltcook planning design --session SESSION
 --title TITLE` or enter Planning with `ltcook planning start --session SESSION
 --title TITLE`. When no Design exists, the Team prepares the minimum necessary
@@ -26,9 +27,11 @@ or revise a presented Plan. Agents use their bound `ltcook_team` operations.
 In managed Codex, call `planning.show` with the Plan ID and
 `workingDocument: "design"` or `workingDocument: "plan"` to read the assigned
 working document. Use `ltcook_workflow_document_write` with the returned path
-and digest when replacing its content. A new document has no previous digest.
-The user can answer registered decisions in Paseo's workflow panels or through
-the CLI and supported native dialogs.
+and digest when replacing its content. An absent document has no digest, while
+a blank working file has the digest of empty content.
+The user answers registered decisions in the Paseo conversation or through the
+CLI. Ask concrete questions through `decision.create` and wait for the user’s
+recorded response.
 
 Adjutant prefills the Plan. Leader resolves feasibility and finalizes the work,
 including the exact repository and checkout scope, Pass sequence, and Task
@@ -36,8 +39,9 @@ dependencies. Cover intent, design, scope, implementation, verification and
 delivery. Resolve outstanding decisions and the runtime's mandatory question
 categories. Only the user's actual answers resolve decisions.
 
-In Paseo, use **Review Plan** to inspect the immutable Plan and its execution
-scope before approving. **Approve & Start Goal** also presents the linked Goal
+In Paseo chat, use **Review Plan** to inspect the immutable Plan and its execution
+scope before approving. A message such as “approved” does not record approval.
+**Approve & Start Goal** also presents the linked Goal
 revision, strategy and required evidence.
 
 For CLI approval, use the revision and presentation identity displayed by

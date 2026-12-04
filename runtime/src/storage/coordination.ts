@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import Database from 'libsql';
 import process from 'node:process';
 import type {
@@ -277,6 +277,14 @@ export class CoordinationStore implements CoordinationApi {
       throw new Error('Cannot migrate coordination database: foreign key validation failed');
     this.database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
+  private shortWorkId(table: 'tasks' | 'assignments', prefix: 'T' | 'A'): string {
+    // > The caller owns the write transaction, so the checked ID stays unused until inserted.
+    const exists = this.database.prepare(`SELECT 1 FROM ${table} WHERE id = ?`);
+    for (;;) {
+      const id = `${prefix}-${randomBytes(4).toString('hex')}`;
+      if (!exists.get(id)) return id;
+    }
+  }
   private rows<T>(sql: string, ...params: (string | number | null)[]): T[] {
     this.assertOpen();
     return this.database.prepare(sql).all(...params) as T[];
@@ -531,7 +539,7 @@ export class CoordinationStore implements CoordinationApi {
         this.bumpPassForTask(sessionId, input.passId);
       }
       const task: Task = {
-        id: randomUUID(),
+        id: this.shortWorkId('tasks', 'T'),
         sessionId,
         ...(input.passId === undefined ? {} : { passId: input.passId }),
         workType: input.workType ?? 'task.execute',
@@ -827,7 +835,7 @@ export class CoordinationStore implements CoordinationApi {
         throw new Error('Only a scheduled delivery assignment can preserve Pass revision');
       this.recordTaskRevision(sessionId, task, options?.preservePassRevision === true);
       const assignment: Assignment = {
-        id: randomUUID(),
+        id: this.shortWorkId('assignments', 'A'),
         sessionId,
         taskId: task.id,
         memberKey: input.memberKey,
