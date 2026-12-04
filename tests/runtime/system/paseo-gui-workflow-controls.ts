@@ -329,6 +329,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await clickButton('Verify accepted workflow evidence');
   await browser('wait', '--text', 'Acceptance: Record deterministic evidence');
   await clickButton('Close task details');
+  setStage('native-goal-pause-to-edit');
   await clickButton('Pause to edit');
   await waitForState('pausing Goal', () => runtime.snapshot(leaderId).goal?.status === 'pausing');
   await browser('wait', '--text', 'Read-only working document');
@@ -346,18 +347,33 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   releaseHandoff();
   await waitForState('paused Goal', () => runtime.snapshot(leaderId).goal?.status === 'paused');
   await browser('wait', '--text', 'Editable working document');
+  setStage('native-goal-reconnect-after-pause');
+  await clickButton(title);
+  await browser('set', 'viewport', '390', '844');
+  await waitForComposer();
   runtime = await restartRuntime();
   assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
   await browser('reload');
   await waitForComposer();
   await browser('wait', indicator);
   assert.match(await browser('get', 'text', indicator), /Goal paused/);
-  await browser('click', `${indicator} [aria-label="Goal paused"]`);
+  // Reconnect the existing native Session after restarting only Core in this fixture.
+  const { session } = runtime.snapshot(leaderId);
+  await runtime.openSession({
+    id: session.id,
+    workspaceRoot: session.workspaceRoot,
+    teamSelection: session.teamId ?? { kind: 'none' },
+  });
+  await browser('set', 'viewport', '1440', '1000');
+  const pausedIndicator = `${indicator} [aria-label="Goal paused"]`;
+  await browser('wait', pausedIndicator);
+  await browser('click', pausedIndicator);
   await clickButton('Goal');
   await clickButton('Open working Goal');
   await browser('wait', '--text', 'Editable working document');
   await openVisibleWorkingSource();
 
+  setStage('native-goal-save-before-resume');
   const resumedEdit = 'Paused Goal edit saved before resuming.';
   const pausedGoalFile = runtime.snapshot(leaderId).goal!.document.path;
   const originalWorkflowFile = runtime.userWorkflowFile;
@@ -392,6 +408,8 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     await browser('press', 'Control+End');
     await browser('press', 'End');
     await browser('type', visibleEditor, ` ${resumedEdit}`);
+    await clickButton(title);
+    await browser('wait', '[aria-label="Resume Goal"]');
     await clickButton('Resume Goal');
     await waitForState('pending editor save', () => saveStarted);
     await browser('wait', '--fn', inputHeld);
