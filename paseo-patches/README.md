@@ -120,6 +120,20 @@ known warning shape and exports byte counts plus a validated native thread ID
 when present. The native ID identifies the observation only. It grants no
 checkout or instruction-source access.
 
+## Native Pi Team admission
+
+The Team transition control uses the same authenticated loopback transport.
+Reservations cover the named agents and leave unrelated Sessions available.
+The worker checks admitted turns, pending deliveries, native permissions,
+background work and provider subagents before reserving. Prompt admission and
+the reservation check run before either path can await. A prompt arriving
+during a reservation waits for the runtime to release it.
+
+The guarded reload checks that Paseo, the Pi session, the native model and its
+reasoning selection still match. Core owns the binding revision and decides
+when the staged guidance is verified. The native process keeps the admission
+reservation until Core publishes the binding or confirms recovery.
+
 ## Managed native workflow policy
 
 The pinned daemon loader also applies Core workflow permissions before a

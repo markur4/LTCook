@@ -42,6 +42,121 @@ afterEach(() => {
 });
 
 describe('authoritative planning workflow', () => {
+  test('a compatible queued Team change settles before the next approved Pass handoff', async () => {
+    const agents = new LifecycleAgents();
+    const backend = Object.assign(agents, {
+      async inspectTeamOwner(agentId: string) {
+        return { provider: 'pi', providerSessionId: `pi-${agentId}` };
+      },
+      teamTransitions: {
+        async reserve() {
+          return { status: 'reserved' as const };
+        },
+        async reload(requestId: string, agentId: string, providerSessionId: string) {
+          const prepared = runtime.teamPreparation(id, agentId, requestId);
+          if (!prepared) throw new Error('Missing staged configuration');
+          runtime.teamLoaded(id, agentId, requestId, providerSessionId, prepared.teamId);
+        },
+        async archive(_requestId: string, agentId: string) {
+          agents.archiveExternally(agentId);
+          return { archivedAt: '2026-12-04T11:00:00Z' };
+        },
+        async release() {},
+      },
+    });
+    const f = await fixture(team, false, true, false, false, 'direct', backend);
+    const { runtime } = f;
+    const { id } = f.snapshot.session;
+    const user = { kind: 'user' } as const;
+    try {
+      await finishStages(f, 'Resolved', {
+        passSpecs: [
+          { key: 'first', title: 'First Pass', repositories: [] },
+          { key: 'second', title: 'Second Pass', dependsOn: ['first'], repositories: [] },
+        ],
+      });
+      await answerMandatory(f);
+      const approvalRecord = (await runtime.execute(id, user, approval(f))) as typeof f.plan;
+      const [first, second] = approvalRecord.passIds!;
+      const handoff = runtime.snapshot(id).tasks.find(({ passId }) => passId === first)!;
+      const assignment = runtime
+        .snapshot(id)
+        .assignments.find(({ taskId }) => taskId === handoff.id)!;
+      const actor = { kind: 'agent', nativeAgentId: assignment.nativeAgentId } as const;
+      await runtime.changeTeam({
+        nativeAgentId: actor.nativeAgentId,
+        requestId: 'between-passes',
+        expectedRevision: 0,
+        targetTeam: { kind: 'none' },
+      });
+      expect((await runtime.teamBinding(id)).change?.state).toBe('queued');
+
+      const nextHandoff = new Gate();
+      let nextHandoffTeam: string | null | undefined;
+      const send = agents.send.bind(agents);
+      agents.send = async (agentId, message) => {
+        if (message.includes('Approved Plan execution handoff') && message.includes(second!)) {
+          nextHandoffTeam = runtime.snapshot(id).session.teamId;
+          await runtime.execute(
+            id,
+            { kind: 'agent', nativeAgentId: agentId },
+            {
+              type: 'guidance.loaded',
+              inspection: { resources: [], diagnostics: [] },
+              waitUntilReady: true,
+            },
+          );
+          nextHandoff.resolve();
+        }
+        await send(agentId, message);
+      };
+      const evidence = (await runtime.execute(id, actor, {
+        type: 'task.create',
+        passId: first,
+        phase: 'verification',
+        title: 'Verify the first Pass',
+        description: 'Record its evidence',
+        acceptance: 'Record verified evidence',
+      })) as { id: string };
+      await runtime.execute(id, actor, {
+        type: 'report.create',
+        assignmentId: assignment.id,
+        summary: 'Settled',
+        evidence: 'The first Pass handoff outcome is recorded',
+      });
+      await runtime.execute(id, actor, {
+        type: 'task.update',
+        taskId: handoff.id,
+        status: 'completed',
+      });
+      const verification = runtime
+        .snapshot(id)
+        .assignments.find(({ taskId }) => taskId === evidence.id)!;
+      await runtime.execute(
+        id,
+        { kind: 'agent', nativeAgentId: verification.nativeAgentId },
+        {
+          type: 'report.create',
+          assignmentId: verification.id,
+          outcome: 'success',
+          summary: 'Verified',
+          evidence: 'The result satisfies the first Pass',
+        },
+      );
+      await Promise.race([
+        nextHandoff.wait(),
+        Bun.sleep(2000).then(() => {
+          throw new Error('The next handoff never reached native readiness');
+        }),
+      ]);
+      expect(nextHandoffTeam).toBeNull();
+      expect(runtime.snapshot(id).passes.find(({ id }) => id === first)?.status).toBe('completed');
+      expect(runtime.snapshot(id).passes.find(({ id }) => id === second)?.status).toBe('running');
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test('gates managed saves and delivers exact user edits across a restart without changing approval', async () => {
     const agents = new LifecycleAgents();
     const f = await fixture(team, false, false, true, false, 'direct', agents);

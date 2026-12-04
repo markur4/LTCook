@@ -1,5 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+export { teamTransitions, teamTransitionHandler, teamTransitionPath } from './team-transition.mjs';
 
 export const idleRestartPath = '/api/ltcook/idle-restart';
 export const workspaceArchivePath = '/api/ltcook/workspace-archive';

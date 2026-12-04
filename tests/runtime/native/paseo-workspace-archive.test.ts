@@ -21,6 +21,8 @@ import {
   idleRestart,
   idleRestartHandler,
   idleRestartPath,
+  teamTransitionHandler,
+  teamTransitionPath,
   workspaceArchiveHandler,
   workspaceArchivePath,
   workspaceArchiveRequestPrefix,
@@ -286,6 +288,9 @@ function bootstrapFixture() {
     authorizeIdleRestart,
     idleRestartHandler,
     idleRestartPath,
+    idleRestart,
+    teamTransitionHandler,
+    teamTransitionPath,
     workspaceArchiveHandler,
     workspaceArchivePath,
     isLoopbackRemoteAddress: (address: string) => address === '127.0.0.1',
@@ -299,7 +304,9 @@ function bootstrapFixture() {
       getTerminals: async () => state.terminals,
     },
     agentManager: { ltcookIdleRestartActiveTurns: () => state.active },
-    wsServer: { agentMessages: { hasAnyPending: () => state.queued } },
+    wsServer: {
+      agentMessages: { hasAnyPending: () => state.queued, hasPending: () => state.queued },
+    },
     archiveWorkspaceByIdExternal: async (workspaceId: string, requestId: string) => {
       calls.push([workspaceId, requestId]);
       return { archivedWorkspaceIds: [workspaceId], removedDirectory: false };

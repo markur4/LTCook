@@ -22,6 +22,7 @@ export async function fixture(
   entry: 'legacy' | 'direct' | 'design' = 'legacy',
   nativeAgents?: FakeAgents,
   goalBeforePreparation = false,
+  withoutTeam = false,
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
   temporaryDirectories.push(directory);
@@ -68,10 +69,25 @@ export async function fixture(
     memory,
     ried,
   });
+  const sessionId = 'planning-session';
+  if (withoutTeam) {
+    agents.agents.set(sessionId, { id: sessionId, status: 'ready' });
+    if (agents instanceof LifecycleAgents)
+      agents.observations.set(sessionId, {
+        state: 'present',
+        id: sessionId,
+        parentAgentId: null,
+        workspaceRoot: original,
+        pendingWork: false,
+        descendants: 'clear',
+      });
+  }
   const snapshot = await runtime.openSession({
-    id: 'planning-session',
+    id: sessionId,
     workspaceRoot: original,
+    ...(withoutTeam && { leaderAgentId: sessionId, teamSelection: { kind: 'none' } }),
   });
+  if (withoutTeam) await runtime.openSession({ id: sessionId, workspaceRoot: original });
   const goal = goalBeforePreparation
     ? ((await runtime.execute(
         snapshot.session.id,

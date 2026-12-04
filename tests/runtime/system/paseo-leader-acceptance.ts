@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { PluginAttachmentItemSchema } from '@getpaseo/plugin';
+import { ProjectTrustStore } from '@earendil-works/pi-coding-agent';
 import { createHostClient } from '@getpaseo/client/node';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
@@ -60,6 +61,17 @@ let attachmentReachedPi = false;
 let modelCalls = 0;
 let expectedModel = 'test';
 let providerError: unknown;
+let holdTransition:
+  | {
+      requestId?: string;
+      entered: ReturnType<typeof Promise.withResolvers<void>>;
+      allowReload: Promise<void>;
+      allowReleaseReceipt: Promise<void>;
+    }
+  | undefined;
+let transitionProbe:
+  | { model: string; marker: string; included?: RegExp; excluded?: RegExp; captured: string[] }
+  | undefined;
 const provider = createHttpServer(async (request, response) => {
   try {
     let body = '';
@@ -69,6 +81,32 @@ const provider = createHttpServer(async (request, response) => {
       messages: Array<{ role: string; content: string }>;
     };
     modelCalls++;
+    const newest = JSON.stringify(input.messages.findLast(({ role }) => role === 'user')?.content);
+    if (transitionProbe && newest.includes(transitionProbe.marker)) {
+      assert.equal(input.model, transitionProbe.model);
+      const prompt = input.messages
+        .filter(({ role }) => role === 'system' || role === 'developer')
+        .map(({ content }) => content)
+        .join('\n');
+      if (transitionProbe.included) assert.match(prompt, transitionProbe.included);
+      if (transitionProbe.excluded) assert.doesNotMatch(prompt, transitionProbe.excluded);
+      transitionProbe.captured.push(prompt);
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = {
+        id: 'transition-probe',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: input.model,
+      };
+      response.write(
+        `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: 'Native Team probe complete.' }, finish_reason: null }] })}\n\n`,
+      );
+      response.write(
+        `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`,
+      );
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     assert.equal(input.model, expectedModel, 'Inference must use the saved physical model');
     assert(
       runtime!.snapshot(leaderId).members.every(({ binding }) => binding?.state === 'bound'),
@@ -213,8 +251,28 @@ try {
     environment,
     piCommand: path.join(root, 'runtime/dist/integrations/pi-rpc.js'),
   });
+  const nativeTransitions = host.teamTransitions;
+  assert(nativeTransitions, 'The fixture requires the authenticated Paseo Team transition route');
   const backend = await createPaseoAgentBackend({
     api: host.api,
+    teamTransitions: {
+      ...nativeTransitions,
+      async reload(...args) {
+        const hold = holdTransition;
+        if (hold) {
+          hold.requestId = args[0];
+          hold.entered.resolve();
+          await hold.allowReload;
+        }
+        return nativeTransitions.reload(...args);
+      },
+      async release(requestId) {
+        const hold = holdTransition;
+        await nativeTransitions.release(requestId);
+        if (hold?.requestId === requestId) await hold.allowReleaseReceipt;
+      },
+    },
+    listProviderSubagents: host.listProviderSubagents,
     python: 'unused-prepared-environment',
     runtimeApiUrl: endpoint,
     piHome,
@@ -224,8 +282,8 @@ try {
     browserAvailable: false,
     preparedEnvironment: environment,
     memoryProvenanceSecret: secret,
-    identity(id) {
-      return { agentId: id, token: agentBearer(secret, id) };
+    identity(id, revision) {
+      return { agentId: id, token: agentBearer(secret, id, revision) };
     },
     thinking: 'off',
   });
@@ -296,8 +354,10 @@ try {
     resolve: ({ teamSelection, workspaceRoot, alias, reasoning }) =>
       backend.resolveSelection(workspaceRoot, leaderFor(teamSelection), alias, reasoning),
   });
-  api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel) => {
-    const prepared = await backend.prepare(options, leaderAgentId, savedModel);
+  api.setPrepareSessionHandler(async (options, leaderAgentId, savedModel, useNativeModel) => {
+    const prepared = useNativeModel
+      ? await backend.prepareNative(options, leaderAgentId)
+      : await backend.prepare(options, leaderAgentId, savedModel);
     return {
       env: prepared.env,
       ...(prepared.mcpServers ? { mcpServers: prepared.mcpServers } : {}),
@@ -410,6 +470,7 @@ try {
   // > The previous physical model remains registered, as it does in an AppRC workspace.
   environment.LTCOOK_MODEL_SMART = 'fixture/replacement';
   await memory.close();
+  nativeUnavailable = true;
   await runtime.close();
   memory = startMemory();
   runtime = createController();
@@ -436,7 +497,6 @@ try {
     text: userRequirement,
     attachments: [{ text: pastedText }],
   });
-  nativeUnavailable = true;
   await leader.reload();
   assert.deepEqual(
     (await host.api.agents.ref(leaderId).refresh())?.agent.metadata?.['ltcook.resolved-model'],
@@ -561,12 +621,208 @@ try {
   } finally {
     await nativeControls.close();
   }
+  const switchParent = path.join(directory, 'pi-team-switch');
+  const switchWorkspace = path.join(switchParent, 'checkout');
+  await mkdir(switchWorkspace, { recursive: true });
+  await writeFile(
+    path.join(switchWorkspace, 'AGENTS.md'),
+    'Use the checkout Team transition guide.',
+  );
+  await writeFile(path.join(switchParent, 'AGENTS.md'), 'Use the inherited Team transition guide.');
+  await writeFile(path.join(piHome, 'AGENTS.md'), 'Use the personal Team transition guide.');
+  await mkdir(path.join(switchWorkspace, '.pi'), { recursive: true });
+  await writeFile(
+    path.join(switchWorkspace, '.pi', 'SYSTEM.md'),
+    'Use the trusted project system prompt.',
+  );
+  await writeFile(
+    path.join(switchWorkspace, '.pi', 'APPEND_SYSTEM.md'),
+    'Use the trusted project append prompt.',
+  );
+  for (const [location, skill] of [
+    [path.join(piHome, 'skills'), 'fixture-personal-switch-skill'],
+    [path.join(switchParent, '.agents', 'skills'), 'fixture-inherited-switch-skill'],
+  ]) {
+    const skillDirectory = path.join(location, skill);
+    await mkdir(skillDirectory, { recursive: true });
+    await writeFile(
+      path.join(skillDirectory, 'SKILL.md'),
+      `---\nname: ${skill}\ndescription: Check Team switching preserves native skills.\n---\nLocal fixture.`,
+    );
+  }
+  new ProjectTrustStore(piHome).set(switchWorkspace, true);
+  const nativePi = await host.api.agents.create({
+    cwd: switchWorkspace,
+    title: 'Native Pi Team transition fixture',
+    config: { provider: 'pi/fixture/changed-by-user', thinkingOptionId: 'low' },
+    metadata: { 'ltcook.piTeam': { kind: 'team', teamId: team.definition.id } },
+  });
+  const exactRule = /Leader owns the user conversation, work scheduling/;
+  const runProbe = async (
+    target: typeof nativePi,
+    marker: string,
+    model: string,
+    included?: RegExp,
+    excluded?: RegExp,
+  ) => {
+    const messageId = randomUUID();
+    transitionProbe = { model, marker, included, excluded, captured: [] };
+    const result = await target.run(marker, { timeoutMs: 30000, messageId });
+    if (providerError) throw providerError;
+    assert.equal(result.status, 'idle', result.error ?? `Pi probe failed for ${marker}`);
+    assert.equal(
+      transitionProbe.captured.length,
+      1,
+      'The fixture receives the prompt exactly once',
+    );
+    const [prompt] = transitionProbe.captured;
+    transitionProbe = undefined;
+    const history = await target.timeline.refetch({ projection: 'canonical', limit: 0 });
+    const matching = history.entries.filter(
+      ({ item }) => item.type === 'user_message' && item.text === marker,
+    );
+    assert.equal(matching.length, 1, 'The recorded conversation has one copy of the message');
+    const entry = matching[0]?.item;
+    assert(entry?.type === 'user_message');
+    assert(entry.messageId, 'Paseo exposed a native history message ID');
+    return { prompt, messageId: entry.messageId, text: marker };
+  };
+  const before = await runProbe(
+    nativePi,
+    'Team transition first owner message',
+    'changed-by-user',
+    exactRule,
+  );
+  const originalNativeId = (await nativePi.refresh())?.agent.runtimeInfo?.sessionId;
+  assert(originalNativeId);
+  const outgoing = runtime
+    .snapshot(nativePi.id)
+    .members.find(({ member }) => member.key === 'adjutant')?.binding?.nativeAgentId;
+  assert(outgoing);
+  const outgoingRef = host.api.agents.ref(outgoing);
+  const retiredMessage = 'Team transition outgoing member transcript';
+  const retired = await runProbe(outgoingRef, retiredMessage, 'test');
+  const change = async (
+    targetTeam: { kind: 'none' } | { kind: 'team'; teamId: string },
+    revision: number,
+  ) => {
+    const requestId = randomUUID();
+    await runtime!.changeTeam({
+      nativeAgentId: nativePi.id,
+      targetTeam,
+      expectedRevision: revision,
+      requestId,
+    });
+    await waitFor('the applied Team transition', async () => {
+      const state = await runtime!.teamBinding(nativePi.id);
+      if (state.change?.state === 'failed') throw new Error(JSON.stringify(state.change.blockers));
+      return state.revision === revision + 1 && state.change?.state === 'applied'
+        ? state
+        : undefined;
+    });
+    const resumed = (await nativePi.refresh())?.agent;
+    assert.equal(resumed?.id, nativePi.id);
+    assert.equal(resumed?.runtimeInfo?.sessionId, originalNativeId);
+    assert.equal(resumed?.runtimeInfo?.model, 'fixture/changed-by-user');
+    assert.equal(resumed?.runtimeInfo?.thinkingOptionId, 'low');
+  };
+  const allowReload = Promise.withResolvers<void>();
+  const allowReleaseReceipt = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  holdTransition = {
+    entered,
+    allowReload: allowReload.promise,
+    allowReleaseReceipt: allowReleaseReceipt.promise,
+  };
+  const applying = change({ kind: 'none' }, 0);
+  let after;
+  try {
+    await Promise.race([
+      entered.promise,
+      applying.then(() => {
+        throw new Error('The Team was applied before the held native reload');
+      }),
+    ]);
+    const queued = runProbe(
+      nativePi,
+      'Team transition No Team message',
+      'changed-by-user',
+      undefined,
+      exactRule,
+    );
+    await Promise.race([
+      Bun.sleep(125),
+      queued.then(() => {
+        throw new Error('The native turn finished before the new Team configuration was loaded');
+      }),
+    ]);
+    allowReload.resolve();
+    after = await queued;
+    await applying;
+  } finally {
+    allowReload.resolve();
+    allowReleaseReceipt.resolve();
+    holdTransition = undefined;
+  }
+  for (const id of [nativePi.id, outgoing]) {
+    const stale = await fetch(`${endpoint}/v1/command`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${agentBearer(secret, id)}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sessionId: nativePi.id,
+        nativeAgentId: id,
+        command: { type: 'guidance.inspect' },
+      }),
+    });
+    assert.equal(stale.status, 401, 'The previous Team credential cannot issue a late callback');
+  }
+  for (const prompt of [before.prompt, after.prompt]) {
+    assert.match(prompt!, /Use the checkout Team transition guide/);
+    assert.match(prompt!, /Use the inherited Team transition guide/);
+    assert.match(prompt!, /Use the personal Team transition guide/);
+    assert.match(prompt!, /fixture-personal-switch-skill/);
+    assert.match(prompt!, /fixture-inherited-switch-skill/);
+    assert.match(prompt!, /Use the trusted project system prompt/);
+    assert.match(prompt!, /Use the trusted project append prompt/);
+  }
+  assert((await outgoingRef.refresh())?.agent.archivedAt, 'The outgoing native member is archived');
+  const retiredHistory = await outgoingRef.timeline.refetch({ projection: 'canonical', limit: 0 });
+  assert(
+    retiredHistory.entries.some(
+      ({ item }) => item.type === 'user_message' && item.text === retired.text,
+    ),
+    'The archived member transcript is reachable',
+  );
+  const ownerHistory = await nativePi.timeline.refetch({ projection: 'canonical', limit: 0 });
+  for (const probe of [before, after])
+    assert.equal(
+      ownerHistory.entries.filter(
+        ({ item }) => item.type === 'user_message' && item.messageId === probe.messageId,
+      ).length,
+      1,
+    );
+  await change({ kind: 'team', teamId: team.definition.id }, 1);
+  await runProbe(nativePi, 'Team transition restored Team message', 'changed-by-user', exactRule);
+  assert.notEqual(
+    runtime.snapshot(nativePi.id).members.find(({ member }) => member.key === 'adjutant')?.binding
+      ?.nativeAgentId,
+    outgoing,
+  );
+  assert(
+    runtime.snapshot(leaderId).session.teamId === team.definition.id,
+    'Other Sessions retain their own selection',
+  );
   console.log(
     JSON.stringify({
       result: 'passed',
       leaderId,
       agents: ids.length,
       restart: 'coordination owner reopened; native identities retained',
+      teamTransition:
+        'effective replacement, preserved native and user resources, archived member transcript and fresh assignment',
       modelCalls,
       firstTurn: 'native coordination succeeded during delayed child startup',
       unavailableRuntime: 'prompt handled without inference; explicit retry succeeded',

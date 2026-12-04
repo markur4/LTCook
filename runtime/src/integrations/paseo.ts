@@ -70,6 +70,7 @@ import { workflowAgentMetadataKey } from '../paseo-plugin/shared/workflow.js';
 import { WorkspacePreparationCache, type WorkspacePreparation } from './workspace-preparation.js';
 import {
   connectPaseoMaintenance,
+  connectPaseoTeamTransitions,
   connectPaseoWorkspaceNaming,
   type IdleRestartReservation,
 } from './paseo-idle-restart.js';
@@ -618,6 +619,7 @@ export interface PaseoHost {
   api: PaseoApi;
   workspaceMutations: WorkspaceNativeMutations;
   workspaceNaming?: Awaited<ReturnType<typeof connectPaseoWorkspaceNaming>>;
+  teamTransitions?: Awaited<ReturnType<typeof connectPaseoTeamTransitions>>;
   archiveWorkspacePreservingFiles?: (workspaceId: string, signal?: AbortSignal) => Promise<boolean>;
   listen: string;
   logPath: string;
@@ -947,10 +949,11 @@ export async function startPaseoHost(input: {
         return handle;
       };
     }
-    const [maintenance, workspaceNaming] = hasMaintenanceLoader
+    const [maintenance, workspaceNaming, teamTransitions] = hasMaintenanceLoader
       ? await Promise.all([
           connectPaseoMaintenance(instance.listen, input.userToken),
           connectPaseoWorkspaceNaming(instance.listen, input.userToken),
+          connectPaseoTeamTransitions(instance.listen, input.userToken),
         ])
       : [];
     const reserveIdleRestart =
@@ -963,6 +966,7 @@ export async function startPaseoHost(input: {
         updateWorkspaceLabel: connectedClient.updateWorkspaceLabel.bind(connectedClient),
       },
       workspaceNaming,
+      teamTransitions,
       reserveIdleRestart,
       archiveWorkspacePreservingFiles: maintenance?.archiveWorkspacePreservingFiles,
       listen: instance.listen,
@@ -1190,6 +1194,7 @@ export async function createPaseoAgentBackend(input: {
   memoryProvenanceSecret?: string;
   api: PaseoApi;
   listProviderSubagents?: PaseoHost['listProviderSubagents'];
+  teamTransitions?: PaseoHost['teamTransitions'];
   python: string;
   runtimeApiUrl: string;
   piHome: string;
@@ -1206,7 +1211,7 @@ export async function createPaseoAgentBackend(input: {
   workspacePreparationSignal?: AbortSignal;
   thinking?: string;
   telemetry?: Telemetry;
-  identity(agentId: string): AgentRpcIdentity;
+  identity(agentId: string, teamBindingRevision?: number): AgentRpcIdentity;
   reserveWorkflowAgent?(nativeAgentId: string, sessionId: string, workspaceRoot: string): void;
 }): Promise<
   AgentBackend & {
@@ -1294,7 +1299,7 @@ export async function createPaseoAgentBackend(input: {
     workspaceEnv: Record<string, string>,
   ) => {
     signal?.throwIfAborted();
-    const identity = input.identity(nativeAgentId);
+    const identity = input.identity(nativeAgentId, options.teamBindingRevision);
     const agentHome = workspaceEnv.PI_CODING_AGENT_DIR || input.piHome;
     await mkdir(agentHome, { recursive: true, mode: 0o700 });
     signal?.throwIfAborted();
@@ -1325,6 +1330,7 @@ export async function createPaseoAgentBackend(input: {
       LTCOOK_TEAM_INSTANCE_ID: options.teamInstanceId ?? '',
       LTCOOK_TEAM_ID: options.teamId ?? '',
       LTCOOK_TEAM: options.teamId ?? '',
+      LTCOOK_TEAM_REQUEST_ID: '',
       LTCOOK_MEMBER_KEY: options.member.key,
       ...(options.passId ? { LTCOOK_PASS_WORKTREE: options.workspaceRoot } : {}),
       LTCOOK_READONLY: options.member.readOnly ? '1' : '0',
@@ -1372,6 +1378,15 @@ export async function createPaseoAgentBackend(input: {
   };
   return {
     prepare,
+    teamTransitions: input.teamTransitions,
+    async inspectTeamOwner(id) {
+      const agent = (await input.api.agents.ref(id).refresh())?.agent;
+      if (!agent || agent.id !== id || agent.archivedAt) return undefined;
+      return {
+        provider: agent.provider,
+        providerSessionId: agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId,
+      };
+    },
     async prepareNative(options: CreateAgentOptions, nativeAgentId: string) {
       const workspaceEnv = await environmentFor(options.workspaceRoot, options.sessionId);
       return prepareEnvironment(options, nativeAgentId, workspaceEnv);

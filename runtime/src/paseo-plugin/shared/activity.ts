@@ -1,6 +1,7 @@
 import { defineRpc, defineSubscription } from '@getpaseo/plugin';
 import { z } from 'zod';
 import { ReviewWorktreeSchema } from './session-worktrees';
+import { TeamSelectionSchema } from './team-catalog';
 
 const id = z.string().min(1);
 const count = z.number().int().nonnegative();
@@ -210,12 +211,52 @@ export const activityArchiveSubagentsRpc = defineRpc({
   output: subagentLifecycleResponse,
 });
 
+const teamChangeInput = z.strictObject({
+  nativeAgentId: id,
+  expectedRevision: count,
+  requestId: id.max(128),
+});
+const teamChangeRequest = teamChangeInput.extend({ targetTeam: TeamSelectionSchema });
+export const SessionTeamBindingSchema = z.object({
+  applied: TeamSelectionSchema,
+  revision: count,
+  provider: z.discriminatedUnion('supported', [
+    z.object({ supported: z.literal(true) }),
+    z.object({ supported: z.literal(false), reason: id }),
+  ]),
+  change: teamChangeRequest
+    .extend({
+      state: z.enum(['queued', 'applying', 'recovering', 'applied', 'cancelled', 'failed']),
+      awaitingRelease: z.literal(true).optional(),
+      blockers: z.array(
+        z.object({
+          reason: id,
+          agentId: id.optional(),
+          taskId: id.optional(),
+          passId: id.optional(),
+        }),
+      ),
+    })
+    .optional(),
+});
+export const activityChangeTeamRpc = defineRpc({
+  name: 'ltcook.activity.change-team',
+  input: teamChangeRequest,
+  output: SessionTeamBindingSchema,
+});
+export const activityCancelTeamChangeRpc = defineRpc({
+  name: 'ltcook.activity.cancel-team-change',
+  input: teamChangeInput,
+  output: SessionTeamBindingSchema,
+});
+
 export const SessionTeamContextSchema = z.object({
   sessionId: id,
   workspaceRoot: z.string(),
   ownerAgentId: id,
   teamId: id.nullable(),
   teamName: id.nullable(),
+  teamBinding: SessionTeamBindingSchema,
   work: z.array(z.object({ agentId: id, title: z.string() })),
   members: z.array(
     z.object({
@@ -225,6 +266,12 @@ export const SessionTeamContextSchema = z.object({
       roles: z.array(z.string()),
       readOnly: z.boolean(),
       lifetime: z.enum(['persistent', 'temporary']),
+      binding: z
+        .object({
+          state: z.enum(['creating', 'bound', 'missing', 'uncertain', 'closed']),
+          blocker: id.optional(),
+        })
+        .nullish(),
     }),
   ),
   review: z.object({ mode: z.enum(['self', 'independent']), required: z.boolean() }).optional(),

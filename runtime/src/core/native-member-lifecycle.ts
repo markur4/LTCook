@@ -497,7 +497,8 @@ export class NativeMemberLifecycle {
       }
     }
     for (const member of this.dependencies.workflowFor(session).members) {
-      if (bindingsByMember.has(member.key)) continue;
+      const current = bindingsByMember.get(member.key);
+      if (current && !this.retiredTeamMember(session, current)) continue;
       if (member.lifetime === 'temporary' || session.teamId === bugHunterTeamId) {
         const binding = this.store.putBinding({
           sessionId: session.id,
@@ -526,6 +527,15 @@ export class NativeMemberLifecycle {
     this.observeSessionSubagents(session);
   }
 
+  private retiredTeamMember(session: Session, binding: NativeBinding): boolean {
+    return (
+      binding.state === 'closed' &&
+      binding.teamId === session.teamId &&
+      binding.nativeAgentId !== null &&
+      this.store.retiredSessionForAgent(binding.nativeAgentId) === session.id
+    );
+  }
+
   async ensureMember(session: Session, memberKey: string): Promise<NativeBinding> {
     const member = this.member(session, memberKey);
     const binding = this.store
@@ -536,7 +546,8 @@ export class NativeMemberLifecycle {
       binding &&
       (((member.lifetime === 'temporary' || session.teamId === bugHunterTeamId) &&
         binding.state === 'closed') ||
-        (session.teamId === bugHunterTeamId && binding.state === 'missing'));
+        (session.teamId === bugHunterTeamId && binding.state === 'missing') ||
+        this.retiredTeamMember(session, binding));
     if (binding !== undefined && !replaceable)
       throw new Error(
         `Member ${member.key} cannot be safely recreated: ${binding.blocker ?? binding.state}`,

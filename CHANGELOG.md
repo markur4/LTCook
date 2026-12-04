@@ -33,6 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Switch the Team of a managed Pi Session in Activity. LTCook waits for native
+  work to settle, verifies the same conversation after reload, and archives
+  outgoing members with their transcripts available in Team details.
+  [#215](https://github.com/markur4/LTCook/issues/215)
+
 - Preserve staged and working files when retiring an idle linked checkout.
   Deliver abandonment and the native `ltcook worktree-retire` command share a
   verified recovery archive and report removal separately.

@@ -19,6 +19,7 @@ type Cleanup = Pick<SubagentLifecycleStatus, 'state' | 'blocker'> & {
   checkpoint?: { epoch: string; position: number };
 };
 type MemberBinding = NativeBinding & { nativeAgentId: string };
+type CheckedArchive = () => Promise<{ archivedAt: string }>;
 type Dependencies = {
   member(session: Session, memberKey: string): TeamMember;
   owner(session: Session): string | undefined;
@@ -155,7 +156,11 @@ export class SubagentLifecycle {
     return this.status(session, binding);
   }
 
-  private localBlocker(session: Session, binding: MemberBinding): string | undefined {
+  private localBlocker(
+    session: Session,
+    binding: MemberBinding,
+    replacingTeam = false,
+  ): string | undefined {
     if (binding.state !== 'bound') return binding.blocker ?? 'The native binding is unavailable';
     if (!this.dependencies.owner(session)) return 'The bound coordinator is unavailable';
     if (!this.agents.inspectLifecycle) return 'Paseo lifecycle evidence is unavailable';
@@ -166,6 +171,7 @@ export class SubagentLifecycle {
       if (assignment.status !== 'reported')
         return 'Resolve the outstanding assignment and preserve its outcome first';
       if (
+        !replacingTeam &&
         !handoffs.some(
           ({ id, agentId }) => id === assignment.id && agentId === binding.nativeAgentId,
         )
@@ -300,10 +306,19 @@ export class SubagentLifecycle {
     });
   }
 
-  reconcileBinding(session: Session, binding: MemberBinding, explicit = false): Promise<void> {
+  reconcileBinding(
+    session: Session,
+    binding: MemberBinding,
+    explicit = false,
+    replacement?: CheckedArchive,
+  ): Promise<void> {
     const id = binding.nativeAgentId;
     const active = this.inProgress.get(id);
     if (active) {
+      if (replacement)
+        return active.operation.then(() =>
+          this.reconcileBinding(session, binding, true, replacement),
+        );
       if (!explicit || active.explicit) return active.operation;
       const wasUncertain = this.cleanup(session, id)?.state === 'uncertain';
       return active.operation.then(() => {
@@ -312,7 +327,7 @@ export class SubagentLifecycle {
       });
     }
     const operation = Promise.resolve()
-      .then(() => this.reconcile(session, binding, explicit))
+      .then(() => this.reconcile(session, binding, explicit, replacement))
       .finally(() => {
         this.guarded.delete(id);
         this.inProgress.delete(id);
@@ -329,10 +344,34 @@ export class SubagentLifecycle {
     return this.status(session, this.currentBinding(session, binding) ?? binding);
   }
 
+  async retireForTeamChange(session: Session, binding: MemberBinding, archive: CheckedArchive) {
+    await this.reconcileBinding(session, binding, true, archive);
+    return this.status(session, this.currentBinding(session, binding) ?? binding);
+  }
+
+  async checkTeamRetirement(session: Session, binding: MemberBinding): Promise<string | undefined> {
+    const id = binding.nativeAgentId;
+    if (this.inProgress.has(id)) return 'Wait for the current member lifecycle check to settle';
+    const current = this.currentBinding(session, binding);
+    if (!current) return 'The member no longer has the expected Team binding';
+    const local = this.localBlocker(session, current, true);
+    if (local) return local;
+    const observation = await this.inspect(id);
+    if (observation.state === 'archived') return;
+    const native = this.nativeBlocker(session, observation, current.workspaceRoot);
+    if (native) return native;
+    try {
+      await this.dependencies.checkpoint(id);
+    } catch {
+      return 'Session Memory could not verify the conversation. Restore history and retry';
+    }
+  }
+
   private async reconcile(
     session: Session,
     binding: MemberBinding,
     explicit: boolean,
+    replacement?: CheckedArchive,
   ): Promise<void> {
     const id = binding.nativeAgentId;
     if (!this.agents.inspectLifecycle || this.stopped) return;
@@ -348,7 +387,8 @@ export class SubagentLifecycle {
     if (!current) return;
     const uncertain = unresolvedArchive(previous);
     if (observed.state === 'archived') {
-      if (uncertain) this.confirmArchive(session, current, observed.archivedAt);
+      if (uncertain || (replacement && !this.localBlocker(session, current, true)))
+        this.confirmArchive(session, current, observed.archivedAt);
       else {
         const blocker =
           'Paseo archived this agent outside Team cleanup. Review its outstanding work';
@@ -405,14 +445,14 @@ export class SubagentLifecycle {
         ...(uncertain ? {} : { blocker: undefined, archivedAt: undefined }),
         dispatchUnavailable: undefined,
       });
-    if (kind === 'persistent') return;
+    if (kind === 'persistent' && !replacement) return;
     const eligible =
       explicit ||
       (kind === 'one-shot' && this.assignments(session, id).length > 0) ||
       previous?.released;
     if (!eligible) return;
     const blocker =
-      this.localBlocker(session, current) ??
+      this.localBlocker(session, current, Boolean(replacement)) ??
       this.nativeBlocker(session, observed, current.workspaceRoot);
     if (blocker) {
       this.reportBlocked(session, current, blocker);
@@ -446,7 +486,7 @@ export class SubagentLifecycle {
       return;
     }
     const finalBlocker =
-      this.localBlocker(session, afterCheckpoint) ??
+      this.localBlocker(session, afterCheckpoint, Boolean(replacement)) ??
       this.nativeBlocker(session, latest, afterCheckpoint.workspaceRoot);
     if (finalBlocker) {
       this.reportBlocked(session, afterCheckpoint, finalBlocker);
@@ -454,7 +494,7 @@ export class SubagentLifecycle {
     }
     this.save(session, id, { state: 'archiving', blocker: undefined, checkpoint });
     try {
-      const receipt = await this.agents.close(id);
+      const receipt = await (replacement ? replacement() : this.agents.close(id));
       if (this.stopped) return;
       if (receipt?.archivedAt) this.confirmArchive(session, afterCheckpoint, receipt.archivedAt);
       else {

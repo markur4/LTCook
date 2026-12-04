@@ -17,7 +17,7 @@ export const TASKS_PANEL_ID = 'tasks';
 
 const activityOpenedKey = 'ltcook.activityOpened';
 
-export function useSessionTeam(agentId?: string, status?: string | null) {
+export function useSessionTeam(agentId?: string, status?: string | null, revision?: number) {
   const request = useRpc(activityTeamRpc);
   const [result, setResult] = useState<{
     agentId: string;
@@ -27,22 +27,33 @@ export function useSessionTeam(agentId?: string, status?: string | null) {
   useEffect(() => {
     if (!agentId) return;
     let active = true;
-    void request({ agentId }).then(
-      (context) => {
-        if (active) setResult({ agentId, context });
-      },
-      (failure: unknown) => {
-        if (active)
-          setResult({
-            agentId,
-            error: failure instanceof Error ? failure.message : String(failure),
-          });
-      },
-    );
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const read = () =>
+      void request({ agentId }).then(
+        (context) => {
+          if (!active) return;
+          setResult({ agentId, context });
+          const change = context?.teamBinding.change;
+          if (
+            change &&
+            (change.awaitingRelease || ['queued', 'applying', 'recovering'].includes(change.state))
+          )
+            next = setTimeout(read, 1400);
+        },
+        (failure: unknown) => {
+          if (active)
+            setResult({
+              agentId,
+              error: failure instanceof Error ? failure.message : String(failure),
+            });
+        },
+      );
+    read();
     return () => {
       active = false;
+      clearTimeout(next);
     };
-  }, [agentId, request, status]);
+  }, [agentId, request, status, revision]);
   return result?.agentId === agentId ? result : undefined;
 }
 

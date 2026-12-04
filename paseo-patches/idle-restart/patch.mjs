@@ -14,7 +14,7 @@ function addAtOpening(source, declaration, code) {
   return replaceOnce(source, opening, opening + code + '\n');
 }
 
-function trackAsyncBody(source, declaration, guard = '') {
+function trackAsyncBody(source, declaration, guard = '', admissionAgent) {
   const indent = declaration.match(/^ */)[0];
   const opening = `${declaration} {\n`;
   const openingAt = source.indexOf(opening);
@@ -24,19 +24,23 @@ function trackAsyncBody(source, declaration, guard = '') {
     throw new Error(`Unexpected Paseo idle restart patch body: ${declaration}`);
   }
   const body = source.slice(start, end);
+  const wrapper = admissionAgent
+    ? `idleRestart.run(() => teamTransitions.run(${admissionAgent}, async () => {`
+    : 'idleRestart.run(async () => {';
+  const endWrapper = admissionAgent ? '}));' : '});';
   return replaceOnce(
     source,
     opening + body + `\n${indent}}\n`,
     opening +
       guard +
-      `${indent}    return idleRestart.run(async () => {\n` +
+      `${indent}    return ${wrapper}\n` +
       body +
-      `\n${indent}    });\n${indent}}\n`,
+      `\n${indent}    ${endWrapper}\n${indent}}\n`,
   );
 }
 
 function importGate(source, gateUrl) {
-  return `import { idleRestart } from ${JSON.stringify(gateUrl)};\n${source}`;
+  return `import { idleRestart, teamTransitions } from ${JSON.stringify(gateUrl)};\n${source}`;
 }
 
 function importNaming(
@@ -278,7 +282,8 @@ function patchAgentManager(source, options) {
   source = replaceOnce(
     source,
     '        const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);',
-    `        let purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
+    `        let purpose = resumeOptions?.ltcookPassiveHistory
+            ? "history" : await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
         if (purpose === "interactive" && resumeOptions?.purpose === "history" &&
             ["pi", "codex"].includes(handle.provider)) {
             // A timeline can load without an interactive binding. A prompt still upgrades via the open hook.
@@ -327,6 +332,55 @@ function patchAgentManager(source, options) {
   ]) {
     source = addAtOpening(source, declaration, '        idleRestart.assertOpen();');
   }
+  source = addAtOpening(
+    source,
+    '    streamAgent(agentId, prompt, options)',
+    `        if (teamTransitions.waitForAgent(agentId)) {
+            return teamTransitions.waitThenStream(agentId, () => this.streamAgent(agentId, prompt, options));
+        }`,
+  );
+  source = replaceOnce(
+    source,
+    '        return this.trackAgentRegistrationOperation(this.runLifecycleMutation(agentId, () => this.reloadAgentSessionInternal(agentId, overrides, options)));',
+    '        return teamTransitions.run(agentId, () => this.trackAgentRegistrationOperation(this.runLifecycleMutation(agentId, () => this.reloadAgentSessionInternal(agentId, overrides, options))));',
+  );
+  source = addAtOpening(
+    source,
+    '    createAgentFromRecord(agentId)',
+    `        const teamChange = teamTransitions.waitForAgent(agentId);
+        if (teamChange) return teamChange.then(() => this.createAgentFromRecord(agentId));`,
+  );
+  source = addAtOpening(
+    source,
+    '    async createAgent(config, agentId, options)',
+    `        let teamChange;
+        while ((teamChange = teamTransitions.waitForAgent(agentId))) await teamChange;`,
+  );
+  source = addAtOpening(
+    source,
+    '    resumeAgentFromPersistence(handle, overrides, agentId, options, resumeOptions)',
+    `        const teamChange = teamTransitions.waitForAgent(agentId);
+        if (teamChange && resumeOptions?.purpose !== "history")
+            return teamChange.then(() => this.resumeAgentFromPersistence(handle, overrides, agentId, options, resumeOptions));
+        if (teamChange) resumeOptions = { ...resumeOptions, ltcookPassiveHistory: true };`,
+  );
+  source = addAtOpening(
+    source,
+    '    closeAgent(agentId)',
+    `        const teamChange = teamTransitions.waitForAgent(agentId);
+        if (teamChange) return teamChange.then(() => this.closeAgent(agentId));`,
+  );
+  source = replaceOnce(
+    source,
+    '                    if (!agent.persistence?.sessionId)\n                        return false;\n                    // Block prompt admission',
+    '                    if (!agent.persistence?.sessionId || teamTransitions.waitForAgent(agent.id))\n                        return false;\n                    // Block prompt admission',
+  );
+  source = addAtOpening(
+    source,
+    '    async archiveAgent(agentId, archivedAt)',
+    `        let teamChange;
+        while ((teamChange = teamTransitions.waitForAgent(agentId))) await teamChange;`,
+  );
   // Once queued, these registrations are counted by AgentManager's own tracking.
   // Upgrading history can await a record before it starts the provider reload.
   source = replaceOnce(
@@ -343,25 +397,49 @@ function patchAgentManager(source, options) {
     '    async replaceAgentRun(agentId, prompt, options)',
     '    async steerOrReplaceActiveTurn(agentId, prompt, options)',
   ]) {
-    source = trackAsyncBody(source, declaration);
+    source = trackAsyncBody(source, declaration, '', 'agentId');
   }
+  source = addAtOpening(
+    source,
+    '    async buildLaunchContext(agentId, client, cwd, paseoToolPolicy, env, opening)',
+    `        env = { ...env };
+        delete env.LTCOOK_PASEO_TEAM_RESERVATION;
+        const teamReservation = teamTransitions.activeRequest(agentId);
+        if (teamReservation) env.LTCOOK_PASEO_TEAM_RESERVATION = teamReservation;`,
+  );
+  source = replaceOnce(
+    source,
+    '        return this.runLifecycleMutation(agentId, () => this.archiveSnapshotUnlocked(agentId, archivedAt));',
+    '        return teamTransitions.run(agentId, () => this.runLifecycleMutation(agentId, () => this.archiveSnapshotUnlocked(agentId, archivedAt)));',
+  );
+  source = addAtOpening(
+    source,
+    '    async cascadeArchiveChildren(parent)',
+    '        if (teamTransitions.activeRequest(parent.id)) return;',
+  );
   const anchor = '    hasInFlightRun(agentId) {';
   source = replaceOnce(
     source,
     anchor,
-    `    ltcookIdleRestartActiveTurns() {
-        let activeTurns = 0;
+    `    ltcookTeamTransitionBlocker(agentId) {
+        const agent = this.agents.get(agentId);
+        if (this.hasInFlightRun(agentId) || agent?.activeTurnId || agent?.pendingReplacement)
+            return "A native turn is running or queued.";
+        if (agent?.lifecycle === "initializing" || this.collectingRuntimes.has(agentId) ||
+            this.lifecycleMutationTails.has(agentId) || this.sessionEventTails.has(agentId) ||
+            this.foregroundMutationTails.has(agentId))
+            return "Native conversation work is still settling.";
+        if (agent?.pendingPermissions.size || agent?.inFlightPermissionResponses.size)
+            return "Native permissions are awaiting a response.";
+        if (this.backgroundWork.summary(agentId)?.count)
+            return "Native background work is still running.";
+        if (this.providerSubagents.list(agentId).some((child) => child.status === "running"))
+            return "A provider subagent is still running.";
+    }
+    ltcookIdleRestartActiveTurns() {
+        let activeTurns = teamTransitions.hasReservations() ? 1 : 0;
         for (const agent of this.agents.values()) {
-            if (this.hasInFlightRun(agent.id) ||
-                agent.lifecycle === "initializing" ||
-                agent.activeTurnId ||
-                agent.pendingReplacement ||
-                agent.pendingPermissions.size ||
-                agent.inFlightPermissionResponses.size ||
-                this.backgroundWork.summary(agent.id)?.count ||
-                this.providerSubagents.list(agent.id).some((child) => child.status === "running")) {
-                activeTurns++;
-            }
+            if (this.ltcookTeamTransitionBlocker(agent.id)) activeTurns++;
         }
         // These are asynchronous admissions or event ingestion, possibly without an agent yet.
         const pending = this.agentRegistrationTasks.size ||
@@ -445,12 +523,12 @@ function patchAgentPrompt(source, { gateUrl }) {
   source = replaceOnce(
     source,
     '    void (async () => {\n        try {\n            try {\n                await drainAgentRunIterator(iterator);',
-    '    void idleRestart.run(async () => {\n        try {\n            try {\n                await drainAgentRunIterator(iterator);',
+    '    void idleRestart.run(() => teamTransitions.run(agentId, async () => {\n        try {\n            try {\n                await drainAgentRunIterator(iterator);',
   );
   source = replaceOnce(
     source,
     '    })();\n    return { disposition: "turn_started" };',
-    '    });\n    return { disposition: "turn_started" };',
+    '    }));\n    return { disposition: "turn_started" };',
   );
   for (const declaration of [
     'export async function startAgentRun(agentManager, agentId, prompt, logger, options)',
@@ -458,7 +536,8 @@ function patchAgentPrompt(source, { gateUrl }) {
     'export async function sendPreparedPromptToAgent(params)',
     'export async function startCreatedAgentInitialPrompt(params)',
   ]) {
-    source = trackAsyncBody(source, declaration);
+    const admissionAgent = declaration.includes('(params)') ? 'params.agentId' : 'agentId';
+    source = trackAsyncBody(source, declaration, '', admissionAgent);
   }
   return importGate(source, gateUrl);
 }
@@ -617,6 +696,40 @@ ${workspaceNamingAnchor}`,
         ),
     );
     app.post(
+        teamTransitionPath,
+        authorizeIdleRestart(isLoopbackRemoteAddress, process.env.LTCOOK_RUNTIME_USER_TOKEN),
+        express.json({ limit: "32kb" }),
+        teamTransitionHandler({
+            available: () => !idleRestart.isReserved(),
+            inspect: (id) => wsServer?.agentMessages.hasPending(id)
+                ? "A native message is queued."
+                : agentManager.ltcookTeamTransitionBlocker(id),
+            archive: async (id) => {
+                if (agentManager.ltcookTeamTransitionBlocker(id)) throw new Error("Native work is unsettled.");
+                const record = await agentManager.archiveSnapshot(id, new Date().toISOString());
+                if (record.id !== id || !record.archivedAt) throw new Error("Native archive is unverified.");
+                return record.archivedAt;
+            },
+            reload: async (id, providerSessionId) => {
+                const read = () => {
+                    const agent = agentManager.getAgent(id);
+                    if (!agent || agent.id !== id || !["pi", "ltcook"].includes(agent.provider) ||
+                        agent.persistence?.sessionId !== providerSessionId)
+                        throw new Error("The Pi conversation identity changed.");
+                    return agent;
+                };
+                if (!agentManager.getAgent(id)) await agentManager.createAgentFromRecord(id);
+                const before = read();
+                await agentManager.reloadAgentSession(id);
+                const after = read();
+                if (before.config.model !== after.config.model ||
+                    before.config.thinkingOptionId !== after.config.thinkingOptionId)
+                    throw new Error("The native model or reasoning selection changed.");
+                return { agentId: id, providerSessionId };
+            },
+        }),
+    );
+    app.post(
         workspaceArchivePath,
         authorizeIdleRestart(isLoopbackRemoteAddress, process.env.LTCOOK_RUNTIME_USER_TOKEN),
         express.json({ limit: "1kb" }),
@@ -643,7 +756,7 @@ ${workspaceNamingAnchor}`,
     );`,
       );
       return importNaming(
-        `import { authorizeIdleRestart, idleRestart, idleRestartHandler, idleRestartPath, workspaceArchiveHandler, workspaceArchivePath } from ${JSON.stringify(gateUrl)};\n${source}`,
+        `import { authorizeIdleRestart, idleRestart, idleRestartHandler, idleRestartPath, teamTransitionHandler, teamTransitionPath, workspaceArchiveHandler, workspaceArchivePath } from ${JSON.stringify(gateUrl)};\n${source}`,
         options,
       );
     },
@@ -673,7 +786,12 @@ ${workspaceNamingAnchor}`,
     sha256: 'c59d554bb5ae18eabbd20011f9f1e80ed09af27a9b8228c9b4c48281c37d7679',
     apply(source, { gateUrl }) {
       return importGate(
-        trackAsyncBody(source, 'export async function generateStructuredAgentResponse(options)'),
+        trackAsyncBody(
+          source,
+          'export async function generateStructuredAgentResponse(options)',
+          '',
+          'options.agentId',
+        ),
         gateUrl,
       );
     },
@@ -926,6 +1044,12 @@ ${workspaceNamingAnchor}`,
     sha256: '481ddefa51e4e299c5094fb2ff934010cc7ac416fb3238febfbd5fb9912d2885',
     apply(source, options) {
       const { gateUrl } = options;
+      source = trackAsyncBody(
+        source,
+        '    async prepareAgentMessage(agentId, text)',
+        '',
+        'agentId',
+      );
       source = replaceOnce(
         source,
         `            const updated = await this.workspaceRegistry.update(workspaceId, (existing) => ({
