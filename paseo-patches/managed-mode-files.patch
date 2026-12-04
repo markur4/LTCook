@@ -5,18 +5,19 @@ diff --git a/packages/app/src/plugins/host-navigation-model.ts b/packages/app/sr
  } from "@getpaseo/plugin/client";
  import type { NavigateToWorkspaceInput } from "@/stores/navigation-active-workspace-store";
  import { isHttpUrl } from "@/utils/http-url";
-+import { bindManagedWorkflowFile } from "@/file-pane/managed-workflow-file";
++import { bindManagedWorkflowFile, flushManagedWorkflowFiles } from "@/file-pane/managed-workflow-file";
 +import { openWorkspaceTargetAtLocation } from "@/workspace-tabs/open-beside";
 +import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 +import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
  import {
    createWorkspaceFileTabTarget,
    normalizeWorkspaceFileLocation,
-@@ -34,17 +38,32 @@
+@@ -34,17 +38,33 @@
      }),
      openWorkspace: ({ workspaceId, serverId: targetServerId }) =>
        owner.openWorkspace({ serverId: targetServerId ?? serverId, workspaceId }),
 -    openFileAtRange: ({ workspaceId, path, lineStart, lineEnd }) => {
++    flushWorkingFiles: (agentId) => flushManagedWorkflowFiles(serverId, agentId),
 +    openFileAtRange: ({ workspaceId, path, lineStart, lineEnd, managed }) => {
        const destination = owner.resolveWorkspace({ serverId, workspaceId });
        if (!destination) throw new Error("Workspace is unavailable on this host.");
@@ -51,29 +52,28 @@ diff --git a/packages/app/src/plugins/host-navigation-model.ts b/packages/app/sr
 diff --git a/packages/app/src/plugins/composer-items/index.tsx b/packages/app/src/plugins/composer-items/index.tsx
 --- a/packages/app/src/plugins/composer-items/index.tsx
 +++ b/packages/app/src/plugins/composer-items/index.tsx
-@@ -13,6 +13,8 @@
+@@ -13,6 +13,7 @@
  import { useInstalledPlugins } from "../registry";
  import type { InstalledPlugin } from "../types";
  import { toPluginComposer } from "./model";
 +import { usePluginHostNavigation } from "../host-navigation";
-+import { flushManagedWorkflowFiles } from "@/file-pane/managed-workflow-file";
  
  // The bundled LTCook web UI keeps workflow registration mounted in compact composers.
  function isPersistentItem(pluginId: string, itemId: string): boolean {
-@@ -84,6 +86,12 @@
+@@ -84,6 +85,12 @@
  }) {
    const model = useComposerModel();
    const { environment, props } = usePluginItemHost(plugin, theme);
-+  const { openFileAtRange } = usePluginHostNavigation(plugin.serverId);
++  const { openFileAtRange, flushWorkingFiles } = usePluginHostNavigation(plugin.serverId);
 +  const surfaceProps = useMemo(() => ({
 +    ...props,
 +    openFileAtRange,
-+    flushWorkingFiles: (agentId: string) => flushManagedWorkflowFiles(plugin.serverId, agentId),
-+  }), [openFileAtRange, plugin.serverId, props]);
++    flushWorkingFiles,
++  }), [flushWorkingFiles, openFileAtRange, props]);
    const state = useSyncExternalStore(
      model?.subscribe ?? subscribeNothing,
      model ? model.getState : noState,
-@@ -102,7 +110,7 @@
+@@ -102,7 +109,7 @@
            items={plugin.composerItems.filter(
              ({ id }) => isPersistentItem(plugin.id, id) === persistent,
            )}
@@ -109,6 +109,15 @@ diff --git a/packages/plugin/src/client/contracts.ts b/packages/plugin/src/clien
  
  interface PluginNavigableHostProps extends PluginHostProps {
    /** Client-owned navigation. Undefined on older hosts; hide dependent affordances when absent. */
+@@ -82,6 +95,8 @@ interface PluginNavigableHostProps extends PluginHostProps {
+     readonly revealTimelineItem?: (input: PluginRevealTimelineItemInput) => Promise<void>;
+     /** Opens a file range in the native file tab on this plugin's host. */
+     readonly openFileAtRange?: PluginOpenFileAtRange;
++    /** Save the open managed workflow drafts before handing execution back to the agent. */
++    readonly flushWorkingFiles?: (agentId: string) => Promise<void>;
+     readonly openWorkspace: (input: {
+       readonly workspaceId: string;
+       readonly serverId?: string;
 diff --git a/packages/app/src/file-pane/pane.tsx b/packages/app/src/file-pane/pane.tsx
 --- a/packages/app/src/file-pane/pane.tsx
 +++ b/packages/app/src/file-pane/pane.tsx

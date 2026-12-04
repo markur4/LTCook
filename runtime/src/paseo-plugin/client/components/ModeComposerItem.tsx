@@ -60,13 +60,17 @@ export function useWorkflowState(agentId: string) {
   });
   const stale = stream.status === 'closed' || stream.status === 'error';
 
-  async function send(command: WorkflowControlCommand): Promise<boolean> {
+  async function send(
+    command: WorkflowControlCommand,
+    flush?: () => Promise<void>,
+  ): Promise<boolean> {
     if (inFlight.current || stale || !snapshot) return false;
     inFlight.current = true;
     const sequence = streamSequence.current;
     setBusy(true);
     setError(undefined);
     try {
+      if (flush) await flush();
       const confirmed = await request({ agentId, command });
       if (sequence === streamSequence.current) setSnapshot(confirmed);
       return true;

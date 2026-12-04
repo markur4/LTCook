@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { Linking, Text, TextInput, View } from 'react-native';
-import { useAgent, type PluginClientContext } from '@getpaseo/plugin/client';
+import {
+  useAgent,
+  type PluginClientContext,
+  type PluginWorkspacePanelProps,
+} from '@getpaseo/plugin/client';
 import { Select } from '@getpaseo/plugin/client/ui';
 import {
   workflowAgentMetadataKey,
@@ -17,8 +21,10 @@ import { Action, Card, Label, type Theme } from '../components/PanelChrome';
 import {
   openWorkflowDocument,
   openWorkflowReview,
+  useOpenWorkingFile,
   WorkflowDecisionInput,
   workflowDocumentTitles,
+  type WorkingFileNavigation,
 } from './WorkflowDocument';
 
 const phaseGroups = {
@@ -49,6 +55,7 @@ type WorkflowStatusProps = {
   client: Pick<PluginClientContext, 'openPanel'>;
   hostId: string;
   workspaceId: string;
+  navigation?: PluginWorkspacePanelProps['navigation'];
   fallback?: { workflow: WorkflowSnapshot; sessionId: string };
   surface?: 'activity' | 'team';
 };
@@ -76,6 +83,7 @@ function ObservedWorkflowStatus({
   client,
   hostId,
   workspaceId,
+  navigation,
   fallback,
   surface,
   onReconnect,
@@ -88,11 +96,14 @@ function ObservedWorkflowStatus({
   const goal = state?.goal;
   const unavailable = !state || observed.stale || observed.busy;
   const activeGoal = Boolean(goal && !['completed', 'abandoned'].includes(goal.status));
+  const canPause = goal && ['pursuing', 'blocked'].includes(goal.status);
   const [failedTarget, setFailedTarget] = useState<string>();
   const [startKind, setStartKind] = useState<StartKind>();
   const [title, setTitle] = useState('');
   const [goalDetails, setGoalDetails] = useState('');
   const [confirmAbandonment, setConfirmAbandonment] = useState<{ id: string; version: number }>();
+  const workingNavigation = navigation as WorkingFileNavigation | undefined;
+  const openWorking = useOpenWorkingFile(workingNavigation?.openFileAtRange, workspaceId);
 
   if (!state && !workflow) {
     return managed ? (
@@ -110,22 +121,14 @@ function ObservedWorkflowStatus({
     (workflow.approvalPending ||
       (activeGoal && goal?.status === 'preparing' && goal.planId === workflow.planId));
 
-  function openDocument(document: DocumentKind) {
+  async function openDocument(document: DocumentKind, working = false) {
     if (!sessionId) return;
     const goalDocument = document === 'goal' ? goal : undefined;
     const planId = goalDocument ? goalDocument.planId : workflow?.planId;
     const reference = workflow?.documents[document];
-    if (
-      reference?.kind === 'published' &&
-      !reference.parts?.length &&
-      planId === workflow?.planId
-    ) {
-      openLink(reference.url, workflowDocumentTitles[document]);
-      return;
-    }
     setFailedTarget(undefined);
     try {
-      openWorkflowDocument(client, hostId, workspaceId, {
+      const selection = {
         sessionId,
         leaderAgentId: agentId,
         planId,
@@ -133,7 +136,17 @@ function ObservedWorkflowStatus({
         passId: planId && planId === workflow?.planId ? pass?.id : undefined,
         document,
         tasksScopeId: document === 'tasks' ? workflow?.tasksScopeId : undefined,
-      });
+      };
+      if (working && (await openWorking(selection))) return;
+      if (
+        reference?.kind === 'published' &&
+        !reference.parts?.length &&
+        planId === workflow?.planId
+      ) {
+        openLink(reference.url, workflowDocumentTitles[document]);
+        return;
+      }
+      openWorkflowDocument(client, hostId, workspaceId, selection);
     } catch {
       setFailedTarget(workflowDocumentTitles[document]);
     }
@@ -181,14 +194,19 @@ function ObservedWorkflowStatus({
     }
   }
 
-  function controlGoal(action: 'pause' | 'resume' | 'abandon') {
-    if (goal)
-      void observed.send({
+  async function controlGoal(action: 'pause' | 'resume' | 'abandon', edit = false) {
+    if (!goal) return;
+    const flush = action === 'resume' ? workingNavigation?.flushWorkingFiles : undefined;
+    const confirmed = await observed.send(
+      {
         type: 'goal.control',
         goalId: goal.id,
         expectedVersion: goal.version,
         action,
-      });
+      },
+      flush && (() => flush(agentId)),
+    );
+    if (confirmed && edit) await openDocument('goal', true);
   }
 
   const confirmingAbandonment =
@@ -292,7 +310,7 @@ function ObservedWorkflowStatus({
                 theme={theme}
                 title={workflowDocumentTitles[document]}
                 disabled={!canOpen || observed.stale}
-                onPress={() => openDocument(document)}
+                onPress={() => void openDocument(document)}
               />
             );
           })}
@@ -382,12 +400,20 @@ function ObservedWorkflowStatus({
                   )}
               </>
             )}
-            {goal && ['pursuing', 'blocked'].includes(goal.status) && (
+            {canPause && (
               <Action
                 theme={theme}
                 title="Pause Goal"
                 disabled={unavailable}
-                onPress={() => controlGoal('pause')}
+                onPress={() => void controlGoal('pause')}
+              />
+            )}
+            {canPause && workingNavigation?.openFileAtRange && (
+              <Action
+                theme={theme}
+                title="Pause to edit"
+                disabled={unavailable}
+                onPress={() => void controlGoal('pause', true)}
               />
             )}
             {goal && ['paused', 'blocked'].includes(goal.status) && (
@@ -395,7 +421,7 @@ function ObservedWorkflowStatus({
                 theme={theme}
                 title="Resume Goal"
                 disabled={unavailable}
-                onPress={() => controlGoal('resume')}
+                onPress={() => void controlGoal('resume')}
               />
             )}
             {goal && activeGoal && (
@@ -474,7 +500,7 @@ function ObservedWorkflowStatus({
                 theme={theme}
                 title="Confirm abandonment"
                 disabled={unavailable}
-                onPress={() => controlGoal('abandon')}
+                onPress={() => void controlGoal('abandon')}
               />
               <Action
                 theme={theme}
