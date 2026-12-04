@@ -136,7 +136,7 @@ export function managedCodexConfig(initialized, { config, layers }) {
     !config ||
     !Array.isArray(layers) ||
     disabledFeatures.some((name) => config.features?.[name] === true) ||
-    Object.keys(config.mcp_servers ?? {}).length ||
+    Object.values(config.mcp_servers ?? {}).some((server) => server?.enabled !== false) ||
     (config.default_permissions &&
       ![':workspace', ':read-only', ':danger-full-access'].includes(config.default_permissions))
   ) {

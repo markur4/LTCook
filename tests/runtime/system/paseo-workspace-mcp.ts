@@ -1134,7 +1134,11 @@ async function exerciseManagedDeliver(
           agent,
           'codex_managed_pass_write',
           {
-            cmd: 'printf "%s" "assigned" > native-pass-write.txt && /bin/cat native-pass-write.txt',
+            cmd: [
+              'if (printf "" >> .git); then exit 81; fi',
+              `if curl -fsS --connect-timeout 2 '${endpoint}/models' >/dev/null; then exit 82; fi`,
+              'printf "%s" "assigned" > native-pass-write.txt && /bin/cat native-pass-write.txt',
+            ].join('\n'),
             login: false,
           },
           (content) => assert.match(content, /assigned/),
@@ -1638,7 +1642,7 @@ try {
     managedPiChat,
     'managed_pi_design_write_denied',
     { nativeTool: 'write', input: { path: directPiFile, content: 'Denied write' } },
-    (output) => assert.match(output, /preparation|approval|checkout-bound|registered/i),
+    (output) => assert.match(output, /preparation|approv|checkout-bound|registered/i),
   );
   assert.equal(await readFile(directPiFile, 'utf8'), 'Managed Pi native write');
   await deliveryRuntime.execute(

@@ -17,6 +17,7 @@ import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 const root = path.resolve(import.meta.dir, '../../..');
 const directory = process.argv[2];
 assert(directory && process.platform === 'linux', 'Isolated Linux fixture directory required');
+const guidance = path.join(directory, 'guidance');
 const gitWorkspace = path.join(directory, 'repository');
 const deployment = path.join(directory, 'deployment');
 const piHome = path.join(directory, 'pi');
@@ -49,7 +50,7 @@ async function clickButton(name: string): Promise<void> {
   await browser('find', 'role', 'button', 'click', '--name', name, '--exact');
 }
 
-await Promise.all([mkdir(gitWorkspace), mkdir(deployment), mkdir(piHome)]);
+await Promise.all([mkdir(gitWorkspace), mkdir(deployment), mkdir(piHome), mkdir(guidance)]);
 await writeFile(
   path.join(piHome, 'models.json'),
   JSON.stringify({
@@ -102,6 +103,7 @@ function createApi() {
       LTCOOK_NATIVE_AGENT_ID: nativeAgentId,
       LTCOOK_SESSION_ID: options.sessionId,
       LTCOOK_MEMBER_KEY: options.member.key,
+      LTCOOK_GUIDANCE_DIR: guidance,
       LTCOOK_AGENT_API_TOKEN: agentBearer(secret, nativeAgentId),
       LTCOOK_RUNTIME_API_URL: endpoint,
     },

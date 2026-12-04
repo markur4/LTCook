@@ -56,7 +56,8 @@ import {
   type ManagedNativePolicy,
 } from './native-policy.js';
 import { installPiToolOutputCompression } from './pi-tool-output.js';
-import { appendNativeModeGuidance, paseoEvaluationEnvironment } from './native-guidance.js';
+import { appendNativeModeGuidance } from './native-guidance.js';
+import { paseoEvaluationEnvironment } from '../paseo-plugin/shared/evals.js';
 import { decisionTitle, formatPlanForApproval } from './planning-dialogs.js';
 import { evaluationToolError, sanitizeEvaluationText } from '../evals/diagnostics.js';
 
