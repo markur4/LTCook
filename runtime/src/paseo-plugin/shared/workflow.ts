@@ -75,6 +75,30 @@ export const workflowDocumentRpc = defineRpc({
 
 export const workflowAgentMetadataKey = 'ltcook.workflowAgentId';
 const workflowId = z.string().min(1);
+const codexPermissionValue = z
+  .string()
+  .regex(/^[a-z0-9._:-]{1,96}$/i)
+  .optional();
+const codexPermissionSelection = z.object({
+  policy: codexPermissionValue,
+  reviewer: codexPermissionValue,
+  profile: codexPermissionValue,
+});
+export const codexPermissionsRpc = defineRpc({
+  name: 'ltcook.team.codex-permissions',
+  input: z.object({ agentId: workflowId }),
+  output: z.object({
+    observed: codexPermissionSelection
+      .extend({
+        source: z.enum(['start', 'resume']),
+        sandbox: codexPermissionValue,
+        parentProfile: codexPermissionValue,
+      })
+      .optional(),
+    turnRequest: codexPermissionSelection.optional(),
+  }),
+});
+export type CodexPermissions = z.infer<typeof codexPermissionsRpc.output>;
 const workflowRevision = z.string().regex(/^[a-f0-9]{64}$/);
 const controlVersion = z.number().int().nonnegative();
 const WorkflowDecisionSchema = z.object({

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Text } from 'react-native';
+import { Text, View } from 'react-native';
 import {
   useAgent,
   useComposer,
@@ -11,9 +11,11 @@ import {
 } from '@getpaseo/plugin/client';
 import { useToast } from '@getpaseo/plugin/client/ui';
 import {
+  codexPermissionsRpc,
   workflowAgentMetadataKey,
   workflowControlRpc,
   workflowStateSubscription,
+  type CodexPermissions,
   type WorkflowControlCommand,
   type WorkflowControlState,
 } from '../../shared/workflow';
@@ -119,6 +121,9 @@ function ModeControls({
   const { agent } = useComposer();
   const state = useWorkflowState(agentId);
   const toast = useToast();
+  const codex = agent.provider?.split('/')[0] === 'codex';
+  const readPermissions = useRpc(codexPermissionsRpc);
+  const [permissions, setPermissions] = useState<CodexPermissions>();
   const current = useRef(state);
   current.current = state;
   const snapshot = state.snapshot?.leaderAgentId === agentId ? state.snapshot : undefined;
@@ -133,24 +138,48 @@ function ModeControls({
     disabled: state.busy || state.stale,
     behavior: {
       kind: 'menu',
-      items: modeOptions.map(({ value, label }) => ({
-        kind: 'item',
-        id: value,
-        title: label,
-        disabled: value === mode,
-        behavior: {
-          kind: 'action',
-          onPress: async () => {
-            const active = current.current.snapshot;
-            if (active?.leaderAgentId === agentId)
-              await current.current.send({
-                type: 'mode.set',
-                mode: value,
-                expectedRevision: active.sessionMode.revision,
-              });
-          },
-        },
-      })),
+      items: [
+        ...modeOptions.map(
+          ({ value, label }) =>
+            ({
+              kind: 'item',
+              id: value,
+              title: label,
+              disabled: value === mode,
+              behavior: {
+                kind: 'action',
+                onPress: async () => {
+                  const active = current.current.snapshot;
+                  if (active?.leaderAgentId === agentId)
+                    await current.current.send({
+                      type: 'mode.set',
+                      mode: value,
+                      expectedRevision: active.sessionMode.revision,
+                    });
+                },
+              },
+            }) as const,
+        ),
+        ...(codex
+          ? [
+              {
+                kind: 'item',
+                id: 'codex-permissions',
+                title: 'Codex permission details',
+                behavior: {
+                  kind: 'action',
+                  onPress: async () => {
+                    try {
+                      setPermissions(await readPermissions({ agentId }));
+                    } catch {
+                      setPermissions({});
+                    }
+                  },
+                },
+              } as const,
+            ]
+          : []),
+      ],
     },
   };
   useEffect(() => {
@@ -217,9 +246,23 @@ function ModeControls({
         ? 'Full Access'
         : 'Checkout write';
   const detail = nativeReadOnly ? 'Native Codex permissions are read-only' : reason;
+  const observed = permissions?.observed;
+  const requested = permissions?.turnRequest;
   return (
-    <Text style={{ color: theme.colors.foregroundMuted }}>
-      {label} · {detail}
-    </Text>
+    <View>
+      <Text style={{ color: theme.colors.foregroundMuted }}>
+        {label} · {detail}
+      </Text>
+      {codex && permissions && (
+        <Text style={{ color: theme.colors.foregroundMuted }}>
+          {'Permission details from the last check\n'}
+          {observed
+            ? `Confirmed at thread ${observed.source} · policy ${observed.policy ?? 'unknown'} · reviewer ${observed.reviewer ?? 'unknown'} · sandbox ${observed.sandbox ?? 'unknown'} · profile ${observed.profile ?? 'unknown'}${observed.parentProfile ? ` · parent ${observed.parentProfile}` : ''}`
+            : 'Confirmed native permissions are unknown.'}
+          {requested &&
+            `\nTurn request at check · policy ${requested.policy ?? 'unknown'} · reviewer ${requested.reviewer ?? 'unknown'} · profile ${requested.profile ?? 'unknown'}`}
+        </Text>
+      )}
+    </View>
   );
 }

@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- The managed Codex Mode menu shows confirmed approval, reviewer, sandbox,
+  and profile details alongside the separately labelled last turn request.
+  [#94](https://github.com/markur4/LTCook/issues/94)
+
 - New Pi and Codex conversations start in managed Chat with Full Access for a
   verified writable leader. Pi supports No Team and installed Teams. The
   composer shows current access and its reason.

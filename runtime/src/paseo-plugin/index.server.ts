@@ -46,6 +46,7 @@ import { observeBugHunter } from './server/bughunter';
 import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/paseo-diagnostics';
 import { readSkillDocument } from './server/skill-documents';
 import {
+  codexPermissionsRpc,
   workflowAgentMetadataKey,
   WorkflowGoalPursuitSchema,
   workflowControlRpc,
@@ -1217,6 +1218,21 @@ export default function contribute(server: PluginServerContext) {
     )
       throw new Error('The active LTCook Session binding changed.');
     return confirmed;
+  });
+  server.handle(codexPermissionsRpc, async ({ agentId }, { paseo }) => {
+    const { identity } = await readWorkflowControl(paseo, agentId);
+    const current = (await paseo.agents.ref(agentId).refresh())?.agent;
+    if (
+      current?.provider !== 'codex' ||
+      current.archivedAt ||
+      current.id !== identity.nativeAgentId ||
+      current.cwd !== identity.workspaceRoot
+    )
+      return {};
+    const report = codexPermissionsRpc.output.safeParse(
+      current.runtimeInfo?.extra?.ltcookCodexPermissions,
+    );
+    return report.success ? report.data : {};
   });
   server.handle(workflowReviewRpc, async ({ agentId, planId }, { paseo }) => {
     const { state } = await readWorkflowControl(paseo, agentId);

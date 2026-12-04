@@ -137,7 +137,25 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       opened,
   );
   const agent = active.api.agents.ref(leaderAgentId);
+  const permissions = async () =>
+    (await agent.refresh())?.agent.runtimeInfo?.extra?.ltcookCodexPermissions as
+      | {
+          observed?: {
+            source?: string;
+            policy?: string;
+            reviewer?: string;
+            sandbox?: string;
+            profile?: string;
+          };
+          turnRequest?: { policy?: string; reviewer?: string; profile?: string };
+        }
+      | undefined;
   try {
+    const started = (await permissions())?.observed;
+    assert.equal(started?.source, 'start');
+    assert.equal(started.policy, 'never');
+    assert.equal(started.reviewer, 'user');
+    assert(started.sandbox && started.profile);
     await runtime.execute(
       sessionId,
       { kind: 'user' },
@@ -234,6 +252,11 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       { mode: 'plan', revision: 2 },
     );
     await agent.reload();
+    const resumed = (await permissions())?.observed;
+    assert.equal(resumed?.source, 'resume');
+    assert.equal(resumed.policy, 'never');
+    assert.equal(resumed.reviewer, 'user');
+    assert(resumed.sandbox && resumed.profile);
     setExpectedMode('plan');
     await exercise(
       agent,
