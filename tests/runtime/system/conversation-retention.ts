@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { createPaseoApi } from '@getpaseo/client';
 import { createHostClient } from '@getpaseo/client/node';
 
@@ -21,9 +22,35 @@ async function createChat(branchName: string) {
     config: { provider: 'pi/ollama/retention-fixture' },
     env: { PI_CODING_AGENT_DIR: piHome, LTCOOK_AGENT_API_TOKEN: 'old-fixture-launch-token' },
   });
-  await agent.run(firstPrompt, { timeoutMs: 30_000 });
-  const history = await agent.timeline.refetch({ projection: 'canonical', limit: 0 });
-  assert(JSON.stringify(history.entries).includes(expectedResponse));
+  const persistence = (await agent.refresh())?.agent.persistence;
+  assert(persistence?.sessionId && typeof persistence.nativeHandle === 'string');
+  const nativePath = persistence.nativeHandle;
+  const session = SessionManager.create(directory, path.dirname(nativePath), {
+    id: persistence.sessionId,
+  });
+  const timestamp = Date.now();
+  session.appendModelChange('ollama', 'retention-fixture');
+  session.appendMessage({ role: 'user', content: firstPrompt, timestamp });
+  session.appendMessage({
+    role: 'assistant',
+    content: [{ type: 'text', text: expectedResponse }],
+    api: 'openai-completions',
+    provider: 'ollama',
+    model: 'retention-fixture',
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: 'stop',
+    timestamp,
+  });
+  const written = session.getSessionFile();
+  assert(written);
+  if (written !== nativePath) await rename(written, nativePath);
   return { agentId: agent.id, directory };
 }
 

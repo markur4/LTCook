@@ -722,7 +722,9 @@ transcripts, and referenced worktrees under the managed Paseo home. It shows
 those worktrees in the preview because they can contain uncommitted changes.
 The next install recreates the deployment, runtime ownership, and coordination
 state. It opens compatible native history and reports the location of any
-unreadable Paseo records saved outside active history.
+unreadable Paseo records saved outside active history. The retention preview
+uses the current managed native home settings. Reapply custom home settings
+when reinstalling to reopen chats in those locations.
 
 Add `--keep-config` separately to both commands to retain settings and secrets.
 Shared harness credentials and external workspaces are excluded from removal.

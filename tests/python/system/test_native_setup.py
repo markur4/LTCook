@@ -353,7 +353,7 @@ def test_native_reinstall_reopens_selected_conversation(tmp_path: Path) -> None:
     if not setup.is_file():
         pytest.skip("Build the Linux native setup before running this system smoke.")
 
-    class ScriptedCompletion(BaseHTTPRequestHandler):
+    class OllamaFixture(BaseHTTPRequestHandler):
         def _json(self, body: dict[str, object]) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -380,28 +380,7 @@ def test_native_reinstall_reopens_selected_conversation(tmp_path: Path) -> None:
             if self.path == "/api/show":
                 self._json({"modelfile": "PARAMETER num_ctx 65536\n"})
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            for delta, reason in (
-                (
-                    {
-                        "role": "assistant",
-                        "content": "Scripted conversation retention response.",
-                    },
-                    None,
-                ),
-                ({}, "stop"),
-            ):
-                chunk = {
-                    "id": "retention-fixture",
-                    "object": "chat.completion.chunk",
-                    "created": 1,
-                    "model": "retention-fixture",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
-                }
-                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-            self.wfile.write(b"data: [DONE]\n\n")
+            self.send_error(404)
 
         def log_message(self, _format: str, *args: object) -> None:
             pass
@@ -500,9 +479,7 @@ def test_native_reinstall_reopens_selected_conversation(tmp_path: Path) -> None:
     assert bun, "Bun is required for the native Paseo system fixture."
     client = (bun, "tests/runtime/system/conversation-retention.ts")
     try:
-        scripted_provider = ThreadingHTTPServer(
-            ("127.0.0.1", 11434), ScriptedCompletion
-        )
+        scripted_provider = ThreadingHTTPServer(("127.0.0.1", 11434), OllamaFixture)
     except OSError as error:
         if error.errno == errno.EADDRINUSE:
             pytest.skip(

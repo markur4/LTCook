@@ -923,11 +923,19 @@ def test_uninstall_cleanup_needs_no_business_credentials(
     assert compose.is_file()
 
 
+@pytest.mark.parametrize(
+    "mode", ["default", "configured", "external", "late-worktree", "unreadable-only"]
+)
 def test_conversation_retention_uses_owned_native_data_and_clears_launch_settings(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
 ) -> None:
+    from types import SimpleNamespace
+
     from apprc.definition.installation import (
         CleanupInventory,
+        InstallationError,
         InstallationHooks,
         InventoryEntry,
     )
@@ -944,9 +952,27 @@ def test_conversation_retention_uses_owned_native_data_and_clears_launch_setting
     deployment.mkdir(parents=True)
     owned = deployment / ".ltcook-owned"
     owned.write_text("ltcook\n")
-    paseo = deployment / "paseo"
+    default_home = deployment / "paseo"
+    paseo = deployment / "configured-paseo" if mode == "configured" else default_home
+    configured_home = tmp_path / "external-paseo" if mode == "external" else paseo
+    if mode == "external":
+        (configured_home / "agents").mkdir(parents=True)
+        (configured_home / "agents" / "external.json").write_text("{}")
+    monkeypatch.setattr(
+        "ltcook.launch.resolve_launch",
+        lambda: SimpleNamespace(
+            environment={
+                "LTCOOK_INTERNAL_INSTALLATION_DIR": str(directory),
+                "LTCOOK_DEPLOYMENT_DIR": str(deployment),
+                "PASEO_HOME": str(configured_home),
+                "PI_CODING_AGENT_DIR": str(deployment / "pi"),
+            }
+        ),
+    )
     agents = paseo / "agents/project"
     agents.mkdir(parents=True)
+    server_id = paseo / "server-id"
+    server_id.write_text("native-server-id")
     projects = paseo / "projects"
     projects.mkdir()
     worktree = paseo / "worktrees/project/chat"
@@ -1013,11 +1039,24 @@ def test_conversation_retention_uses_owned_native_data_and_clears_launch_setting
     with installation_lock(directory):
         write_record(directory, record, expected_revision=None)
     inspection = inspect_installation(directory, app_id="ltcook")
+    if mode == "unreadable-only":
+        agent.unlink()
+        archived = invalid.with_name(invalid.name + ".unreadable-fixture")
+        invalid.rename(archived)
+        transcript.unlink()
+        transcript.parent.rmdir()
+        registry_archive = records.with_name(records.name + ".unreadable-fixture")
+        records.rename(registry_archive)
+        (choice,) = conversation_choices(inspection)
+        assert set(choice.paths) == {owned, agents.parent, server_id, registry_archive}
+        assert archived.read_bytes() == b"bad history bytes"
+        return
     (choice,) = conversation_choices(inspection)
     assert choice.key == "conversations"
     assert set(choice.paths) == {
         owned,
         agents.parent,
+        server_id,
         records,
         history,
         transcript,
@@ -1034,10 +1073,14 @@ def test_conversation_retention_uses_owned_native_data_and_clears_launch_setting
         complete=True,
         forget_retained=True,
         inventory=CleanupInventory(
-            retained=(
+            retained=tuple(
                 InventoryEntry(
-                    agents.parent, "tree", tree_revision(agents.parent), "appdata"
-                ),
+                    path,
+                    "tree" if path.is_dir() else "file",
+                    tree_revision(path) if path.is_dir() else None,
+                    "appdata",
+                )
+                for path in choice.paths
             )
         ),
         retention=frozenset({"conversations"}),
@@ -1049,6 +1092,17 @@ def test_conversation_retention_uses_owned_native_data_and_clears_launch_setting
             expected_revision=inspection.revision,
         )
     context = OperationContext(directory, operation.operation_id, generation, placement)
+    if mode == "late-worktree":
+        (agents / "late.json").write_text(
+            json.dumps({"workspaceId": "unrelated", "cwd": str(unrelated_tree)})
+        )
+        with pytest.raises(
+            InstallationError, match="changed after the uninstall preview"
+        ):
+            prepare_retained_conversations(context)
+        assert json.loads(agent.read_text()) == keys
+        assert not (paseo / "agents" / ".ltcook-retained").exists()
+        return
     prepare_retained_conversations(context)
     preserved = json.loads(agent.read_text())
     assert preserved == {
@@ -1060,5 +1114,7 @@ def test_conversation_retention_uses_owned_native_data_and_clears_launch_setting
     }
     assert (paseo / "agents" / ".ltcook-retained").is_file()
     assert invalid.read_bytes() == b"bad history bytes"
+    if mode == "external":
+        assert (configured_home / "agents" / "external.json").read_text() == "{}"
     assert transcript.read_text() == "native messages"
     assert (worktree / "uncommitted").read_text() == "local edits"
