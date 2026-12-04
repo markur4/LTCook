@@ -11,6 +11,8 @@ import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
+import { openRepositoryWorkspace } from '../../../runtime/src/repository/workspace.js';
+import type { PassWorktreeResolution } from '../../../runtime/src/workflow-api/index.js';
 import { FakeAgents } from '../integration/runtime-fixtures.js';
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 
@@ -88,8 +90,21 @@ await new Promise<void>((resolve) => socket.close(() => resolve()));
 assert(address && typeof address !== 'string');
 const listen = `127.0.0.1:${address.port}`;
 const endpoint = `http://${listen}`;
-const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-const runtime = createRuntime({ databasePath: ':memory:', agents: new FakeAgents(), team });
+const agents = new FakeAgents();
+const runtime = createRuntime({ databasePath: ':memory:', agents, team });
+const assigned = new Map<string, Extract<PassWorktreeResolution, { kind: 'assigned' }>>();
+const worktrees = new SessionWorktrees(process.env.PATH ?? '', () => ({
+  managedSessionForAgent: (id) => runtime.managedSessionForAgent(id),
+  snapshot: (id) => runtime.snapshot(id),
+  async resolvePassWorktree(sessionId, agentId) {
+    return (
+      assigned.get(agentId) ?? {
+        kind: 'original',
+        path: runtime.snapshot(sessionId).session.workspaceRoot,
+      }
+    );
+  },
+}));
 function createApi() {
   const activation = new SessionActivation(environment);
   activation.setWorkspaceActivator(({ sessionId, workspaceRoot, teamSelection, leaderAgentId }) =>
@@ -135,6 +150,7 @@ try {
         config: { provider: 'pi/fixture/test' },
         env: environment,
       });
+      agents.agents.set(agent.id, { id: agent.id, status: 'ready', workspaceRoot: gitWorkspace });
       return { name, agent, checkout: path.join(directory, `changes-${name}`) };
     }),
   );
@@ -148,7 +164,15 @@ try {
       path.join(checkout, `${name}-session.txt`),
       name === 'first' ? 'First worktree\n' : 'Second worktree\nwith\nfour\nlines\n',
     );
-    await worktrees.register({ agentId: agent.id, workspaceRoot: gitWorkspace }, checkout);
+    const { identity } = await openRepositoryWorkspace(checkout);
+    assigned.set(agent.id, {
+      kind: 'assigned',
+      passId: `fixture-${name}`,
+      path: checkout,
+      identity,
+      branch: `changes/${name}`,
+      repositoryRoot: gitWorkspace,
+    });
   }
   const extraFile = path.join(first.checkout, 'first-extra.txt');
   await writeFile(extraFile, 'Another change in the first worktree\n');
@@ -282,8 +306,9 @@ try {
   await openTree();
   await Promise.all([unlink(path.join(first.checkout, 'first-session.txt')), unlink(extraFile)]);
   await run('git', ['worktree', 'remove', first.checkout], { cwd: gitWorkspace });
-  await browser('wait', '--text', 'The reported worktree is no longer available.');
-  await worktrees.clear({ agentId: first.agent.id, workspaceRoot: gitWorkspace }, first.checkout);
+  await browser('wait', '--text', 'The assigned worktree is no longer available.');
+  assigned.delete(first.agent.id);
+  worktrees.changed(first.agent.id);
   await browser('wait', '[data-testid="changes-branch-switcher"]');
   assert.equal(
     (await run('git', ['branch', '--show-current'], { cwd: gitWorkspace })).stdout.trim(),
