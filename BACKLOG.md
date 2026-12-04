@@ -45,7 +45,7 @@ entry to its issue.
 
 ## Open issue coordination
 
-The December 4 coordination draft covers the ten issues open at its baseline.
+The [December 4 coordination draft](https://github.com/markur4/LTCook/pull/234) covers the ten issues open at its baseline.
 Investigate [#98](https://github.com/markur4/LTCook/issues/98) and [#103](https://github.com/markur4/LTCook/issues/103) against representative conditions.
 Prepare implementation and qualification for [#125](https://github.com/markur4/LTCook/issues/125), [#126](https://github.com/markur4/LTCook/issues/126), [#127](https://github.com/markur4/LTCook/issues/127), [#128](https://github.com/markur4/LTCook/issues/128), [#129](https://github.com/markur4/LTCook/issues/129), [#194](https://github.com/markur4/LTCook/issues/194), [#195](https://github.com/markur4/LTCook/issues/195), and [#219](https://github.com/markur4/LTCook/issues/219).
 The draft records the working scope, evidence for each outcome, and agent handoff. The approved Plan will supply Pass order.
