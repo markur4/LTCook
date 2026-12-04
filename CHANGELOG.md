@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Keep native conversations and their referenced managed worktrees through an
+  opt-in fresh reinstall. Interactive uninstall offers the choice, and
+  `--keep conversations` selects it for dry runs and unattended removal.
+
 - Configure managed local LLM use with `LTCOOK_LOCAL_INFERENCE` and select
   ColGREP devices independently with `LTCOOK_COLGREP_MODE`. A CPU-only host
   can use hosted Synthetic Agent Evals alongside local code search.

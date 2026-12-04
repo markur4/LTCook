@@ -460,6 +460,11 @@ async function run(): Promise<void> {
       runtimeApiUrl: apiUrl,
       userToken: apiToken,
       telemetry,
+      onUnreadableHistory: (files) => {
+        for (const file of files) {
+          console.warn(`Paseo could not open retained history. Original saved at ${file}`);
+        }
+      },
       pluginDirectory: path.join(appRoot, 'runtime', 'dist', 'paseo-plugin'),
     });
     if (stopping) {
