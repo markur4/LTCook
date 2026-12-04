@@ -796,6 +796,7 @@ async function start() {
       LTCOOK_BRIEF_EXECUTABLE: path.join(fixture, 'unused-brief'),
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
       PATH: [fixtureBin, process.env.PATH].filter(Boolean).join(path.delimiter),
+      VIRTUAL_ENV: path.join(fixture, 'development-venv'),
     },
   });
   api.setToolOutputHost(host.api, {
@@ -1576,6 +1577,36 @@ try {
   assert.equal((await soloPi.refresh())?.agent.runtimeInfo?.sessionId, soloNativeId);
   verifiedRepositoryCases.push('native_pi_no_team');
 
+  const codexRepository = path.join(fixture, 'codex-repository');
+  await mkdir(codexRepository);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args],
+      { cwd: codexRepository, stdio: 'pipe' },
+    );
+  git('init', '-b', 'main');
+  git('commit', '--no-gpg-sign', '--allow-empty', '-m', 'Fixture');
+  const piLinkedCheckout = path.join(fixture, 'managed-pi-linked-checkout');
+  git('worktree', 'add', '-b', 'managed-pi-chat', piLinkedCheckout);
+  new ProjectTrustStore(pi).set(piLinkedCheckout, true);
+  const linkedChat = await active.api.agents.create({
+    cwd: piLinkedCheckout,
+    config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
+  });
+  assert.equal(deliveryRuntime?.managedSessionForAgent(linkedChat.id), linkedChat.id);
+  await exercise(
+    linkedChat,
+    'managed_pi_linked_checkout',
+    { command: 'printf linked-checkout > linked-chat.txt && printf PI_LINKED_CHECKOUT_OK' },
+    (output) => assert.match(output, /PI_LINKED_CHECKOUT_OK/),
+  );
+  assert.equal(
+    await readFile(path.join(piLinkedCheckout, 'linked-chat.txt'), 'utf8'),
+    'linked-checkout',
+  );
+  await linkedChat.archive();
+
   const managedCodexChat = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
@@ -1803,7 +1834,7 @@ try {
       {
         nativeTool: 'exec_command',
         input: {
-          cmd: `ltcook-fixture-dev-tool && curl -fsS '${endpoint}/models' >/dev/null && printf outside > ../chat-outside.txt`,
+          cmd: `ltcook-fixture-dev-tool && test "$VIRTUAL_ENV" = '${path.join(fixture, 'development-venv')}' && curl -fsS '${endpoint}/models' >/dev/null && printf outside > ../chat-outside.txt`,
         },
       },
       (text) => assert.match(text, /exited with code 0/),
@@ -1864,16 +1895,6 @@ try {
     expectedCodexMode = undefined;
     await regularChat.archive();
   }
-  const codexRepository = path.join(fixture, 'codex-repository');
-  await mkdir(codexRepository);
-  const git = (...args: string[]) =>
-    execFileSync(
-      'git',
-      ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args],
-      { cwd: codexRepository, stdio: 'pipe' },
-    );
-  git('init', '-b', 'main');
-  git('commit', '--no-gpg-sign', '--allow-empty', '-m', 'Fixture');
   await managedCodexChat.reload();
   await exercise(managedCodexChat, 'codex_warm_resume');
   if (Bun.which('rg')) {
@@ -1907,7 +1928,52 @@ try {
     await stop();
   }
   process.env.LTCOOK_COLGREP_DEPLOYMENT = path.join(fixture, 'missing-colgrep-assets');
+  const legacyAgents = [];
+  const agentStorage = path.join(hostDir, 'agents');
+  for (const [source, phase] of [
+    [managedPiChat, 'pi_fresh'],
+    [managedCodexChat, 'codex_fresh'],
+  ] as const) {
+    const records = Array.from(
+      new Bun.Glob(`**/${source.id}.json`).scanSync({ cwd: agentStorage, absolute: true }),
+    );
+    assert.equal(records.length, 1, 'The daemon should retain the source conversation.');
+    const record = JSON.parse(await readFile(records[0]!, 'utf8'));
+    assert(record.persistence?.sessionId);
+    const id = randomUUID();
+    await writeFile(
+      path.join(path.dirname(records[0]!), `${id}.json`),
+      JSON.stringify({
+        ...record,
+        id,
+        labels: {},
+        metadata: {},
+        launchEnv: undefined,
+        resumeOnStartup: false,
+      }),
+    );
+    legacyAgents.push({ id, phase });
+  }
   active = await start();
+  marker = 'legacy_native_history';
+  for (const { id, phase } of legacyAgents) {
+    const agent = active.api.agents.ref(id);
+    const { entries } = await agent.timeline.refetch({ limit: 100 });
+    assert(
+      entries.some(
+        ({ item }) => item.type === 'user_message' && item.text.includes(`Fixture phase ${phase}.`),
+      ),
+      `The saved ${phase} history should remain readable.`,
+    );
+    const before = calls;
+    const rejection = await agent.run('This older conversation cannot execute.').then(
+      ({ error }) => error,
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    assert.match(rejection ?? '', /Start a new managed conversation/);
+    assert.equal(calls, before, 'The rejected prompt must stay out of the provider.');
+    assert.equal(deliveryRuntime?.managedSessionForAgent(id), undefined);
+  }
   const resumedPi = active.api.agents.ref(managedPiChat.id);
   await exercise(resumedPi, 'pi_restart_resume');
   await exercise(

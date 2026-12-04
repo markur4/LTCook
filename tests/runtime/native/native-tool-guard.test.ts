@@ -397,6 +397,14 @@ test.skipIf(process.platform !== 'linux')(
       ).resolves.toEqual({ exitCode: 0 });
       expect(output).toBe('user-shell');
       expect(admissions).toEqual(['admit', 'settle']);
+      const cancellation = new AbortController();
+      await expect(
+        shell.operations.exec('printf running; sleep 40', cwd, {
+          onData: () => cancellation.abort(),
+          signal: cancellation.signal,
+        }),
+      ).rejects.toThrow('aborted');
+      expect(admissions).toEqual(['admit', 'settle', 'admit', 'settle']);
     } finally {
       server.stop(true);
     }

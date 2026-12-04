@@ -2,7 +2,15 @@ import { createServer } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
@@ -304,6 +312,15 @@ describe('authoritative planning workflow', () => {
           accessKey: available.accessKey,
         },
       } as const;
+      const originalCheckout = join(directory, 'original-chat-checkout');
+      renameSync(workspaceRoot, originalCheckout);
+      try {
+        mkdirSync(workspaceRoot);
+        expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('checkout changed');
+      } finally {
+        rmSync(workspaceRoot, { recursive: true, force: true });
+        renameSync(originalCheckout, workspaceRoot);
+      }
       expect(runtime.nativeWorkflowPolicy(admit)).toEqual(available);
       agents.agents.set(id, { id, status: 'ready' });
       agents.observations.set(id, {

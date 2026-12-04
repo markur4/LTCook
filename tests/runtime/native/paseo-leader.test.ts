@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
+import { realpathSync, statSync } from 'node:fs';
+import { guardCodexRequests } from '../../../paseo-patches/idle-restart/workflow-policy.mjs';
 import type {
   PluginServerContext,
   PluginHookContext,
@@ -359,3 +361,72 @@ test('binds a fresh regular managed Codex launch before requesting the workspace
     '/v1/mcp/grant',
   ]);
 });
+
+test.each(['lost-admission', 'host-refused'] as const)(
+  'managed Codex stops the client without fallback when %s',
+  async (failure) => {
+    const workspaceRoot = realpathSync(process.cwd());
+    const { dev, ino } = statSync(workspaceRoot, { bigint: true });
+    const policy = {
+      managed: true,
+      sessionId: 'native-leader',
+      mode: 'chat',
+      revision: 0,
+      workspaceRoot,
+      workspaceIdentity: `${dev}:${ino}`,
+      access: { kind: 'full-access' },
+      accessKey: 'full-access',
+      reason: 'Writable Chat',
+      guidance: 'Managed Chat',
+    };
+    process.env.LTCOOK_RUNTIME_API_URL = 'http://127.0.0.1:1';
+    process.env.LTCOOK_RUNTIME_USER_TOKEN = 'fixture';
+    globalThis.fetch = (async (_url, init) => {
+      const admission = JSON.parse(String(init?.body)).admission;
+      if (admission?.action === 'admit' && failure === 'lost-admission')
+        throw new Error('Connection closed after Core accepted the admission');
+      return Response.json(policy);
+    }) as typeof fetch;
+    let disposed = 0;
+    const requested: { method: string; permissions?: string }[] = [];
+    const session = {
+      agentId: 'native-leader',
+      config: { cwd: workspaceRoot, model: 'fixture' },
+      providerOptions: {},
+      ltcookLaunchPolicy: policy,
+      ltcookPermissionProfiles: { read: 'read', chat: ':danger-full-access' },
+      async disposeClient() {
+        disposed++;
+      },
+    };
+    const client = {
+      child: { pid: process.pid },
+      async request(method: string, params: { permissions?: string; threadId?: string }) {
+        requested.push({ method, permissions: params.permissions });
+        if (method === 'thread/start')
+          return {
+            thread: { id: 'thread' },
+            activePermissionProfile: { id: 'read' },
+            approvalPolicy: 'never',
+            cwd: workspaceRoot,
+            runtimeWorkspaceRoots: [workspaceRoot],
+          };
+        throw new Error('The host refused Full Access');
+      },
+    };
+    guardCodexRequests(session, client);
+    await client.request('thread/start', {});
+    await expect(client.request('turn/start', { threadId: 'thread' })).rejects.toThrow(
+      failure === 'lost-admission' ? 'safe managed Codex permissions' : 'host refused Full Access',
+    );
+    expect(disposed).toBe(1);
+    expect(requested).toEqual(
+      failure === 'lost-admission'
+        ? [{ method: 'thread/start', permissions: 'read' }]
+        : [
+            { method: 'thread/start', permissions: 'read' },
+            { method: 'turn/start', permissions: ':danger-full-access' },
+          ],
+    );
+  },
+);
