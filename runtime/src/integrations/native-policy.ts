@@ -128,7 +128,7 @@ export function assertNativeFileScope(root: string, file: string): void {
     throw new Error('The file is outside the runtime-authorized directory.');
 }
 
-async function openManagedNativeFile(
+export async function openManagedNativeFile(
   root: string,
   file: string,
   writable = false,

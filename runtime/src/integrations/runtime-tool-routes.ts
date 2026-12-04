@@ -1,4 +1,5 @@
 import type { ServerResponse } from 'node:http';
+import { literalNativeFile, openManagedNativeFile } from './native-policy.js';
 import { canonicalWorkspace } from '../core/workspace.js';
 import { RepositoryFilterError } from '../repository/filter.js';
 import { redactDiagnosticText } from '../diagnostics/telemetry.js';
@@ -7,6 +8,7 @@ import { openRepositoryWorkspace, RepositoryTargetError } from '../repository/wo
 import { isManagedWorkspaceTool } from '../tools/capabilities.js';
 import type { ToolCatalog } from '../tools/catalog.js';
 import {
+  INSPECT_TOOL_NAME,
   isRepositoryTool,
   REPO_SEARCH_TIMEOUT_MS,
   SESSION_MEMORY_TOOL_NAME,
@@ -28,10 +30,16 @@ interface ToolRouteBody {
 interface ToolRouteServices {
   runtime: Pick<
     RuntimeController,
-    'authorizeTool' | 'authorizeWorkspaceTool' | 'isAgentBound' | 'ried' | 'snapshot'
+    | 'authorizeTool'
+    | 'authorizeWorkspaceTool'
+    | 'isAgentBound'
+    | 'managedCodexAgent'
+    | 'ried'
+    | 'snapshot'
   >;
   catalog: ToolCatalog | undefined;
   registeredWorkspace(sessionId: string): string | undefined;
+  inspectEnabled?(root: string): Promise<boolean> | undefined;
 }
 
 type ToolHandler = (
@@ -46,6 +54,87 @@ function toolPost(authority: 'agent' | 'authenticated', handler: ToolHandler) {
 }
 
 const toolRoutes = {
+  '/v1/inspect': toolPost('agent', async (input, response, actor, services) => {
+    const { sessionId, toolArgs, cwd, policyRevision, accessKey, workspaceIdentity } = input;
+    const { catalog, runtime, inspectEnabled } = services;
+    if (
+      actor.kind !== 'agent' ||
+      !sessionId ||
+      !catalog?.definitions.some(({ name }) => name === INSPECT_TOOL_NAME) ||
+      process.platform !== 'linux' ||
+      typeof cwd !== 'string' ||
+      typeof policyRevision !== 'number' ||
+      !Number.isSafeInteger(policyRevision) ||
+      typeof accessKey !== 'string' ||
+      typeof workspaceIdentity !== 'string'
+    ) {
+      response.writeHead(403).end('{"error":"Inspect requires a managed checkout read grant."}');
+      return;
+    }
+    const context = { cwd, policyRevision, accessKey, workspaceIdentity };
+    const authorized = () => {
+      if (runtime.managedCodexAgent?.(actor.nativeAgentId, cwd)) return false;
+      const grant = runtime.authorizeTool(
+        sessionId,
+        actor.nativeAgentId,
+        INSPECT_TOOL_NAME,
+        {},
+        context,
+      );
+      return grant.allowed && grant.workspaceRoot === cwd;
+    };
+    if (!authorized() || !(await inspectEnabled?.(cwd))) {
+      response.writeHead(403).end('{"error":"Inspect is unavailable for this checkout."}');
+      return;
+    }
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    response.once('close', cancel);
+    try {
+      const workspace = await openRepositoryWorkspace(cwd);
+      const assertCurrent = async () => {
+        await workspace.assertUnchanged();
+        if (workspace.root !== cwd || workspace.identity !== workspaceIdentity || !authorized())
+          throw new Error('The Inspect checkout or read grant changed.');
+      };
+      await assertCurrent();
+      if (toolArgs === undefined) {
+        response.writeHead(200).end('{}');
+        return;
+      }
+      const result = await catalog.invoke(INSPECT_TOOL_NAME, toolArgs, {
+        agentId: actor.nativeAgentId,
+        sessionId,
+        workspaceRoot: cwd,
+        repositoryWorkspace: workspace,
+        workspaceFileAccess: true,
+        openWorkspaceFile: async (file) => {
+          await assertCurrent();
+          const literal = literalNativeFile(cwd, file);
+          const readGrant = runtime.authorizeTool(
+            sessionId,
+            actor.nativeAgentId,
+            'read',
+            { path: literal },
+            context,
+          );
+          if (!readGrant.allowed) throw new Error(readGrant.reason);
+          return openManagedNativeFile(cwd, literal);
+        },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
+      });
+      await assertCurrent();
+      response.writeHead(200).end(JSON.stringify(result));
+    } catch (error) {
+      response.writeHead(400).end(
+        JSON.stringify({
+          error: error instanceof Error ? redactDiagnosticText(error.message) : 'Inspect failed.',
+        }),
+      );
+    } finally {
+      response.off('close', cancel);
+    }
+  }),
   '/v1/workspace-tool': toolPost('agent', async (input, response, actor, { catalog, runtime }) => {
     const toolName = input.toolName;
     if (

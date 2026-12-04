@@ -1,6 +1,7 @@
 import { isWebTool } from './web.js';
 import { DELIVER_TOOL_NAME } from './deliver.js';
 import {
+  INSPECT_TOOL_NAME,
   isRepositoryTool,
   SESSION_MEMORY_TOOL_NAME,
   WORKTREE_TOOL_NAME,
@@ -8,6 +9,7 @@ import {
 
 const investigationTools = new Set([
   'read',
+  INSPECT_TOOL_NAME,
   'grep',
   'find',
   'ls',
@@ -53,6 +55,7 @@ export function isManagedPiTool(name: string): boolean {
     name === 'ltcook_team' ||
     name === 'ltcook_original_tool_output' ||
     name === 'ltcook_ried' ||
+    name === INSPECT_TOOL_NAME ||
     (name !== WORKTREE_TOOL_NAME && isManagedWorkspaceTool(name))
   );
 }

@@ -1,3 +1,4 @@
+import type { FileHandle } from 'node:fs/promises';
 import type { Static, TObject } from 'typebox';
 import { Value } from 'typebox/value';
 import { invalidRepositoryFilterArgument } from '../repository/filter.js';
@@ -8,6 +9,7 @@ export interface ToolContext {
   workspaceRoot: string;
   sessionId?: string;
   workspaceFileAccess: boolean;
+  openWorkspaceFile?: (file: string) => Promise<FileHandle>;
   repositorySearchAccess?: boolean;
   repositoryWorkspace?: RepositoryWorkspace;
   signal: AbortSignal;

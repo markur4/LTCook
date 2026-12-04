@@ -121,6 +121,7 @@ const checksumSource =
 await writeFile(path.join(workspace, 'checksum.ts'), checksumSource);
 await writeFile(path.join(workspace, retryPath), retrySource);
 await writeFile(path.join(optOutWorkspace, retryPath), retrySource);
+await writeFile(path.join(optOutWorkspace, 'guide.md'), '# Outside private fixture\n');
 await writeFile(path.join(workspace, 'notes.txt'), material);
 await writeFile(path.join(workspace, 'settings.json'), '{"profiles":[{"name":"fixture"}]}');
 await writeFile(
@@ -1062,7 +1063,7 @@ async function exercise(
                         : 'ltcook_ried');
   argumentsJson = JSON.stringify(direct?.input ?? toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
-  inspectExpected = expectInspect ?? (await agent.refresh())?.agent.provider === 'codex';
+  inspectExpected = expectInspect ?? true;
   verifyRepositoryResult = verifyResult;
   const before = calls;
   let outcome = await agent.run(`Call ${tool}. Fixture phase ${phase}.`, {
@@ -1108,6 +1109,8 @@ async function exerciseInspect(
     assert.equal(result.file, file);
     assert.equal(result.entries[0]?.path, selected);
     assert.equal(result.entries[0]?.value, 'fixture');
+    if (phase === 'pi_inspects_file')
+      assert.deepEqual(result.entries[0]?.span, { startLine: 1, endLine: 1 });
   });
   const { entries } = await agent.timeline.refetch();
   assert(
@@ -1258,9 +1261,16 @@ async function exerciseManagedDeliver(
           assert.equal(result.local.branch, branch);
           assert.equal(result.local.head, head);
         },
-        false,
+        provider === 'pi',
       );
       if (provider === 'pi') {
+        if (purpose === 'pi') {
+          await writeFile(
+            path.join(checkout, 'settings.json'),
+            '{"profiles":[{"name":"fixture"}]}',
+          );
+          await exerciseInspect(agent, 'pi_pass_inspects_file');
+        }
         await writeFile(
           path.join(checkout, 'bound-output.sh'),
           [
@@ -1333,7 +1343,6 @@ async function exerciseManagedDeliver(
               secondReference = content.match(/reference ([^)]+)\)/)?.[1] ?? '';
               assert(secondReference && secondReference !== preceding.reference);
             },
-            false,
           );
           const second = await activityDetails('managed_shell_second_session', 'bash');
           assert.equal(second.compression?.confirmation, 'committed');
@@ -1346,14 +1355,12 @@ async function exerciseManagedDeliver(
             'managed_shell_other_session_reference',
             { reference: preceding.reference, selection: range },
             (content) => assert.match(content, /unavailable in this agent session/),
-            false,
           );
           await exercise(
             agent,
             'managed_shell_second_session_retrieval',
             { reference: secondReference, selection: range },
             (content) => assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m),
-            false,
           );
           assert.equal(await readFile(path.join(checkout, 'counts.txt'), 'utf8'), 'once\n');
           continue;
@@ -1418,7 +1425,6 @@ async function exerciseManagedDeliver(
               assert.equal(decision.reason, 'not-authorized');
               assert.equal(decision.metrics, undefined);
             },
-            false,
           );
         }
         concurrentBash = true;
@@ -1431,7 +1437,6 @@ async function exerciseManagedDeliver(
               assert(content.includes(keptDiagnostic));
               assert(!content.includes(originalDiagnostic));
             },
-            false,
           );
         } finally {
           concurrentBash = false;
@@ -1444,7 +1449,6 @@ async function exerciseManagedDeliver(
             assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m);
             assert(!content.includes(keptDiagnostic));
           },
-          false,
         );
         await exercise(
           agent,
@@ -1459,7 +1463,6 @@ async function exerciseManagedDeliver(
             );
             assert.doesNotMatch(content, /^4: /m);
           },
-          false,
         );
         await exercise(
           agent,
@@ -1473,14 +1476,12 @@ async function exerciseManagedDeliver(
             );
             assert(!content.includes('Retrieval clipped'));
           },
-          false,
         );
         await exercise(
           agent,
           'managed_shell_unknown_reference',
           { reference: 'unknown', selection: { mode: 'range', start: 2, end: 2 } },
           (content) => assert.match(content, /unavailable in this agent session/),
-          false,
         );
         assert.equal(
           await readFile(path.join(checkout, 'counts.txt'), 'utf8'),
@@ -1520,7 +1521,6 @@ async function exerciseManagedDeliver(
             'managed_shell_after_reload',
             { reference, selection: { mode: 'range', start: 2, end: 2 } },
             (content) => assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m),
-            false,
           );
           assert.equal((await agent.refresh())?.agent.runtimeInfo?.sessionId, beforeReload);
         } finally {
@@ -1544,7 +1544,6 @@ async function exerciseManagedDeliver(
             assert(!content.includes(originalDiagnostic));
             readProjection = content;
           },
-          false,
         );
         const log = await activityDetails('managed_read_projection', 'read');
         assert.equal(log.compression?.confirmation, 'committed');
@@ -1557,7 +1556,6 @@ async function exerciseManagedDeliver(
           'managed_read_explicit_range',
           { nativeTool: 'read', input: { path: logPath, offset: 1, limit: 172 } },
           (content) => assert.equal(content, logText),
-          false,
         );
         assert.equal(extractionCalls, 2, 'An explicit native read range stays exact.');
 
@@ -1572,7 +1570,6 @@ async function exerciseManagedDeliver(
             assert(!content.includes(originalDiagnostic));
             mcpProjection = content;
           },
-          false,
         );
         const mcp = await activityDetails('managed_mcp_projection', diagnosticMcpTool);
         assert.equal(mcp.compression?.confirmation, 'committed');
@@ -1590,7 +1587,6 @@ async function exerciseManagedDeliver(
             assert.match(content, /^2: MANAGED_ORIGINAL_7D3E$/m);
             assert(!content.includes(keptDiagnostic));
           },
-          false,
         );
         assert.deepEqual(
           diagnosticMcpCalls,
@@ -1603,7 +1599,6 @@ async function exerciseManagedDeliver(
           'managed_mcp_bypass',
           { nativeTool: diagnosticMcpTool, input: { format: 'text', nativeOutput: true } },
           (content) => assert.equal(content, mcpText),
-          false,
         );
         const bypassedMcp = await activityDetails('managed_mcp_bypass', diagnosticMcpTool);
         assert.equal(bypassedMcp.compression?.status, 'bypassed');
@@ -1613,7 +1608,6 @@ async function exerciseManagedDeliver(
           'managed_mcp_structured',
           { nativeTool: diagnosticMcpTool, input: { format: 'structured' } },
           (content) => assert.equal(content, mcpText),
-          false,
         );
         const structured = await activityDetails('managed_mcp_structured', diagnosticMcpTool);
         assert(structured.sections.some(({ text }) => /"retained":\s*true/.test(text)));
@@ -1625,7 +1619,6 @@ async function exerciseManagedDeliver(
           'managed_mcp_exact_schema',
           { nativeTool: exactMcpTool, input: { format: 'text' } },
           (content) => assert.equal(content, fixtureDiagnostics('MCP exact')),
-          false,
         );
         assert.equal(exactMcpCalls, 1);
         assert.equal(extractionCalls, 3, 'An exact MCP input schema stays native.');
@@ -1875,6 +1868,13 @@ try {
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
   });
   await exercise(managedPiChat, 'pi_fresh');
+  await exerciseInspect(managedPiChat, 'pi_inspects_file');
+  await exercise(
+    managedPiChat,
+    'pi_inspect_outside_file_denied',
+    { file: '../opt-out/guide.md', mode: 'get', lines: { start: 1, end: 1 } },
+    (output) => assert.match(output, /authorized workspace|outside/i),
+  );
   await exercise(
     managedPiChat,
     'pi_reads_development_workflows',

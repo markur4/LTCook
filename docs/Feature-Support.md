@@ -27,7 +27,7 @@ their own settings and integrations.
 
 | Feature | Managed Pi | Managed Codex |
 | --- | --- | --- |
-| Inspect | Unsupported · Managed Pi has no file explorer read grant. | Limited · Requires a current managed checkout file-read grant and Inspect enabled for that checkout. |
+| Inspect | Limited · Managed Pi on Linux requires a current checkout file-read grant and Inspect enabled for that checkout. | Limited · Requires a current managed checkout file-read grant and Inspect enabled for that checkout. |
 | Activity | Supported | Supported |
 | Team selection at creation | Supported · Installed Teams or No Team | Limited · No Team and Teams with supported Leader guidance, including Default and Default Minimal. Teams that assign Team-owned skills to the Codex Leader are unavailable. |
 | Team changes within a conversation | Supported · Activity applies compatible changes when native work settles. | Unsupported · Stock Codex retains earlier developer instructions in its native thread. |
