@@ -740,6 +740,19 @@ export class RuntimeController implements RuntimeControllerContract {
   nativeWorkflowPolicy(input: NativeWorkflowPolicyRequest): NativeWorkflowPolicy {
     this.assertOpen();
     const sessionId = this.nativeAuthority.managedSessionForAgent(input.nativeAgentId);
+    if (input.admission?.action === 'admit' && sessionId) {
+      const goal = this.goals.active(sessionId);
+      if (
+        goal?.approvedLink &&
+        (goal.status === 'pausing' || goal.status === 'paused') &&
+        readSessionMode(this.store, sessionId).mode === 'goal' &&
+        !this.nativeAuthority.isCurrentPrompt(sessionId, input.nativeAgentId, input.admission.id)
+      )
+        throw new CommandRejectedError(
+          'state-conflict',
+          'Resume the Goal before starting new work',
+        );
+    }
     if (
       input.admission?.action === 'admit' &&
       sessionId &&
@@ -1972,6 +1985,14 @@ Task to register: ${input.description}`,
     const selected = readSessionMode(this.store, session.id);
     let active: GoalRecord | undefined;
     await this.selectSessionMode(session, 'goal', selected.revision, () => {
+      if (
+        Array.from(this.editorSaves.values()).includes(session.id) ||
+        this.documentEdits.hasInterruptedSave(session.id, this.activeWorkingDocuments(session.id))
+      )
+        throw new CommandRejectedError(
+          'state-conflict',
+          'Finish or recover the managed document save before resuming the Goal',
+        );
       active = recordStoredCommand(
         recordCommit,
         command.type,
@@ -2359,6 +2380,9 @@ Task to register: ${input.description}`,
       return 'Select the Mode that owns this working document to edit it.';
     const snapshot = this.snapshot(session.id).workflow;
     if (snapshot?.mode === 'complete') return 'The workflow for this document has finished.';
+    const goal = this.goals.active(session.id);
+    if (goal?.approvedLink && goal.status !== 'paused')
+      return 'Pause the Goal and wait for its work to settle before editing this document.';
     const unsettled = () =>
       this.store
         .listAssignments(session.id)
@@ -2431,12 +2455,16 @@ Task to register: ${input.description}`,
       return { kind: 'busy', reason: 'The current editor save is still settling.' } as const;
     if (request.action === 'write') this.editorSaves.set(file, session.id);
     const modeRevision = readSessionMode(this.store, session.id).revision;
+    const goalVersion = this.goals.active(session.id)?.version;
     try {
       const reason = await this.documentEditorBlocker(session, document);
-      if (modeRevision !== readSessionMode(this.store, session.id).revision)
+      if (
+        modeRevision !== readSessionMode(this.store, session.id).revision ||
+        goalVersion !== this.goals.active(session.id)?.version
+      )
         return {
           kind: 'busy',
-          reason: 'The LTCook Mode changed. Check the file and retry.',
+          reason: 'The LTCook workflow changed. Check the file and retry.',
         } as const;
       if (
         !this.activeWorkingDocuments(session.id).some(

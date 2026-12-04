@@ -664,6 +664,7 @@ function ObservedActivity(
         client={client}
         hostId={host.id}
         workspaceId={selectedWorkspaceId}
+        navigation={navigation}
       />
       <AgentCatalogSummary
         key={catalogSelection}

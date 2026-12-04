@@ -145,6 +145,106 @@ describe('Goal pursuit', () => {
     },
   );
 
+  test('admits Goal edits only after pause and rejects Resume until an admitted save settles', async () => {
+    const agents = new LifecycleAgents();
+    const f = await fixture(team, false, false, true, false, 'direct', agents, true);
+    const { id } = f.snapshot.session;
+    const user = { kind: 'user' } as const;
+    const settled = new Gate();
+    const saveStarted = new Gate();
+    let writing: ReturnType<typeof f.runtime.userWorkflowFile> | undefined;
+    try {
+      await finishStages(f);
+      await answerMandatory(f);
+      const currentGoal = () => f.runtime.snapshot(id).goal!;
+      const shown = (await f.runtime.execute(id, user, {
+        type: 'planning.show',
+        planId: f.plan.id,
+      })) as typeof f.plan;
+      const presented = shown.presented!;
+      const registered = currentGoal();
+      await f.runtime.execute(id, user, {
+        ...approval(f),
+        goal: {
+          goalId: registered.id,
+          revision: presented.goal!.revision,
+          expectedVersion: registered.version,
+        },
+      });
+      const control = (action: 'pause' | 'resume') =>
+        f.runtime.execute(id, user, {
+          type: 'goal.control',
+          goalId: registered.id,
+          action,
+          expectedVersion: currentGoal().version,
+        });
+      const file = currentGoal().document.path;
+      const status = () => f.runtime.userWorkflowFile({ action: 'status', file });
+      expect(currentGoal().status).toBe('pursuing');
+      expect(await status()).toMatchObject({ kind: 'tracked', writable: false });
+
+      await control('pause');
+      expect(currentGoal().status).toBe('paused');
+      const paused = await status();
+      expect(paused).toMatchObject({ kind: 'tracked', writable: true });
+      if (paused.kind !== 'tracked') throw new Error('Expected the managed Goal file');
+      const leader = f.runtime.snapshot(id).members[0]!.binding!.nativeAgentId!;
+      const nativeRequest = {
+        nativeAgentId: leader,
+        workspaceRoot: f.original,
+        operation: 'turn',
+      } as const;
+      const policy = f.runtime.nativeWorkflowPolicy(nativeRequest);
+      if (!policy.managed) throw new Error('Expected the managed Goal Leader');
+      expect(() =>
+        f.runtime.nativeWorkflowPolicy({
+          ...nativeRequest,
+          admission: {
+            action: 'admit',
+            id: 'outside-the-paused-goal',
+            pid: process.pid,
+            revision: policy.revision,
+            workspaceIdentity: policy.workspaceIdentity,
+            accessKey: policy.accessKey,
+            purpose: 'prompt',
+          },
+        }),
+      ).toThrow('Resume the Goal before starting new work');
+
+      const inspect = agents.inspectLifecycle.bind(agents);
+      let held = false;
+      agents.inspectLifecycle = async (agentId) => {
+        if (!held) {
+          held = true;
+          saveStarted.resolve();
+          await settled.wait();
+        }
+        return inspect(agentId);
+      };
+      const markdown = '# Updated working Goal\n';
+      writing = f.runtime.userWorkflowFile({
+        action: 'write',
+        file,
+        expectedDigest: paused.digest,
+        markdown,
+      });
+      await saveStarted.wait();
+      await expect(control('resume')).rejects.toThrow('managed document save');
+      expect(currentGoal().status).toBe('paused');
+      settled.resolve();
+      expect(await writing).toEqual({ kind: 'written' });
+      expect(readFileSync(file, 'utf8')).toBe(markdown);
+      await control('resume');
+      expect(currentGoal().status).toBe('pursuing');
+      expect(currentGoal().approvedLink?.revision).toBe(presented.revision);
+      expect(await status()).toMatchObject({ kind: 'tracked', writable: false, pending: 1 });
+    } finally {
+      settled.resolve();
+      await writing?.catch(() => undefined);
+      await f.runtime.close();
+    }
+  });
+
   test('abandoning a required Pass leaves both its approved Plan and Goal unfinished', async () => {
     const f = await fixture();
     const { id } = f.snapshot.session;

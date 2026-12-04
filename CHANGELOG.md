@@ -560,6 +560,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- A Goal must pause and settle managed writers before its working documents
+  become editable. Bundled Paseo saves the open drafts before resuming the Goal.
+  [#202](https://github.com/markur4/LTCook/issues/202)
+
 - Focused summaries reinforce the requested exclusions after long source text
   and account for the complete prompt in the input allowance.
   [#104](https://github.com/markur4/LTCook/issues/104)
