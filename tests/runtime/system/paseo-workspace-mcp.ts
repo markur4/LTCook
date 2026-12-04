@@ -1917,12 +1917,17 @@ try {
   }
   await stop();
   if (originalGeneration) {
+    const bound = await openRepositoryWorkspace(workspace);
+    // Native work may refresh the first generation before the index service shuts down.
+    const stopped = await colgrep?.readStatus(bound);
+    assert.equal(stopped?.availability, 'ready');
+    assert(stopped.generation);
     active = await start();
-    const status = await colgrep?.readStatus(await openRepositoryWorkspace(workspace));
-    assert.equal(status?.availability, 'ready');
+    const restarted = await colgrep?.readStatus(bound);
+    assert.equal(restarted?.availability, 'ready');
     assert.equal(
-      status.generation,
-      originalGeneration,
+      restarted.generation,
+      stopped.generation,
       'A compatible runtime restart reuses the index.',
     );
     await stop();
