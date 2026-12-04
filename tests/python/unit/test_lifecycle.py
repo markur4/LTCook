@@ -921,3 +921,144 @@ def test_uninstall_cleanup_needs_no_business_credentials(
     assert not (tmp_path / "config").exists()
     assert receipt.is_file()
     assert compose.is_file()
+
+
+def test_conversation_retention_uses_owned_native_data_and_clears_launch_settings(
+    tmp_path: Path,
+) -> None:
+    from apprc.definition.installation import (
+        CleanupInventory,
+        InstallationHooks,
+        InventoryEntry,
+    )
+    from apprc.user_files.installation.inventory import tree_revision
+
+    from ltcook_distr.payload.app_lifecycle.conversation_retention import (
+        conversation_choices,
+        prepare_retained_conversations,
+    )
+
+    directory = tmp_path / "installation"
+    appdata = tmp_path / "data"
+    deployment = appdata / "deployment"
+    deployment.mkdir(parents=True)
+    owned = deployment / ".ltcook-owned"
+    owned.write_text("ltcook\n")
+    paseo = deployment / "paseo"
+    agents = paseo / "agents/project"
+    agents.mkdir(parents=True)
+    projects = paseo / "projects"
+    projects.mkdir()
+    worktree = paseo / "worktrees/project/chat"
+    worktree.mkdir(parents=True)
+    (worktree / "uncommitted").write_text("local edits")
+    unrelated_tree = worktree.with_name("another")
+    unrelated_tree.mkdir()
+    unowned = tmp_path / "external"
+    unowned.mkdir()
+    records = projects / "workspaces.json"
+    records.write_text(
+        json.dumps(
+            [
+                {
+                    "workspaceId": workspace_id,
+                    "kind": "worktree",
+                    "isPaseoOwnedWorktree": True,
+                    "worktreeRoot": str(root),
+                }
+                for workspace_id, root in (
+                    ("chat", worktree),
+                    ("unrelated", unrelated_tree),
+                    ("external", unowned),
+                )
+            ]
+        )
+    )
+    history = deployment / "workspaces/current/pi/sessions"
+    history.mkdir(parents=True)
+    (history / "cwd").mkdir()
+    transcript = history / "cwd" / "chat.jsonl"
+    transcript.write_text("native messages")
+    agent = agents / "a.json"
+    keys = {
+        "provider": "pi",
+        "workspaceId": "chat",
+        "cwd": str(worktree),
+        "persistence": {"nativeHandle": str(transcript)},
+        "launchEnv": {"LTCOOK_AGENT_API_TOKEN": "fixture secret"},
+        "resumeOnStartup": True,
+        "config": {"provider": "pi", "mcpServers": {"fixture": {"secret": "value"}}},
+    }
+    agent.write_text(json.dumps(keys))
+    invalid = agents / "broken.json"
+    invalid.write_bytes(b"bad history bytes")
+
+    generation = uuid4()
+    identity = InstallationIdentity("ltcook", "ltcook", "ltcook", None, ("ltcook",))
+    placement = InstallationPlacement(
+        Layout.native(), appdata_dir=appdata, capabilities=frozenset({"appdata"})
+    )
+    record = InstallationRecord(
+        3,
+        identity,
+        "ltcook",
+        generation,
+        "test",
+        placement,
+        "ready",
+        active_runtime=EditableCheckout(
+            tmp_path / "project", tmp_path / "environment", InstallationHooks()
+        ),
+    )
+    with installation_lock(directory):
+        write_record(directory, record, expected_revision=None)
+    inspection = inspect_installation(directory, app_id="ltcook")
+    (choice,) = conversation_choices(inspection)
+    assert choice.key == "conversations"
+    assert set(choice.paths) == {
+        owned,
+        agents.parent,
+        records,
+        history,
+        transcript,
+        worktree,
+    }
+    assert json.loads(agent.read_text()) == keys
+
+    operation = InstallationOperation(
+        uuid4(),
+        "uninstall",
+        "pending",
+        None,
+        placement,
+        complete=True,
+        forget_retained=True,
+        inventory=CleanupInventory(
+            retained=(
+                InventoryEntry(
+                    agents.parent, "tree", tree_revision(agents.parent), "appdata"
+                ),
+            )
+        ),
+        retention=frozenset({"conversations"}),
+    )
+    with installation_lock(directory):
+        write_record(
+            directory,
+            replace(record, status="incomplete", operation=operation),
+            expected_revision=inspection.revision,
+        )
+    context = OperationContext(directory, operation.operation_id, generation, placement)
+    prepare_retained_conversations(context)
+    preserved = json.loads(agent.read_text())
+    assert preserved == {
+        "provider": "pi",
+        "workspaceId": "chat",
+        "cwd": str(worktree),
+        "persistence": keys["persistence"],
+        "config": {"provider": "pi"},
+    }
+    assert (paseo / "agents" / ".ltcook-retained").is_file()
+    assert invalid.read_bytes() == b"bad history bytes"
+    assert transcript.read_text() == "native messages"
+    assert (worktree / "uncommitted").read_text() == "local edits"

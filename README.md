@@ -213,22 +213,21 @@ Rust/PyApp compilation is not needed for an editable installation.
 
 ## Uninstall
 
-If this installation has been started, first run `ltcook stop` and
-`ltcook services stop` and confirm both succeed. Uninstall does not automatically
-stop the detached Node runtime; do not remove its live database or deployment.
-
-Preview and remove the registered program through its lifecycle CLI:
+Close active LTCook commands before uninstalling. The uninstaller stops the
+recorded detached runtime and the owned local services before removing data.
 
 ```shell
 ltcook app uninstall --dry-run
-ltcook app uninstall --yes
+ltcook app uninstall
 ```
 
-Unattended uninstall removes the program, configuration, appdata, cache, and
-state. Add `--keep-config` to both commands to retain the configuration directory,
-including settings and secrets.
+Interactive uninstall offers to keep configuration and native conversations
+when they exist. For unattended removal, choose `--yes` with
+`--keep conversations`, `--keep-config`, or both. The conversation choice
+preserves the native chat files and referenced worktrees listed in the preview.
+Reinstalling creates fresh runtime ownership and coordination state.
 Use `--remove-repository` to also remove the editable checkout and its local
-environment. AppRC rejects removal of a checkout containing configuration
+environment. AppRC rejects removal of a checkout containing data
 selected for retention. The [removal guide](docs/How-To-User-Guides.md#remove-an-installation)
 describes removal scope, including shared Pi credentials and external workspaces.
 

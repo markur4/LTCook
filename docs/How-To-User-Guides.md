@@ -708,14 +708,27 @@ use bare `ltcook` for Paseo and `ltcook app ...` for maintenance.
 
 ## Remove an installation
 
-Preview with `ltcook app uninstall --dry-run`, then use
-`ltcook app uninstall --yes` to remove the program and its managed configuration,
-appdata, cache, and state. Interactive uninstall offers to keep configuration.
-Add `--keep-config` to both commands to explicitly retain settings and secrets.
-Shared Pi authentication and external workspaces are excluded from removal.
-Use `--remove-repository` to also select the editable checkout and any environment
-inside it. AppRC rejects checkout removal if it contains configuration selected
-for retention.
+Preview with `ltcook app uninstall --dry-run`. Interactive uninstall offers
+to keep configuration and native conversations when the recorded installation
+has them. Use the same options for the preview and unattended removal:
+
+```shell
+ltcook app uninstall --keep conversations --dry-run
+ltcook app uninstall --keep conversations --yes
+```
+
+The conversation choice keeps the listed Paseo records, LTCook-managed Pi
+transcripts, and referenced worktrees under the managed Paseo home. It shows
+those worktrees in the preview because they can contain uncommitted changes.
+The next install recreates the deployment, runtime ownership, and coordination
+state. It opens compatible native history and reports the location of any
+unreadable Paseo records saved outside active history.
+
+Add `--keep-config` separately to both commands to retain settings and secrets.
+Shared harness credentials and external workspaces are excluded from removal.
+Use `--remove-repository` to also select the editable checkout and any
+environment inside it. AppRC rejects checkout removal when it contains
+selected data.
 
 Before confirming removal of a native installation, close any active LTCook
 commands that hold the installed program open. If a runtime is running in the
@@ -732,8 +745,10 @@ and reports the failure. For an older runtime without recorded ownership, use
 to uninstall it.
 
 > [!CAUTION]
-> Uninstall deletes deployment, sessions, runtime documents, and coordination
-> data even with `--keep-config`. Review the dry-run paths before confirming.
+> `--keep-config` preserves only configuration. Use the conversation choice
+> for native chat history. Uninstall removes runtime documents, active workflow
+> state, and LTCook's signed pasted-text store. Review the dry-run paths before
+> confirming.
 
 The [uninstaller reference](References.md#uninstaller-reference) explains complete
 removal. LTCook cleanup is scoped to its recorded deployment and Compose project;
