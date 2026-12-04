@@ -28,11 +28,9 @@ entry to its issue.
    3. [Architecture follow-ups](#architecture-follow-ups)
 2. [Planned Pass — Native conversation Team transitions](#planned-pass--native-conversation-team-transitions)
    1. [P2 / E1 \[Feature\] - _Verify native conversation Team changes_](#issue-215)
-3. [Planned Pass — Effective Codex permission diagnostics](#planned-pass--effective-codex-permission-diagnostics)
-   1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
-4. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
+3. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
    1. [P2 / E1 \[Feature\] - _Editable Mode Documents in Paseo with live diffs and user-edit preservation_](#issue-202)
-5. [Deferred](#deferred)
+4. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -162,25 +160,8 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 
 <a id="planned-pass-5--paseo-review-and-activity"></a>
 
-# Planned Pass — Effective Codex permission diagnostics
-
+<a id="planned-pass--effective-codex-permission-diagnostics"></a>
 <a id="issue-94"></a>
-
-## P2 / E2 [Tooling] - _Make effective Codex approval settings visible in Paseo_
-
-- **Issue:** https://github.com/markur4/LTCook/issues/94
-- **Area:** Paseo's Codex app-server adapter and [LTCook's Paseo host configuration](runtime/src/integrations/paseo.ts).
-- **Observed while:** Diagnosing a blocked default-branch integration.
-- **Why not fixed now:** [PR #209](https://github.com/markur4/LTCook/pull/209) delivered effective managed Chat permission display. The remaining scope is effective managed settings and provenance, including after resume.
-- **Evidence:** A Paseo agent’s active mode can override the CLI defaults.
-- **Context:** Expose the mode’s source alongside the effective approval and sandbox choices.
-- **Suggested next step:** [Reconcile residual scope](https://github.com/markur4/LTCook/issues/94#issuecomment-7386653827). Close the issue if #209 covers the original request. Otherwise expose the missing managed settings and their provenance in existing diagnostics.
-
-<br>
-
----
-
-<br>
 
 # Planned Pass — Editable Mode documents
 
