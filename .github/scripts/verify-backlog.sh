@@ -111,14 +111,19 @@ for anchor, count in anchors.items():
         errors.append(f"Duplicate anchor: {anchor}")
 
 deferred = re.search(r"^# Deferred$", backlog, re.MULTILINE)
-for match in re.finditer(r"^## P[1-3] / E[1-3] \[.+$", backlog, re.MULTILINE):
+for match in re.finditer(r"^## (.+)$", backlog, re.MULTILINE):
+    anchor = re.search(r'<a id="issue-([1-9]\d*)"></a>\s*$', backlog[:match.start()])
+    classification = re.match(r"P[1-3] / E[1-3] \[.+?\] - \S", match[1])
+    if anchor is None and not classification:
+        continue
+    if not classification:
+        errors.append(f"Invalid issue classification heading: {match[0]}")
     section = re.split(r"^#{1,2} ", backlog[match.end():], maxsplit=1, flags=re.MULTILINE)[0]
     issue = re.search(
         r"^- \*\*Issue:\*\* https://github\.com/markur4/LTCook/issues/([1-9]\d*)$",
         section,
         re.MULTILINE,
     )
-    anchor = re.search(r'<a id="issue-([1-9]\d*)"></a>\s*$', backlog[:match.start()])
     if anchor is None or issue is None or anchor[1] != issue[1]:
         errors.append(f"Expected matching issue anchor and canonical issue URL for {match[0]}")
     required = ["Problem", "Expected outcome", "Issue"]

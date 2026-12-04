@@ -107,6 +107,23 @@ def test_mixed_candidates_keep_normal_verification(
     assert verify(backlog_repo, "validate", before).returncode != 0
 
 
+def test_valid_mixed_candidate_passes_explicit_validation(backlog_repo: Path) -> None:
+    base = git(backlog_repo, "rev-parse", "HEAD")
+    (backlog_repo / "BACKLOG.md").write_text(
+        BACKLOG
+        + ENTRY.replace(
+            "The active work links to the operative issue.",
+            "Readers can find the operative issue.",
+        )
+    )
+    with (backlog_repo / "CONTRIBUTING.md").open("a") as doc:
+        doc.write("\nThe issue owns the evidence.\n")
+    commit(backlog_repo)
+    assert verify(backlog_repo, "classify", base).stdout.strip() == "normal"
+    assert verify(backlog_repo, "check", base).returncode != 0
+    assert verify(backlog_repo, "validate", base).returncode == 0
+
+
 def test_missing_base_and_empty_diff_are_ineligible(backlog_repo: Path) -> None:
     for base in ("missing-base", "HEAD"):
         assert verify(backlog_repo, "classify", base).stdout.strip() == "normal"
@@ -159,6 +176,7 @@ def test_invalid_bookkeeping_fails(
         (ENTRY.replace("**Expected outcome:**", "**Other:**"), "ordered field"),
         (ENTRY.replace("**Revisit when:**", "**Other:**"), "ordered field"),
         (ENTRY + "- **Problem:** Duplicate.\n", "ordered field"),
+        (ENTRY.replace("## P2", "## P9"), "Invalid issue classification"),
         (
             ENTRY.replace(" The active work links to the operative issue.", ""),
             "Empty Expected outcome",
