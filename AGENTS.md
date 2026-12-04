@@ -28,8 +28,8 @@ records.
   when changing agent-facing tools.
 - Follow [Working conventions](CONTRIBUTING.md#working-conventions) and the
   [repository layout](docs/Development.md#repository-routing).
-- Apply the prototype breaking-change rule in Contributing to every new format,
-  cache, API and installer path. Do not add migration code or compatibility layers.
+- Apply the prototype replacement and previous-version migration policy in
+  Contributing to formats, caches, APIs and installer paths.
 - Use a fresh LTCook installation when replacing a local prototype. Remove
   the old program, installation authority, and runtime state. The uninstall
   choices can explicitly retain configuration and compatible native

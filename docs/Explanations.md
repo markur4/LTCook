@@ -634,12 +634,14 @@ Recovery reconciles saved bindings with native agents before dispatching work.
 An uncertain external outcome is a blocker, not permission to resend an action.
 A restart does not mint approvals or silently replace the selected team.
 
-Coordination schema version 4 is a prototype breaking replacement. The runtime
-creates its schema only in a new empty store and rejects incompatible
-databases before modifying them. Select a fresh `runtime.database` under AppRC
-state when starting a new store. No conversion, compatibility layer or
-chat-history import is performed. Native Pi/Paseo histories and authentication
-remain separate from coordination state.
+Coordination schema version 5 migrates a schema 4 database when the runtime
+starts. The migration holds the database ownership fence and commits as one
+transaction; invalid data or a live owner prevents migration. Older and other
+unsupported schemas are rejected unchanged. Existing Passes retain their prior
+review behavior. Re-present an older pending Plan with
+[`ltcook planning continue`](How-To-User-Guides.md#plan-work-and-answer-decisions)
+so the current review requirement can be shown for approval. Native Pi/Paseo
+histories and authentication remain separate from coordination state.
 
 <a id="context-aware-session-memory"></a>
 

@@ -51,6 +51,7 @@ type PassRow = Omit<Pass, 'planRef' | 'reviewRequirement'> & {
   reviewRequired: number | null;
 };
 const SCHEMA_VERSION = 5;
+const PREVIOUS_SCHEMA_VERSION = 4;
 
 /** Owns the coordination database exclusively until close(). */
 export class SessionNotFoundError extends Error {}
@@ -84,19 +85,25 @@ export class CoordinationStore implements CoordinationApi {
       'owner',
     ];
     if (
-      version === SCHEMA_VERSION &&
+      (version === SCHEMA_VERSION || version === PREVIOUS_SCHEMA_VERSION) &&
       expectedTables.some((name) => !tables.some((table) => table.name === name))
     ) {
       this.database.close();
       throw new Error('Incompatible coordination database schema: missing required tables');
     }
-    if (version !== SCHEMA_VERSION && (version !== 0 || tables.length > 0)) {
+    if (
+      version !== SCHEMA_VERSION &&
+      version !== PREVIOUS_SCHEMA_VERSION &&
+      (version !== 0 || tables.length > 0)
+    ) {
       this.database.close();
       throw new Error(
         `Incompatible coordination database schema ${version}; stop LTCook, preserve this database, and configure LTCOOK_DATABASE to a new empty store`,
       );
     }
-    this.database.exec('PRAGMA busy_timeout = 0; PRAGMA foreign_keys = ON');
+    this.database.exec(
+      `PRAGMA busy_timeout = 0; PRAGMA foreign_keys = ${version === PREVIOUS_SCHEMA_VERSION ? 'OFF' : 'ON'}`,
+    );
     if (version === 0)
       this.database.exec(`BEGIN IMMEDIATE;
         CREATE TABLE team_instances (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, workspace_root TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(team_id, workspace_root));
@@ -118,7 +125,8 @@ export class CoordinationStore implements CoordinationApi {
       CREATE UNIQUE INDEX task_request ON tasks(session_id,request_id) WHERE request_id IS NOT NULL;
       CREATE INDEX steps_task_order ON steps(task_id,position);
       PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
-    this.acquireOwner();
+    this.acquireOwner(version === PREVIOUS_SCHEMA_VERSION);
+    if (version === PREVIOUS_SCHEMA_VERSION) this.database.exec('PRAGMA foreign_keys = ON');
   }
   approvePlan(
     record: PlanningRecord,
@@ -198,9 +206,11 @@ export class CoordinationStore implements CoordinationApi {
   private assertOpen(): void {
     if (this.closed) throw new Error('Coordination store is closed');
   }
-  private acquireOwner(): void {
-    this.database.exec('BEGIN IMMEDIATE');
+  private acquireOwner(migratePrevious = false): void {
+    let transactionStarted = false;
     try {
+      this.database.exec('BEGIN IMMEDIATE');
+      transactionStarted = true;
       this.database.exec(
         'CREATE TABLE IF NOT EXISTS owner (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), pid INTEGER NOT NULL, token TEXT NOT NULL)',
       );
@@ -223,6 +233,14 @@ export class CoordinationStore implements CoordinationApi {
           .prepare('DELETE FROM owner WHERE singleton = 1 AND token = ?')
           .run(owner.token);
       }
+      if (migratePrevious) {
+        const lockedVersion = (
+          this.database.prepare('PRAGMA user_version').get() as { user_version: number }
+        ).user_version;
+        if (lockedVersion === PREVIOUS_SCHEMA_VERSION) this.migrateSchema4();
+        else if (lockedVersion !== SCHEMA_VERSION)
+          throw new Error(`Incompatible coordination database schema ${lockedVersion}`);
+      }
       this.database
         .prepare('INSERT INTO owner (singleton, pid, token) VALUES (1, ?, ?)')
         .run(process.pid, this.ownerToken);
@@ -235,10 +253,29 @@ export class CoordinationStore implements CoordinationApi {
         COMMIT;
       `);
     } catch (error) {
-      this.database.exec('ROLLBACK');
+      if (transactionStarted) this.database.exec('ROLLBACK');
       this.database.close();
       throw error;
     }
+  }
+  private migrateSchema4(): void {
+    this.database.exec(`
+      CREATE TABLE sessions_new (id TEXT PRIMARY KEY, team_id TEXT, workspace_root TEXT NOT NULL, created_at TEXT NOT NULL, team_instance_id TEXT REFERENCES team_instances(id), CHECK ((team_id IS NULL) = (team_instance_id IS NULL)));
+      INSERT INTO sessions_new SELECT id, team_id, workspace_root, created_at, team_instance_id FROM sessions;
+      DROP TABLE sessions;
+      ALTER TABLE sessions_new RENAME TO sessions;
+      CREATE TABLE passes_new (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), title TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', revision INTEGER NOT NULL DEFAULT 1, plan_ref TEXT, review_mode TEXT, review_required INTEGER, CHECK ((review_mode IS NULL AND review_required IS NULL) OR (review_mode IS NOT NULL AND review_mode IN ('self', 'independent') AND review_required IS NOT NULL AND review_required IN (0, 1))));
+      INSERT INTO passes_new (id, session_id, title, created_at, status, revision, plan_ref) SELECT id, session_id, title, created_at, status, revision, plan_ref FROM passes;
+      DROP TABLE passes;
+      ALTER TABLE passes_new RENAME TO passes;
+      CREATE TABLE bindings_new (session_id TEXT NOT NULL REFERENCES sessions(id), team_id TEXT, member_key TEXT NOT NULL, native_agent_id TEXT, workspace_root TEXT NOT NULL, state TEXT NOT NULL, blocker TEXT, PRIMARY KEY(session_id, member_key));
+      INSERT INTO bindings_new SELECT session_id, team_id, member_key, native_agent_id, workspace_root, state, blocker FROM bindings;
+      DROP TABLE bindings;
+      ALTER TABLE bindings_new RENAME TO bindings;
+    `);
+    if (this.database.prepare('PRAGMA foreign_key_check').get())
+      throw new Error('Cannot migrate coordination database: foreign key validation failed');
+    this.database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
   private rows<T>(sql: string, ...params: (string | number | null)[]): T[] {
     this.assertOpen();

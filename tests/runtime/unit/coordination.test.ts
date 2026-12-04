@@ -16,7 +16,85 @@ function databasePath(): string {
   return join(directory, 'coordination.sqlite');
 }
 
+function schema4(path: string): void {
+  new CoordinationStore(path).close();
+  const database = new Database(path);
+  database.exec(`
+    PRAGMA foreign_keys=OFF;
+    BEGIN;
+    DROP TABLE bindings;
+    DROP TABLE passes;
+    DROP TABLE sessions;
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, workspace_root TEXT NOT NULL, created_at TEXT NOT NULL, team_instance_id TEXT REFERENCES team_instances(id));
+    CREATE TABLE passes (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), title TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', revision INTEGER NOT NULL DEFAULT 1, plan_ref TEXT);
+    CREATE TABLE bindings (session_id TEXT NOT NULL REFERENCES sessions(id), team_id TEXT NOT NULL, member_key TEXT NOT NULL, native_agent_id TEXT, workspace_root TEXT NOT NULL, state TEXT NOT NULL, blocker TEXT, PRIMARY KEY(session_id, member_key));
+    PRAGMA user_version=4;
+    COMMIT;
+  `);
+  database.close();
+}
+
 describe('CoordinationStore', () => {
+  test('migrates schema 4 and preserves existing coordination data', () => {
+    const path = databasePath();
+    schema4(path);
+    const old = new Database(path);
+    old.exec(`
+      INSERT INTO team_instances VALUES ('team-instance','team','/workspace','now');
+      INSERT INTO sessions VALUES ('session','team','/workspace','now','team-instance');
+      INSERT INTO passes VALUES ('pass','session','Existing','now','running',1,NULL);
+      INSERT INTO bindings VALUES ('session','team','leader','native','/workspace','bound',NULL);
+      INSERT INTO tasks (id,session_id,pass_id,title,description,acceptance,status,revision,work_type,metadata) VALUES ('task','session','pass','Task','Details','Done','pending',1,'task.execute','{}');
+      INSERT INTO approvals VALUES ('approval','session','plan.execute','plan','revision','approved','user','now');
+    `);
+    old.close();
+    const store = new CoordinationStore(path);
+    expect(store.getSession('session')).toMatchObject({
+      teamId: 'team',
+      teamInstanceId: 'team-instance',
+    });
+    expect(store.getPass('session', 'pass')).toMatchObject({
+      title: 'Existing',
+      status: 'running',
+    });
+    expect(store.listBindings('session')).toHaveLength(1);
+    expect(store.getTask('session', 'task')).toMatchObject({ passId: 'pass', title: 'Task' });
+    expect(store.listApprovals('session')).toHaveLength(1);
+    expect(store.createSession({ teamId: null, workspaceRoot: '/other' }).teamId).toBeNull();
+    store.close();
+    const migrated = new Database(path);
+    expect(migrated.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 5 });
+    expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    migrated.close();
+  });
+
+  test('rolls back a schema 4 migration when existing data violates the new constraints', () => {
+    const path = databasePath();
+    schema4(path);
+    const old = new Database(path);
+    old.exec("INSERT INTO sessions VALUES ('session','team','/workspace','now',NULL)");
+    old.close();
+    expect(() => new CoordinationStore(path)).toThrow();
+    const preserved = new Database(path);
+    expect(preserved.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 4 });
+    expect(preserved.prepare('SELECT team_id, team_instance_id FROM sessions').get()).toMatchObject(
+      { team_id: 'team', team_instance_id: null },
+    );
+    expect(preserved.prepare('SELECT * FROM owner').all()).toEqual([]);
+    preserved.close();
+  });
+
+  test('does not migrate a schema 4 database held by a live owner', () => {
+    const path = databasePath();
+    schema4(path);
+    const old = new Database(path);
+    old.prepare('INSERT INTO owner VALUES (1, ?, ?)').run(process.pid, 'live-owner');
+    old.close();
+    expect(() => new CoordinationStore(path)).toThrow(/owned by live PID/);
+    const preserved = new Database(path);
+    expect(preserved.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 4 });
+    preserved.close();
+  });
   test('creates tasks and preserves identity and data through status updates and restart', () => {
     const path = databasePath();
     const first = new CoordinationStore(path);

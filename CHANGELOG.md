@@ -33,6 +33,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Migrate coordination databases from schema 4 to schema 5 on runtime startup,
+  preserving existing records and rejecting invalid migrations transactionally.
+
 - Keep native conversations and their referenced managed worktrees through an
   opt-in fresh reinstall. Interactive uninstall offers the choice, and
   `--keep conversations` selects it for dry runs and unattended removal.
