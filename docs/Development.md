@@ -132,6 +132,35 @@ The restored scaffold recipes remain available alongside LTCook's runtime module
 > Lock and upgrade recipes intentionally change dependency resolutions. These
 > commands are not part of an ordinary verification loop.
 
+### Dependency upgrade checklist
+
+Before selecting a dependency upgrade, review the [Waiting on upstream](https://github.com/markur4/LTCook/issues?q=is%3Aissue%20is%3Aopen%20label%3Awaiting-on-upstream)
+view and the corresponding checklist entries. Record the candidate revision,
+what became possible, and what still blocks progress. Coordinate Paseo
+qualification in [#128](https://github.com/markur4/LTCook/issues/128).
+
+<a id="paseo-directory-preserving-archive"></a>
+
+#### Paseo — Directory-preserving workspace archive
+
+- **Problem:** LTCook maintains a separate archive route to preserve the Git worktree when archiving a Paseo workspace.
+- **Expected outcome:** A supported typed action archives workspace records, retains the directory, and returns preservation evidence.
+- **Evidence:** The [pinned archive service](https://github.com/getpaseo/paseo/blob/23bae61535542a45ade7196a7b3c152705f16de3/packages/server/src/server/workspace-archive-service.ts) and the [LTCook preserving route](../paseo-patches/idle-restart/gate.mjs) explain the current split. Keep dirty, untracked, shared, nested, and active checkouts safe. Preserve fail-closed behavior on busy or uncertain outcomes.
+- **Reopen when:** A selected pin offers an equivalent typed route, or preserving archives break during a rebase.
+- **Tracking issue:** https://github.com/markur4/LTCook/issues/126
+- **Last checked:** 2026-12-04, pinned 0.16.0-beta.2. LTCook supplies the preserving route. Compare its guarantees on the next candidate.
+
+<a id="paseo-exact-timeline-reveal"></a>
+
+#### Paseo — Exact timeline reveal
+
+- **Problem:** Opening a conversation can land away from the cited tool event. LTCook carries a web patch to reveal the exact event.
+- **Expected outcome:** A supported client action reveals and confirms the exact event in historical and folded content, and reports a stale or invalid target.
+- **Evidence:** The [v0.18.2 client contract](https://github.com/getpaseo/paseo/blob/7762ce06398a365a31befd507da9319d0175b6b6/packages/plugin/src/client/contracts.ts) was compared with the [local patch](../paseo-patches/timeline-navigation.patch). The patch supplies exact reveal on web.
+- **Reopen when:** A selected pin supplies equivalent support, an additional supported client needs exact reveal, or rebasing the patch becomes materially costly.
+- **Tracking issue:** https://github.com/markur4/LTCook/issues/127
+- **Last checked:** 2026-12-04, pinned 0.16.0-beta.2 and audited v0.18.2 contract. Recheck the selected upgrade candidate.
+
 Project registration is optional. `uv run ltcook workspace add ltcook . --yes`
 initializes AppRC project settings when wanted; an existing unregistered directory
 can also be launched without creating a marker.
@@ -482,7 +511,7 @@ actual candidate diff, fulfill applicable repository review, and run
 Use the target revision as `BASE` and the candidate as `HEAD`. The shared
 check requires a nonempty diff that modifies only the regular backlog file and
 preserves its header policy and `Ignore` section. It runs `git diff --check`
-and checks headings, anchors, and references against the candidate tree. CI
+and checks headings, issue anchors, required entry fields, and references against the candidate tree. CI
 uses the same procedure for eligible pull requests and
 pushes to `main`, within the existing quick-check status.
 
@@ -579,8 +608,9 @@ using the applicable `targetBranch`, `repairKind`, `action`, and `path` fields.
 `clear-prohibition --id` removes a specific restriction.
 
 If the grant permits `issue.write`, use `publish-issue --file` to publish a
-repository-policy-compliant issue for a confirmed actionable finding. The JSON
-file supplies the finding `id` from status, a `title`, and the issue `body`.
+repository-policy-compliant issue for a confirmed actionable finding. Read the
+target repository’s Work item form and use its field labels as Markdown
+headings, in order, in the submitted body. The JSON file supplies the finding `id` from status, a `title`, and the issue `body`.
 BugHunter checks existing issues before creating one and keeps an uncertain
 publication pending until it can reconcile the result. A finding with a saved
 issue shows **Open GitHub issue** in the BugHunter screen, including while

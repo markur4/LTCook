@@ -27,7 +27,11 @@ ENTRY = """
 
 ## P2 / E1 [Tooling] - _Remove an obsolete entry_
 
+- **Problem:** The old reference makes it hard to find the operative issue.
+  This is a wrapped continuation.
+- **Expected outcome:** The active work links to the operative issue.
 - **Issue:** https://github.com/markur4/LTCook/issues/42
+- **Revisit when:** The operative issue is confirmed.
 - **Evidence:** [Contribution details](CONTRIBUTING.md#issues-and-backlog).
 """
 
@@ -100,6 +104,24 @@ def test_mixed_candidates_keep_normal_verification(
     commit(backlog_repo)
     assert verify(backlog_repo, "classify", before).stdout.strip() == "normal"
     assert verify(backlog_repo, "check", before).returncode != 0
+    assert verify(backlog_repo, "validate", before).returncode != 0
+
+
+def test_valid_mixed_candidate_passes_explicit_validation(backlog_repo: Path) -> None:
+    base = git(backlog_repo, "rev-parse", "HEAD")
+    (backlog_repo / "BACKLOG.md").write_text(
+        BACKLOG
+        + ENTRY.replace(
+            "The active work links to the operative issue.",
+            "Readers can find the operative issue.",
+        )
+    )
+    with (backlog_repo / "CONTRIBUTING.md").open("a") as doc:
+        doc.write("\nThe issue owns the evidence.\n")
+    commit(backlog_repo)
+    assert verify(backlog_repo, "classify", base).stdout.strip() == "normal"
+    assert verify(backlog_repo, "check", base).returncode != 0
+    assert verify(backlog_repo, "validate", base).returncode == 0
 
 
 def test_missing_base_and_empty_diff_are_ineligible(backlog_repo: Path) -> None:
@@ -145,3 +167,49 @@ def test_invalid_bookkeeping_fails(
     result = verify(backlog_repo, "check", before)
     assert result.returncode != 0
     assert message in result.stderr + result.stdout
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        (ENTRY.replace("**Problem:**", "**Other:**"), "ordered field"),
+        (ENTRY.replace("**Expected outcome:**", "**Other:**"), "ordered field"),
+        (ENTRY.replace("**Revisit when:**", "**Other:**"), "ordered field"),
+        (ENTRY + "- **Problem:** Duplicate.\n", "ordered field"),
+        (ENTRY.replace("## P2", "## P9"), "Invalid issue classification"),
+        (
+            ENTRY.replace(" The active work links to the operative issue.", ""),
+            "Empty Expected outcome",
+        ),
+    ],
+)
+def test_backlog_rejects_malformed_fields(
+    backlog_repo: Path, entry: str, message: str
+) -> None:
+    base = git(backlog_repo, "rev-parse", "HEAD")
+    (backlog_repo / "BACKLOG.md").write_text(BACKLOG + entry)
+    commit(backlog_repo)
+    result = verify(backlog_repo, "check", base)
+    assert result.returncode != 0
+    assert message in result.stderr
+
+
+@pytest.mark.parametrize("contents", [None, b"\xff"])
+def test_validate_reports_unreadable_backlogs(
+    backlog_repo: Path, contents: bytes | None
+) -> None:
+    base = git(backlog_repo, "rev-parse", "HEAD")
+    backlog = backlog_repo / "BACKLOG.md"
+    if contents is None:
+        backlog.unlink()
+    else:
+        backlog.write_bytes(contents)
+    commit(backlog_repo)
+    result = verify(backlog_repo, "validate", base)
+    assert result.returncode != 0
+    assert "missing or could not be read as UTF-8" in result.stderr
+
+
+def test_committed_backlog_passes_structural_validation() -> None:
+    result = verify(ROOT, "validate", "HEAD")
+    assert result.returncode == 0, result.stderr
