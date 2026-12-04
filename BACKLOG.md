@@ -26,7 +26,28 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Deferred](#deferred)
+2. [Managed harness Pass 1 - Read-only Pi Bash](#managed-harness-pass-1---read-only-pi-bash)
+   1. [P1 / E1 \[Feature\] - _Read-only Pi Bash_](#issue-242)
+3. [Managed harness Pass 2 - Pi terminal sessions](#managed-harness-pass-2---pi-terminal-sessions)
+   1. [P1 / E2 \[Feature\] - _Turn-scoped Pi command handles_](#issue-243)
+   1. [P1 / E2 \[Feature\] - _Interactive stdin and PTY_](#issue-244)
+4. [Managed harness Pass 3 - OCA Questions](#managed-harness-pass-3---oca-questions)
+   1. [P1 / E1 \[Feature\] - _Semi-blocking OCA Questions_](#issue-245)
+5. [Managed harness Pass 4 - Implementation Suggestions and reporting](#managed-harness-pass-4---implementation-suggestions-and-reporting)
+   1. [P1 / E2 \[Feature\] - _Implementation Suggestions_](#issue-246)
+   1. [P1 / E2 \[Feature\] - _Unanswered Suggestions in the Done Report_](#issue-247)
+6. [Managed harness Pass 5 - Managed Pi Inspect](#managed-harness-pass-5---managed-pi-inspect)
+   1. [P2 / E1 \[Feature\] - _Managed Pi Inspect grant_](#issue-248)
+7. [Managed harness Pass 6 - Multi-file Pi edits](#managed-harness-pass-6---multi-file-pi-edits)
+   1. [P2 / E1 \[Feature\] - _Multi-file Pi edits_](#issue-249)
+8. [Managed harness Pass 7 - Tool discovery and code mode](#managed-harness-pass-7---tool-discovery-and-code-mode)
+   1. [P2 / E2 \[Feature\] - _Dynamic tool discovery_](#issue-250)
+   1. [P2 / E2 \[Feature\] - _Managed Pi code mode_](#issue-251)
+9. [Managed harness Pass 8 - Compaction controls](#managed-harness-pass-8---compaction-controls)
+   1. [P2 / E1 \[Feature\] - _Compaction settings and visibility_](#issue-252)
+10. [Managed harness Pass 9 - Local browser testing](#managed-harness-pass-9---local-browser-testing)
+   1. [P2 / E1 \[Feature\] - _Managed browser for local app testing_](#issue-253)
+11. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -153,6 +174,120 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 
 <a id="planned-pass--editable-mode-documents"></a>
 <a id="issue-202"></a>
+
+# Managed harness Pass 1 - Read-only Pi Bash
+
+<a id="issue-242"></a>
+
+## P1 / E1 [Feature] - _Read-only Pi Bash_
+
+- **Problem:** Pi rejects every Bash invocation under a read-only grant.
+- **Expected outcome:** Run checkout-scoped inspection commands and Git diffs in a read-only sandbox.
+- **Issue:** https://github.com/markur4/LTCook/issues/242
+
+# Managed harness Pass 2 - Pi terminal sessions
+
+<a id="issue-243"></a>
+
+## P1 / E2 [Feature] - _Turn-scoped Pi command handles_
+
+- **Problem:** A long-running command occupies the Pi agent until exit.
+- **Expected outcome:** Yield a turn-scoped handle, collect incremental output, cancel and observe exit status.
+- **Issue:** https://github.com/markur4/LTCook/issues/243
+
+<a id="issue-244"></a>
+
+## P1 / E2 [Feature] - _Interactive stdin and PTY_
+
+- **Problem:** Managed Pi Pass commands cannot accept interactive input.
+- **Expected outcome:** Send input, poll, and interrupt the same authorized process with optional PTY support.
+- **Issue:** https://github.com/markur4/LTCook/issues/244
+
+# Managed harness Pass 3 - OCA Questions
+
+<a id="issue-245"></a>
+
+## P1 / E1 [Feature] - _Semi-blocking OCA Questions_
+
+- **Problem:** Asking a Plan question can stall the calling agent and prompt for topics already settled.
+- **Expected outcome:** Persist researched Questions, continue independent work, and gate only the affected work on an explicit answer.
+- **Issue:** https://github.com/markur4/LTCook/issues/245
+
+# Managed harness Pass 4 - Implementation Suggestions and reporting
+
+<a id="issue-246"></a>
+
+## P1 / E2 [Feature] - _Implementation Suggestions_
+
+- **Problem:** The agent cannot invite input on a delegated choice while reliably continuing in the user's absence.
+- **Expected outcome:** Publish a researched Suggestion and take the recommended in-scope choice when needed while retaining human reply status.
+- **Issue:** https://github.com/markur4/LTCook/issues/246
+
+<a id="issue-247"></a>
+
+## P1 / E2 [Feature] - _Unanswered Suggestions in the Done Report_
+
+- **Problem:** A final handoff can omit unanswered Suggestions or mistake an agent default for a user response.
+- **Expected outcome:** Include each unanswered Suggestion, its rationale and actual outcome once in the final Done Report.
+- **Issue:** https://github.com/markur4/LTCook/issues/247
+
+# Managed harness Pass 5 - Managed Pi Inspect
+
+<a id="issue-248"></a>
+
+## P2 / E1 [Feature] - _Managed Pi Inspect grant_
+
+- **Problem:** The managed Pi tool guard excludes Inspect even when a checkout could authorize reads.
+- **Expected outcome:** Expose the existing Inspect tool on verified eligible checkouts and honor opt-outs.
+- **Issue:** https://github.com/markur4/LTCook/issues/248
+
+# Managed harness Pass 6 - Multi-file Pi edits
+
+<a id="issue-249"></a>
+
+## P2 / E1 [Feature] - _Multi-file Pi edits_
+
+- **Problem:** One coordinated source change requires a separate edit call for each file.
+- **Expected outcome:** Preflight a batch of authorized paths and report precise per-file results on success or failure.
+- **Issue:** https://github.com/markur4/LTCook/issues/249
+
+# Managed harness Pass 7 - Tool discovery and code mode
+
+<a id="issue-250"></a>
+
+## P2 / E2 [Feature] - _Dynamic tool discovery_
+
+- **Problem:** Managed Pi cannot discover optional tool schemas when it needs them.
+- **Expected outcome:** Discover only eligible tools through native tool search and load their schemas on demand.
+- **Issue:** https://github.com/markur4/LTCook/issues/250
+
+<a id="issue-251"></a>
+
+## P2 / E2 [Feature] - _Managed Pi code mode_
+
+- **Problem:** Several independent tool calls can consume separate model round trips and return excess output.
+- **Expected outcome:** Compose authorized native calls in Pi code mode and return bounded, filtered results.
+- **Issue:** https://github.com/markur4/LTCook/issues/251
+
+# Managed harness Pass 8 - Compaction controls
+
+<a id="issue-252"></a>
+
+## P2 / E1 [Feature] - _Compaction settings and visibility_
+
+- **Problem:** The native compaction strategies and effective settings are difficult to see in managed sessions.
+- **Expected outcome:** Show each harness's effective settings, source, scope and available controls in Paseo.
+- **Issue:** https://github.com/markur4/LTCook/issues/252
+
+# Managed harness Pass 9 - Local browser testing
+
+<a id="issue-253"></a>
+
+## P2 / E1 [Feature] - _Managed browser for local app testing_
+
+- **Problem:** Managed agents cannot exercise the local app through the packaged browser integration.
+- **Expected outcome:** Test authorized loopback origins in isolated browser contexts through managed Pi and Codex.
+- **Issue:** https://github.com/markur4/LTCook/issues/253
 
 # Deferred
 
