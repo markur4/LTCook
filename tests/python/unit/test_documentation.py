@@ -59,7 +59,6 @@ def _markdown_anchors(text: str) -> set[str]:
         ROOT / "AGENTS.md",
         ROOT / "BACKLOG.md",
         ROOT / "CHANGELOG.md",
-        ROOT / ".github" / "ISSUE_TEMPLATE" / "work-item.md",
         *sorted(DOCS.glob("*.md")),
     ],
     ids=lambda path: path.relative_to(ROOT).as_posix(),

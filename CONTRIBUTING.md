@@ -40,6 +40,65 @@ unrelated changes. Coding agents must also follow [AGENTS.md](AGENTS.md) and the
 
 # Issues and backlog
 
+## Issue authoring
+
+Read the target repository's [Work item form](.github/ISSUE_TEMPLATE/work-item.yml) before
+publishing. For CLI, API, and BugHunter submissions, use its field labels as
+Markdown headings in order. Supply concrete evidence and preserve useful
+technical details and prior decisions below the required fields.
+
+```markdown
+### Problem
+
+[What happens today, under what circumstances, and why does it matter?]
+
+### Expected outcome
+
+[What observable behavior, result, or decision would resolve this issue?]
+
+### Evidence
+
+[Give a concrete example, reproduction, observation, or source link.]
+```
+
+Fold Context into Problem and Observed while into Evidence. Keep Area and
+Suggested next step where useful. Use **Blocked on** for the specific change
+and link that block delivery. Use **Revisit when** for a deferred item's
+observable trigger.
+
+## Dependency triage
+
+Use `Deferred` for repository-owned work deliberately postponed. Use
+`waiting-on-upstream` for a committed integration blocked by a specific
+dependency change. Keep that issue open with the blocker link and condition
+for resuming. Keep it outside planned Passes and the ready view. During each
+dependency upgrade, review both [Waiting on upstream](https://github.com/markur4/LTCook/issues?q=is%3Aissue%20is%3Aopen%20label%3Awaiting-on-upstream) and the
+dependency-upgrade checklist. Record what cleared and what still blocks progress.
+
+For a capability to watch, record the problem, expected outcome, evidence,
+reopening condition, issue link, and last-check date and dependency revision in
+the upgrade checklist. Verify the record and add its link to the original
+issue before closing the issue as not planned.
+
+[Ready](https://github.com/markur4/LTCook/issues?q=is%3Aissue%20is%3Aopen%20label%3Aaccepted%20-label%3ADeferred%20-label%3Awaiting-on-upstream%20-label%3A%22needs%20info%22) · [Waiting on upstream](https://github.com/markur4/LTCook/issues?q=is%3Aissue%20is%3Aopen%20label%3Awaiting-on-upstream)
+
+## Backlog entry
+
+```markdown
+<a id="issue-NUMBER"></a>
+
+## PRIORITY / EFFORT [TYPE] - _Short problem title_
+
+- **Problem:** [What happens today and why it matters.]
+- **Expected outcome:** [What would change, or what question would the investigation answer?]
+- **Issue:** https://github.com/markur4/LTCook/issues/NUMBER
+```
+
+Use one or two plain sentences for each of the first two fields. Put full
+evidence and implementation discussion in the issue. For Deferred entries,
+append `- **Revisit when:**` with an observable event, threshold, or decision.
+Preserve existing headings, classifications, Pass order, and published anchors.
+
 ## Record roles
 
 | Record | Owns |
@@ -85,7 +144,7 @@ classification, other labels, and GitHub's native issue states.
 | --- | --- |
 | `accepted` | The issue belongs to the focused work. It does not assert that all information is available. |
 | `needs info` | Specific missing information prevents the next step. State the unanswered question in the issue. |
-| `Deferred` | The work is deliberately retained for later. |
+| `Deferred` | Repository-owned work deliberately postponed. |
 
 These labels are independent. `accepted` may coexist with `needs info`,
 `Deferred`, or both. Adding `needs info` must not remove `accepted`. Remove
@@ -148,42 +207,7 @@ them into the existing unfinished-work handoff if still pending.
 >       - **E1**: Issue deserves its own focused pass.
 >       - **E2**: Can be batched with a few other issues.
 >       - **E3**: Can be batched with many other issues.
-> 1) **Format:**
-> ```markdown
-> 
-> <br>
-> 
-> # Planned Pass — <pass name>
->
-> <a id="issue-NUMBER"></a>
->
-> ## <Priority> / <Effort> [<Type>] - *Short problem title*
-> - **Issue:** <complete GitHub issue URL>
-> - **Area:**  `path/or/symbol`
-> - **Observed while:** short context
-> - **Why not fixed now:** scope, risk, uncertainty, or user decision needed
-> - **Evidence:** concrete observation
-> - **Context:** explanation to ensure the problem is understood in the big-picture of the repo.
-> - **Suggested next step:** smallest reasonable follow-up. If applicable, reference related issues by their complete URLs.
-> 
-> <a id="issue-NUMBER"></a>
->
-> ## <Priority> / <Effort> [<Type>] - *Short problem title*
-> - **Issue:** <complete GitHub issue URL>
-> - **Area:** `path/or/symbol`
-> - ...
-> 
-> <br>
-> 
-> # Planned Pass — <pass name>
->
-> <a id="issue-NUMBER"></a>
->
-> ## <Priority> / <Effort> [<Type>] - *Short problem title*
-> - **Issue:** <complete GitHub issue URL>
-> - **Area:** `path/or/symbol`
-> - ...
-> ```
+> 1) Use the [backlog entry format](#backlog-entry).
 
 
 
@@ -212,7 +236,7 @@ result, search for the created issue before retrying. Preserve source evidence
 until the issue exists and covers its scope. Link related work in both issues
 when useful.
 
-Use the repository's work item template for findings. Keep the existing priority,
+Use the repository’s [Work item form](.github/ISSUE_TEMPLATE/work-item.yml) for findings. Keep the existing priority,
 effort, and type format. Record concrete evidence and preserve useful detail. Do
 not require new reproduction before transferring findings already supported by
 recorded evidence. Create an issue only for real, actionable work not already
@@ -222,10 +246,7 @@ relative in issue content, and follow the privacy rules above.
 Link each scheduled issue using its canonical GitHub URL. Reference issues from
 the active Pass plan, checklist, and implementing pull request when applicable.
 
-Use the repository's existing report field order: Area, Observed while, Why not
-fixed now, Evidence, Context where present, and Suggested next step. Backlog
-entries add a mandatory **Issue** field with the complete issue URL. Keep the
-classification labels current and use the report fields for evidence.
+Use the [issue-authoring guidance](#issue-authoring) for new submissions and editorial revisions.
 
 If information blocks the next step, add `needs info` with the specific question
 and keep `accepted` unchanged. Use issue comments for meaningful evidence,
@@ -254,8 +275,9 @@ succeeded or discard the only copy of a finding. If GitHub is unavailable, keep
 the finding locally as pending publication and continue independent authorized
 work.
 
-Preserve the backlog's existing report fields and Ignore exclusions. Use its
-heading format and add the canonical GitHub Issue URL to every actionable entry.
+Use the [backlog entry format](#backlog-entry) and preserve issue-number
+anchors and Ignore exclusions. Keep the heading classification and add the
+canonical GitHub Issue URL to every actionable entry.
 Keep full issue details in GitHub and concise summaries and planning context in
 the backlog.
 
