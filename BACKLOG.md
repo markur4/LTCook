@@ -25,7 +25,8 @@ entry to its issue.
 1. [Backlog](#backlog)
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
-   3. [Architecture follow-ups](#architecture-follow-ups)
+   3. [Open issue coordination](#open-issue-coordination)
+   4. [Architecture follow-ups](#architecture-follow-ups)
 2. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
@@ -41,6 +42,13 @@ entry to its issue.
 ## Ignore
 
 - `publications/`
+
+## Open issue coordination
+
+The [December 4 coordination draft](https://github.com/markur4/LTCook/pull/234) covers the ten issues open at its baseline.
+Investigate [#98](https://github.com/markur4/LTCook/issues/98) and [#103](https://github.com/markur4/LTCook/issues/103) against representative conditions.
+Prepare implementation and qualification for [#125](https://github.com/markur4/LTCook/issues/125), [#126](https://github.com/markur4/LTCook/issues/126), [#127](https://github.com/markur4/LTCook/issues/127), [#128](https://github.com/markur4/LTCook/issues/128), [#129](https://github.com/markur4/LTCook/issues/129), [#194](https://github.com/markur4/LTCook/issues/194), [#195](https://github.com/markur4/LTCook/issues/195), and [#219](https://github.com/markur4/LTCook/issues/219).
+The draft records the working scope, evidence for each outcome, and agent handoff. The approved Plan will supply Pass order.
 
 ## Architecture follow-ups
 
