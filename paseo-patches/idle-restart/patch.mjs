@@ -502,6 +502,49 @@ ${archiveRecords}`,
 }
 
 export const patches = {
+  'dist/server/server/file-explorer/service.js': {
+    sha256: '947e1307d00b5fba821cf026f53b7ef985d8e341edaedabde0de3bb289bc874e',
+    apply(source, { workflowPolicyUrl }) {
+      const fileWrite = source.split('export async function writeExplorerFile(');
+      if (fileWrite.length !== 2) throw new Error('Unexpected Paseo file writer');
+      let body = replaceOnce(
+        fileWrite[1],
+        '    let currentMode = 0o600;',
+        '    let currentMode = 0o600;\n    let previousDigest;',
+      );
+      body = replaceOnce(
+        body,
+        '                const current = await handle.readFile();',
+        `                const current = await handle.readFile();
+                previousDigest = managedFileDigest(current);`,
+      );
+      const temporaryPath =
+        '    const temporaryPath = path.join(path.dirname(filePath.resolvedPath),';
+      body = replaceOnce(
+        body,
+        temporaryPath,
+        `    try {
+        const managed = await writeManagedWorkflowFile(filePath.resolvedPath, content, previousDigest, expectedRevision);
+        if (managed === "written") {
+            const stats = await fs.stat(filePath.resolvedPath, { bigint: true });
+            return { status: "written", modifiedAt: stats.mtime.toISOString(), size: Number(stats.size), revision: fileRevision(stats) };
+        }
+        if (managed === "conflict") {
+            const version = await getExplorerFileVersion({ root, relativePath });
+            return { status: "conflict", version };
+        }
+    }
+    catch (error) {
+        return { status: "error", error: error instanceof Error ? error.message : String(error) };
+    }
+${temporaryPath}`,
+      );
+      return `import { createHash as workflowHash } from 'node:crypto';
+import { writeManagedWorkflowFile } from ${JSON.stringify(workflowPolicyUrl)};
+const managedFileDigest = (bytes) => workflowHash("sha256").update(bytes).digest("hex");
+${fileWrite[0]}export async function writeExplorerFile(${body}`;
+    },
+  },
   'dist/scripts/supervisor-entrypoint.js': {
     sha256: '935ea7f386cb464f1aacd111901370b7c7b11ef4c9e6a1ce5fe378dee78cd3bb',
     apply(source, { registerUrl }) {

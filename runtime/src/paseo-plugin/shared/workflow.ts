@@ -73,6 +73,34 @@ export const workflowDocumentRpc = defineRpc({
   output: WorkflowDocumentResultSchema,
 });
 
+export const workingWorkflowFileRpc = defineRpc({
+  name: 'ltcook.team.working-document',
+  input: WorkflowDocumentRequestSchema.required({ leaderAgentId: true }).extend({
+    action: z.enum(['locate', 'status', 'review']),
+    expectedDigest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+  }),
+  output: z.discriminatedUnion('kind', [
+    unavailable,
+    z.object({ kind: z.literal('file'), file: z.string() }),
+    z.object({ kind: z.literal('busy'), reason: z.string() }),
+    z.object({ kind: z.literal('conflict') }),
+    z.object({
+      kind: z.literal('tracked'),
+      writable: z.boolean(),
+      reviewable: z.boolean(),
+      reason: z.string().optional(),
+      digest: z.string(),
+      diff: z.string(),
+      pending: z.number().int().nonnegative(),
+      external: z.boolean(),
+    }),
+  ]),
+});
+export type WorkingWorkflowFile = z.infer<typeof workingWorkflowFileRpc.output>;
+
 export const workflowAgentMetadataKey = 'ltcook.workflowAgentId';
 const workflowId = z.string().min(1);
 const codexPermissionValue = z

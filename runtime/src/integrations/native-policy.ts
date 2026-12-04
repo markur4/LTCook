@@ -43,6 +43,9 @@ const nativeWorkflowPolicySchema = z.object({
   accessKey: z.string().min(1),
   reason: z.string().min(1),
   guidance: z.string().min(1),
+  documentEdits: z
+    .object({ receipt: z.string().regex(/^[a-f0-9]{64}$/), text: z.string() })
+    .optional(),
 }) satisfies z.ZodType<ManagedNativePolicy>;
 
 export async function activeNativeWorkflowPolicy(

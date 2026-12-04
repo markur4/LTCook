@@ -73,6 +73,39 @@ export async function readWorkflowPolicy(nativeAgentId, workspaceRoot, operation
   return policy;
 }
 
+// Called by the pinned daemon after its normal version and path checks.
+export async function writeManagedWorkflowFile(file, content, expectedDigest, expectedRevision) {
+  if (!/(?:^|\/)(?:DESIGN|PLAN|GOAL|TODO)\.md$/.test(file)) return null;
+  const endpoint = process.env.LTCOOK_RUNTIME_API_URL;
+  const token = process.env.LTCOOK_RUNTIME_USER_TOKEN;
+  if (!endpoint && !token) return null;
+  const url = new URL('/v1/workflow/editor', endpoint);
+  if (!token || url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname))
+    throw new Error('Managed document editing is unavailable.');
+  // A legacy edit without an exact native revision can only check for a managed binding.
+  const action = expectedRevision && expectedDigest ? 'write' : 'status';
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action,
+      file,
+      expectedDigest,
+      markdown: content,
+      expectedNativeRevision: expectedRevision,
+    }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(8_000),
+  });
+  const result = await response.json();
+  if (response.ok && result.kind === 'ordinary') return null;
+  if (response.ok && action === 'write' && ['written', 'conflict'].includes(result.kind))
+    return result.kind;
+  throw new Error(
+    result.reason ?? result.error ?? 'Managed document saves require an exact native revision.',
+  );
+}
+
 export function codexEnvironment(environment) {
   return Object.fromEntries(
     Object.entries(environment).filter(([name]) => !sensitiveEnvironment.includes(name)),
@@ -222,7 +255,11 @@ function managedTurnParams(session, policy, params, profile, method) {
   const { config, ...remaining } = params;
   delete remaining.sandbox;
   delete remaining.sandboxPolicy;
-  const developerInstructions = [params.developerInstructions, policy.guidance]
+  const developerInstructions = [
+    params.developerInstructions,
+    policy.guidance,
+    policy.documentEdits?.text,
+  ]
     .filter(Boolean)
     .join('\n\n');
   const workspaceTools = config?.mcp_servers?.ltcook_workspace;
@@ -315,6 +352,12 @@ export function guardCodexRequests(session, client) {
       )
         return;
       try {
+        if (turn.receipt && params.turn.status === 'completed')
+          await codexSessionPolicy(session, 'turn', {
+            action: 'acknowledge-documents',
+            id: turn.id,
+            receipt: turn.receipt,
+          }).catch(() => undefined);
         // > A completed model turn can leave native commands running with its permissions.
         const terminals = await request(
           'thread/backgroundTerminals/list',
@@ -360,7 +403,7 @@ export function guardCodexRequests(session, client) {
     const turn = method === 'turn/start';
     let resolveNativeId;
     let profileKind = 'read';
-    if (turn && policy.access.kind !== 'read-only' && !codexReadOnly(session)) {
+    if (turn) {
       const id = randomUUID();
       try {
         policy = await codexSessionPolicy(session, 'turn', {
@@ -370,6 +413,7 @@ export function guardCodexRequests(session, client) {
           revision: policy.revision,
           workspaceIdentity: policy.workspaceIdentity,
           accessKey: policy.accessKey,
+          purpose: 'prompt',
         });
       } catch (error) {
         // > A lost admission response can leave the checkout reserved.
@@ -379,8 +423,9 @@ export function guardCodexRequests(session, client) {
       const nativeId = new Promise((resolve) => {
         resolveNativeId = resolve;
       });
-      admittedTurn = { id, nativeId };
-      profileKind = policy.access.kind === 'full-access' ? 'chat' : 'write';
+      admittedTurn = { id, nativeId, receipt: policy.documentEdits?.receipt };
+      if (policy.access.kind !== 'read-only' && !codexReadOnly(session))
+        profileKind = policy.access.kind === 'full-access' ? 'chat' : 'write';
     }
     const profile = session.ltcookPermissionProfiles?.[profileKind];
     if (!profile) throw new Error(unavailable);

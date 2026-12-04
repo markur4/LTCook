@@ -492,8 +492,14 @@ export class RuntimeApi {
                     revision: z.number().int().nonnegative(),
                     workspaceIdentity: z.string().min(1),
                     accessKey: z.string().min(1),
+                    purpose: z.literal('prompt').optional(),
                   }),
                   z.object({ action: z.literal('settle'), id: z.uuid() }),
+                  z.object({
+                    action: z.literal('acknowledge-documents'),
+                    id: z.uuid(),
+                    receipt: z.string().regex(/^[a-f0-9]{64}$/),
+                  }),
                 ])
                 .parse(parsed.admission)
             : undefined;
@@ -539,6 +545,31 @@ export class RuntimeApi {
         });
         response.writeHead(200).end(JSON.stringify(policy));
       },
+    ),
+    '/v1/workflow/editor': postRoute(
+      'user',
+      async ({ parsed, response }) => {
+        if (this.stopping || !this.runtime?.userWorkflowFile)
+          return this.unavailable(response, 'Managed document editing is unavailable');
+        const file = z.string().min(1).max(4096);
+        const expectedDigest = z.string().regex(/^[a-f0-9]{64}$/);
+        const request = z
+          .discriminatedUnion('action', [
+            z.object({ action: z.literal('status'), file }),
+            z.object({ action: z.literal('review'), file, expectedDigest }),
+            z.object({
+              action: z.literal('write'),
+              file,
+              expectedDigest,
+              markdown: z.string(),
+              expectedNativeRevision: z.string().regex(/^[0-9]+:[0-9]+:[0-9]+:-?[0-9]+$/),
+            }),
+          ])
+          .parse(parsed);
+        const result = await this.runtime.userWorkflowFile(request);
+        response.writeHead(200).end(JSON.stringify(result));
+      },
+      1_600_000,
     ),
     '/v1/activity/bughunter-model-request': postRoute(
       'authenticated',

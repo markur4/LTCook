@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildAgentDeepLinkRoute } from '@getpaseo/protocol/agent-deep-link';
 import { agentBearer } from '../../../runtime/src/integrations/runtime-api.js';
@@ -106,6 +106,41 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   );
   await browser('wait', indicator);
   assert.match(await browser('get', 'text', indicator), /Preparing Goal/);
+  setStage('managed-working-goal-editor');
+  const working = '[data-testid="ltcook-working-file-status"]';
+  await browser('wait', working);
+  await browser('wait', '--text', 'Editable working document');
+  const goalFile = runtime.snapshot(leaderId).goal!.document.path;
+  await browser('find', 'text', 'Source', 'click', '--exact');
+  const editor = '[data-testid="workspace-file-pane"] .cm-content[contenteditable="true"]';
+  await browser('wait', editor);
+  await browser('click', editor);
+  await browser('press', 'Control+End');
+  await browser('press', 'End');
+  await browser('type', editor, ' Browser-authored objective.');
+  const savedDeadline = Date.now() + 10_000;
+  while (!(await readFile(goalFile, 'utf8')).includes('Browser-authored objective.')) {
+    if (Date.now() > savedDeadline)
+      throw new Error('The native editor did not save the working Goal');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await browser('wait', '--text', 'User edits are pending delivery.');
+  await clickButton('Show changes since review');
+  assert.match(await browser('get', 'text', working), /\+.*Browser-authored objective/);
+  await clickButton('Mark current revision reviewed');
+  await browser('wait', '--text', 'User edits are pending delivery.');
+  await writeFile(goalFile, `${await readFile(goalFile, 'utf8')}\nExternal Goal note.\n`);
+  await browser('wait', '--text', 'The file has changes of unknown authorship.');
+  await chooseMode('Chat', 'chat');
+  await browser('wait', '--text', 'Read-only working document');
+  await chooseMode('Goal', 'goal');
+  await browser('wait', '--text', 'Editable working document');
+  assert.equal(
+    (await browser('eval', `document.querySelectorAll('${working}').length`)).trim(),
+    '1',
+    'Reentering Goal reuses the native working document tab',
+  );
+  setStage('native-workflow-controls');
   await clickButton('Start Plan');
   await browser('find', 'placeholder', 'Plan title', 'fill', 'Verify the managed workflow');
   await clickButton('Create Plan');

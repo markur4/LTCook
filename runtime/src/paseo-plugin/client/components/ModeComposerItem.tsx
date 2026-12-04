@@ -20,6 +20,7 @@ import {
   type WorkflowControlState,
 } from '../../shared/workflow';
 import { TASKS_PANEL_ID } from '../explorer-panels';
+import { useOpenWorkingFile, type OpenWorkingFile } from '../screens/WorkflowDocument';
 
 export const workflowModeLabels = {
   chat: 'Chat',
@@ -83,6 +84,8 @@ export function useWorkflowState(agentId: string) {
 
 type ModeComposerProps = PluginComposerItemProps & {
   client: Pick<PluginClientContext, 'addComposerPill' | 'openPanel'>;
+  openFileAtRange?: OpenWorkingFile;
+  flushWorkingFiles?: (agentId: string) => Promise<void>;
 };
 
 export function ModeComposerItem(props: ModeComposerProps) {
@@ -117,6 +120,8 @@ function ModeControls({
   workspaceId,
   client,
   theme,
+  openFileAtRange,
+  flushWorkingFiles,
 }: ModeComposerProps & { agentId: string; workspaceId: string }) {
   const { agent } = useComposer();
   const state = useWorkflowState(agentId);
@@ -128,6 +133,33 @@ function ModeControls({
   current.current = state;
   const snapshot = state.snapshot?.leaderAgentId === agentId ? state.snapshot : undefined;
   const mode = snapshot?.sessionMode.mode;
+  const openWorking = useOpenWorkingFile(openFileAtRange, workspaceId);
+  const opened = useRef<string | undefined>(undefined);
+  const document = mode === 'chat' ? undefined : mode;
+  const goalId = mode === 'goal' ? snapshot?.goal?.id : undefined;
+  const planId = mode === 'goal' ? snapshot?.goal?.planId : snapshot?.workflow?.planId;
+  const sessionId = snapshot?.sessionId;
+  const modeRevision = snapshot?.sessionMode.revision;
+  const documentLink = document ? snapshot?.workflow?.documents[document]?.kind : undefined;
+  useEffect(() => {
+    if (!document || !sessionId || (!planId && !goalId)) return;
+    const identity = JSON.stringify([sessionId, modeRevision, document, goalId, planId]);
+    if (opened.current === identity) return;
+    let active = true;
+    void openWorking(
+      { sessionId, leaderAgentId: agentId, document, goalId, planId },
+      () => active,
+      true,
+    ).then(
+      (success) => {
+        if (success && active) opened.current = identity;
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [agentId, document, documentLink, goalId, modeRevision, openWorking, planId, sessionId]);
   const canShowMode = mode !== undefined;
   const modeRegistration = useRef<ReturnType<typeof client.addComposerPill> | undefined>(undefined);
   const modeButton = useRef<PluginButton | undefined>(undefined);
@@ -150,12 +182,21 @@ function ModeControls({
                 kind: 'action',
                 onPress: async () => {
                   const active = current.current.snapshot;
-                  if (active?.leaderAgentId === agentId)
+                  if (active?.leaderAgentId !== agentId) return;
+                  try {
+                    await flushWorkingFiles?.(agentId);
                     await current.current.send({
                       type: 'mode.set',
                       mode: value,
                       expectedRevision: active.sessionMode.revision,
                     });
+                  } catch (reason) {
+                    toast.error(
+                      reason instanceof Error
+                        ? reason.message
+                        : 'Resolve the current document draft before changing Mode.',
+                    );
+                  }
                 },
               },
             }) as const,

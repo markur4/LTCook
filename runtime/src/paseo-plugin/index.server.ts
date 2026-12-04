@@ -52,6 +52,7 @@ import {
   workflowControlRpc,
   WorkflowControlStateSchema,
   workflowDocumentRpc,
+  workingWorkflowFileRpc,
   WorkflowDocumentResultSchema,
   workflowReviewRpc,
   workflowStateSubscription,
@@ -272,9 +273,9 @@ async function runtimeJson(path: string, body: unknown, signal?: AbortSignal, ti
   return response.json();
 }
 
-async function runtimeSessionRead(
+async function runtimeSessionRead<T extends { sessionId: string; leaderAgentId?: string }>(
   route: '/v1/snapshot' | '/v1/session/workflow-document',
-  body: { sessionId: string; leaderAgentId?: string },
+  body: T,
   paseo: PaseoApi,
   leaderAgentId = body.leaderAgentId ?? body.sessionId,
 ) {
@@ -1185,6 +1186,27 @@ export default function contribute(server: PluginServerContext) {
       throw new Error(`LTCook team snapshot unavailable (${response.status})${detail}`);
     const snapshot = PanelSnapshotSourceSchema.parse(await response.json());
     return panelSnapshot(snapshot);
+  });
+  server.handle(workingWorkflowFileRpc, async (input, { paseo }) => {
+    const { response } = await runtimeSessionRead(
+      '/v1/session/workflow-document',
+      { ...input, working: true },
+      paseo,
+    );
+    if (!response.ok) return { kind: 'unavailable' } as const;
+    const locator = z
+      .object({ file: z.string().min(1) })
+      .nullable()
+      .parse(await response.json());
+    if (!locator) return { kind: 'unavailable' } as const;
+    if (input.action === 'locate') return { kind: 'file', file: locator.file } as const;
+    const result = await runtimeJson('/v1/workflow/editor', {
+      action: input.action,
+      file: locator.file,
+      expectedDigest: input.expectedDigest,
+    });
+    const parsed = workingWorkflowFileRpc.output.safeParse(result);
+    return parsed.success ? parsed.data : ({ kind: 'unavailable' } as const);
   });
   server.handle(workflowDocumentRpc, async (input, { paseo }) => {
     if (!input.planId) {

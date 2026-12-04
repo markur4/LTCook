@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Text, TextInput, View } from 'react-native';
 import {
   useRpc,
@@ -12,6 +12,8 @@ import {
   WorkflowDocumentRequestSchema,
   workflowControlRpc,
   workflowDocumentRpc,
+  workingWorkflowFileRpc,
+  type WorkingWorkflowFile,
   workflowReviewRpc,
   type WorkflowControlCommand,
   type WorkflowDecision,
@@ -30,6 +32,44 @@ const reviewSelection = z.object({
 const selectionSchema = z.union([documentSelection, reviewSelection]);
 type Selection = z.infer<typeof selectionSchema>;
 type DocumentSelection = z.infer<typeof documentSelection>;
+export type OpenWorkingFile = (input: {
+  workspaceId: string;
+  path: string;
+  managed: {
+    agentId: string;
+    automatic: boolean;
+    read(): Promise<WorkingWorkflowFile>;
+    review(expectedDigest: string): Promise<WorkingWorkflowFile>;
+  };
+}) => void;
+
+export function useOpenWorkingFile(open: OpenWorkingFile | undefined, workspaceId: string) {
+  const request = useRpc(workingWorkflowFileRpc);
+  return useCallback(
+    async (
+      selection: DocumentSelection,
+      relevant: () => boolean = () => true,
+      automatic = false,
+    ) => {
+      if (!open) return false;
+      const result = await request({ ...selection, action: 'locate' });
+      if (result.kind !== 'file' || !relevant()) return false;
+      open({
+        workspaceId,
+        path: result.file,
+        managed: {
+          agentId: selection.leaderAgentId,
+          automatic,
+          read: () => request({ ...selection, action: 'status' }),
+          review: (expectedDigest) => request({ ...selection, action: 'review', expectedDigest }),
+        },
+      });
+      return true;
+    },
+    [open, request, workspaceId],
+  );
+}
+
 type ReviewSelection = z.infer<typeof reviewSelection>;
 type Review = z.infer<typeof workflowReviewRpc.output>;
 type DocumentResult = z.infer<typeof WorkflowDocumentResultSchema>;
@@ -433,10 +473,14 @@ export function WorkflowDocument({
   theme,
   revision,
   tab,
+  navigation,
 }: PluginAgentPanelProps) {
   const key = selectionKey(host.id, workspaceId, params.agentId);
   const [persisted, setPersisted] = useTabState(tab, selectionSchema.nullable(), null);
   const selection = pendingSelections.get(key) ?? persisted;
+  const open = (navigation as { openFileAtRange?: OpenWorkingFile } | undefined)?.openFileAtRange;
+  const openWorking = useOpenWorkingFile(open, workspaceId);
+  const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => {
     const pending = pendingSelections.get(key);
@@ -466,6 +510,20 @@ export function WorkflowDocument({
             >
               {workflowDocumentTitles[selection.document]}
             </Text>
+            {open && (
+              <Action
+                theme={theme}
+                title={`Open working ${workflowDocumentTitles[selection.document]}`}
+                onPress={() => {
+                  setUnavailable(false);
+                  void openWorking(selection).then(
+                    (opened) => setUnavailable(!opened),
+                    () => setUnavailable(true),
+                  );
+                }}
+              />
+            )}
+            {unavailable && <Label theme={theme}>The working file is unavailable.</Label>}
             <WorkflowMarkdown
               key={JSON.stringify([key, revision, selection])}
               selection={selection}

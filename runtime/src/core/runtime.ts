@@ -30,6 +30,7 @@ import { writeDocumentMarkdown } from './planning-documents.js';
 import { PassScheduler } from './pass-scheduler.js';
 import { projectSessionSnapshot } from './session-snapshot.js';
 import { readWorkflowDocument, resolveWorkflow } from './workflow-documents.js';
+import { WorkflowDocumentEdits } from './workflow-document-edits.js';
 import { taskGateBlockers } from './task-gates.js';
 import { GoalWorkflow, type GoalRecord } from './goal.js';
 import {
@@ -56,6 +57,9 @@ import type {
   SessionSnapshot,
   WorkflowDocumentResult,
   WorkflowDocumentSelection,
+  WorkingWorkflowDocument,
+  WorkingDocumentSelection,
+  UserWorkflowFileRequest,
   Task,
   TeamPackage,
   TeamSelection,
@@ -169,6 +173,7 @@ export class RuntimeController implements RuntimeControllerContract {
     this.agents = options.agents;
     this.onEvent = options.onEvent ?? (() => undefined);
     this.store = new CoordinationStore(options.databasePath);
+    this.documentEdits = new WorkflowDocumentEdits(this.store);
     this.checkouts = new ManagedCheckout(this.store, {
       planning: () => this.planning,
       isEvaluationPass: (passId) => this.evaluationPass?.passId === passId,
@@ -523,9 +528,55 @@ export class RuntimeController implements RuntimeControllerContract {
     return this.nativeAuthority.managedCodexAgent(nativeAgentId, workspaceRoot);
   }
 
+  private readonly documentEdits: WorkflowDocumentEdits;
+  private readonly editorSaves = new Map<string, string>();
+
   nativeWorkflowPolicy(input: NativeWorkflowPolicyRequest): NativeWorkflowPolicy {
     this.assertOpen();
-    return this.nativeAuthority.policy(input);
+    const sessionId = this.nativeAuthority.managedSessionForAgent(input.nativeAgentId);
+    if (
+      input.admission?.action === 'admit' &&
+      sessionId &&
+      Array.from(this.editorSaves).some(
+        ([file, owner]) =>
+          owner === sessionId || workspacesOverlap(input.workspaceRoot, path.dirname(file)),
+      )
+    )
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Wait for the managed document save to finish',
+      );
+    const policy = this.nativeAuthority.policy(input);
+    if (!policy.managed || !input.admission) return policy;
+    const binding = this.nativeAuthority.boundAgent(policy.sessionId, input.nativeAgentId);
+    if (!binding || binding.workspaceRoot !== policy.workspaceRoot) return policy;
+    const session = this.session(policy.sessionId);
+    if (
+      !('passId' in binding) &&
+      binding.memberKey !== this.members.leaderBinding(session)?.memberKey
+    )
+      return policy;
+    const documents = this.activeWorkingDocuments(policy.sessionId).filter(({ document, file }) =>
+      'passId' in binding
+        ? document === 'tasks' &&
+          path.dirname(file) === path.join(binding.workspaceRoot, 'agents/draft-pr')
+        : document === policy.mode ||
+          (document === 'tasks' && ['goal', 'plan'].includes(policy.mode)),
+    );
+    if (input.admission.action === 'acknowledge-documents') {
+      if (
+        this.nativeAuthority.isCurrentPrompt(
+          policy.sessionId,
+          input.nativeAgentId,
+          input.admission.id,
+        )
+      )
+        this.documentEdits.acknowledge(policy.sessionId, documents, input.admission.receipt);
+    } else if (input.admission.action === 'admit' && input.admission.purpose === 'prompt') {
+      const offer = this.documentEdits.offer(policy.sessionId, documents);
+      if (offer) return { ...policy, documentEdits: { receipt: offer.receipt, text: offer.text } };
+    }
+    return policy;
   }
 
   writeWorkflowDocument(
@@ -547,6 +598,11 @@ export class RuntimeController implements RuntimeControllerContract {
     if (!auth.allowed) throw new Error(auth.reason);
     if (!this.preparationFileAllowed(session, nativeAgentId, auth.workspaceRoot, file))
       throw new Error('This command requires an exact preparation write grant');
+    if (this.editorSaves.has(file))
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Wait for the managed document save to finish',
+      );
     return writeDocumentMarkdown(file, text, expectedDigest);
   }
 
@@ -2031,6 +2087,164 @@ Task to register: ${input.description}`,
       if (!plan.passIds?.includes(selection.passId)) return { kind: 'unavailable' };
     }
     return readWorkflowDocument(workflow.documents[selection.document]);
+  }
+
+  workingWorkflowDocument(
+    sessionId: string,
+    selection: WorkingDocumentSelection,
+  ): WorkingWorkflowDocument | undefined {
+    const { document, planId, goalId, passId, tasksScopeId } = selection;
+    if (document === 'goal' && goalId) {
+      const goal = this.goals.active(sessionId);
+      if (goal?.id === goalId && !goal.planId && !planId && goal.status === 'preparing')
+        return { document, file: goal.document.path, id: goal.id };
+    }
+    const workflow = this.resolveSessionWorkflow(this.sessionSnapshot(sessionId));
+    if (
+      !workflow ||
+      !planId ||
+      planId !== workflow.snapshot.planId ||
+      (passId && passId !== workflow.snapshot.pass?.id) ||
+      (document === 'tasks' &&
+        (!tasksScopeId ||
+          passId !== workflow.snapshot.pass?.id ||
+          tasksScopeId !== workflow.snapshot.tasksScopeId))
+    )
+      return;
+    if (document === 'goal' && this.goals.active(sessionId)?.id !== goalId) return;
+    const source = workflow.working[document];
+    if (source.kind === 'local' && source.file) {
+      const id =
+        (document === 'goal' && goalId) ||
+        (document === 'tasks' && tasksScopeId) ||
+        `${planId}:${document}`;
+      return { file: source.file, document, id };
+    }
+  }
+
+  private activeWorkingDocuments(sessionId: string): WorkingWorkflowDocument[] {
+    const workflow = this.snapshot(sessionId).workflow;
+    const goal = this.goals.active(sessionId);
+    return (['design', 'plan', 'goal', 'tasks'] as const).flatMap((document) => {
+      const activeGoal = document === 'goal' ? goal : undefined;
+      if (document === 'goal' && !activeGoal) return [];
+      const working = this.workingWorkflowDocument(sessionId, {
+        document,
+        planId: activeGoal ? activeGoal.planId : workflow?.planId,
+        goalId: activeGoal?.id,
+        passId: workflow?.pass?.id,
+        tasksScopeId: document === 'tasks' ? workflow?.tasksScopeId : undefined,
+      });
+      return working ? [working] : [];
+    });
+  }
+
+  private async documentEditorBlocker(
+    session: Session,
+    document: WorkingWorkflowDocument,
+  ): Promise<string | undefined> {
+    if (!this.initializedSessions.has(session.id))
+      return 'Reconnect to the managed Session to edit this file.';
+    const current = readSessionMode(this.store, session.id).mode;
+    if (
+      current !== document.document &&
+      !(document.document === 'tasks' && ['plan', 'goal'].includes(current))
+    )
+      return 'Select the Mode that owns this working document to edit it.';
+    const snapshot = this.snapshot(session.id).workflow;
+    if (snapshot?.mode === 'complete') return 'The workflow for this document has finished.';
+    const unsettled = () =>
+      this.store
+        .listAssignments(session.id)
+        .some(
+          ({ taskId, status }) =>
+            status === 'sending' ||
+            status === 'uncertain' ||
+            (status === 'pending' && this.store.getTask(session.id, taskId).status === 'running'),
+        );
+    if (unsettled()) return 'Wait for queued or uncertain managed work to settle.';
+    const activeAgents = new Set(
+      this.store
+        .listAssignments(session.id)
+        .filter(({ status }) => status === 'sent')
+        .map(({ nativeAgentId }) => nativeAgentId),
+    );
+    const leader = this.members.leaderBinding(session)?.nativeAgentId;
+    if (leader) activeAgents.add(leader);
+    for (const id of activeAgents) {
+      const binding = this.nativeAuthority.boundAgent(session.id, id);
+      const observed = await this.agents
+        .inspectLifecycle?.(id, {
+          descendants: 'pending-work',
+        })
+        .catch(() => undefined);
+      if (
+        !binding ||
+        !observed ||
+        observed.id !== id ||
+        (observed.state !== 'archived' &&
+          ((observed.state !== 'present' && observed.state !== 'closed') ||
+            observed.workspaceRoot !== binding.workspaceRoot ||
+            observed.pendingWork ||
+            observed.descendants !== 'clear'))
+      )
+        return 'Wait for managed native agents and their descendants to settle.';
+    }
+    if (unsettled()) return 'Wait for queued or uncertain managed work to settle.';
+    try {
+      this.nativeAuthority.assertNoNativeWork(path.dirname(document.file), true);
+      this.nativeAuthority.assertNoNativeWork(session.workspaceRoot, true);
+    } catch {
+      return 'Wait for managed native work on this document to settle.';
+    }
+  }
+
+  async userWorkflowFile(request: UserWorkflowFileRequest) {
+    const file = request.file;
+    if (!path.isAbsolute(file) || path.normalize(file) !== file)
+      throw new CommandRejectedError('invalid-request', 'A canonical workflow file is required');
+    const matches = this.store.listSessions().flatMap((session) =>
+      this.activeWorkingDocuments(session.id)
+        .filter((document) => document.file === file)
+        .map((document) => ({ session, document })),
+    );
+    const [match] = matches;
+    if (!match) return { kind: 'ordinary' } as const;
+    if (matches.length !== 1)
+      return { kind: 'busy', reason: 'More than one managed Session owns this file.' } as const;
+    const { session, document } = match;
+    if (this.editorSaves.has(file))
+      return { kind: 'busy', reason: 'The current editor save is still settling.' } as const;
+    if (request.action === 'write') this.editorSaves.set(file, session.id);
+    const modeRevision = readSessionMode(this.store, session.id).revision;
+    try {
+      const reason = await this.documentEditorBlocker(session, document);
+      if (modeRevision !== readSessionMode(this.store, session.id).revision)
+        return {
+          kind: 'busy',
+          reason: 'The LTCook Mode changed. Check the file and retry.',
+        } as const;
+      if (
+        !this.activeWorkingDocuments(session.id).some(
+          (entry) => entry.id === document.id && entry.file === file,
+        )
+      )
+        return { kind: 'conflict' } as const;
+      if (request.action === 'status')
+        return this.documentEdits.status(session.id, document, reason);
+      if (reason) return { kind: 'busy', reason } as const;
+      if (request.action === 'review')
+        return this.documentEdits.review(session.id, document, request.expectedDigest);
+      return this.documentEdits.write(
+        session.id,
+        document,
+        request.expectedDigest,
+        request.markdown,
+        request.expectedNativeRevision,
+      );
+    } finally {
+      if (request.action === 'write') this.editorSaves.delete(file);
+    }
   }
 
   private resolveSessionWorkflow(snapshot: SessionSnapshot) {
