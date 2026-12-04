@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const version = '0.16.0-beta.2';
@@ -19,25 +20,96 @@ const patches = [
 ].map((name) => new URL(name, import.meta.url));
 const stampName = 'ltcook-paseo-build.json';
 const defaultOutput = fileURLToPath(new URL('../runtime/dist/paseo-web', import.meta.url));
+const managesBuildGroups = process.platform === 'linux';
+
+class BuildProcessStillRunning extends Error {}
 
 function sha256(data) {
   return createHash('sha256').update(data).digest('hex');
 }
 
-function run(command, args, cwd, env = process.env) {
-  return new Promise((done, fail) => {
-    const child = spawn(command, args, {
-      cwd,
-      env,
-      shell: process.platform === 'win32' && command === 'npm',
-      stdio: 'inherit',
+function signalBuildGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+    return false;
+  }
+}
+
+async function waitForBuildGroup(pid) {
+  const deadline = performance.now() + 2000;
+  while (signalBuildGroup(pid, 0)) {
+    if (performance.now() >= deadline) return false;
+    await delay(50);
+  }
+  return true;
+}
+
+async function stopBuildGroup(pid) {
+  try {
+    if (!signalBuildGroup(pid, 'SIGTERM') || (await waitForBuildGroup(pid))) return;
+    signalBuildGroup(pid, 'SIGKILL');
+    if (await waitForBuildGroup(pid)) return;
+    throw new Error('Build processes are still present after SIGKILL');
+  } catch (cause) {
+    throw new BuildProcessStillRunning(`Could not confirm exit of build process group ${pid}`, {
+      cause,
     });
-    child.on('error', fail);
-    child.on('close', (code, signal) => {
-      if (code === 0) done();
-      else fail(new Error(`${command} exited with ${signal ?? code}`));
-    });
+  }
+}
+
+async function run(signal, command, args, cwd, env = process.env) {
+  signal.throwIfAborted();
+  const child = spawn(command, args, {
+    cwd,
+    env,
+    detached: managesBuildGroups,
+    shell: process.platform === 'win32' && command === 'npm',
+    stdio: 'inherit',
   });
+  let cancel;
+  try {
+    await new Promise((done, fail) => {
+      cancel = () => {
+        if (child.pid === undefined) {
+          fail(signal.reason);
+          return;
+        }
+        stopBuildGroup(child.pid).then(
+          () => fail(signal.reason),
+          (error) => {
+            child.unref();
+            fail(error);
+          },
+        );
+      };
+      child.once('error', (error) => {
+        if (!signal.aborted) fail(error);
+      });
+      child.once('close', (code, childSignal) => {
+        if (signal.aborted) return;
+        if (code === 0) done();
+        else fail(new Error(`${command} exited with ${childSignal ?? code}`));
+      });
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+  signal.throwIfAborted();
+}
+
+async function cleanBuildDirectories(directories, failed) {
+  const results = await Promise.allSettled(
+    directories.map((directory) => rm(directory, { recursive: true, force: true })),
+  );
+  const errors = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
+  if (!errors.length) return;
+  const error = new AggregateError(errors, 'Could not remove Paseo build directories');
+  if (failed) console.error(error);
+  else throw error;
 }
 
 async function readStamp(output) {
@@ -49,7 +121,7 @@ async function readStamp(output) {
   }
 }
 
-async function build() {
+async function build(signal) {
   if (process.argv.length > 3) throw new Error('Usage: node paseo-patches/build.mjs [output-dir]');
   const output = resolve(process.argv[2] ?? defaultOutput);
   const stamp = JSON.stringify({
@@ -71,10 +143,13 @@ async function build() {
     throw new Error(`Paseo build output already exists without ${stampName}: ${output}`);
   }
 
+  signal.throwIfAborted();
   const scratch = await mkdtemp(join(tmpdir(), 'ltcook-paseo-web-'));
   let stage;
+  let failure;
   try {
     await run(
+      signal,
       'curl',
       [
         '-fsSL',
@@ -88,8 +163,8 @@ async function build() {
       throw new Error('Paseo source archive checksum mismatch');
     }
     const source = join(scratch, `paseo-${revision}`);
-    await run('tar', ['-xzf', 'source.tar.gz'], scratch);
-    await run('git', ['apply', ...patches.map((patch) => fileURLToPath(patch))], source);
+    await run(signal, 'tar', ['-xzf', 'source.tar.gz'], scratch);
+    await run(signal, 'git', ['apply', ...patches.map((patch) => fileURLToPath(patch))], source);
     const env = {
       ...process.env,
       CI: '1',
@@ -99,19 +174,21 @@ async function build() {
       PASEO_WEB_PLATFORM: 'web',
     };
     await run(
+      signal,
       'npm',
       ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
       source,
       env,
     );
-    await run('npm', ['run', 'postinstall'], source, env);
+    await run(signal, 'npm', ['run', 'postinstall'], source, env);
     await run(
+      signal,
       process.execPath,
       ['packages/protocol/scripts/generate-validation-aot.mjs'],
       source,
       env,
     );
-    await run('npm', ['run', 'build:daemon-web-ui'], source, env);
+    await run(signal, 'npm', ['run', 'build:daemon-web-ui'], source, env);
 
     const assets = join(source, 'packages', 'server', 'dist', 'server', 'web-ui');
     if (!(await stat(join(assets, 'index.html'))).size) {
@@ -122,13 +199,47 @@ async function build() {
     await cp(assets, stage, { recursive: true });
     await cp(join(source, 'LICENSE'), join(stage, 'paseo-LICENSE.txt'));
     await writeFile(join(stage, stampName), stamp);
+    signal.throwIfAborted();
     if (currentStamp) await rm(output, { recursive: true, force: true });
     await rename(stage, output);
     console.log(`Built patched Paseo ${version} web UI at ${output}`);
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    if (stage) await rm(stage, { recursive: true, force: true });
-    await rm(scratch, { recursive: true, force: true });
+    const directories = stage ? [stage] : [];
+    if (
+      failure instanceof BuildProcessStillRunning ||
+      (failure && process.env.LTCOOK_PASEO_KEEP_SCRATCH === '1')
+    ) {
+      console.error(`Paseo build scratch retained at ${scratch}`);
+    } else {
+      directories.push(scratch);
+    }
+    await cleanBuildDirectories(directories, failure !== undefined);
   }
 }
 
-await build();
+const cancellation = new AbortController();
+function cancelBuild(signal, exitCode) {
+  if (cancellation.signal.aborted) return;
+  process.exitCode = exitCode;
+  cancellation.abort(new Error(`Paseo build cancelled by ${signal}`));
+}
+const interrupt = () => cancelBuild('SIGINT', 130);
+const terminate = () => cancelBuild('SIGTERM', 143);
+if (managesBuildGroups) {
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', terminate);
+}
+try {
+  await build(cancellation.signal);
+} catch (error) {
+  if (error !== cancellation.signal.reason) throw error;
+  console.error(error.message);
+} finally {
+  if (managesBuildGroups) {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', terminate);
+  }
+}
