@@ -9,6 +9,7 @@ import {
   worktreeRetirementRunner,
 } from '../../../runtime/src/integrations/deliver-runtime.js';
 import { worktreeIncarnation } from '../../../runtime/src/integrations/pass-worktree-preparation.js';
+import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import type {
   DeliverBinding,
   DeliverRecord,
@@ -64,6 +65,13 @@ test('native retirement preserves the branch and restores staged and working cha
   const f = await fixture();
   try {
     await symlink('tracked.txt', path.join(f.checkout, 'link'));
+    const processReports = new SessionWorktrees(process.env.PATH ?? '');
+    const request = { agentId: 'native', workspaceRoot: f.repositoryRoot };
+    await processReports.register(request, f.checkout);
+    expect((await processReports.read(request)).resolution).toMatchObject({
+      kind: 'assigned',
+      path: f.checkout,
+    });
     const status = f.gitAt(f.checkout, 'status', '--porcelain', '--ignored');
     const staged = f.gitAt(f.checkout, 'diff', '--cached', '--binary');
     const unstaged = f.gitAt(f.checkout, 'diff', '--binary');
@@ -84,6 +92,12 @@ test('native retirement preserves the branch and restores staged and working cha
     expect(archive.startsWith(f.root + path.sep)).toBe(true);
     expect(f.git('worktree', 'list', '--porcelain')).not.toContain(f.checkout);
     await expect(realpath(f.checkout)).rejects.toThrow();
+    expect((await processReports.read(request)).resolution.kind).toBe('invalid');
+    await processReports.clear(request, f.checkout);
+    expect((await processReports.read(request)).resolution).toMatchObject({
+      kind: 'original',
+      path: f.repositoryRoot,
+    });
     expect(JSON.parse(await readFile(path.join(archive, 'manifest.json'), 'utf8'))).toMatchObject({
       checkout: f.checkout,
       revision: result.revision,
@@ -266,6 +280,74 @@ test('managed abandonment keeps the association on failure and records it only a
     expect(f.git('rev-parse', binding.branch)).toBe(binding.baseRevision);
     expect(record.outcome.retirement).toEqual(finished.retirement);
     expect((await recover()).retirement).toEqual(finished.retirement);
+  } finally {
+    await f.cleanUp();
+  }
+});
+
+test('intent to add cannot silently become a staged empty file', async () => {
+  const f = await fixture();
+  try {
+    f.gitAt(f.checkout, 'add', '-N', 'untracked.txt');
+    const before = f.gitAt(f.checkout, 'status', '--porcelain', '--ignored');
+    const result = await f.retire();
+    expect(result).toMatchObject({
+      removed: false,
+      blocker: 'The archived patch does not reproduce the staged changes.',
+    });
+    expect(f.gitAt(f.checkout, 'status', '--porcelain', '--ignored')).toBe(before);
+  } finally {
+    await f.cleanUp();
+  }
+});
+
+test('losing the original Git registration during retirement keeps the verified staged archive', async () => {
+  const f = await fixture();
+  try {
+    let calls = 0;
+    const result = await f.retire({
+      async run(input) {
+        if (input.args.includes('worktree') && input.args.includes('list') && ++calls === 2)
+          f.git('worktree', 'prune', '--expire', 'now');
+        return f.run(input);
+      },
+    });
+    expect(result.removed).toBe(false);
+    expect(result.blocker).toContain('archive was kept');
+    expect(result.archive).toBeDefined();
+    await expect(realpath(f.checkout)).rejects.toThrow();
+    expect(await readFile(path.join(result.archive!, 'staged.patch'), 'utf8')).toContain('+staged');
+    expect(await readFile(path.join(result.archive!, 'checkout', 'tracked.txt'), 'utf8')).toBe(
+      'unstaged\n',
+    );
+  } finally {
+    await f.cleanUp();
+  }
+});
+
+test('Git cannot overwrite the linked index during checked removal', async () => {
+  const f = await fixture();
+  try {
+    const index = f.gitAt(f.checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+    let checked = false;
+    const result = await f.retire({
+      async run(input) {
+        if (input.args.includes('worktree') && input.args.includes('remove')) {
+          const competing = spawnSync('git', ['read-tree', 'HEAD'], {
+            cwd: f.repositoryRoot,
+            env: { ...process.env, GIT_INDEX_FILE: index },
+            encoding: 'utf8',
+          });
+          expect(competing.status).not.toBe(0);
+          expect(competing.stderr).toContain('index.lock');
+          checked = true;
+        }
+        return f.run(input);
+      },
+    });
+    expect(checked).toBe(true);
+    expect(result.removed).toBe(true);
+    await expect(realpath(index + '.lock')).rejects.toThrow();
   } finally {
     await f.cleanUp();
   }

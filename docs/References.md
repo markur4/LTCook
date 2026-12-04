@@ -811,7 +811,7 @@ the original registration. The archive retains working files, deletions,
 symbolic links, untracked and ignored contents, and `manifest.json`. Both
 entries report the archive path, branch, revision, removal result and any
 blocker. A checkout must be attached to a branch. The operation refuses
-conflicts, in-progress Git operations, nested Git metadata, hard links,
+conflicts, intent-to-add entries, in-progress Git operations, nested Git metadata, hard links,
 special files, and trees above 50,000 entries or 512 MiB of file contents.
 Keep the checkout idle through retirement.
 
@@ -821,7 +821,7 @@ For recovery after successful retirement, read the revision from
 From the recovery checkout, run `git read-tree REVISION` and, if the archive's
 `staged.patch` is nonempty, use `git apply --cached ABSOLUTE_PATCH_PATH`.
 Copy the contents of the archive's `checkout/` into the recovery checkout,
-preserving modes and symlinks. Check staged and unstaged status before
+preserving modes and symlinks and excluding its `.git` marker. Check staged and unstaged status before
 continuing. The archive can contain private ignored files. Keep it local.
 
 On a confirmed Git removal failure the helper restores the original path
@@ -831,6 +831,9 @@ An interrupted move can leave `git-link` beside `checkout/`. If Git still
 lists the original checkout and its path is vacant, restore that marker as
 `checkout/.git` and move the directory back to its original path. If Git has
 already unregistered the checkout, use the new-checkout recovery procedure.
+If interrupted after taking Git’s index lock, remove only the original
+linked checkout’s `index.lock` whose full contents match the manifest’s
+`indexLockToken`, after confirming the retirement process has exited.
 
 #### File exploration
 

@@ -14,7 +14,7 @@ import {
 import path from 'node:path';
 import { isWithin } from '../path-containment.js';
 import type { OperationalCommandRunner } from '../operations/process.js';
-import { listGitWorktrees } from '../repository/providers/git.js';
+import { parseGitWorktrees, type GitWorktree } from '../repository/providers/git.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
 import { worktreeIncarnation } from './pass-worktree-preparation.js';
 
@@ -48,6 +48,32 @@ async function writeReceipt(file: string, value: string) {
   } finally {
     await descriptor.close();
   }
+}
+
+async function lockIndex(index: string, token: string) {
+  const file = `${index}.lock`;
+  const descriptor = await open(file, 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'EEXIST') throw new Error('The checkout Git index is locked.');
+    throw error;
+  });
+  const held = await descriptor.stat({ bigint: true });
+  const release = async () => {
+    if (!(await exists(file))) return;
+    const current = await lstat(file, { bigint: true });
+    if (current.dev !== held.dev || current.ino !== held.ino)
+      throw new Error('The Git index lock changed identity.');
+    await unlink(file);
+  };
+  try {
+    await descriptor.writeFile(token);
+    await descriptor.sync();
+  } catch (error) {
+    await release();
+    throw error;
+  } finally {
+    await descriptor.close();
+  }
+  return release;
 }
 
 async function fingerprint(root: string, signal: AbortSignal) {
@@ -139,7 +165,9 @@ export async function archiveAndRetireWorktree(input: {
   let moved = false;
   let gitLinkMoved = false;
   let removeStarted = false;
-  let registered: (() => Promise<boolean>) | undefined;
+  let observeRegistration: ((abort: AbortSignal) => Promise<GitWorktree[]>) | undefined;
+  let originalAdminIsIntact: (() => Promise<boolean>) | undefined;
+  let unlockIndex: (() => Promise<void>) | undefined;
 
   try {
     const repositoryRoot = await realpath(input.repositoryRoot);
@@ -152,9 +180,32 @@ export async function archiveAndRetireWorktree(input: {
     )
       throw new Error('Choose a linked checkout and run retirement from outside it.');
 
+    async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, abort = signal) {
+      const completed = await run({
+        command: 'git',
+        args: ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=true', ...args],
+        cwd,
+        env,
+        signal: abort,
+        maxOutputBytes: 16 * 1024 * 1024,
+      });
+      if (completed.code !== 0) throw new Error(`Git ${args.slice(0, 2).join(' ')} failed.`);
+      return completed.stdout;
+    }
+
     const workspace = await openRepositoryWorkspace(repositoryRoot);
-    const list = (abort: AbortSignal) => listGitWorktrees(workspace, process.env.PATH ?? '', abort);
-    const entries = await list(signal);
+    observeRegistration = async (abort) => {
+      await workspace.assertUnchanged();
+      const output = await git(
+        repositoryRoot,
+        ['worktree', 'list', '--porcelain', '-z'],
+        undefined,
+        abort,
+      );
+      await workspace.assertUnchanged();
+      return parseGitWorktrees(output);
+    };
+    const entries = await observeRegistration(signal);
     const matches = entries.filter((entry) => entry.path === checkout);
     const [entry] = matches;
     if (
@@ -177,19 +228,6 @@ export async function archiveAndRetireWorktree(input: {
     result.revision = entry.head;
     result.branch = entry.branch;
 
-    async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
-      const completed = await run({
-        command: 'git',
-        args: ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=true', ...args],
-        cwd,
-        env,
-        signal,
-        maxOutputBytes: 16 * 1024 * 1024,
-      });
-      if (completed.code !== 0) throw new Error(`Git ${args.slice(0, 2).join(' ')} failed.`);
-      return completed.stdout;
-    }
-
     const gitPath = async (cwd: string, target: string) =>
       (await git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', target])).trimEnd();
     const [gitDirectory, commonDirectory, index, top] = await Promise.all([
@@ -199,22 +237,29 @@ export async function archiveAndRetireWorktree(input: {
       git(repositoryRoot, ['rev-parse', '--show-toplevel']),
     ]);
     const common = commonDirectory.trimEnd();
+    const adminIncarnation = worktreeIncarnation(gitDirectory);
     if (
       top.trimEnd() !== repositoryRoot ||
       gitDirectory !== path.dirname(index) ||
       path.dirname(gitDirectory) !== path.join(common, 'worktrees') ||
-      (await realpath(gitDirectory)) !== gitDirectory ||
+      !adminIncarnation ||
       (input.expected?.gitDirectory && input.expected.gitDirectory !== common)
     )
       throw new Error('Checkout does not have the expected linked Git directory.');
+
+    const hadIndex = await exists(index);
+    originalAdminIsIntact = async () =>
+      worktreeIncarnation(gitDirectory) === adminIncarnation &&
+      (await exists(path.join(gitDirectory, 'HEAD'))) &&
+      (!hadIndex || (await exists(index)));
 
     const readStaged = (cwd = checkout, env?: NodeJS.ProcessEnv) =>
       git(cwd, ['ls-files', '--stage', '-z'], env);
     const readFlags = (cwd = checkout, env?: NodeJS.ProcessEnv) =>
       git(cwd, ['ls-files', '-v', '-z'], env);
     const hasOperation = async () => {
+      if (!unlockIndex && (await exists(`${index}.lock`))) return true;
       for (const name of [
-        'index.lock',
         'HEAD.lock',
         'MERGE_HEAD',
         'CHERRY_PICK_HEAD',
@@ -241,6 +286,7 @@ export async function archiveAndRetireWorktree(input: {
     const patch = await git(checkout, [
       'diff',
       '--cached',
+      '--ita-invisible-in-index',
       '--binary',
       '--full-index',
       '--no-ext-diff',
@@ -253,6 +299,7 @@ export async function archiveAndRetireWorktree(input: {
       '--',
     ]);
     archive = await mkdtemp(path.join(path.dirname(checkout), '.ltcook-worktree-archive-'));
+    const indexLockToken = `LTCook worktree retirement ${path.basename(archive)}\n`;
     const patchFile = path.join(archive, 'staged.patch');
     const scratchIndex = path.join(archive, 'verify-index');
     await writeReceipt(patchFile, patch);
@@ -266,14 +313,18 @@ export async function archiveAndRetireWorktree(input: {
     await writeReceipt(
       path.join(archive, 'manifest.json'),
       JSON.stringify(
-        { checkout, revision: entry.head, branch: entry.branch, fingerprint: before },
+        {
+          checkout,
+          revision: entry.head,
+          branch: entry.branch,
+          fingerprint: before,
+          indexLockToken,
+        },
         null,
         2,
       ) + '\n',
     );
 
-    registered = async () =>
-      (await list(AbortSignal.timeout(10_000))).some((candidate) => candidate.path === checkout);
     // > The original directory is the preserved copy. Open handles can still write
     // > to it after the rename, without writing into anything Git will remove.
     if (input.beforeMove && !(await input.beforeMove()))
@@ -291,14 +342,8 @@ export async function archiveAndRetireWorktree(input: {
     const savedCheckout = path.join(archive, 'checkout');
     await rename(checkout, savedCheckout);
     moved = true;
-    const originalIndex = { GIT_INDEX_FILE: index };
     if (
       worktreeIncarnation(savedCheckout) !== incarnation ||
-      (await readStaged(repositoryRoot, originalIndex)) !== staged ||
-      (await readFlags(repositoryRoot, originalIndex)) !== flags ||
-      (await git(repositoryRoot, ['rev-parse', `refs/heads/${entry.branch}`])).trimEnd() !==
-        entry.head ||
-      (await hasOperation()) ||
       (await fingerprint(savedCheckout, signal)) !== before ||
       (await exists(checkout))
     )
@@ -306,9 +351,34 @@ export async function archiveAndRetireWorktree(input: {
 
     await rename(path.join(savedCheckout, '.git'), path.join(archive, 'git-link'));
     gitLinkMoved = true;
+    if (!(await originalAdminIsIntact()))
+      throw new Error('The original Git worktree metadata disappeared or changed identity.');
+    // > The original path cannot start another checkout command now. Hold Git's
+    // > index lock briefly to fence commands that already resolved the admin directory.
+    unlockIndex = await lockIndex(index, indexLockToken);
+    const originalIndex = { GIT_INDEX_FILE: index };
+    const observed = (await observeRegistration(signal)).filter(
+      (candidate) => candidate.path === checkout,
+    );
+    if (
+      observed.length !== 1 ||
+      observed[0]?.head !== entry.head ||
+      observed[0]?.branch !== entry.branch ||
+      (await readStaged(repositoryRoot, originalIndex)) !== staged ||
+      (await readFlags(repositoryRoot, originalIndex)) !== flags ||
+      (await hasOperation()) ||
+      !(await originalAdminIsIntact()) ||
+      (await exists(checkout))
+    )
+      throw new Error('The linked checkout or its index changed during preservation.');
     removeStarted = true;
     await git(repositoryRoot, ['worktree', 'remove', '--', checkout]);
-    if ((await registered()) || (await exists(checkout)))
+    if (
+      (await observeRegistration(AbortSignal.timeout(10_000))).some(
+        (candidate) => candidate.path === checkout,
+      ) ||
+      (await exists(checkout))
+    )
       throw new Error('Git did not confirm removal of the linked checkout.');
     return { ...result, archive, removed: true };
   } catch (error) {
@@ -319,13 +389,28 @@ export async function archiveAndRetireWorktree(input: {
     // > Restore the original checkout on a confirmed failure. If its path was
     // > reused or Git state is uncertain, keep the preserved directory intact.
     try {
+      await unlockIndex?.();
       if (moved) {
         const originalPath = path.resolve(input.checkout);
-        if (removeStarted && !(await registered?.())) {
-          result.removed = !(await exists(originalPath));
+        const registered = (await observeRegistration?.(AbortSignal.timeout(10_000)))?.filter(
+          (candidate) => candidate.path === originalPath,
+        );
+        if (!registered?.length) {
+          result.removed =
+            removeStarted && registered?.length === 0 && !(await exists(originalPath));
+          result.blocker +=
+            ' Git no longer lists the original registration. The archive was kept for recovery.';
           return result;
         }
-        if (await exists(originalPath)) return result;
+        if (
+          registered.length !== 1 ||
+          !(await originalAdminIsIntact?.()) ||
+          (await exists(originalPath))
+        ) {
+          result.blocker +=
+            ' The original path or Git metadata could not be restored. The archive was kept for recovery.';
+          return result;
+        }
         const savedCheckout = path.join(archive, 'checkout');
         if (gitLinkMoved)
           await rename(path.join(archive, 'git-link'), path.join(savedCheckout, '.git'));

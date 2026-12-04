@@ -891,7 +891,7 @@ export class ManagedDelivery {
         );
         continue;
       }
-      if (kind === 'goal' || !existsSync(source)) continue;
+      if (preserveSources || kind === 'goal' || !existsSync(source)) continue;
       preparedDocument(
         {
           id: filename,
