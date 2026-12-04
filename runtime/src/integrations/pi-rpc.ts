@@ -450,9 +450,14 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
       if (!process.env.LTCOOK_EVAL_ARM || (!evaluation?.referencePath && !routineHosted))
         throw new Error('Hosted execution requires a qualified Paseo evaluation catalog.');
       configurePaseoHostedPiRuntime(modelRuntime, hostedEvaluation);
-    } else if (process.env.LTCOOK_EVAL_ARM)
+    } else if (
+      process.env.LTCOOK_EVAL_ARM ||
+      (evaluation && !managed && process.env.LTCOOK_EVAL_ENDPOINT)
+    ) {
+      // > The ordinary comparison agent has no managed binding, but uses the pinned
+      // > capture server in the disposable evaluation deployment.
       guardEvaluationModelRuntime(modelRuntime, process.env.LTCOOK_EVAL_ENDPOINT);
-    else {
+    } else {
       useCodexOpenAiAuth(modelRuntime);
       guardLocalModelRuntime(modelRuntime);
     }

@@ -229,6 +229,7 @@ async function qualifyComparison(input: {
       LTCOOK_PI_AUTH_DIR: environment.LTCOOK_PI_AUTH_DIR!,
       PI_CODING_AGENT_DIR: environment.PI_CODING_AGENT_DIR!,
       PI_OFFLINE: '1',
+      LTCOOK_EVAL_ENDPOINT: fixture.endpoint,
     },
     background: true,
   });
