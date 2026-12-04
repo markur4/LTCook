@@ -111,7 +111,7 @@ function parseStatus(output: string, prefix: string) {
   return { changedFiles, untrackedFiles };
 }
 
-function parseWorktrees(output: string): GitWorktree[] {
+export function parseGitWorktrees(output: string): GitWorktree[] {
   const entries: GitWorktree[] = [];
   let entry: GitWorktree | undefined;
   for (const field of output.split('\0')) {
@@ -186,7 +186,7 @@ export async function listGitWorktrees(
   );
   if (code !== 0) throw new Error('Git could not list the registered worktrees');
   await workspace.assertUnchanged();
-  return parseWorktrees(stdout);
+  return parseGitWorktrees(stdout);
 }
 
 function parseBaseChanges(output: string) {
@@ -455,7 +455,7 @@ export async function readGit(
     status.changedFiles = changedFiles;
     status.untrackedFiles = untrackedFiles;
   }
-  const worktreeEntries = parseWorktrees(worktrees ?? '');
+  const worktreeEntries = parseGitWorktrees(worktrees ?? '');
   value.worktrees = worktreeEntries.length;
 
   if (detailed || includeWorktreePaths) {

@@ -63,7 +63,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         auxiliary = bool(
             (
                 runtime_arguments
-                and runtime_arguments[0] in {"model-launch", "service-action"}
+                and runtime_arguments[0]
+                in {"model-launch", "service-action", "worktree-retire"}
             )
             or {"--help", "-h", "--version"}.intersection(runtime_arguments)
         )

@@ -1,8 +1,10 @@
+import { existsSync } from 'node:fs';
 import { devNull } from 'node:os';
 import path from 'node:path';
 import type { ManagedDelivery } from '../core/managed-delivery.js';
 import { createDeliverTransport } from './deliver-transport.js';
 import { worktreeIncarnation } from './pass-worktree-preparation.js';
+import { archiveAndRetireWorktree } from './worktree-retirement.js';
 import {
   createDeliverService,
   type DeliverBinding,
@@ -75,6 +77,12 @@ export async function runDeliverCommand(
     command: executable,
     env: { ...env, ...input.env, PATH: executablePath },
   });
+}
+
+export function worktreeRetirementRunner(repositoryRoot: string, checkout: string) {
+  // > Once preservation moves the checkout, its old path is unavailable to the runner.
+  return (input: OperationalCommandInput) =>
+    runDeliverCommand(input, existsSync(checkout) ? [repositoryRoot, checkout] : [repositoryRoot]);
 }
 
 async function git(cwd: string, args: string[], signal: AbortSignal) {
@@ -356,40 +364,48 @@ export function managedDeliverTool(
       controller().recordDeliverIntegration(binding, proof);
     },
     cleanup: completeLocalCleanup,
-    async cleanupAbandoned(binding, signal) {
+    async cleanupAbandoned(binding, signal, previous) {
       const owner = controller();
       if (binding.worktreeRetired) {
-        await owner.finishAbandonedCheckout(binding);
-        return true;
+        try {
+          await owner.finishAbandonedCheckout(binding);
+          const { blocker: _blocker, ...receipt } = previous ?? { removed: true };
+          return { ...receipt, removed: true, associationReleased: true };
+        } catch {
+          return {
+            ...previous,
+            removed: previous?.removed ?? false,
+            blocker: 'Managed checkout release could not be confirmed.',
+          };
+        }
       }
-      if (!(await owner.requireAbandonedCheckoutIdle(binding))) return false;
-      const branch = await git(binding.worktree, ['symbolic-ref', '--quiet', 'HEAD'], signal);
-      if (branch.code || branch.stdout.trim() !== `refs/heads/${binding.branch}`) return false;
-      const tracked = await git(
-        binding.worktree,
-        ['ls-files', '-z', '--', 'agents/draft-pr/'],
+      if (!binding.worktreeIncarnation || !(await owner.requireAbandonedCheckoutIdle(binding)))
+        return { removed: false, blocker: 'The managed checkout is not eligible for release.' };
+      // > Core files its workflow documents separately. Leave their original bytes for the archive.
+      owner.retireDeliverDocuments(binding, true);
+      const retirement = await archiveAndRetireWorktree({
+        repositoryRoot: binding.repositoryRoot,
+        checkout: binding.worktree,
+        expected: {
+          incarnation: binding.worktreeIncarnation,
+          branch: binding.branch,
+          gitDirectory: binding.gitDirectory,
+        },
         signal,
-      );
-      if (tracked.code) return false;
-      owner.retireDeliverDocuments(
-        binding,
-        new Set(tracked.stdout.split('\0').map((file) => file.slice('agents/draft-pr/'.length))),
-      );
-      const clean = await git(
-        binding.worktree,
-        ['status', '--porcelain', '--untracked-files=all', '--ignored=matching'],
-        signal,
-      );
-      if (clean.code || clean.stdout || !(await owner.requireAbandonedCheckoutIdle(binding)))
-        return false;
-      const removed = await git(
-        binding.repositoryRoot,
-        ['worktree', 'remove', '--', binding.worktree],
-        signal,
-      );
-      if (removed.code !== 0) return false;
-      await owner.finishAbandonedCheckout(binding);
-      return true;
+        beforeMove: () => owner.requireAbandonedCheckoutIdle(binding),
+        run: worktreeRetirementRunner(binding.repositoryRoot, binding.worktree),
+      });
+      if (!retirement.removed) return retirement;
+      try {
+        await owner.finishAbandonedCheckout(binding);
+        return { ...retirement, associationReleased: true };
+      } catch {
+        return {
+          ...retirement,
+          associationReleased: false,
+          blocker: 'Managed checkout release could not be confirmed.',
+        };
+      }
     },
     recoverCleanup: (binding, proof, signal) => completeLocalCleanup(binding, proof, signal, true),
   });
