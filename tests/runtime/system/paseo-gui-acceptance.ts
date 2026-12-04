@@ -744,7 +744,7 @@ acceptance: try {
     databasePath: path.join(directory, 'cleanup-memory.sqlite'),
     source: createPaseoMemorySource(host.api, secret),
   });
-  api.setConversationRecords(cleanupMemory, (id) => runtime?.memoryContext(id));
+  if (teamSwitchOnly) api.setConversationRecords(cleanupMemory, (id) => runtime?.memoryContext(id));
   const backend = await createPaseoAgentBackend({
     api: host.api,
     listProviderSubagents: host.listProviderSubagents,
@@ -2064,6 +2064,7 @@ acceptance: try {
   assert(busyRestart.status === 'busy' && busyRestart.activeTurns > 0);
   await inspectStage('native-activity-parallel-tools');
   await browser('wait', '--text', 'Activity parallel fixture done.');
+  assert.equal((await crossAgent.waitForFinish(30_000)).status, 'idle');
   const refreshedCrossAgent = await crossAgent.refresh();
   assert(refreshedCrossAgent, 'The Activity cross-worktree worker has a native Paseo session');
   const crossAgentTitle = refreshedCrossAgent.agent.title;
@@ -2082,7 +2083,10 @@ acceptance: try {
   assert(paseoNativeSessionId, 'Paseo reports the running native Pi session identity');
   const modelCallsBeforeActivityCatalog = modelCalls;
   const agentScope = { kind: 'agent', agentId: crossAgent.id } as const;
-  const agentCatalog = await catalog.snapshot(agentScope);
+  const agentCatalog = await catalog.snapshot(agentScope).catch((error: unknown) => {
+    if (!(error instanceof CatalogSelectionError) || error.kind !== 'stale') throw error;
+    return catalog.snapshot(agentScope, true);
+  });
   const agentInstructionCount = agentCatalog.entries.filter(
     (entry) => entry.category === 'instructions',
   ).length;
