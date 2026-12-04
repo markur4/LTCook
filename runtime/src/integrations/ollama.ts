@@ -311,7 +311,7 @@ export async function ollamaChat(
     throw new Error(
       'Configure a summarizer model and a keep-alive value of -1 or nonnegative seconds.',
     );
-  await settings.prepareModel?.(endpoint.origin, modelName, signal);
+  await settings.prepareModel?.(settings.endpoint, modelName, signal);
   const timeout = AbortSignal.timeout(CHAT_TIMEOUT_MS);
   const bounded = AbortSignal.any([signal, timeout]);
   const request = async (think: boolean | undefined) => {

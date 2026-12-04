@@ -35,3 +35,12 @@ test('a failed preparation can be retried', async () => {
   await expect(prepare(endpoint, 'fixture', signal())).resolves.toBeUndefined();
   expect(attempts).toBe(2);
 });
+
+test('preparation retains the explicit default loopback port', async () => {
+  const calls: string[] = [];
+  const prepare = createOllamaModelPreparation(async (endpoint) => {
+    calls.push(endpoint);
+  });
+  await prepare('http://127.0.0.1:80/', 'fixture', signal());
+  expect(calls).toEqual(['http://127.0.0.1:80']);
+});

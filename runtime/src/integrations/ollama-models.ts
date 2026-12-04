@@ -54,7 +54,8 @@ export function createOllamaModelPreparation(prepare = runPreparation) {
   const acquisitions = new Map<string, Acquisition>();
   return async (endpoint: string, model: string, signal: AbortSignal): Promise<void> => {
     signal.throwIfAborted();
-    const origin = ollamaEndpoint(endpoint).origin;
+    const url = ollamaEndpoint(endpoint);
+    const origin = url.protocol + '//' + url.hostname + ':' + (url.port || '80');
     const tag = model.trim();
     const canonical = tag.split('/').at(-1)?.includes(':') ? tag : tag + ':latest';
     const key = JSON.stringify([origin, canonical]);
