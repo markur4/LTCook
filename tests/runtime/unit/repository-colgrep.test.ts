@@ -555,19 +555,22 @@ test('disabled ColGREP reports unavailable without starting an index and retains
       expect(result.value.status).toBe('unavailable');
       expect(provider.isIndexingEnabled()).toBe(false);
       const search = createRepoSearchTool(provider, {
-        search: async () => ({
-          provider: 'ripgrep',
-          value: {
-            kind: 'exhaustive',
-            status: 'ready',
-            hits: [{ path: 'hello.ts', startLine: 1, endLine: 1, excerpt: line }],
-          },
-          diagnostics: [],
-          freshness: 'current',
-          capturedAt: new Date().toISOString(),
-          partial: false,
-          truncated: false,
-        }),
+        search: async (_workspace, request) => {
+          expect(request).toMatchObject({ query: 'greeting', mode: 'literal' });
+          return {
+            provider: 'ripgrep',
+            value: {
+              kind: 'exhaustive',
+              status: 'ready',
+              hits: [{ path: 'hello.ts', startLine: 1, endLine: 1, excerpt: line }],
+            },
+            diagnostics: [],
+            freshness: 'current',
+            capturedAt: new Date().toISOString(),
+            partial: false,
+            truncated: false,
+          };
+        },
       });
       const lexical = await search.search(
         workspace,
