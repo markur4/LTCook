@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { clearTimeout, setTimeout } from 'node:timers';
 import type { TeamDefinition, TeamMember, TeamPackage } from '../team-api/index.js';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type {
@@ -134,7 +133,6 @@ export class SessionTeamChanges {
       retry.timer = undefined;
       this.wake(sessionId);
     }, 1000 * retry.attempts);
-    retry.timer.unref();
     this.releaseRetries.set(sessionId, retry);
   }
 
