@@ -634,7 +634,7 @@ Recovery reconciles saved bindings with native agents before dispatching work.
 An uncertain external outcome is a blocker, not permission to resend an action.
 A restart does not mint approvals or silently replace the selected team.
 
-Coordination schema version 4 is a prototype breaking replacement. The runtime
+Coordination schema version 5 is a prototype breaking replacement. The runtime
 creates its schema only in a new empty store and rejects incompatible
 databases before modifying them. Select a fresh `runtime.database` under AppRC
 state when starting a new store. No conversion, compatibility layer or

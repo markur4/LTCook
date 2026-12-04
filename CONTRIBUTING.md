@@ -321,10 +321,16 @@ eligible bookkeeping merges.
 
 # Working conventions
 
-LTCook is a prototype. Prefer clean breaking replacements: remove superseded code,
-formats and caches. Do not add migration code, compatibility readers, aliases or
-dual implementations. Reject unsupported saved state unchanged and give explicit
-reset or reinstall guidance.
+LTCook is a prototype. Prefer clean replacements and remove superseded code,
+formats and caches. For each versioned persisted format, maintain only a migration
+from its immediately preceding format version to the current version. Replace
+that migration when the format changes again; do not retain migration chains or
+compatibility readers. Preserve data on failure and reject older or otherwise
+unsupported saved state unchanged with explicit recovery guidance. Do not add
+aliases or dual implementations to maintain old APIs or installer paths.
+
+Existing formats do not acquire a migration merely from this policy. Until a
+migration is implemented, continue to reject incompatible saved state unchanged.
 
 Reinstall local LTCook instances as clean installations. Retire the old
 program, installation authority, and runtime state. Uninstall can explicitly
