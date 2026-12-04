@@ -88,6 +88,7 @@ type TransitionDependencies = {
     onArchived: (binding: NativeBinding) => void,
   ): Promise<void>;
   changed(session: Session, applied: boolean): void;
+  released(session: Session): void;
 };
 
 function selection(teamId: string | null): TeamSelection {
@@ -351,6 +352,7 @@ export class SessionTeamChanges {
           releasePending: undefined,
           blockers: change.blockers.filter(({ reason }) => reason !== releaseFailed),
         });
+        if (change.state === 'applied') this.deps.released(session);
       } catch {
         this.update(session, change, {
           blockers: [
@@ -376,6 +378,17 @@ export class SessionTeamChanges {
             { reason: native.supported ? 'The Paseo host is unavailable.' : native.reason },
           ],
         });
+        return;
+      }
+      // Establish history access before holding admission. Check it again inside the reservation.
+      const preflight = await this.deps
+        .retirementBlockers(session, native.owner)
+        .catch(() => [
+          { reason: 'Paseo could not verify that the outgoing members can be archived.' },
+        ]);
+      if (this.stopped || this.latest(session.id)?.state !== 'queued') return;
+      if (preflight.length) {
+        this.update(session, change, { blockers: preflight });
         return;
       }
       const activeAgentIds = () =>
@@ -512,7 +525,9 @@ export class SessionTeamChanges {
         this.deps.changed(applied, true);
       }
       await host.release(reservationId);
-      this.update(this.store.getSession(session.id), change, { releasePending: undefined });
+      const currentSession = this.store.getSession(session.id);
+      this.update(currentSession, change, { releasePending: undefined });
+      if (change.state === 'applied') this.deps.released(currentSession);
     } catch (error) {
       if (this.stopped) return;
       const current = this.latest(session.id) ?? change;

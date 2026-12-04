@@ -357,9 +357,13 @@ export class RuntimeController implements RuntimeControllerContract {
         if (applied) {
           this.sessions.set(session.id, session);
           this.initializedSessions.delete(session.id);
+          void this.initializeSession(session, false).catch(() => {
+            this.emit({ type: 'session.team.initialization.failed', sessionId: session.id });
+          });
         }
         this.emit({ type: 'session.team.changed', sessionId: session.id });
       },
+      released: (session) => this.scheduler.wake(session),
     });
     this.scheduler = new PassScheduler(this.store, {
       isClosed: () => this.closed,
@@ -368,6 +372,7 @@ export class RuntimeController implements RuntimeControllerContract {
       deliverAssignment: (assignment) => this.deliverAssignment(assignment),
       emit: (event) => this.emit(event),
       canDispatch: (session, task) =>
+        this.initializedSessions.has(session.id) &&
         !this.teamChanges.dispatchHeld(session.id) &&
         this.goalDispatchAllowed(session.id, task.passId) &&
         this.canDispatchBugFix(session, task),
@@ -413,7 +418,8 @@ export class RuntimeController implements RuntimeControllerContract {
       beforeAdvance: async (session) => {
         await this.teamChanges.beforeDispatch(session.id);
         session = this.session(session.id);
-        if (this.teamChanges.dispatchHeld(session.id)) return session;
+        if (!this.initializedSessions.has(session.id) || this.teamChanges.dispatchHeld(session.id))
+          return session;
         await this.reconcileGoal(session);
         for (const plan of this.planning.list(session.id))
           if (plan.stage === 'approved') await this.scheduleExecution(session, plan);
@@ -2256,7 +2262,7 @@ Task to register: ${input.description}`,
     }
   }
 
-  private async initializeSession(session: Session): Promise<void> {
+  private async initializeSession(session: Session, waitForScheduling = true): Promise<void> {
     if (this.initializedSessions.has(session.id)) return;
     const pending = this.initializingSessions.get(session.id);
     if (pending !== undefined) return pending;
@@ -2267,7 +2273,8 @@ Task to register: ${input.description}`,
       await this.recoverGoalAssignments(session);
       this.initializedSessions.add(session.id);
       this.emit({ type: 'session.initialized', sessionId: session.id });
-      await this.scheduler.schedule(session);
+      if (waitForScheduling) await this.scheduler.schedule(session);
+      else this.scheduler.wake(session);
       this.publication.queue(session.id);
     })();
     this.initializingSessions.set(session.id, initialization);

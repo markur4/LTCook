@@ -470,6 +470,7 @@ try {
   // > The previous physical model remains registered, as it does in an AppRC workspace.
   environment.LTCOOK_MODEL_SMART = 'fixture/replacement';
   await memory.close();
+  nativeUnavailable = true;
   await runtime.close();
   memory = startMemory();
   runtime = createController();
@@ -496,7 +497,6 @@ try {
     text: userRequirement,
     attachments: [{ text: pastedText }],
   });
-  nativeUnavailable = true;
   await leader.reload();
   assert.deepEqual(
     (await host.api.agents.ref(leaderId).refresh())?.agent.metadata?.['ltcook.resolved-model'],

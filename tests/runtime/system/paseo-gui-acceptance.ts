@@ -742,8 +742,9 @@ acceptance: try {
   });
   cleanupMemory = new ConversationRecords({
     databasePath: path.join(directory, 'cleanup-memory.sqlite'),
-    source: createPaseoMemorySource(host.api),
+    source: createPaseoMemorySource(host.api, secret),
   });
+  api.setConversationRecords(cleanupMemory, (id) => runtime?.memoryContext(id));
   const backend = await createPaseoAgentBackend({
     api: host.api,
     listProviderSubagents: host.listProviderSubagents,

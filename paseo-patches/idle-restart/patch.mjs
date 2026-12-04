@@ -358,8 +358,19 @@ function patchAgentManager(source, options) {
   source = addAtOpening(
     source,
     '    resumeAgentFromPersistence(handle, overrides, agentId, options, resumeOptions)',
-    `        const teamChange = teamTransitions.waitForAgent(agentId);
+    `        const teamChange = resumeOptions?.purpose === "history" ? undefined : teamTransitions.waitForAgent(agentId);
         if (teamChange) return teamChange.then(() => this.resumeAgentFromPersistence(handle, overrides, agentId, options, resumeOptions));`,
+  );
+  source = addAtOpening(
+    source,
+    '    closeAgent(agentId)',
+    `        const teamChange = teamTransitions.waitForAgent(agentId);
+        if (teamChange) return teamChange.then(() => this.closeAgent(agentId));`,
+  );
+  source = replaceOnce(
+    source,
+    '                    if (!agent.persistence?.sessionId)\n                        return false;\n                    // Block prompt admission',
+    '                    if (!agent.persistence?.sessionId || teamTransitions.waitForAgent(agent.id))\n                        return false;\n                    // Block prompt admission',
   );
   source = addAtOpening(
     source,
