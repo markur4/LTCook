@@ -785,3 +785,32 @@ test('the implicit hosted default discards workspace context before starting the
     else process.env.LTCOOK_INTERNAL_LOCAL_INFERENCE = prior;
   }
 });
+
+test('GPU readiness recognizes the canonical tag after preparing an untagged model', async () => {
+  const name = 'summary-fixture:latest';
+  const fetchSpy = spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ models: [] }))
+    .mockResolvedValueOnce(Response.json({ models: [{ name }] }))
+    .mockResolvedValueOnce(Response.json({ modelfile: 'fixture' }))
+    .mockResolvedValueOnce(Response.json({ done: true }))
+    .mockResolvedValueOnce(
+      Response.json({ models: [{ name, digest: 'resident-fixture', size_vram: 100 }] }),
+    );
+  try {
+    const prepare = async (_endpoint: string, model: string) => {
+      expect(model).toBe('summary-fixture');
+    };
+    await expect(
+      residentGpuModel(
+        'http://127.0.0.1:11434',
+        'summary-fixture',
+        new AbortController().signal,
+        undefined,
+        async () => ({ devices: [{ id: 'fixture', label: 'Fixture GPU' }] }),
+        prepare,
+      ),
+    ).resolves.toBe('resident-fixture');
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { modelTag } from './summarization-grader.js';
 import { ollamaEndpoint } from '../integrations/ollama.js';
 import { createOllamaDeviceCatalog } from '../integrations/ollama-devices.js';
 
@@ -22,6 +23,7 @@ export async function residentGpuModel(
   deviceCatalog = createOllamaDeviceCatalog(endpoint),
   prepare?: (endpoint: string, model: string, signal: AbortSignal) => Promise<void>,
 ): Promise<string | undefined> {
+  const expectedTag = modelTag(model);
   const request = async (route: string, timeout: number, body?: object): Promise<unknown> => {
     const response = await fetch(`${ollamaEndpoint(endpoint).origin}${route}`, {
       redirect: 'error',
@@ -41,7 +43,7 @@ export async function residentGpuModel(
     if (!result.success) return;
     return result.data.models.find(
       (entry) =>
-        entry.name === model &&
+        modelTag(entry.name) === expectedTag &&
         entry.size_vram > 0 &&
         (contextWindow === undefined || (entry.context_length ?? 0) >= contextWindow),
     )?.digest;
@@ -72,7 +74,11 @@ export async function residentGpuModel(
     const installed = z
       .object({ models: z.array(z.object({ name: z.string() })) })
       .safeParse(await request('/api/tags', 5000));
-    if (!installed.success || !installed.data.models.some(({ name }) => name === model)) return;
+    if (
+      !installed.success ||
+      !installed.data.models.some(({ name }) => modelTag(name) === expectedTag)
+    )
+      return;
     if (!(await inspectModel())) return;
     await request('/api/generate', 30_000, {
       model,
