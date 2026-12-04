@@ -153,7 +153,7 @@ function Diagnostics({
         ...(!fixedCases && scenario ? { scenario } : {}),
         ...(preset === 'paseo-comparison' ? { deterministicOnly: !hosted } : {}),
         ...(setup !== 'synthetic' && workspaceRoot ? { workspaceRoot } : {}),
-        ...(setup !== 'synthetic' && sessionId && teamId ? { sessionId } : {}),
+        ...(setup !== 'synthetic' && sessionId ? { sessionId } : {}),
       })) as { runId: string };
       setSelected(value.runId);
       setReport(undefined);
