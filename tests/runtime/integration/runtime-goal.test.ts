@@ -252,11 +252,25 @@ describe('Goal pursuit', () => {
     }
   });
 
-  test.each(['held acknowledgement', 'cold restart'])(
-    'Goal preserves reportless native settlement across %s and accepts a late report',
-    async (interruption) => {
+  test.each([
+    ['held acknowledgement', false],
+    ['held acknowledgement', true],
+    ['cold restart', false],
+  ] as const)(
+    'Goal preserves reportless native settlement across %s (No Team: %s)',
+    async (interruption, withoutTeam) => {
       const agents = new LifecycleAgents();
-      const f = await fixture(team, false, false, false, false, 'direct', agents);
+      const f = await fixture(
+        team,
+        false,
+        false,
+        false,
+        false,
+        'direct',
+        agents,
+        false,
+        withoutTeam,
+      );
       const { id } = f.snapshot.session;
       const user = { kind: 'user' } as const;
       let runtime = f.runtime;

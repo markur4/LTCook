@@ -1616,7 +1616,12 @@ try {
   }
   const queuedTurn = soloPi.run(queuedMessage, { timeoutMs: 20_000 });
   try {
-    await transition.reload(requestId, soloPi.id, soloNativeId);
+    await Promise.race([
+      Bun.sleep(125),
+      queuedTurn.then(() => {
+        throw new Error('The native turn finished before releasing the Team reservation');
+      }),
+    ]);
     assert(![...piTurnEntries.keys()].some((text) => text.includes(queuedMessage)));
     assert.equal((await soloPi.refresh())?.agent.runtimeInfo?.sessionId, soloNativeId);
   } finally {

@@ -61,6 +61,14 @@ let attachmentReachedPi = false;
 let modelCalls = 0;
 let expectedModel = 'test';
 let providerError: unknown;
+let holdTransition:
+  | {
+      requestId?: string;
+      entered: ReturnType<typeof Promise.withResolvers<void>>;
+      allowReload: Promise<void>;
+      allowReleaseReceipt: Promise<void>;
+    }
+  | undefined;
 let transitionProbe:
   | { model: string; marker: string; included?: RegExp; excluded?: RegExp; captured: string[] }
   | undefined;
@@ -243,9 +251,27 @@ try {
     environment,
     piCommand: path.join(root, 'runtime/dist/integrations/pi-rpc.js'),
   });
+  const nativeTransitions = host.teamTransitions;
+  assert(nativeTransitions, 'The fixture requires the authenticated Paseo Team transition route');
   const backend = await createPaseoAgentBackend({
     api: host.api,
-    teamTransitions: host.teamTransitions,
+    teamTransitions: {
+      ...nativeTransitions,
+      async reload(...args) {
+        const hold = holdTransition;
+        if (hold) {
+          hold.requestId = args[0];
+          hold.entered.resolve();
+          await hold.allowReload;
+        }
+        return nativeTransitions.reload(...args);
+      },
+      async release(requestId) {
+        const hold = holdTransition;
+        await nativeTransitions.release(requestId);
+        if (hold?.requestId === requestId) await hold.allowReleaseReceipt;
+      },
+    },
     listProviderSubagents: host.listProviderSubagents,
     python: 'unused-prepared-environment',
     runtimeApiUrl: endpoint,
@@ -604,6 +630,15 @@ try {
   );
   await writeFile(path.join(switchParent, 'AGENTS.md'), 'Use the inherited Team transition guide.');
   await writeFile(path.join(piHome, 'AGENTS.md'), 'Use the personal Team transition guide.');
+  await mkdir(path.join(switchWorkspace, '.pi'), { recursive: true });
+  await writeFile(
+    path.join(switchWorkspace, '.pi', 'SYSTEM.md'),
+    'Use the trusted project system prompt.',
+  );
+  await writeFile(
+    path.join(switchWorkspace, '.pi', 'APPEND_SYSTEM.md'),
+    'Use the trusted project append prompt.',
+  );
   for (const [location, skill] of [
     [path.join(piHome, 'skills'), 'fixture-personal-switch-skill'],
     [path.join(switchParent, '.agents', 'skills'), 'fixture-inherited-switch-skill'],
@@ -691,7 +726,44 @@ try {
     assert.equal(resumed?.runtimeInfo?.model, 'fixture/changed-by-user');
     assert.equal(resumed?.runtimeInfo?.thinkingOptionId, 'low');
   };
-  await change({ kind: 'none' }, 0);
+  const allowReload = Promise.withResolvers<void>();
+  const allowReleaseReceipt = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  holdTransition = {
+    entered,
+    allowReload: allowReload.promise,
+    allowReleaseReceipt: allowReleaseReceipt.promise,
+  };
+  const applying = change({ kind: 'none' }, 0);
+  let after;
+  try {
+    await Promise.race([
+      entered.promise,
+      applying.then(() => {
+        throw new Error('The Team was applied before the held native reload');
+      }),
+    ]);
+    const queued = runProbe(
+      nativePi,
+      'Team transition No Team message',
+      'changed-by-user',
+      undefined,
+      exactRule,
+    );
+    await Promise.race([
+      Bun.sleep(125),
+      queued.then(() => {
+        throw new Error('The native turn finished before the new Team configuration was loaded');
+      }),
+    ]);
+    allowReload.resolve();
+    after = await queued;
+    await applying;
+  } finally {
+    allowReload.resolve();
+    allowReleaseReceipt.resolve();
+    holdTransition = undefined;
+  }
   for (const id of [nativePi.id, outgoing]) {
     const stale = await fetch(`${endpoint}/v1/command`, {
       method: 'POST',
@@ -707,19 +779,14 @@ try {
     });
     assert.equal(stale.status, 401, 'The previous Team credential cannot issue a late callback');
   }
-  const after = await runProbe(
-    nativePi,
-    'Team transition No Team message',
-    'changed-by-user',
-    undefined,
-    exactRule,
-  );
   for (const prompt of [before.prompt, after.prompt]) {
     assert.match(prompt!, /Use the checkout Team transition guide/);
     assert.match(prompt!, /Use the inherited Team transition guide/);
     assert.match(prompt!, /Use the personal Team transition guide/);
     assert.match(prompt!, /fixture-personal-switch-skill/);
     assert.match(prompt!, /fixture-inherited-switch-skill/);
+    assert.match(prompt!, /Use the trusted project system prompt/);
+    assert.match(prompt!, /Use the trusted project append prompt/);
   }
   assert((await outgoingRef.refresh())?.agent.archivedAt, 'The outgoing native member is archived');
   const retiredHistory = await outgoingRef.timeline.refetch({ projection: 'canonical', limit: 0 });

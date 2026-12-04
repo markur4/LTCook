@@ -9,6 +9,7 @@ import {
   readInspectGuidance,
   readPaseoInstructionEvaluation,
 } from './native-guidance.js';
+import { readManagedNativeFile } from './native-policy.js';
 import { loadTeam } from './team-loader.js';
 import { Console } from 'node:console';
 import { spawn } from 'node:child_process';
@@ -360,6 +361,17 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         ? await openRepositoryWorkspace(cwd).catch(() => undefined)
         : undefined;
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+    const managedPromptSource = async (name: string) => {
+      if (!managedWorkflow || !nativeProjectTrust) return undefined;
+      const source = await readManagedNativeFile(cwd, path.join(cwd, '.pi', name)).catch(
+        () => undefined,
+      );
+      return source?.toString('utf8').replace(/^\uFEFF/, '');
+    };
+    const [projectPrompt, projectAppend] = await Promise.all([
+      parsed.systemPrompt === undefined ? managedPromptSource('SYSTEM.md') : undefined,
+      parsed.appendSystemPrompt === undefined ? managedPromptSource('APPEND_SYSTEM.md') : undefined,
+    ]);
     const projectSkills =
       managedWorkflow && nativeProjectTrust && !parsed.noSkills
         ? (
@@ -590,9 +602,11 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         noThemes: parsed.noThemes,
         noContextFiles: managedWorkflow || parsed.noContextFiles,
         systemPrompt: parsed.systemPrompt,
+        systemPromptOverride: projectPrompt === undefined ? undefined : () => projectPrompt,
         appendSystemPrompt: inspectWorkspace
           ? [...(parsed.appendSystemPrompt ?? []), readInspectGuidance()]
           : parsed.appendSystemPrompt,
+        appendSystemPromptOverride: projectAppend === undefined ? undefined : () => [projectAppend],
       },
     });
     const diagnostics = [

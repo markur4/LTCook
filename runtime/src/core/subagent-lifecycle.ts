@@ -349,6 +349,24 @@ export class SubagentLifecycle {
     return this.status(session, this.currentBinding(session, binding) ?? binding);
   }
 
+  async checkTeamRetirement(session: Session, binding: MemberBinding): Promise<string | undefined> {
+    const id = binding.nativeAgentId;
+    if (this.inProgress.has(id)) return 'Wait for the current member lifecycle check to settle';
+    const current = this.currentBinding(session, binding);
+    if (!current) return 'The member no longer has the expected Team binding';
+    const local = this.localBlocker(session, current, true);
+    if (local) return local;
+    const observation = await this.inspect(id);
+    if (observation.state === 'archived') return;
+    const native = this.nativeBlocker(session, observation, current.workspaceRoot);
+    if (native) return native;
+    try {
+      await this.dependencies.checkpoint(id);
+    } catch {
+      return 'Session Memory could not verify the conversation. Restore history and retry';
+    }
+  }
+
   private async reconcile(
     session: Session,
     binding: MemberBinding,

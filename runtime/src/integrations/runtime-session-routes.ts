@@ -324,10 +324,11 @@ const sessionRoutes = {
         'The Team changed while Activity was loading. Refresh Activity.',
       );
     const retired = runtime.historicalTeamMembers(sessionId);
+    const retiredIds = new Set(retired.map(({ id }) => id));
     if (
       !runtime.isAgentBound(sessionId, input.nativeAgentId) &&
       !members.some(({ binding }) => binding?.nativeAgentId === input.nativeAgentId) &&
-      !retired.some(({ id }) => id === input.nativeAgentId)
+      !retiredIds.has(input.nativeAgentId)
     ) {
       response.writeHead(200).end('null');
       return;
@@ -350,17 +351,19 @@ const sessionRoutes = {
         teamName: definition?.name ?? null,
         teamBinding,
         work: [...work].map(([agentId, title]) => ({ agentId, title })),
-        members: [...members, ...runtime.scopedTeamMembers(sessionId), ...retired].map(
-          ({ member, binding }) => ({
-            key: member.key,
-            name: member.name,
-            agentId: binding?.nativeAgentId ?? null,
-            roles: member.roles,
-            lifetime: member.lifetime,
-            readOnly: member.readOnly,
-            binding: binding && { state: binding.state, blocker: binding.blocker },
-          }),
-        ),
+        members: [
+          ...members.filter(({ binding }) => !retiredIds.has(binding?.nativeAgentId ?? '')),
+          ...runtime.scopedTeamMembers(sessionId),
+          ...retired,
+        ].map(({ member, binding }) => ({
+          key: member.key,
+          name: member.name,
+          agentId: binding?.nativeAgentId ?? null,
+          roles: member.roles,
+          lifetime: member.lifetime,
+          readOnly: member.readOnly,
+          binding: binding && { state: binding.state, blocker: binding.blocker },
+        })),
         ...(definition && {
           review: {
             mode: definition.reviewPolicy.mode,

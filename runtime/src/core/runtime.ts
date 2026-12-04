@@ -350,7 +350,9 @@ export class RuntimeController implements RuntimeControllerContract {
         return team;
       },
       blockers: (session, target) => this.teamChangeBlockers(session, target),
-      retire: (session, owner, requestId) => this.retireTeamMembers(session, owner, requestId),
+      retirementBlockers: (session, owner) => this.teamRetirementBlockers(session, owner),
+      retire: (session, owner, requestId, onArchived) =>
+        this.retireTeamMembers(session, owner, requestId, onArchived),
       changed: (session, applied) => {
         if (applied) {
           this.sessions.set(session.id, session);
@@ -409,10 +411,13 @@ export class RuntimeController implements RuntimeControllerContract {
         );
       },
       beforeAdvance: async (session) => {
-        if (this.teamChanges.dispatchHeld(session.id)) return;
+        await this.teamChanges.beforeDispatch(session.id);
+        session = this.session(session.id);
+        if (this.teamChanges.dispatchHeld(session.id)) return session;
         await this.reconcileGoal(session);
         for (const plan of this.planning.list(session.id))
           if (plan.stage === 'approved') await this.scheduleExecution(session, plan);
+        return session;
       },
       afterAdvance: (session) => this.reconcileGoal(session),
       completionEvidence: (session, pass) => this.passCompletionEvidence(session.id, pass.id),
@@ -668,27 +673,39 @@ export class RuntimeController implements RuntimeControllerContract {
     );
   }
 
+  private outgoingTeamBindings(session: Session, owner: NativeBinding) {
+    return this.currentTeamBindings(session).flatMap((binding) => {
+      const { nativeAgentId, state } = binding;
+      return nativeAgentId && nativeAgentId !== owner.nativeAgentId && state !== 'closed'
+        ? [{ ...binding, nativeAgentId }]
+        : [];
+    });
+  }
+
+  private async teamRetirementBlockers(session: Session, owner: NativeBinding) {
+    const blockers: TeamChangeBlocker[] = [];
+    for (const binding of this.outgoingTeamBindings(session, owner)) {
+      const reason = await this.members.subagents.checkTeamRetirement(session, binding);
+      if (reason) blockers.push({ agentId: binding.nativeAgentId, reason });
+    }
+    return blockers;
+  }
+
   private async retireTeamMembers(
     session: Session,
     owner: NativeBinding,
     requestId: string,
+    onArchived: (binding: NativeBinding) => void,
   ): Promise<void> {
     const host = this.agents.teamTransitions;
     if (!host) throw new Error('The host cannot archive the outgoing Team members');
-    for (const binding of this.currentTeamBindings(session)) {
-      if (
-        !binding.nativeAgentId ||
-        binding.nativeAgentId === owner.nativeAgentId ||
-        binding.state === 'closed'
-      )
-        continue;
-      const status = await this.members.subagents.retireForTeamChange(
-        session,
-        { ...binding, nativeAgentId: binding.nativeAgentId },
-        () => host.archive(requestId, binding.nativeAgentId!),
+    for (const binding of this.outgoingTeamBindings(session, owner)) {
+      const status = await this.members.subagents.retireForTeamChange(session, binding, () =>
+        host.archive(requestId, binding.nativeAgentId),
       );
       if (status.state !== 'archived')
         throw new Error(status.blocker ?? 'Paseo has not confirmed the outgoing member archive.');
+      onArchived(binding);
     }
   }
 
@@ -2506,7 +2523,7 @@ Task to register: ${input.description}`,
     this.assertOpen();
     const session = this.session(sessionId);
     if (
-      this.teamChanges.dispatchHeld(sessionId) &&
+      this.teamChanges.isPreparing(sessionId) &&
       (actor.kind === 'agent' || !command.type.endsWith('.show'))
     )
       throw new CommandRejectedError(
@@ -2773,12 +2790,13 @@ Task to register: ${input.description}`,
     for (const session of this.store.listSessions()) {
       if (
         session.teamId === bugHunterTeamId ||
-        !this.teams
-          .catalog()
-          .some(({ teamId, status }) => teamId === session.teamId && status === 'installed')
+        (session.teamId !== null &&
+          !this.teams
+            .catalog()
+            .some(({ teamId, status }) => teamId === session.teamId && status === 'installed'))
       )
         continue;
-      this.members.observeSessionSubagents(session, agentId);
+      if (session.teamId !== null) this.members.observeSessionSubagents(session, agentId);
       const goal = this.goals.active(session.id);
       if (
         goal?.approvedLink &&

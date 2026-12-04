@@ -1620,23 +1620,31 @@ test('Team replacement queues, cancels and retires only this Session’s checked
   const memory = lifecycleMemory();
   const archived: string[] = [];
   const released: string[] = [];
+  const reservations = new Map<string, string[]>();
+  const startupFailures: unknown[] = [];
   let busy = true;
   let failReload = false;
+  let failArchive = false;
+  let loseReserveReply = false;
+  let failRelease = false;
+  let checkStartupOnRelease = false;
   const reloads: Array<string | null> = [];
   const backend = Object.assign(agents, {
     async inspectTeamOwner(id: string) {
       return { provider: 'pi', providerSessionId: `pi-${id}` };
     },
     teamTransitions: {
-      async reserve(_requestId: string, agentIds: string[]) {
-        return busy
-          ? {
-              status: 'busy' as const,
-              blockers: [
-                { agentId: agentIds[0], reason: 'Native background work is still running.' },
-              ],
-            }
-          : { status: 'reserved' as const };
+      async reserve(requestId: string, agentIds: string[]) {
+        if (busy)
+          return {
+            status: 'busy' as const,
+            blockers: [
+              { agentId: agentIds[0], reason: 'Native background work is still running.' },
+            ],
+          };
+        reservations.set(requestId, agentIds);
+        if (loseReserveReply) throw new Error('Reservation confirmed but reply was lost');
+        return { status: 'reserved' as const };
       },
       async reload(requestId: string, id: string, providerSessionId: string) {
         const staged = runtime.teamPreparation(id, id, requestId);
@@ -1646,11 +1654,26 @@ test('Team replacement queues, cancels and retires only this Session’s checked
         runtime.teamLoaded(id, id, requestId, providerSessionId, staged.teamId);
       },
       async archive(_requestId: string, id: string) {
+        if (failArchive) throw new Error('Native archive failed');
         archived.push(id);
         agents.archiveExternally(id);
         return { archivedAt: '2026-11-30T09:00:00Z' };
       },
       async release(requestId: string) {
+        if (failRelease) throw new Error('Release unavailable');
+        const held = reservations.get(requestId);
+        reservations.delete(requestId);
+        if (checkStartupOnRelease && held?.includes(first))
+          await runtime
+            .execute(
+              first,
+              { kind: 'agent', nativeAgentId: first },
+              {
+                type: 'guidance.loaded',
+                inspection: { resources: [], diagnostics: [] },
+              },
+            )
+            .catch((error: unknown) => startupFailures.push(error));
         released.push(requestId);
       },
     },
@@ -1709,6 +1732,41 @@ test('Team replacement queues, cancels and retires only this Session’s checked
     expect(reloads).toEqual([]);
 
     busy = false;
+    const observed = agents.observations.get(outgoing!);
+    if (observed?.state !== 'present') throw new Error('Fixture lacks a native Team member');
+    agents.observations.set(outgoing!, { ...observed, descendants: 'active' });
+    await runtime.changeTeam({ ...input, requestId: 'live-descendant' });
+    const blocked = await waitFor(first, (state) => Boolean(state.change?.blockers.length));
+    expect(blocked.change).toMatchObject({
+      state: 'queued',
+      blockers: [{ agentId: outgoing, reason: expect.stringContaining('active child') }],
+    });
+    await runtime.cancelTeamChange(first, 'live-descendant', 0);
+    expect(reloads).toEqual([]);
+    agents.observations.set(outgoing!, observed);
+
+    loseReserveReply = true;
+    failRelease = true;
+    const reused = { ...input, requestId: 'lost-reply' };
+    await runtime.changeTeam(reused);
+    await waitFor(
+      first,
+      (state) => state.change?.blockers.some(({ reason }) => reason.includes('release')) === true,
+    );
+    await runtime.changeTeam({ ...reused, nativeAgentId: second });
+    await waitFor(
+      second,
+      (state) => state.change?.blockers.some(({ reason }) => reason.includes('release')) === true,
+    );
+    expect(reservations.size).toBe(2);
+    failRelease = false;
+    await runtime.cancelTeamChange(second, reused.requestId, 0);
+    expect([...reservations.values()]).toEqual([expect.arrayContaining([first])]);
+    await runtime.cancelTeamChange(first, reused.requestId, 0);
+    expect(reservations.size).toBe(0);
+    loseReserveReply = false;
+
+    checkStartupOnRelease = true;
     failReload = true;
     await runtime.changeTeam({ ...input, requestId: 'recovery' });
     const restored = await waitFor(first, (state) => state.change?.state === 'failed');
@@ -1716,9 +1774,18 @@ test('Team replacement queues, cancels and retires only this Session’s checked
     expect(restored.revision).toBe(0);
     expect(reloads).toEqual([null, team.definition.id]);
     expect(archived).toEqual([]);
-    expect(released).toContain('recovery');
+    expect(reservations.size).toBe(0);
 
     failReload = false;
+    failArchive = true;
+    await runtime.changeTeam({ ...input, requestId: 'archive-failed' });
+    const failedArchive = await waitFor(first, (state) => state.change?.state === 'failed');
+    expect(failedArchive.applied).toEqual({ kind: 'team', teamId: team.definition.id });
+    expect(failedArchive.change?.blockers[0]?.reason).toContain('uncertain');
+    expect(reloads).toEqual([null, team.definition.id, null, team.definition.id]);
+    expect(reservations.size).toBe(0);
+
+    failArchive = false;
     const apply = { ...input, requestId: 'apply' };
     await runtime.changeTeam(apply);
     const done = await waitFor(first, (state) => state.change?.state === 'applied');
@@ -1735,7 +1802,9 @@ test('Team replacement queues, cancels and retires only this Session’s checked
     );
     expect(runtime.snapshot(second).session.teamInstanceId).toBe(before.session.teamInstanceId);
     await runtime.changeTeam(apply);
-    expect(reloads).toEqual([null, team.definition.id, null]);
+    expect(reloads).toEqual([null, team.definition.id, null, team.definition.id, null]);
+    expect(startupFailures).toEqual([]);
+    expect(released.length).toBeGreaterThanOrEqual(5);
     await expect(async () => runtime.changeTeam({ ...apply, requestId: 'stale-revision' })).toThrow(
       'revision changed',
     );

@@ -48,7 +48,7 @@ type SchedulerDependencies = {
   reviewBeforeIntegration?(session: Session, pass: Pass): boolean;
   reviewRepositories?(session: Session, pass: Pass): string[];
   reviewedCheckoutCurrent?(session: Session, task: Task): Promise<boolean | undefined>;
-  beforeAdvance?(session: Session): Promise<void>;
+  beforeAdvance?(session: Session): Promise<Session | void>;
   afterAdvance?(session: Session): Promise<void>;
   completionEvidence?(session: Session, pass: Pass): boolean;
   onPassCompleted?(session: Session, pass: Pass): void;
@@ -90,7 +90,7 @@ export class PassScheduler {
           let completed: boolean;
           do {
             if (this.dependencies.isClosed()) break;
-            await this.dependencies.beforeAdvance?.(session);
+            session = (await this.dependencies.beforeAdvance?.(session)) ?? session;
             completed = await this.advanceSession(session);
             await this.dependencies.afterAdvance?.(session);
           } while (completed);

@@ -1233,6 +1233,11 @@ acceptance: try {
     stage = 'native-activity-team-change';
     const owner = host.api.agents.ref(leaderId);
     const before = (await owner.refresh())?.agent.runtimeInfo?.sessionId;
+    const retiredId = snapshot.members.find(({ member }) => member.key === 'adjutant')?.binding
+      ?.nativeAgentId;
+    assert(retiredId, 'The fixture has a bound Adjutant');
+    const archivedMessage = 'Adjutant transcript preserved across Team replacement';
+    await host.api.agents.ref(retiredId).run(archivedMessage, { timeoutMs: 30_000 });
     await openExplorerPanel('Activity');
     const card = '[data-testid="ltcook-activity-team"]';
     await browser('wait', `${card} [aria-label="Team"]`);
@@ -1245,14 +1250,11 @@ acceptance: try {
     );
     assert.equal(runtime.snapshot(leaderId).session.teamId, null);
     assert.equal((await owner.refresh())?.agent.runtimeInfo?.sessionId, before);
-    const retiredId = snapshot.members.find(({ member }) => member.key === 'adjutant')?.binding
-      ?.nativeAgentId;
-    assert(retiredId, 'The fixture has a bound Adjutant');
     await browser('wait', `${card} [aria-label="Team details"]`);
     await browser('click', `${card} [aria-label="Team details"]`);
     await browser('wait', `${card} [aria-label="Open archived Adjutant conversation"]`);
     await browser('click', `${card} [aria-label="Open archived Adjutant conversation"]`);
-    await browser('wait', `[data-testid="ltcook-activity-agent-${retiredId}"]`);
+    await browser('wait', '--text', archivedMessage);
     console.log(JSON.stringify({ result: 'passed', activity: 'Team switch and archived chat' }));
     break acceptance;
   }
@@ -1459,7 +1461,11 @@ acceptance: try {
   await browser('wait', '--text', 'Recent conversation activity');
   assert.equal(
     (
-      await browser('get', 'count', `${explorer} :is([aria-label="Team"], [aria-label="Tasks"])`)
+      await browser(
+        'get',
+        'count',
+        `${explorer} [data-testid^="workspace-tab-"]:is([aria-label="Team"], [aria-label="Tasks"])`,
+      )
     ).trim(),
     '0',
     'Only Activity opens automatically',
