@@ -43,6 +43,11 @@ export type OpenWorkingFile = (input: {
   };
 }) => void;
 
+export type WorkingFileNavigation = {
+  openFileAtRange?: OpenWorkingFile;
+  withWorkingFilesSaved?: (agentId: string, operation: () => Promise<void>) => Promise<void>;
+};
+
 export function useOpenWorkingFile(open: OpenWorkingFile | undefined, workspaceId: string) {
   const request = useRpc(workingWorkflowFileRpc);
   return useCallback(
@@ -479,7 +484,7 @@ export function WorkflowDocument({
   const key = selectionKey(host.id, workspaceId, params.agentId);
   const [persisted, setPersisted] = useTabState(tab, selectionSchema.nullable(), null);
   const selection = pendingSelections.get(key) ?? persisted;
-  const open = (navigation as { openFileAtRange?: OpenWorkingFile } | undefined)?.openFileAtRange;
+  const open = (navigation as WorkingFileNavigation | undefined)?.openFileAtRange;
   const openWorking = useOpenWorkingFile(open, workspaceId);
   const [unavailable, setUnavailable] = useState(false);
 

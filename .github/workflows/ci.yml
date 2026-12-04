@@ -263,6 +263,13 @@ jobs:
         run: |
           bun install --frozen-lockfile
           uv sync --locked --all-groups --no-install-project
+      - name: Exercise the Windows uninstall process boundary
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          PYTHONPATH=src uv run --locked --no-sync pytest -q \
+            tests/python/unit/test_lifecycle.py::test_process_exit_wait_is_bound_to_the_recorded_process_start \
+            tests/python/integration/test_desktop_launcher.py::test_uninstall_fences_starts_and_waits_after_the_owner_listener_closes
       - name: Type-check and run quick contracts on native host
         shell: bash
         run: |

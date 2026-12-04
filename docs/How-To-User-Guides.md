@@ -1134,11 +1134,14 @@ Plan** to read the exact approval revision. The native file tab has **Source** f
 reading rendered Markdown.
 
 A working file is editable while its Mode owns it and relevant managed work has
-settled. Paseo waits for local drafts to save before submitting a message or
+settled. In bundled Paseo web, use **Pause to edit** in Tasks or Activity to open
+the working Goal. Editing becomes available when the Goal is paused and its
+writers have settled. Return to the conversation and select **Resume Goal** in
+Tasks or Activity. Paseo saves its open managed drafts before restarting
+execution. Paseo also saves drafts before submitting a message or
 changing Mode. Resolve a conflicting or failed save in the file tab before
-continuing. The editor checks the disk revision on save. External edits can occur
-at any time and appear as changes of unknown authorship. Native source editing is
-available on the bundled web interface.
+continuing. The editor checks the disk revision on save. External edits can
+appear as changes of unknown authorship.
 
 Use **Show changes since review** to inspect the file relative to your review
 baseline. **Mark current revision reviewed** updates that baseline without

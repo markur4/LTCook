@@ -57,7 +57,6 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     openExplorerPanel,
     selectNewTabItem,
     waitForComposer,
-    tapNativeChoice,
     setStage,
     releaseHandoff,
     releaseVerification,
@@ -115,28 +114,31 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('wait', '--text', 'Editable working document');
   const goalFile = runtime.snapshot(leaderId).goal!.document.path;
   const source = '[data-testid="file-mode-source"]';
-  await browser(
-    'wait',
-    '--fn',
-    `Array.from(document.querySelectorAll('${source}')).some(node => {
-    const bounds = node.getBoundingClientRect();
-    if (!node.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))) return false;
-    node.setAttribute('data-ltcook-visible-source', 'true');
-    return true;
-  })`,
-  );
-  await browser('click', '[data-ltcook-visible-source="true"]');
   const editor = '[data-testid="workspace-file-pane"] .cm-content[contenteditable="true"]';
-  await browser(
-    'wait',
-    '--fn',
-    `Array.from(document.querySelectorAll('${editor}')).some(node => {
-    if (!node.checkVisibility()) return false;
-    node.setAttribute('data-ltcook-visible-workflow-editor', 'true');
-    return true;
-  })`,
-  );
   const visibleEditor = '[data-ltcook-visible-workflow-editor="true"]';
+  async function openVisibleWorkingSource() {
+    await browser(
+      'wait',
+      '--fn',
+      `Array.from(document.querySelectorAll('${source}')).some(node => {
+        const bounds = node.getBoundingClientRect();
+        if (!node.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))) return false;
+        node.setAttribute('data-ltcook-visible-source', 'true');
+        return true;
+      })`,
+    );
+    await browser('click', '[data-ltcook-visible-source="true"]');
+    await browser(
+      'wait',
+      '--fn',
+      `Array.from(document.querySelectorAll('${editor}')).some(node => {
+        if (!node.checkVisibility()) return false;
+        node.setAttribute('data-ltcook-visible-workflow-editor', 'true');
+        return true;
+      })`,
+    );
+  }
+  await openVisibleWorkingSource();
   await browser('click', visibleEditor);
   await browser('press', 'Control+End');
   await browser('press', 'End');
@@ -327,8 +329,10 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await clickButton('Verify accepted workflow evidence');
   await browser('wait', '--text', 'Acceptance: Record deterministic evidence');
   await clickButton('Close task details');
-  await clickButton('Pause Goal');
+  setStage('native-goal-pause-to-edit');
+  await clickButton('Pause to edit');
   await waitForState('pausing Goal', () => runtime.snapshot(leaderId).goal?.status === 'pausing');
+  await browser('wait', '--text', 'Read-only working document');
   await runtime.execute(leaderId, owner, {
     type: 'report.create',
     assignmentId: handoffAssignment.id,
@@ -342,16 +346,90 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   });
   releaseHandoff();
   await waitForState('paused Goal', () => runtime.snapshot(leaderId).goal?.status === 'paused');
+  await browser('wait', '--text', 'Editable working document');
+  setStage('native-goal-reconnect-after-pause');
+  await clickButton(title);
+  await browser('set', 'viewport', '390', '844');
+  await waitForComposer();
   runtime = await restartRuntime();
   assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
   await browser('reload');
-  await browser('set', 'viewport', '390', '844');
   await waitForComposer();
   await browser('wait', indicator);
   assert.match(await browser('get', 'text', indicator), /Goal paused/);
-  await browser('click', `${indicator} [aria-label="Goal paused"]`);
-  await tapNativeChoice('Resume Goal');
+  // Reconnect the existing native Session after restarting only Core in this fixture.
+  const { session } = runtime.snapshot(leaderId);
+  await runtime.openSession({
+    id: session.id,
+    workspaceRoot: session.workspaceRoot,
+    teamSelection: session.teamId ?? { kind: 'none' },
+  });
+  await browser('set', 'viewport', '1440', '1000');
+  const pausedIndicator = `${indicator} [aria-label="Goal paused"]`;
+  await browser('wait', pausedIndicator);
+  await browser('click', pausedIndicator);
+  await clickButton('Goal');
+  await clickButton('Open working Goal');
+  await browser('wait', '--text', 'Editable working document');
+  await openVisibleWorkingSource();
+
+  setStage('native-goal-save-before-resume');
+  const resumedEdit = 'Paused Goal edit saved before resuming.';
+  const pausedGoalFile = runtime.snapshot(leaderId).goal!.document.path;
+  const originalWorkflowFile = runtime.userWorkflowFile;
+  assert(originalWorkflowFile);
+  const pendingSave = Promise.withResolvers<void>();
+  const pendingResume = Promise.withResolvers<void>();
+  const originalExecute = runtime.execute;
+  let saveStarted = false;
+  let resumeStarted = false;
+  runtime.userWorkflowFile = async (request) => {
+    if (
+      request.action === 'write' &&
+      request.file === pausedGoalFile &&
+      request.markdown.includes(resumedEdit)
+    ) {
+      saveStarted = true;
+      await pendingSave.promise;
+    }
+    return originalWorkflowFile.call(runtime, request);
+  };
+  runtime.execute = async (sessionId, actor, command) => {
+    if (sessionId === leaderId && command.type === 'goal.control' && command.action === 'resume') {
+      resumeStarted = true;
+      assert((await readFile(pausedGoalFile, 'utf8')).includes(resumedEdit));
+      await pendingResume.promise;
+    }
+    return originalExecute.call(runtime, sessionId, actor, command);
+  };
+  const inputHeld = `document.querySelector('${visibleEditor}')?.getAttribute('contenteditable') === 'false'`;
+  try {
+    await browser('click', visibleEditor);
+    await browser('press', 'Control+End');
+    await browser('press', 'End');
+    await browser('type', visibleEditor, ` ${resumedEdit}`);
+    await clickButton(title);
+    await browser('wait', '[aria-label="Resume Goal"]');
+    await clickButton('Resume Goal');
+    await waitForState('pending editor save', () => saveStarted);
+    await browser('wait', '--fn', inputHeld);
+    assert.equal(resumeStarted, false);
+    assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
+    assert(!(await readFile(pausedGoalFile, 'utf8')).includes(resumedEdit));
+    pendingSave.resolve();
+    await waitForState('resume entered Core', () => resumeStarted);
+    assert.equal((await browser('eval', inputHeld)).trim(), 'true');
+    assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
+  } finally {
+    pendingSave.resolve();
+    pendingResume.resolve();
+    runtime.userWorkflowFile = originalWorkflowFile;
+    runtime.execute = originalExecute;
+  }
   await waitForState('resumed Goal', () => runtime.snapshot(leaderId).goal?.status === 'pursuing');
+  assert.equal((await browser('eval', inputHeld)).trim(), 'true');
+  assert((await readFile(pausedGoalFile, 'utf8')).includes(resumedEdit));
+  await browser('set', 'viewport', '390', '844');
   await waitForState('assigned verification', () =>
     runtime.snapshot(leaderId).assignments.some(({ taskId }) => taskId === verification.id),
   );

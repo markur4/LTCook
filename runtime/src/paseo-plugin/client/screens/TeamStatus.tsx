@@ -36,6 +36,7 @@ function Tasks({
   layout,
   host,
   workspaceId,
+  navigation,
   client,
   team,
   error,
@@ -66,6 +67,7 @@ function Tasks({
             client={client}
             hostId={host.id}
             workspaceId={workspaceId}
+            navigation={navigation}
             fallback={
               snapshot?.workflow
                 ? { workflow: snapshot.workflow, sessionId: team.sessionId }

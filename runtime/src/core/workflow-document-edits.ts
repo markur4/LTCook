@@ -129,6 +129,14 @@ export class WorkflowDocumentEdits {
     return state;
   }
 
+  hasInterruptedSave(sessionId: string, documents: readonly WorkingWorkflowDocument[]): boolean {
+    return documents.some((document) => {
+      if (!this.get(sessionId, document.id)?.writing) return false;
+      const current = revision(document.file);
+      return !current || Boolean(this.recover(sessionId, document, current)?.writing);
+    });
+  }
+
   status(
     sessionId: string,
     document: WorkingWorkflowDocument,

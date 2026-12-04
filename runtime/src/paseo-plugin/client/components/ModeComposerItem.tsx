@@ -20,7 +20,7 @@ import {
   type WorkflowControlState,
 } from '../../shared/workflow';
 import { TASKS_PANEL_ID } from '../explorer-panels';
-import { useOpenWorkingFile, type OpenWorkingFile } from '../screens/WorkflowDocument';
+import { useOpenWorkingFile, type WorkingFileNavigation } from '../screens/WorkflowDocument';
 
 export const workflowModeLabels = {
   chat: 'Chat',
@@ -60,15 +60,22 @@ export function useWorkflowState(agentId: string) {
   });
   const stale = stream.status === 'closed' || stream.status === 'error';
 
-  async function send(command: WorkflowControlCommand): Promise<boolean> {
+  async function send(
+    command: WorkflowControlCommand,
+    withWorkingFilesSaved?: WorkingFileNavigation['withWorkingFilesSaved'],
+  ): Promise<boolean> {
     if (inFlight.current || stale || !snapshot) return false;
     inFlight.current = true;
     const sequence = streamSequence.current;
     setBusy(true);
     setError(undefined);
     try {
-      const confirmed = await request({ agentId, command });
-      if (sequence === streamSequence.current) setSnapshot(confirmed);
+      const confirm = async () => {
+        const confirmed = await request({ agentId, command });
+        if (sequence === streamSequence.current) setSnapshot(confirmed);
+      };
+      if (withWorkingFilesSaved) await withWorkingFilesSaved(agentId, confirm);
+      else await confirm();
       return true;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'LTCook could not confirm the change.');
@@ -82,11 +89,10 @@ export function useWorkflowState(agentId: string) {
   return { snapshot, stale, busy, error, send };
 }
 
-type ModeComposerProps = PluginComposerItemProps & {
-  client: Pick<PluginClientContext, 'addComposerPill' | 'openPanel'>;
-  openFileAtRange?: OpenWorkingFile;
-  flushWorkingFiles?: (agentId: string) => Promise<void>;
-};
+type ModeComposerProps = PluginComposerItemProps &
+  WorkingFileNavigation & {
+    client: Pick<PluginClientContext, 'addComposerPill' | 'openPanel'>;
+  };
 
 export function ModeComposerItem(props: ModeComposerProps) {
   const composer = useComposer();
@@ -121,7 +127,7 @@ function ModeControls({
   client,
   theme,
   openFileAtRange,
-  flushWorkingFiles,
+  withWorkingFilesSaved,
 }: ModeComposerProps & { agentId: string; workspaceId: string }) {
   const { agent } = useComposer();
   const state = useWorkflowState(agentId);
@@ -183,20 +189,14 @@ function ModeControls({
                 onPress: async () => {
                   const active = current.current.snapshot;
                   if (active?.leaderAgentId !== agentId) return;
-                  try {
-                    await flushWorkingFiles?.(agentId);
-                    await current.current.send({
+                  await current.current.send(
+                    {
                       type: 'mode.set',
                       mode: value,
                       expectedRevision: active.sessionMode.revision,
-                    });
-                  } catch (reason) {
-                    toast.error(
-                      reason instanceof Error
-                        ? reason.message
-                        : 'Resolve the current document draft before changing Mode.',
-                    );
-                  }
+                    },
+                    withWorkingFilesSaved,
+                  );
                 },
               },
             }) as const,
