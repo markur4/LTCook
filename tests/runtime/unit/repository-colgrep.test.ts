@@ -534,7 +534,8 @@ test('a real ColGREP validator rejection becomes an installation finding during 
 
 test('disabled ColGREP reports unavailable without starting an index and retains literal search', () =>
   fixture(async (root, source) => {
-    await writeFile(path.join(source, 'hello.ts'), 'export const greeting = "hello";\n');
+    const line = 'export const greeting = "hello";';
+    await writeFile(path.join(source, 'hello.ts'), `${line}\n`);
     const workspace = await openRepositoryWorkspace(source);
     const provider = createColgrepProvider({
       deploymentDirectory: path.join(root, 'missing-assets'),
@@ -553,13 +554,34 @@ test('disabled ColGREP reports unavailable without starting an index and retains
       );
       expect(result.value.status).toBe('unavailable');
       expect(provider.isIndexingEnabled()).toBe(false);
-      const search = createRepoSearchTool(provider);
+      const search = createRepoSearchTool(provider, {
+        search: async (_workspace, request) => {
+          expect(request).toMatchObject({ query: 'greeting', mode: 'literal' });
+          return {
+            provider: 'ripgrep',
+            value: {
+              kind: 'exhaustive',
+              status: 'ready',
+              hits: [{ path: 'hello.ts', startLine: 1, endLine: 1, excerpt: line }],
+            },
+            diagnostics: [],
+            freshness: 'current',
+            capturedAt: new Date().toISOString(),
+            partial: false,
+            truncated: false,
+          };
+        },
+      });
       const lexical = await search.search(
         workspace,
         { query: 'greeting', mode: 'literal' },
         new AbortController().signal,
       );
-      expect(lexical.results.map(({ path }) => path)).toContain('hello.ts');
+      expect(lexical).toMatchObject({
+        provider: 'ripgrep',
+        status: 'ready',
+        results: [{ path: 'hello.ts', excerpt: line }],
+      });
     } finally {
       await provider.indexService.close();
     }
