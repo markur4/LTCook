@@ -220,3 +220,24 @@ was blocked at 20 of 21 summary attempts because Bonsai supplied an invalid
 source quotation for a coding-handoff claim. The opt-in comparison exercised
 the retry a second time and both Pi conditions answered 11 of 11 fields
 correctly.
+
+## Focus exclusions on near-limit operational notes
+
+The full local Spark X2.6 4B Q8_0 and Bonsai run
+`c2d47874-2f46-44c9-a40e-bc5305f65cbe` passed 18 of 21 summaries in 244.3
+seconds. Direct comparison with the fixed source confirmed that all three
+near-limit responses retained the release hold and also included prohibited
+routine probes. They returned 1, 117, and 117 probe lines. The first grade
+rejected a citation spanning a source interruption. The other two grades
+did not finish.
+
+After the focus-selection change, run `a27b4fb7-0112-435c-8090-ecc848adcd10`
+passed all 21 summaries, five Bonsai calibration examples, and both native
+decision controls in 102.3 seconds. Each near-limit response preserved the
+`AUTH-17` hold and Nia's approval requirement and omitted routine probes.
+Both runs used fixture
+`2c841f0ea26a03b25461c5fd9e843f051259c0a0f042a5d0509930a5613b1fc4`
+and the same selected models and generation limits. Candidate source
+fingerprint `6bcb6a558798dbff8c694e8132a0373bf7c1c452b11f0c562eb16159aab13c6e`.
+The result qualifies this AppRC-selected Spark profile.
+[Issue #104](https://github.com/markur4/LTCook/issues/104)

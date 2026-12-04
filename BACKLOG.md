@@ -28,13 +28,11 @@ entry to its issue.
    3. [Architecture follow-ups](#architecture-follow-ups)
 2. [Planned Pass — Native conversation Team transitions](#planned-pass--native-conversation-team-transitions)
    1. [P2 / E1 \[Feature\] - _Verify native conversation Team changes_](#issue-215)
-3. [Planned Pass — Local evaluation reliability](#planned-pass--local-evaluation-reliability)
-   1. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
-4. [Planned Pass — Effective Codex permission diagnostics](#planned-pass--effective-codex-permission-diagnostics)
+3. [Planned Pass — Effective Codex permission diagnostics](#planned-pass--effective-codex-permission-diagnostics)
    1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
-5. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
+4. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
    1. [P2 / E1 \[Feature\] - _Editable Mode Documents in Paseo with live diffs and user-edit preservation_](#issue-202)
-6. [Deferred](#deferred)
+5. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -157,31 +155,10 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 
 <a id="planned-pass-6--qualification-and-fixture-maintenance"></a>
 <a id="planned-pass-7--agent-evals-reliability"></a>
-
-# Planned Pass — Local evaluation reliability
-
-Use the existing local evaluation setup and retain the independent
-qualification result for the remaining issue. The local Bonsai retry finding
-in [#106](https://github.com/markur4/LTCook/issues/106) was dispositioned as
-stale after current qualification.
-
-<a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
+<a id="planned-pass--local-evaluation-reliability"></a>
+<a id="issue-106"></a>
 <a id="issue-104"></a>
-
-## P2 / E2 [Question] - _Improve local summarizer fidelity on operational notes_
-
-- **Issue:** https://github.com/markur4/LTCook/issues/104
-- **Area:** `runtime/src/tools/summarize.ts` and the summarization evaluations.
-- **Observed while:** Qualifying local summarizers with fixed operational passages.
-- **Why not fixed now:** The latest overall qualification was blocked by an invalid source quotation from the grader.
-- **Evidence:** The [triage record](https://github.com/markur4/LTCook/issues/104#issuecomment-7386655436) records a 17/17 baseline and distinguishes the grading failure from earlier summary omissions.
-- **Suggested next step:** Verify grading and run bounded qualification on the current production profile. Close if it passes. Fix only a demonstrated omission, reversed decision, or cutoff.
-
-<br>
-
----
-
-<br>
+<a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
 
 <a id="planned-pass-5--paseo-review-and-activity"></a>
 
