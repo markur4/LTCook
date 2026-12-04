@@ -10,6 +10,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -69,6 +70,21 @@ describe('authoritative planning workflow', () => {
         digest: digest(exact),
         pending: 0,
       });
+      const observed = statSync(file, { bigint: true });
+      const nativeRevision = `${observed.dev}:${observed.ino}:${observed.size}:${observed.mtimeNs}`;
+      const replacement = `${file}.outside`;
+      writeFileSync(replacement, exact);
+      renameSync(replacement, file);
+      expect(
+        await runtime.userWorkflowFile({
+          action: 'write',
+          file,
+          expectedDigest: digest(exact),
+          expectedNativeRevision: nativeRevision,
+          markdown: first,
+        }),
+      ).toEqual({ kind: 'conflict' });
+      expect(readFileSync(file, 'utf8')).toBe(exact);
       const leader = agents.observations.get(leaderId)!;
       if (leader.state !== 'present') throw new Error('Expected the managed Leader');
       agents.observations.set(leaderId, { ...leader, descendants: 'unknown' });

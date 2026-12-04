@@ -8,6 +8,7 @@ import {
 } from './planning-documents.js';
 
 const recordKind = 'working-document-edits';
+const pathRecordKind = 'working-document-path';
 const maxPendingBytes = 2 * 1024 * 1024;
 
 interface Revision {
@@ -79,6 +80,10 @@ function diff(before: Revision, after: Revision): string {
 export class WorkflowDocumentEdits {
   constructor(private readonly store: CoordinationStore) {}
 
+  knowsPath(sessionId: string, file: string): boolean {
+    return this.store.record(sessionId, pathRecordKind, file) !== undefined;
+  }
+
   private get(sessionId: string, id: string) {
     return this.store.record<DocumentEdits>(sessionId, recordKind, id);
   }
@@ -90,6 +95,8 @@ export class WorkflowDocumentEdits {
   ): UserWorkflowFileResult {
     const current = revision(document.file);
     if (!current) return { kind: 'conflict' };
+    if (!this.knowsPath(sessionId, document.file))
+      this.store.putRecord(sessionId, pathRecordKind, { id: document.file });
     const previous = this.get(sessionId, document.id);
     // > The first view provides a baseline. Later views retain the last explicit review.
     const state =

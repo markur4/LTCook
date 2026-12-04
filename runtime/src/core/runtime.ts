@@ -2203,13 +2203,21 @@ Task to register: ${input.description}`,
     const file = request.file;
     if (!path.isAbsolute(file) || path.normalize(file) !== file)
       throw new CommandRejectedError('invalid-request', 'A canonical workflow file is required');
-    const matches = this.store.listSessions().flatMap((session) =>
+    const sessions = this.store.listSessions();
+    const matches = sessions.flatMap((session) =>
       this.activeWorkingDocuments(session.id)
         .filter((document) => document.file === file)
         .map((document) => ({ session, document })),
     );
     const [match] = matches;
-    if (!match) return { kind: 'ordinary' } as const;
+    if (!match) {
+      if (sessions.some(({ id }) => this.documentEdits.knowsPath(id, file)))
+        return {
+          kind: 'busy',
+          reason: 'The working document moved or its Session scope ended.',
+        } as const;
+      return { kind: 'ordinary' } as const;
+    }
     if (matches.length !== 1)
       return { kind: 'busy', reason: 'More than one managed Session owns this file.' } as const;
     const { session, document } = match;

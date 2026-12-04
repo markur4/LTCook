@@ -75,7 +75,10 @@ export async function readWorkflowPolicy(nativeAgentId, workspaceRoot, operation
 
 // Called by the pinned daemon after its normal version and path checks.
 export async function writeManagedWorkflowFile(file, content, expectedDigest, expectedRevision) {
-  if (!/(?:^|\/)(?:DESIGN|PLAN|GOAL|TODO)\.md$/.test(file)) return null;
+  if (
+    !/(?:^|\/)(?:DESIGN|PLAN|GOAL|TODO)\.md$|\/documents\/(?:designs|plans)\/[^/]+\.md$/i.test(file)
+  )
+    return null;
   const endpoint = process.env.LTCOOK_RUNTIME_API_URL;
   const token = process.env.LTCOOK_RUNTIME_USER_TOKEN;
   if (!endpoint && !token) return null;
