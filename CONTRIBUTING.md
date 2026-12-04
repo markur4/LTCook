@@ -62,6 +62,20 @@ Use the immutable approved Goal and Plan revisions in Deliver. Keep the
 working Goal, Plan, and Tasks files protected from routine staging and preserve
 the acknowledged publication links before retiring their checkout.
 
+An orchestration PR records coordination, such as a Plan, proposed follow-ups,
+or links to delivery evidence. Its merge settles that PR's documentation.
+An implementation PR delivers a specific Pass to its agreed target after
+the required verification and review. A PR can serve both roles, in which
+case its merge supplies integration evidence only for the Pass it delivers.
+Use ordinary issue references in coordination records and closing references
+for the issue scope the implementation actually resolves.
+
+Resume from the exact approved Plan and its Pass records. Account for each
+approved Pass's acceptance, integration, and required cleanup, including work
+with no open PR. Honor skips authorized by the approved strategy. Proposed
+follow-ups remain proposals. After the Plan is complete, check the Goal's
+success evidence and stopping conditions before recording Goal completion.
+
 ## Labels and focus
 
 The workflow labels `accepted`, `needs info`, and `Deferred` coexist with

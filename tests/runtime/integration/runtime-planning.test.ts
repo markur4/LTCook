@@ -977,6 +977,7 @@ describe('authoritative planning workflow', () => {
       const retired = resolveWorkflow(retained, {
         preparationId: () => scopeId,
         presented: () => approved.presented,
+        passAccepted: (passId) => passId === first,
         checkouts: [
           {
             id: 'sibling-checkout',
@@ -1078,6 +1079,7 @@ describe('authoritative planning workflow', () => {
         leaderWorkspace: f.original,
         preparationId: () => scopeId,
         presented: () => approved.presented,
+        passAccepted: (passId) => passId === first,
         checkouts: [
           {
             id: 'sibling-checkout-active',
@@ -1188,6 +1190,28 @@ describe('authoritative planning workflow', () => {
           description: 'Edit fixture source',
           acceptance: 'Edit recorded',
         })) as { id: string };
+        let integration: { id: string } | undefined;
+        let cleanup: { id: string } | undefined;
+        if (integrated) {
+          integration = (await f.runtime.execute(id, leader, {
+            type: 'task.create',
+            passId: approved.passId,
+            phase: 'integration',
+            dependencyIds: [implementation.id],
+            title: 'Integrate fixture',
+            description: 'Merge the reviewed checkout',
+            acceptance: 'Target contains the reviewed head',
+          })) as { id: string };
+          cleanup = (await f.runtime.execute(id, leader, {
+            type: 'task.create',
+            passId: approved.passId,
+            phase: 'cleanup',
+            dependencyIds: [integration.id],
+            title: 'Release fixture checkout',
+            description: 'Confirm removal',
+            acceptance: 'Released integrated checkout',
+          })) as { id: string };
+        }
         await f.runtime.execute(id, leader, {
           type: 'report.create',
           assignmentId: assignment.id,
@@ -1308,7 +1332,7 @@ describe('authoritative planning workflow', () => {
               reopened
                 .snapshot(id)
                 .passes.find(({ id: candidate }) => candidate === approved.passId)?.status,
-            ).toBe('completed');
+            ).toBe('running');
             git(
               '-c',
               'user.name=Fixture',
@@ -1319,6 +1343,20 @@ describe('authoritative planning workflow', () => {
               '--no-ff',
               '--no-edit',
               'pass',
+            );
+            const assigned = reopened
+              .snapshot(id)
+              .assignments.find(({ taskId }) => taskId === integration!.id)!;
+            await reopened.execute(
+              id,
+              { kind: 'agent', nativeAgentId: assigned.nativeAgentId },
+              {
+                type: 'report.create',
+                assignmentId: assigned.id,
+                summary: 'Integrated',
+                evidence: 'The target contains the reviewed checkout commit',
+                outcome: 'success',
+              },
             );
           }
           if (integrated) {
@@ -1342,11 +1380,10 @@ describe('authoritative planning workflow', () => {
           } else {
             git('worktree', 'remove', checkout);
           }
-          expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject(
-            integrated
-              ? { kind: 'original', path: f.original }
-              : { kind: 'invalid', passId: approved.passId },
-          );
+          expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
+            kind: 'invalid',
+            passId: approved.passId,
+          });
           if (integrated) {
             await expect(
               reopened.execute(id, user, {
@@ -1357,6 +1394,25 @@ describe('authoritative planning workflow', () => {
               state: 'released',
               integratedRevision: git('rev-parse', 'main').trim(),
             });
+            const assigned = reopened
+              .snapshot(id)
+              .assignments.find(({ taskId }) => taskId === cleanup!.id)!;
+            await reopened.execute(
+              id,
+              { kind: 'agent', nativeAgentId: assigned.nativeAgentId },
+              {
+                type: 'report.create',
+                assignmentId: assigned.id,
+                summary: 'Released',
+                evidence: 'Verified worktree release after accepted integration',
+                outcome: 'success',
+              },
+            );
+            expect(
+              reopened
+                .snapshot(id)
+                .passes.find(({ id: candidate }) => candidate === approved.passId)?.status,
+            ).toBe('completed');
           }
         } finally {
           await reopened.close();

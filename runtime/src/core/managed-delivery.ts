@@ -260,9 +260,7 @@ export class ManagedDelivery {
             this.checkouts.executionPlan(sessionId, record.passId) &&
             (Boolean(record.abandoned) ||
               (record.state === 'released' && record.integratedRevision !== undefined) ||
-              (action !== 'abandon' &&
-                record.state === 'ready' &&
-                this.dependencies.isActiveExecutionPass(sessionId, record.passId))),
+              (action !== 'abandon' && this.activePublicationScope(sessionId, record))),
         );
       const active = candidates.filter(
         (record) =>
@@ -398,7 +396,7 @@ export class ManagedDelivery {
         !preparation &&
         !recoveringPreparation &&
         !delivered &&
-        !this.dependencies.isActiveExecutionPass(session.id, checkout.passId))
+        !this.activePublicationScope(session.id, checkout))
     )
       throw new Error('The publication scope is not active or retained.');
     const phase = abandoned
@@ -420,6 +418,28 @@ export class ManagedDelivery {
     );
     this.validateDeliveryPublication(binding, mutation);
     return binding;
+  }
+
+  private activePublicationScope(sessionId: string, checkout: PassWorktreeRecord): boolean {
+    const passId = checkout.passId;
+    if (
+      !passId ||
+      checkout.state !== 'ready' ||
+      !this.dependencies.isActiveExecutionPass(sessionId, passId)
+    )
+      return false;
+    // Keep admitted delivery operations recoverable between Task assignments.
+    const scopeId = checkout.deliveryScopeId ?? checkout.id;
+    if (this.pendingOperationForScopes(sessionId, new Set([scopeId]))) return true;
+    const firstRoot = this.checkouts.passSpec(sessionId, passId)?.repositories[0]?.root;
+    return this.store.listTasks(sessionId).some((task) => {
+      if (task.passId !== passId || task.status === 'cancelled') return false;
+      const running = task.status === 'running';
+      if ((task.status === 'pending' || running) && task.requestId?.endsWith(':execution-handoff'))
+        return true;
+      if ((task.repositoryRoot ?? firstRoot) !== checkout.repositoryRoot) return false;
+      return running || (task.scheduled && task.phase === 'integration');
+    });
   }
 
   private validateDeliveryPublication(binding: DeliverBinding, mutation?: DeliverMutation): void {
@@ -618,6 +638,29 @@ export class ManagedDelivery {
       this.checkouts.checkoutId(binding.sessionId, binding.passId, binding.repositoryRoot),
     );
     return checkout?.reviewedHead === record?.head ? record : undefined;
+  }
+
+  /** Publication on a Plan anchor supplies no Pass integration or cleanup evidence. */
+  passDeliveryAccepted(sessionId: string, passId: string): boolean {
+    const repositories = this.checkouts.passSpec(sessionId, passId)?.repositories;
+    if (!repositories) return false;
+    const tasks = this.store.listTasks(sessionId).filter((task) => task.passId === passId);
+    return repositories.every(({ root }) => {
+      const record = this.checkouts.checkoutRecord(sessionId, passId, root);
+      if (record?.state !== 'released' || record.abandoned || !record.integratedRevision)
+        return false;
+      const accepted = tasks.filter(
+        (task) =>
+          task.status === 'completed' && (task.repositoryRoot ?? repositories[0]?.root) === root,
+      );
+      return accepted.some(
+        (task) =>
+          (task.phase === 'integration' || task.phase === 'integration-fix') &&
+          accepted.some(
+            (cleanup) => cleanup.phase === 'cleanup' && cleanup.dependencyIds?.includes(task.id),
+          ),
+      );
+    });
   }
 
   deliverPublicationDocument(binding: DeliverBinding, input: DeliverInput, signal: AbortSignal) {

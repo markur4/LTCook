@@ -9,7 +9,7 @@ import {
   worktreeIncarnation,
 } from '../integrations/pass-worktree-preparation.js';
 import { TeamRegistry } from '../integrations/team-loader.js';
-import { PlanningWorkflow } from './planning.js';
+import { approvedPlanComplete, PlanningWorkflow } from './planning.js';
 import { ManagedCheckout } from './managed-checkout.js';
 import { WorkflowPublication } from './workflow-publication.js';
 import { ManagedDelivery } from './managed-delivery.js';
@@ -324,8 +324,7 @@ export class RuntimeController implements RuntimeControllerContract {
       },
       satisfiedPass: (sessionId, passId) => {
         const goal = this.goalForPass(sessionId, passId);
-        if (!goal) return undefined;
-        return goal.skippedPassIds.includes(passId) || this.goalPassAccepted(sessionId, passId);
+        return goal?.skippedPassIds.includes(passId) || this.planPassAccepted(sessionId, passId);
       },
     });
     this.scheduler = new PassScheduler(this.store, {
@@ -381,8 +380,7 @@ export class RuntimeController implements RuntimeControllerContract {
           if (plan.stage === 'approved') await this.scheduleExecution(session, plan);
       },
       afterAdvance: (session) => this.reconcileGoal(session),
-      completionEvidence: (session, pass) =>
-        !this.goalForPass(session.id, pass.id) || this.goalDeliveryAccepted(session.id, pass.id),
+      completionEvidence: (session, pass) => this.passCompletionEvidence(session.id, pass.id),
     });
     this.delivery = new ManagedDelivery(this.store, this.checkouts, this.planning, this.goals, {
       evaluationSessionId: this.evaluationSessionId,
@@ -441,6 +439,7 @@ export class RuntimeController implements RuntimeControllerContract {
             this.checkouts.recordReleased(sessionId, record, revision),
           passCanRelease: (sessionId, passId, path, root) =>
             this.passCanRelease(sessionId, passId, path, root),
+          completionEvidence: (sessionId, passId) => this.passCompletionEvidence(sessionId, passId),
           deliverIntegration: (binding) => this.delivery.deliverIntegration(binding),
         }),
         ...createTaskCommands({
@@ -1563,38 +1562,24 @@ Task to register: ${input.description}`,
     if (goal?.approvedLink || (goal && presentation?.goal?.id === goal.id)) return goal;
   }
 
-  private goalDeliveryAccepted(sessionId: string, passId: string): boolean {
-    const repositories = this.checkouts.passSpec(sessionId, passId)?.repositories;
-    if (!repositories) return false;
-    const tasks = this.store.listTasks(sessionId).filter((task) => task.passId === passId);
-    return repositories.every(({ root }) => {
-      const record = this.checkouts.checkoutRecord(sessionId, passId, root);
-      if (record?.state !== 'released' || !record.integratedRevision) return false;
-      const accepted = tasks.filter(
-        (task) =>
-          task.status === 'completed' && (task.repositoryRoot ?? repositories[0]?.root) === root,
-      );
-      return accepted.some(
-        (task) =>
-          task.phase === 'integration' &&
-          accepted.some(
-            (cleanup) => cleanup.phase === 'cleanup' && cleanup.dependencyIds?.includes(task.id),
-          ),
-      );
-    });
+  private passCompletionEvidence(sessionId: string, passId: string): boolean {
+    const requiresDelivery =
+      this.goalForPass(sessionId, passId) ||
+      this.checkouts.passSpec(sessionId, passId)?.repositories.length;
+    return !requiresDelivery || this.delivery.passDeliveryAccepted(sessionId, passId);
   }
 
-  private goalPassAccepted(sessionId: string, passId: string): boolean {
+  private planPassAccepted(sessionId: string, passId: string): boolean {
     return (
       this.store.getPass(sessionId, passId).status === 'completed' &&
-      this.goalDeliveryAccepted(sessionId, passId)
+      this.passCompletionEvidence(sessionId, passId)
     );
   }
 
   private goalPassDecision(goal: GoalRecord, plan: PlanningRecord, passId: string) {
     if (this.store.getPass(goal.sessionId, passId).status !== 'pending') return 'ready';
     return this.goals.passDecision(goal, plan, passId, (prior) =>
-      this.goalPassAccepted(goal.sessionId, prior),
+      this.planPassAccepted(goal.sessionId, prior),
     );
   }
 
@@ -1785,35 +1770,16 @@ Task to register: ${input.description}`,
     const skippedPassIds = passes
       .filter((pass) => this.goalPassDecision(goal, plan, pass.id) === 'skip')
       .map(({ id }) => id);
-    const complete =
-      passes.length > 0 &&
-      passes.every(
-        (pass) => this.goalPassAccepted(session.id, pass.id) || skippedPassIds.includes(pass.id),
-      );
+    const satisfied = (passId: string) =>
+      skippedPassIds.includes(passId) || this.planPassAccepted(session.id, passId);
+    const complete = approvedPlanComplete(plan, satisfied);
     let status: GoalRecord['status'] = 'pursuing';
     let blocker: string | undefined;
     if (complete) {
-      const unmet = goal.requiredEvidence.find(
-        (evidence) => this.goals.verificationResult(goal, plan, evidence) !== evidence.result,
-      );
-      const strategy = goal.strategy;
-      const exhausted =
-        strategy.kind === 'bounded' &&
-        !strategy.slots.some(
-          (passKey) =>
-            this.goals.verificationResult(goal, plan, { ...strategy.until, passKey }) ===
-            strategy.until.result,
-        );
-      if (unmet || exhausted) {
-        status = 'blocked';
-        blocker = unmet
-          ? `Goal evidence is missing or differs for ${unmet.passKey}: ${unmet.verification}`
-          : 'The approved iteration slots are exhausted';
-      } else status = 'completed';
+      blocker = this.goals.completionBlocker(goal, plan);
+      status = blocker ? 'blocked' : 'completed';
     } else {
-      const remaining = passes.filter(
-        ({ id }) => !this.goalPassAccepted(session.id, id) && !skippedPassIds.includes(id),
-      );
+      const remaining = passes.filter(({ id }) => !satisfied(id));
       const tasks = this.store.listTasks(session.id);
       const assignments = this.store.listAssignments(session.id);
       const allBlocked =
@@ -2089,6 +2055,8 @@ Task to register: ${input.description}`,
           : undefined,
       preparationId: (planId) => this.checkouts.preparationCheckoutId(planId),
       presented: (planId) => this.planning.presented(sessionId, planId),
+      passAccepted: (passId) =>
+        snapshot.passes.some(({ id }) => id === passId) && this.planPassAccepted(sessionId, passId),
       goal: (planId) => this.goals.forPlan(sessionId, planId),
       goalRevision: (goalId, revision) => {
         try {

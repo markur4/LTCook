@@ -544,6 +544,26 @@ export class GoalWorkflow {
     }
   }
 
+  /** Called after the approved Plan has settled its required Passes. */
+  completionBlocker(goal: GoalRecord, plan: PlanningRecord): string | undefined {
+    const unmet = goal.requiredEvidence.find(
+      (evidence) => this.verificationResult(goal, plan, evidence) !== evidence.result,
+    );
+    if (unmet)
+      return `Goal evidence is missing or differs for ${unmet.passKey}: ${unmet.verification}`;
+
+    const strategy = goal.strategy;
+    if (
+      strategy.kind === 'bounded' &&
+      !strategy.slots.some(
+        (passKey) =>
+          this.verificationResult(goal, plan, { ...strategy.until, passKey }) ===
+          strategy.until.result,
+      )
+    )
+      return 'The approved iteration slots are exhausted';
+  }
+
   passDecision(
     goal: GoalRecord,
     plan: PlanningRecord,
