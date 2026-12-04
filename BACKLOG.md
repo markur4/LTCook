@@ -29,8 +29,7 @@ entry to its issue.
 2. [Planned Pass — Native conversation Team transitions](#planned-pass--native-conversation-team-transitions)
    1. [P2 / E1 \[Feature\] - _Verify native conversation Team changes_](#issue-215)
 3. [Planned Pass — Local evaluation reliability](#planned-pass--local-evaluation-reliability)
-   1. [P1 / E1 \[Tooling\] - _Investigate intermittent Agent Evals retries_](#issue-106)
-   2. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
+   1. [P2 / E2 \[Question\] - _Improve local summarizer fidelity on operational notes_](#issue-104)
 4. [Planned Pass — Effective Codex permission diagnostics](#planned-pass--effective-codex-permission-diagnostics)
    1. [P2 / E2 \[Tooling\] - _Make effective Codex approval settings visible in Paseo_](#issue-94)
 5. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
@@ -161,22 +160,10 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 
 # Planned Pass — Local evaluation reliability
 
-Use the existing local evaluation setup for both issues and report separate
-results. Review current evidence and run bounded qualification during
-preparation where needed. Close findings that no longer reproduce. Propose
-implementation only for a demonstrated current defect.
-
-<a id="issue-106"></a>
-
-## P1 / E1 [Tooling] - _Investigate intermittent Agent Evals retries_
-
-- **Issue:** https://github.com/markur4/LTCook/issues/106
-- **Area:** `runtime/src/evals/` and `runtime/src/integrations/pi-extension.ts`
-- **Observed while:** Verifying Agent Evals diagnostics.
-- **Why not fixed now:** The historical retry variation predates current safeguards and does not establish a current defect.
-- **Evidence:** The [triage record](https://github.com/markur4/LTCook/issues/106#issuecomment-7386657202) links the current safeguards and explains the limits of the older runs.
-- **Suggested next step:** Inspect recent sanitized traces and run a bounded local reproduction if needed. Close as stale if no actionable failure remains. Keep the existing repetition and success criteria.
-
+Use the existing local evaluation setup and retain the independent
+qualification result for the remaining issue. The local Bonsai retry finding
+in [#106](https://github.com/markur4/LTCook/issues/106) was dispositioned as
+stale after current qualification.
 
 <a id="p2--e2-tools---improve-local-summarizer-fidelity-on-operational-notes"></a>
 <a id="issue-104"></a>
