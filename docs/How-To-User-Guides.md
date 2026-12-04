@@ -80,10 +80,10 @@ registered checkout for source inspection. BugFix actions require a standing gra
 See [BugHunter settings](References.md#workspace-service-settings).
 
 > [!WARNING]
-> A clean prototype reinstall removes the previous LTCook-owned configuration,
-> credentials, sessions, histories, caches and installation records. Use the
-> installation manager's removal preview before reinstalling. If it cannot
-> establish the cleanup inventory, it reports the problem and stops.
+> A fresh reinstall recreates the LTCook program and runtime state. Ordinary
+> uninstall also removes settings and managed history. Select the data you
+> want to keep in the [uninstall preview](#remove-an-installation) before
+> reinstalling.
 
 Configuration inspection and directory entry do not provision prerequisites.
 Use `ltcook app doctor --json` for diagnostics; repeat the supported editable
