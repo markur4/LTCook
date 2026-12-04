@@ -370,14 +370,15 @@ const provider = createServer(async (request, response) => {
       const selectedRule = marker.endsWith('_default')
         ? 'Default · rules/delegation.md'
         : 'Default Minimal · rules/leader.md';
+      assert(instructions.includes(selectedRule), `${marker} must apply ${selectedRule}`);
+      const effectiveContext = JSON.stringify([input.instructions, ...messages]);
       for (const required of [
-        selectedRule,
         'Fixture Codex personal guidance',
         'Fixture Codex project guidance',
         'fixture-personal-codex-skill',
         'fixture-project-codex-skill',
       ])
-        assert(instructions.includes(required), `${marker} must apply ${required}`);
+        assert(effectiveContext.includes(required), `${marker} must apply ${required}`);
     }
     assert.match(instructions, /ltcook_repo_locate[^.]*known symbol/);
     assert.match(instructions, /ltcook_repo_search[^.]*semantic mode[^.]*irrelevant matches/);
@@ -1774,6 +1775,10 @@ try {
     /Stock Codex cannot load Team skills.*fixture-team-only-skill/,
   );
   assert.equal(deliveryRuntime.managedSessionForAgent(unsupportedId), undefined);
+  const verifyCodexTeamWorkspace = (output: string) => {
+    const result = JSON.parse(output.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
+    assert.equal(result.value.workspaceRoot, codexRepository);
+  };
   for (const [selection, suffix] of [
     [team, 'minimal'],
     [defaultTeam, 'default'],
@@ -1783,7 +1788,7 @@ try {
       config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
       metadata: nativeTeam(selection.definition.id),
     });
-    await exercise(named, `codex_team_${suffix}`);
+    await exercise(named, `codex_team_${suffix}`, undefined, verifyCodexTeamWorkspace);
     const before = (await named.refresh())?.agent.runtimeInfo;
     assert(before?.sessionId, 'Codex created its native thread');
     const context = await deliveryRuntime.teamBinding(named.id);
@@ -1803,20 +1808,32 @@ try {
     );
     const permissions = before.extra?.ltcookCodexPermissions as
       | {
-          observed?: { policy?: string; reviewer?: string; profile?: string };
+          observed?: { policy?: string; reviewer?: string; profile?: string; sandbox?: string };
+          turnRequest?: { policy?: string; reviewer?: string; profile?: string };
         }
       | undefined;
     assert.equal(permissions?.observed?.policy, 'never');
     assert.equal(permissions?.observed?.reviewer, 'user');
-    assert(permissions?.observed?.profile);
+    assert.match(permissions?.observed?.profile ?? '', /-read$/);
     await named.reload();
     const resumed = (await named.refresh())?.agent.runtimeInfo;
     assert.equal(resumed?.sessionId, before.sessionId);
     assert.equal(resumed?.model, before.model);
     assert.equal(resumed?.thinkingOptionId, before.thinkingOptionId);
     const resumedPermissions = resumed?.extra?.ltcookCodexPermissions as typeof permissions;
-    assert.equal(resumedPermissions?.observed?.profile, permissions.observed.profile);
-    await exercise(named, `codex_team_resume_${suffix}`);
+    assert.equal(resumedPermissions?.observed?.policy, 'never');
+    assert.equal(resumedPermissions?.observed?.reviewer, 'user');
+    assert.equal(resumedPermissions?.observed?.sandbox, permissions?.observed?.sandbox);
+    assert.match(resumedPermissions?.observed?.profile ?? '', /-read$/);
+    await exercise(named, `codex_team_resume_${suffix}`, undefined, verifyCodexTeamWorkspace);
+    const resumedTurn = (await named.refresh())?.agent.runtimeInfo?.extra
+      ?.ltcookCodexPermissions as typeof permissions;
+    assert.equal(resumedTurn?.turnRequest?.policy, permissions?.turnRequest?.policy);
+    assert.equal(resumedTurn?.turnRequest?.reviewer, permissions?.turnRequest?.reviewer);
+    assert.equal(
+      resumedTurn?.turnRequest?.profile?.split('-').at(-1),
+      permissions?.turnRequest?.profile?.split('-').at(-1),
+    );
     await named.archive();
   }
   const managedPiChat = await active.api.agents.create({

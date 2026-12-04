@@ -1191,8 +1191,8 @@ acceptance: try {
     stage = 'native-codex-team-draft';
     await browser('find', 'role', 'button', 'click', '--name', 'Select model');
     await browser('find', 'role', 'button', 'click', '--name', 'Codex');
-    await browser('wait', '--text', 'gpt-5.4');
-    await browser('find', 'text', 'gpt-5.4', 'click', '--exact');
+    await browser('find', 'text', 'GPT-6.2-Sol', 'click', '--exact');
+    await browser('wait', '[aria-label="Team"]');
     await clickButton('Team');
     await browser('wait', '--text', 'No Team');
     await browser('wait', '--text', 'Default Minimal');
