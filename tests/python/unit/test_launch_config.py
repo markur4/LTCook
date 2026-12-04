@@ -1645,6 +1645,7 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
     assert context["sharedSkillsDirectory"]
     assert context["guidanceDirectory"]
     assert "webConfiguration" in context
+    assert context["localInferenceEnabled"] is (mode == "on")
     if mode == "on":
         assert context["localEvalsModel"] == "fixture-local-evals:latest"
         assert (

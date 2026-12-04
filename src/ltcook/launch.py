@@ -464,6 +464,9 @@ def evaluation_context(
         owned_dir=Path(launch.environment["LTCOOK_DEPLOYMENT_DIR"]) / "app",
         runtime_environment=launch.environment,
     )
+    local_enabled = json.loads(launch.environment["LTCOOK_INTERNAL_LOCAL_INFERENCE"])[
+        "enabled"
+    ]
     web = next(
         value for target, value in documents.items() if target.name == "web-search.json"
     )
@@ -475,6 +478,7 @@ def evaluation_context(
                 "sharedSkillsDirectory": launch.environment["LTCOOK_SHARED_SKILLS_DIR"],
                 "smolModel": launch.environment["LTCOOK_MODEL_SMOL"],
                 "webConfiguration": web,
+                "localInferenceEnabled": local_enabled,
                 **(
                     {
                         "localEvalsModel": launch.environment[
@@ -491,9 +495,7 @@ def evaluation_context(
                             ],
                         },
                     }
-                    if json.loads(
-                        launch.environment["LTCOOK_INTERNAL_LOCAL_INFERENCE"]
-                    )["enabled"]
+                    if local_enabled
                     else {}
                 ),
                 "limitations": [

@@ -135,10 +135,11 @@ export async function launchModel(argv: string[]): Promise<void> {
         if (context.model?.provider !== 'ollama') return;
         try {
           requireLocalInference();
+          const timeout = AbortSignal.timeout(3_600_000);
           await prepareOllamaModel(
             process.env.LTCOOK_OLLAMA_ENDPOINT ?? '',
             context.model.id,
-            AbortSignal.timeout(3_600_000),
+            context.signal ? AbortSignal.any([context.signal, timeout]) : timeout,
           );
         } catch (error) {
           context.abort();
