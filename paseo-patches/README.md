@@ -67,7 +67,7 @@ diagnostics. Its exact module digests are part of the pin's qualification.
 | Changes and worktrees | Follow and pin use the same checkout and base in Changes and in the code-review path. Read-only controls and checkout removal work as today. |
 | Workspace naming | An eligible first human prompt, durable user opt-out, and a manual title win over delayed proposals. |
 | Workspace activity | Actual human interaction carries the active workspace identity across desktop and mobile. Background output and idle clocks leave last-human activity alone. |
-| Workflow controls | The focused managed conversation shows one Goal status pill above its timeline. Check managed and unmanaged Codex Plan controls and ordinary provider permission controls. |
+| Workflow controls | The focused managed conversation shows one Goal status pill above its timeline. Check managed launch, Full Access in Chat, and bounded preparation after a Mode change. |
 | Native loader | Restart reservation blocks new work while draining and rechecks before shutdown. Directory-preserving archive keeps shared and dirty checkouts. Naming and diagnostics retain their existing dispatch and failure behavior. |
 
 The [Paseo pin assessment](../docs/paseo-consolidation/PLAN.md) links the

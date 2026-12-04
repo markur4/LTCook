@@ -120,7 +120,7 @@ function patchCodex(source, options) {
                 agentId: options.agentId,
                 provider: CODEX_PROVIDER,`,
     `        const spawn = () => {
-            const ltcookConfig = ltcookLaunch?.config();
+            const ltcookConfig = ltcookLaunch;
             this.logger.trace({
                 agentId: options.agentId,
                 provider: CODEX_PROVIDER,`,
@@ -138,7 +138,6 @@ function patchCodex(source, options) {
     }
     async startAppServer`,
     `            assertChildWithPipes(child);
-            if (ltcookConfig) child.ltcookChatDocuments = ltcookConfig.documents;
             return child;
         };
         spawn.ltcookPermissionProfiles = ltcookLaunch?.profile;
@@ -176,7 +175,7 @@ function patchCodex(source, options) {
     source,
     '    async setMode(modeId)',
     `        if (this.ltcookLaunchPolicy && modeId !== "read-only" && modeId !== "auto") {
-            throw new Error("Managed Codex supports read-only and checkout-scoped workspace writes.");
+            throw new Error("Managed Codex supports Full Access in Chat and Read-only.");
         }`,
   );
   source = addAtOpening(
@@ -186,7 +185,7 @@ function patchCodex(source, options) {
             const readOnly = { id: "read-only", label: "Read-only", description: "Read the verified checkout." };
             return codexReadOnlyConfigured(this) ? [readOnly] : [
                 readOnly,
-                { id: "auto", label: "Workspace write", description: "Write inside the verified checkout when LTCook authorizes it." },
+                { id: "auto", label: "Full Access in Chat", description: "Use the host development environment in managed Chat. LTCook applies the permissions for the active Mode." },
             ];
         }`,
   );
@@ -242,11 +241,13 @@ function patchAgentManager(source, options) {
   source = addAtOpening(
     source,
     '    async createAgentInternal(config, resolvedAgentId, options)',
-    `        if (options.metadata?.["ltcook.codexCreation"] === "managed" &&
-            await this.requireRegistry().get(resolvedAgentId)) {
-            const { "ltcook.codexCreation": _intent, ...metadata } = options.metadata;
-            options = { ...options, metadata };
-        }`,
+    `        const ltcookOpenReason = await this.requireRegistry().get(resolvedAgentId)
+            ? "resume" : "create";`,
+  );
+  source = replaceOnce(
+    source,
+    '            reason: "create",\n            purpose: "interactive",',
+    '            reason: ltcookOpenReason,\n            purpose: "interactive",',
   );
   source = replaceOnce(
     source,

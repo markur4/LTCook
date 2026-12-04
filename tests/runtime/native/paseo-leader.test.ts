@@ -96,6 +96,7 @@ test.each([{ kind: 'none' }, { kind: 'team', teamId: 'default' }])(
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const endpoint = new URL(String(input)).pathname;
       calls.push({ endpoint, input: JSON.parse(String(init?.body)) });
+      if (endpoint.endsWith('/native-policy')) return Response.json({ managed: true });
       return endpoint.endsWith('/open')
         ? Response.json({ sessionId: 'native-leader', leaderAgentId: 'native-leader' })
         : Response.json({ env: { LTCOOK_NATIVE_AGENT_ID: 'native-leader' } });
@@ -105,7 +106,6 @@ test.each([{ kind: 'none' }, { kind: 'team', teamId: 'default' }])(
         ...openRequest,
         provider: 'pi',
         metadata: {
-          'ltcook.piCreation': 'managed',
           ...(selection.kind === 'team' && { 'ltcook.piTeam': selection }),
         },
       },
@@ -131,10 +131,18 @@ test.each([{ kind: 'none' }, { kind: 'team', teamId: 'default' }])(
         ...openRequest,
         provider: 'pi',
         reason: 'resume',
-        metadata: { 'ltcook.piCreation': 'managed', 'ltcook.workflowAgentId': 'native-leader' },
+        metadata: { 'ltcook.workflowAgentId': 'native-leader' },
       },
     });
     expect(calls).toEqual([
+      {
+        endpoint: '/v1/workflow/native-policy',
+        input: {
+          nativeAgentId: 'native-leader',
+          workspaceRoot: '/workspace',
+          operation: 'resume',
+        },
+      },
       { endpoint: '/v1/session/prepare', input: { ...identity, useNativeModel: true } },
     ]);
   },
@@ -171,7 +179,7 @@ test.each(['ltcook', 'pi'])(
   },
 );
 
-test('native Pi, Codex, and history access never activate a Team', async () => {
+test('unmanaged saved native conversations retain history and cannot execute', async () => {
   const hook = hooks()('agent.open.before');
   process.env.LTCOOK_RUNTIME_API_URL = 'http://runtime.invalid';
   process.env.LTCOOK_RUNTIME_USER_TOKEN = 'server-secret';
@@ -179,31 +187,14 @@ test('native Pi, Codex, and history access never activate a Team', async () => {
   globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
     calls.push(String(input));
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer server-secret');
-    return Promise.resolve(Response.json({ token: 'scoped-to-the-workspace' }));
+    return Promise.resolve(Response.json({ managed: false }));
   }) as typeof fetch;
   for (const provider of ['pi', 'codex']) {
-    const prepared = await hook({
-      request: { ...openRequest, provider, env: { LTCOOK_RUNTIME_USER_TOKEN: 'server-secret' } },
-    });
-    expect(prepared?.mcpServers.ltcook_workspace).toMatchObject({
-      type: 'http',
-      url: 'http://runtime.invalid/mcp',
-      headers: { Authorization: 'Bearer scoped-to-the-workspace' },
-    });
-    expect(JSON.stringify(prepared)).not.toContain('server-secret');
+    const saved = { ...openRequest, reason: 'resume' as const, provider, metadata: {} };
+    expect(await hook({ request: { ...saved, purpose: 'history' } })).toBeUndefined();
+    await expect(hook({ request: saved })).rejects.toThrow('Start a new managed conversation.');
   }
-  expect(
-    await hook({
-      request: {
-        ...openRequest,
-        provider: 'pi',
-        labels: { 'ltcook.session': 'managed-session' },
-        metadata: {},
-      },
-    }),
-  ).toBeUndefined();
-  expect(await hook({ request: { ...openRequest, purpose: 'history' } })).toBeUndefined();
-  expect(calls).toEqual(Array(2).fill('http://runtime.invalid/v1/mcp/grant'));
+  expect(calls).toEqual(Array(2).fill('http://runtime.invalid/v1/workflow/native-policy'));
 });
 test('missing Team selection fails before opening native LTCook', async () => {
   const hook = hooks()('agent.create.before');
@@ -320,11 +311,13 @@ test('binds a fresh regular managed Codex launch before requesting the workspace
   process.env.LTCOOK_RUNTIME_USER_TOKEN = 'server-secret';
   const calls: string[] = [];
   let accept = false;
+  let bound = false;
   globalThis.fetch = (async (input, init) => {
     const path = new URL(String(input)).pathname;
     calls.push(path);
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer server-secret');
     const body = JSON.parse(String(init?.body));
+    if (path === '/v1/workflow/native-policy') return Response.json({ managed: bound });
     if (path === '/v1/session/open') {
       expect(body).toEqual({
         workspaceRoot: '/workspace',
@@ -332,6 +325,7 @@ test('binds a fresh regular managed Codex launch before requesting the workspace
         codex: { nativeAgentId: 'native-leader' },
         teamSelection: { kind: 'none' },
       });
+      bound = accept;
       return accept
         ? Response.json({ sessionId: 'native-leader', leaderAgentId: 'native-leader' })
         : Response.json({ error: 'Native launch is unavailable' }, { status: 409 });
@@ -342,18 +336,26 @@ test('binds a fresh regular managed Codex launch before requesting the workspace
   const request = {
     ...openRequest,
     provider: 'codex',
-    metadata: { 'ltcook.codexCreation': 'managed' },
+    metadata: {},
   };
   await expect(hook({ request })).rejects.toThrow('Native launch is unavailable');
-  expect(calls.splice(0)).toEqual(['/v1/session/open']);
+  expect(calls.splice(0)).toEqual(['/v1/workflow/native-policy', '/v1/session/open']);
   accept = true;
   const opened = await hook({ request });
-  expect(calls.splice(0)).toEqual(['/v1/session/open', '/v1/mcp/grant']);
+  expect(calls.splice(0)).toEqual([
+    '/v1/workflow/native-policy',
+    '/v1/session/open',
+    '/v1/mcp/grant',
+  ]);
   expect(opened?.mcpServers.ltcook_workspace).toMatchObject({
     headers: { Authorization: 'Bearer managed-workspace' },
   });
   await hook({ request: { ...request, reason: 'resume' } });
   await hook({ request: { ...request, reason: 'import' } });
-  await hook({ request: { ...request, metadata: { 'ltcook.codexCreation': 'unmanaged' } } });
-  expect(calls).toEqual(Array(3).fill('/v1/mcp/grant'));
+  expect(calls).toEqual([
+    '/v1/workflow/native-policy',
+    '/v1/mcp/grant',
+    '/v1/workflow/native-policy',
+    '/v1/mcp/grant',
+  ]);
 });

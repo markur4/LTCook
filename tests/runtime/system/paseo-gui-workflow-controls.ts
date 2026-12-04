@@ -301,9 +301,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   );
   setStage('native-workflow-codex-controls');
   const managedWorkspace = path.join(directory, 'managed-codex');
-  const plainWorkspace = path.join(directory, 'plain-codex');
   await mkdir(managedWorkspace);
-  await mkdir(plainWorkspace);
   const codexConfig = { model: 'gpt-5.4' };
   const managed = await runtime.openSession({
     workspaceRoot: managedWorkspace,
@@ -317,18 +315,11 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     managed.members.find(({ member }) => member.key === 'leader')?.binding?.blocker ??
       'The fixture launches a real managed Codex Leader',
   );
-  const plain = await host.api.agents.create({
-    cwd: plainWorkspace,
-    title: 'Unmanaged Codex control fixture',
-    config: { provider: `codex/${codexConfig.model}` },
-  });
-  for (const agent of [plain, host.api.agents.ref(codexId)]) {
-    const turn = await agent.run(codex.prompt, { timeoutMs: 35_000 });
-    const providerError = codex.error();
-    if (providerError) throw providerError;
-    assert.equal(turn.status, 'idle', turn.error ?? 'The offline Codex fixture did not finish.');
-  }
-  assert.equal(codex.calls(), 2);
+  const managedTurn = await host.api.agents.ref(codexId).run(codex.prompt, { timeoutMs: 35_000 });
+  const providerError = codex.error();
+  if (providerError) throw providerError;
+  assert.equal(managedTurn.status, 'idle', managedTurn.error);
+  assert.equal(codex.calls(), 1);
   const { serverId } = (await (await fetch(`http://${host.listen}/api/status`)).json()) as {
     serverId: string;
   };
@@ -344,15 +335,6 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
       await clickButton('Open agent features');
   };
   await browser('set', 'viewport', '1440', '1000');
-  await openAgent(plain.id);
-  await browser('wait', '--text', codex.reply);
-  await showNativeFeatures();
-  const unmanagedComposer = await browser('snapshot');
-  assert.match(
-    unmanagedComposer,
-    /(?:button|switch) "(?:Plan|Toggle plan mode)"|agent-feature-plan_mode/,
-  );
-  assert.doesNotMatch(unmanagedComposer, /LTCook Mode:/);
   await openAgent(codexId);
   await browser('wait', '[aria-label="LTCook Mode: Chat"]');
   await showNativeFeatures();
@@ -387,7 +369,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('wait', '--text', codex.reply);
   await browser('wait', '[aria-label="LTCook Mode: Chat"]');
   const regular = (await host.api.agents.list()).entries.find(
-    (entry) => entry.agent.metadata?.['ltcook.codexCreation'] === 'managed',
+    (entry) => entry.agent.metadata?.['ltcook.workflowAgentId'] === agent.id,
   )?.agent;
   assert(regular?.runtimeInfo?.sessionId, 'Regular creation returns a managed native thread');
   assert.equal(runtime.managedSessionForAgent(regular.id), regular.id);
@@ -398,7 +380,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     (await host.api.agents.ref(regular.id).refresh())?.agent.runtimeInfo?.sessionId,
     regular.runtimeInfo.sessionId,
   );
-  assert.equal(codex.calls(), 3);
+  assert.equal(codex.calls(), 2);
 
   const newAgentTab = async () => {
     const newTab =
@@ -417,27 +399,13 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     ({ agent }) =>
       agent.workspaceId === regular.workspaceId &&
       agent.id !== regular.id &&
-      agent.metadata?.['ltcook.codexCreation'] === 'managed',
+      agent.metadata?.['ltcook.workflowAgentId'] === agent.id,
   )?.agent;
   assert(inExistingWorkspace?.runtimeInfo?.sessionId);
   assert.equal(runtime.managedSessionForAgent(inExistingWorkspace.id), inExistingWorkspace.id);
-  assert.equal(codex.calls(), 4);
+  assert.equal(codex.calls(), 3);
 
-  await newAgentTab();
-  await clickButton('Codex conversation');
-  await browser('find', 'text', 'Unmanaged Codex', 'click', '--exact');
-  await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
-  await clickButton('Send message');
-  await browser('wait', '--text', codex.reply);
-  const optedOut = (await host.api.agents.list()).entries.find(
-    ({ agent }) =>
-      agent.workspaceId === regular.workspaceId &&
-      agent.metadata?.['ltcook.codexCreation'] === 'unmanaged',
-  )?.agent;
-  assert(optedOut?.runtimeInfo?.sessionId);
-  assert.equal(runtime.managedSessionForAgent(optedOut.id), undefined);
-  assert.doesNotMatch(await browser('snapshot'), /LTCook Mode:/);
-  assert.equal(codex.calls(), 5);
+  assert.doesNotMatch(await browser('snapshot'), /Unmanaged Codex/);
   console.log(
     JSON.stringify({
       result: 'passed',

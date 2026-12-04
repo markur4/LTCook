@@ -779,7 +779,11 @@ export async function startPaseoHost(input: {
     input.piCommand ??
     path.join(appBin, process.platform === 'win32' ? 'ltcook-pi.cmd' : 'ltcook-pi');
   const pathEntries = [
-    ...new Set([path.dirname(input.node), appBin, process.env.PATH].filter(Boolean)),
+    ...new Set(
+      [path.dirname(input.node), appBin, input.environment?.PATH ?? process.env.PATH].filter(
+        Boolean,
+      ),
+    ),
   ];
   const env: NodeJS.ProcessEnv = {
     ...(input.environment ?? process.env),
@@ -1318,6 +1322,7 @@ export async function createPaseoAgentBackend(input: {
       AGENT_BROWSER_EXECUTABLE_PATH: browserEnabled
         ? input.browserExecutable || workspaceEnv.AGENT_BROWSER_EXECUTABLE_PATH || ''
         : '',
+      LTCOOK_COMMAND_HOME: workspaceEnv.HOME || process.env.HOME || '',
       HOME: browserHome,
       ...(process.platform === 'win32' ? { USERPROFILE: browserHome } : {}),
     });

@@ -6,14 +6,12 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { buildAgentDeepLinkRoute } from '@getpaseo/protocol/agent-deep-link';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
-import { ToolCatalog } from '../../../runtime/src/tools/catalog.js';
-import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
+import team from '@ltcook/team-default-minimal';
+import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
-import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-worktree.js';
+import { FakeAgents } from '../integration/runtime-fixtures.js';
 import { startPaseoHost } from '../../../runtime/src/integrations/paseo.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
@@ -90,18 +88,24 @@ assert(address && typeof address !== 'string');
 const listen = `127.0.0.1:${address.port}`;
 const endpoint = `http://${listen}`;
 const worktrees = new SessionWorktrees(process.env.PATH ?? '');
-const tools = new ToolCatalog([createSessionWorktreeTool(worktrees)]);
+const runtime = createRuntime({ databasePath: ':memory:', agents: new FakeAgents(), team });
 function createApi() {
-  const instance = new RuntimeApi(
-    undefined,
-    secret,
-    listen,
-    new SessionActivation(environment),
-    environment,
-    undefined,
-    { worktrees },
+  const activation = new SessionActivation(environment);
+  activation.setWorkspaceActivator(({ sessionId, workspaceRoot, teamSelection, leaderAgentId }) =>
+    runtime.openSession({ id: sessionId, workspaceRoot, teamSelection, leaderAgentId }),
   );
-  instance.setWorkspaceMcp(new WorkspaceMcp(tools, listen));
+  const instance = new RuntimeApi(runtime, secret, listen, activation, environment, undefined, {
+    worktrees,
+  });
+  instance.setPrepareSessionHandler(async (options, nativeAgentId) => ({
+    env: {
+      LTCOOK_NATIVE_AGENT_ID: nativeAgentId,
+      LTCOOK_SESSION_ID: options.sessionId,
+      LTCOOK_MEMBER_KEY: options.member.key,
+      LTCOOK_AGENT_API_TOKEN: agentBearer(secret, nativeAgentId),
+      LTCOOK_RUNTIME_API_URL: endpoint,
+    },
+  }));
   return instance;
 }
 let api = createApi();
@@ -142,33 +146,7 @@ try {
       path.join(checkout, `${name}-session.txt`),
       name === 'first' ? 'First worktree\n' : 'Second worktree\nwith\nfour\nlines\n',
     );
-    const grant = await fetch(`${endpoint}/v1/mcp/grant`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        nativeAgentId: agent.id,
-        workspaceRoot: gitWorkspace,
-        provider: 'pi',
-      }),
-      signal: AbortSignal.timeout(5000),
-    });
-    assert.equal(grant.status, 200);
-    const { token } = (await grant.json()) as { token: string };
-    const client = new Client({ name: 'worktree-fixture', version: '1.0.0' });
-    try {
-      await client.connect(
-        new StreamableHTTPClientTransport(new URL(`${endpoint}/mcp`), {
-          requestInit: { headers: { authorization: `Bearer ${token}` } },
-        }),
-      );
-      const registration = await client.callTool({
-        name: 'ltcook_worktree',
-        arguments: { operation: 'use', path: checkout },
-      });
-      assert.deepEqual(registration.structuredContent, { ok: true });
-    } finally {
-      await client.close();
-    }
+    await worktrees.register({ agentId: agent.id, workspaceRoot: gitWorkspace }, checkout);
   }
   const extraFile = path.join(first.checkout, 'first-extra.txt');
   await writeFile(extraFile, 'Another change in the first worktree\n');
@@ -322,5 +300,6 @@ try {
 } finally {
   await browser('close').catch(() => undefined);
   await host?.close();
+  await runtime.close();
   if (apiListening) await api.close();
 }

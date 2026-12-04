@@ -46,8 +46,6 @@ import { observeBugHunter } from './server/bughunter';
 import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/paseo-diagnostics';
 import { readSkillDocument } from './server/skill-documents';
 import {
-  codexCreationMetadataKey,
-  piCreationMetadataKey,
   workflowAgentMetadataKey,
   WorkflowGoalPursuitSchema,
   workflowControlRpc,
@@ -930,23 +928,30 @@ export default function contribute(server: PluginServerContext) {
           : undefined;
       if (savedModel?.success && savedModel.data.alias === 'medium')
         throw new Error('The saved @medium model alias is now @mid. Start a new Session.');
-      const freshPi =
-        request.provider === 'pi' &&
+      const native = request.provider === 'pi' || request.provider === 'codex';
+      const freshNative =
+        native &&
         request.reason === 'create' &&
         !request.background &&
-        !request.labels['ltcook.session'] &&
-        request.metadata[piCreationMetadataKey] === 'managed';
-      const nativePiOwner =
-        request.provider === 'pi' &&
-        request.metadata[piCreationMetadataKey] === 'managed' &&
-        request.metadata[workflowAgentMetadataKey] === request.agentId;
-      if (freshPi || nativePiOwner) {
+        !request.labels['ltcook.session'];
+      const workspace = { nativeAgentId: request.agentId, workspaceRoot: request.cwd };
+      if (request.provider === 'pi') {
+        // > Core-owned workers already carry their own bound launch environment.
+        if (isManagedPi) {
+          if (
+            request.env.LTCOOK_NATIVE_AGENT_ID !== request.agentId ||
+            request.env.LTCOOK_SESSION_ID !== request.labels['ltcook.session'] ||
+            !request.env.LTCOOK_AGENT_API_TOKEN
+          )
+            throw new Error('The managed Pi launch has no verified runtime identity.');
+          return;
+        }
         const identity = {
           sessionId: request.agentId,
           leaderAgentId: request.agentId,
           workspaceRoot: request.cwd,
         };
-        if (freshPi) {
+        if (freshNative) {
           const team = TeamSelectionSchema.parse(
             request.metadata[nativeTeamMetadataKey.pi] ?? { kind: 'none' },
           );
@@ -955,6 +960,17 @@ export default function contribute(server: PluginServerContext) {
             .parse(await runtimeJson('/v1/session/open', { ...identity, teamSelection: team }));
           if (opened.sessionId !== request.agentId || opened.leaderAgentId !== request.agentId)
             throw new Error('LTCook did not confirm the managed Pi binding.');
+        } else {
+          const policy = z.object({ managed: z.boolean() }).parse(
+            await runtimeJson('/v1/workflow/native-policy', {
+              ...workspace,
+              operation: 'resume',
+            }),
+          );
+          if (!policy.managed)
+            throw new Error(
+              'This Pi conversation has no managed binding. Start a new managed conversation.',
+            );
         }
         const prepared = preparedSession.parse(
           await runtimeJson('/v1/session/prepare', { ...identity, useNativeModel: true }),
@@ -965,20 +981,20 @@ export default function contribute(server: PluginServerContext) {
             ...request.env,
             ...prepared.env,
             LTCOOK_RESOLVED_MODEL: '',
-            LTCOOK_WORKFLOW_FRESH_PI: freshPi ? request.agentId : '',
+            LTCOOK_WORKFLOW_FRESH_PI: freshNative ? request.agentId : '',
           },
           mcpServers: { ...request.mcpServers, ...prepared.mcpServers },
         };
       }
-      if (!isLtcook) {
-        let freshCodex = false;
-        if (
-          request.provider === 'codex' &&
-          request.reason === 'create' &&
-          !request.background &&
-          !request.labels['ltcook.session'] &&
-          request.metadata[codexCreationMetadataKey] === 'managed'
-        ) {
+      if (request.provider === 'codex') {
+        const policy = z.object({ managed: z.boolean() }).parse(
+          await runtimeJson('/v1/workflow/native-policy', {
+            ...workspace,
+            operation: request.reason === 'create' ? 'create' : 'resume',
+          }),
+        );
+        const create = freshNative && !policy.managed;
+        if (create) {
           const team = TeamSelectionSchema.parse(
             request.metadata[nativeTeamMetadataKey.codex] ?? { kind: 'none' },
           );
@@ -994,31 +1010,21 @@ export default function contribute(server: PluginServerContext) {
           );
           if (opened.sessionId !== request.agentId || opened.leaderAgentId !== request.agentId)
             throw new Error('LTCook did not confirm the managed Codex binding.');
-          freshCodex = true;
+        } else if (!policy.managed) {
+          throw new Error(
+            'This Codex conversation has no managed binding. Start a new managed conversation.',
+          );
         }
-        const managed = Boolean(request.labels['ltcook.session']);
-        if (!['pi', 'codex'].includes(request.provider) || isManagedPi) return;
         const { token, inspectGuidance } = z
           .object({ token: z.string(), inspectGuidance: z.string().optional() })
-          .parse(
-            await runtimeJson('/v1/mcp/grant', {
-              nativeAgentId: request.agentId,
-              workspaceRoot: request.cwd,
-              provider: request.provider,
-              ...(managed && { deliveryOnly: true }),
-              ...(request.reason === 'create' &&
-                request.metadata[codexCreationMetadataKey] === 'unmanaged' && {
-                  unmanagedCodex: true,
-                }),
-            }),
-          );
+          .parse(await runtimeJson('/v1/mcp/grant', { ...workspace, provider: 'codex' }));
         const { endpoint } = runtimeConfig();
         return {
           ...request,
           env: {
             ...request.env,
             LTCOOK_WORKSPACE_MCP: WORKSPACE_MCP_SERVER,
-            LTCOOK_WORKFLOW_FRESH_CODEX: freshCodex ? request.agentId : '',
+            LTCOOK_WORKFLOW_FRESH_CODEX: create ? request.agentId : '',
             LTCOOK_WORKSPACE_INSPECT_GUIDANCE: inspectGuidance ?? '',
             LTCOOK_RUNTIME_USER_TOKEN: '',
             LTCOOK_API_TOKEN: '',
@@ -1033,6 +1039,7 @@ export default function contribute(server: PluginServerContext) {
           },
         };
       }
+      if (!isLtcook) return;
       const teamSelection = request.metadata['ltcook.team'];
       if (typeof teamSelection !== 'string' || !teamSelection)
         throw new Error(

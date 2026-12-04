@@ -28,7 +28,7 @@ interface ManagedCheckoutDependencies {
   planning(): Pick<PlanningWorkflow, 'list'>;
   isEvaluationPass(passId: string): boolean;
   hasGoal(sessionId: string, passId: string): boolean;
-  assertNoChatTurn(workspace: string): void;
+  assertNoNativeWork(workspace: string): void;
   passCanRelease(sessionId: string, passId: string, worktree: string): Promise<boolean>;
   hasDeliverRemovalCheckpoint(sessionId: string, passId: string): boolean;
   emit(event: RuntimeEvent): void;
@@ -253,7 +253,7 @@ export class ManagedCheckout {
           ),
         };
         const workspace = canonicalWorkspace(checkout.path);
-        this.dependencies.assertNoChatTurn(workspace);
+        this.dependencies.assertNoNativeWork(workspace);
         if (this.checkoutClaimed(workspace, { sessionId: session.id, id, record }))
           throw new Error('The checkout or branch belongs to another Pass');
         this.store.putRecord(session.id, passWorktreeRecords, record);

@@ -6,6 +6,8 @@ import {
   createWriteToolDefinition,
   type ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
+import type { BashOperations } from '@earendil-works/pi-coding-agent';
+import type { NativeWorkflowPolicyRequest } from '../workflow-api/index.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { setTimeout } from 'node:timers';
@@ -90,7 +92,7 @@ type FileAuthorization = (
   name: 'read' | 'write' | 'edit',
   input: { path: string },
   cwd: string,
-) => Promise<{ root: string; file: string }>;
+) => Promise<{ root?: string; file: string }>;
 
 function guardedRead(
   cwd: string,
@@ -102,7 +104,7 @@ function guardedRead(
     defaultActive: false,
     async execute(id, input, signal, update, ctx) {
       const { root, file } = await authorize('read', input, ctx.cwd);
-      const operations = managedFileOperations(root, file).read;
+      const operations = root ? managedFileOperations(root, file).read : undefined;
       return createReadToolDefinition(ctx.cwd, { ...options, operations }).execute(
         id,
         { ...input, path: file },
@@ -123,7 +125,7 @@ function registerManagedPiFileTools(
     name: 'write' | 'edit',
     input: { path: string },
     cwd: string,
-    scope: { file: string; root: string },
+    scope: { file: string; root?: string },
   ) => {
     const current = await authorize(name, input, cwd);
     if (current.file !== scope.file || current.root !== scope.root)
@@ -136,9 +138,11 @@ function registerManagedPiFileTools(
     defaultActive: false,
     async execute(id, input, signal, update, ctx) {
       const { root, file } = await authorize('write', input, ctx.cwd);
-      const operations = managedFileOperations(root, file, () =>
-        confirmWrite('write', input, ctx.cwd, { root, file }),
-      ).write;
+      const operations = root
+        ? managedFileOperations(root, file, () =>
+            confirmWrite('write', input, ctx.cwd, { root, file }),
+          ).write
+        : undefined;
       return createWriteToolDefinition(ctx.cwd, { operations }).execute(
         id,
         { ...input, path: file },
@@ -153,9 +157,11 @@ function registerManagedPiFileTools(
     defaultActive: false,
     async execute(id, input, signal, update, ctx) {
       const { root, file } = await authorize('edit', input, ctx.cwd);
-      const operations = managedFileOperations(root, file, () =>
-        confirmWrite('edit', input, ctx.cwd, { root, file }),
-      ).edit;
+      const operations = root
+        ? managedFileOperations(root, file, () =>
+            confirmWrite('edit', input, ctx.cwd, { root, file }),
+          ).edit
+        : undefined;
       return createEditToolDefinition(ctx.cwd, { operations }).execute(
         id,
         { ...input, path: file },
@@ -214,10 +220,13 @@ export default async function activate(
   const managedWorkflow = !evaluation && !bugScan;
   const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
   const policyError = 'LTCook workflow policy is unavailable or has changed. Start a new turn.';
+  type NativeWork = { id: string; cwd: string };
   let turnPolicy: ManagedNativePolicy | undefined;
-  const readPolicy = async (cwd: string) =>
+  let turnWork: NativeWork | undefined;
+  let unsettledWork: NativeWork | undefined;
+  const readPolicy = async (cwd: string, admission?: NativeWorkflowPolicyRequest['admission']) =>
     activeNativeWorkflowPolicy(
-      await rpc('/v1/workflow/native-policy', { workspaceRoot: cwd, operation: 'turn' }),
+      await rpc('/v1/workflow/native-policy', { workspaceRoot: cwd, operation: 'turn', admission }),
       sessionId,
       cwd,
     );
@@ -226,12 +235,35 @@ export default async function activate(
     if (
       turnPolicy &&
       (policy.revision !== turnPolicy.revision ||
-        policy.mode !== turnPolicy.mode ||
-        policy.execution !== turnPolicy.execution ||
-        policy.workspaceRoot !== turnPolicy.workspaceRoot)
+        policy.accessKey !== turnPolicy.accessKey ||
+        policy.workspaceIdentity !== turnPolicy.workspaceIdentity)
     )
       throw new Error(policyError);
     return policy;
+  };
+  const settle = async (work: NativeWork) => {
+    unsettledWork = work;
+    await readPolicy(work.cwd, { action: 'settle', id: work.id });
+    if (unsettledWork?.id === work.id) unsettledWork = undefined;
+  };
+  const admit = async (policy: ManagedNativePolicy) => {
+    if (unsettledWork) await settle(unsettledWork);
+    const work = { id: randomUUID(), cwd: policy.workspaceRoot };
+    try {
+      await readPolicy(work.cwd, {
+        action: 'admit',
+        id: work.id,
+        pid: process.pid,
+        revision: policy.revision,
+        workspaceIdentity: policy.workspaceIdentity,
+        accessKey: policy.accessKey,
+      });
+      return work;
+    } catch (error) {
+      // > Core may have recorded the admission even if Pi lost the reply.
+      await settle(work).catch(() => undefined);
+      throw error;
+    }
   };
   const authorized = async (
     toolName: string,
@@ -548,11 +580,13 @@ export default async function activate(
       turnPolicy = undefined;
       try {
         await publishGuidance(true);
-        turnPolicy = await readPolicy(context.cwd);
-        return { systemPrompt: appendNativeModeGuidance(event.systemPrompt, turnPolicy) };
-      } catch {
+        const policy = await readPolicy(context.cwd);
+        if (policy.access.kind !== 'read-only') turnWork = await admit(policy);
+        turnPolicy = policy;
+        return { systemPrompt: appendNativeModeGuidance(event.systemPrompt, policy) };
+      } catch (error) {
         context.abort();
-        context.ui.notify(policyError, 'error');
+        context.ui.notify(error instanceof Error ? error.message : policyError, 'error');
         return;
       }
     }
@@ -589,16 +623,25 @@ export default async function activate(
       throw new Error(reason);
     }
   });
-  const shell = managedPiShell(async (cwd, command) => {
-    const policy = await currentPolicy(cwd);
-    if (member.readOnly || !policy.execution)
-      throw new Error('Native shell commands require an active approved Pass checkout.');
-    await authorized('bash', { command }, cwd, policy);
-    return policy;
+  const guardedShell = (userCommand: boolean): BashOperations => ({
+    async exec(command, cwd, options) {
+      options.signal?.throwIfAborted();
+      const policy = await currentPolicy(cwd);
+      if (member.readOnly || policy.access.kind === 'read-only') throw new Error(policy.reason);
+      await authorized('bash', { command }, cwd, policy);
+      const work = userCommand || !turnWork ? await admit(policy) : undefined;
+      try {
+        return await managedPiShell(async () => currentPolicy(cwd)).exec(command, cwd, options);
+      } finally {
+        if (work) await settle(work);
+      }
+    },
   });
+  const shell = guardedShell(false);
+  const userShell = guardedShell(true);
   // > RPC user commands have a distinct SDK hook and do not emit tool_call.
   pi.on('user_bash', () => {
-    if (managedWorkflow) return { operations: shell };
+    if (managedWorkflow) return { operations: userShell };
     if (bugScan || evaluation || member.readOnly)
       throw new Error('Direct shell execution is unavailable in this LTCook Session.');
   });
@@ -612,8 +655,14 @@ export default async function activate(
         context.ui.notify(policyError, 'error');
       }
     });
-    pi.on('agent_settled', () => {
+    pi.on('agent_settled', async (_event, context) => {
+      const work = turnWork;
+      turnWork = undefined;
       turnPolicy = undefined;
+      if (work)
+        await settle(work).catch((error: unknown) =>
+          context.ui.notify(error instanceof Error ? error.message : policyError, 'error'),
+        );
     });
   }
   const shellOptions =
@@ -629,7 +678,12 @@ export default async function activate(
   ) => {
     if (process.platform !== 'linux')
       throw new Error('Managed native file operations require Linux descriptor-based path checks.');
-    const file = literalNativeFile(cwd, input.path);
+    const fullAccess = policy.access.kind === 'full-access';
+    const file = literalNativeFile(cwd, input.path, fullAccess);
+    if (fullAccess) {
+      await authorized(toolName, { ...input, path: file }, cwd, policy);
+      return { file };
+    }
     if (
       toolName === 'read' &&
       inspection?.().resources.some(
@@ -697,10 +751,9 @@ export default async function activate(
           return;
         }
         if (event.toolName === 'bash') {
-          if (!shellOptions || !policy.execution)
-            throw new Error('Native shell commands require an active approved Pass checkout.');
+          if (!shellOptions || policy.access.kind === 'read-only') throw new Error(policy.reason);
         } else if (operatorMcpPrefixes.some((prefix) => event.toolName.startsWith(prefix))) {
-          if (!policy.execution)
+          if (policy.access.kind !== 'checkout-write')
             throw new Error('Operator MCP tools require an active approved Pass checkout.');
         } else if (!isManagedPiTool(event.toolName))
           throw new Error('This native tool is unavailable under managed workflow policy.');

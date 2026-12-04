@@ -245,7 +245,10 @@ test.skipIf(process.platform !== 'linux')(
                 workspaceRoot,
                 revision,
                 mode,
-                execution: false,
+                workspaceIdentity: 'fixture',
+                access: { kind: 'read-only' },
+                accessKey: 'read-only',
+                reason: 'Fixture permits bounded investigation.',
                 guidance: `Current Mode is ${mode}.`,
               });
         }
@@ -357,7 +360,7 @@ test.skipIf(process.platform !== 'linux')(
         operations: BashOperations;
       };
       await expect(shell.operations.exec('anything', cwd, { onData() {} })).rejects.toThrow(
-        'Native shell commands require an active approved Pass checkout.',
+        'Fixture permits bounded investigation.',
       );
       expect(requests.some(({ toolName }) => toolName === 'bash')).toBe(false);
       revision++;
@@ -403,7 +406,10 @@ test.skipIf(process.platform !== 'linux')(
             workspaceRoot: project,
             revision: 1,
             mode: 'plan',
-            execution: false,
+            workspaceIdentity: 'fixture',
+            access: { kind: 'read-only' },
+            accessKey: 'read-only',
+            reason: 'Fixture permits bounded investigation.',
             guidance: 'Prepare the Plan.',
           });
         const { toolName, input } = (await request.json()) as {
@@ -483,7 +489,10 @@ test.skipIf(process.platform !== 'linux' || !Bun.which('bwrap'))(
         workspaceRoot,
         revision: 1,
         mode: 'goal',
-        execution: true,
+        workspaceIdentity: 'fixture',
+        access: { kind: 'checkout-write', assignmentId: 'assignment', taskId: 'task', attempt: 1 },
+        accessKey: 'checkout-write',
+        reason: 'Current approved Task',
         guidance: 'Execute the approved Pass.',
       }));
       process.env.LTCOOK_RUNTIME_USER_TOKEN = 'owner environment canary';
@@ -556,7 +565,10 @@ test.each(['explorer', 'explorer-tmp'])(
             workspaceRoot: cwd,
             revision: 1,
             mode: 'chat',
-            execution: false,
+            workspaceIdentity: 'fixture',
+            access: { kind: 'read-only' },
+            accessKey: 'read-only',
+            reason: 'Fixture permits bounded investigation.',
             guidance: 'Chat',
           });
         calls.push({ path, toolName: body.toolName });
@@ -701,7 +713,10 @@ test('evaluation standing context requires matching authenticated runtime scope 
           workspaceRoot: cwd,
           revision: 1,
           mode: 'chat',
-          execution: false,
+          workspaceIdentity: 'fixture',
+          access: { kind: 'read-only' },
+          accessKey: 'read-only',
+          reason: 'Fixture permits bounded investigation.',
           guidance: 'Chat',
         });
       if (new URL(request.url).pathname === '/v1/tool/authorize')

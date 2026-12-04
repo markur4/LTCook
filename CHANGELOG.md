@@ -33,15 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
-- New native Pi chats start managed with an explicit Unmanaged Pi choice.
-  Choose No Team to use the Core workflow without Team resources, or select an
-  installed Team in Pi. Activity shows the owning Session and its applied Team.
+- New Pi and Codex conversations start in managed Chat with Full Access for a
+  verified writable leader. Pi supports No Team and installed Teams. The
+  composer shows current access and its reason.
 - Plan approval records the effective review obligation of every approved Pass.
-
-
-- New Codex conversations in the bundled Paseo app start in managed Chat, with
-  an Unmanaged Codex choice at creation. Managed Chat supports ordinary edits
-  and tests inside the verified checkout according to native permissions.
 
 - Managed Paseo conversations show confirmed Chat, Design, Plan, and Goal Modes
   in the composer. Review the exact Plan in Paseo, control Goal pursuit, and
@@ -518,6 +513,10 @@ All notable changes to `ltcook` will be documented in this file.
 <br>
 
 ### 🔥 Removed
+
+- **Breaking:** 💥 The bundled Paseo host opens managed Pi and Codex
+  conversations. Existing unmanaged histories are preserved. Start a new
+  managed conversation to run work in either harness.
 
 - Retire the experimental custom Codex Output Compression patch and its test paths. Stock Codex keeps native tool output.
 

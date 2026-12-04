@@ -34,7 +34,10 @@ describe('native workspace tools', () => {
               revision: 0,
               workspaceRoot: root,
               guidance: 'Fixture scope.',
-              execution: false,
+              workspaceIdentity: 'fixture',
+              access: { kind: 'full-access' },
+              accessKey: 'full-access',
+              reason: 'Fixture scope.',
             }
           : { managed: false },
     } as RuntimeController;
@@ -83,7 +86,14 @@ describe('native workspace tools', () => {
           nativeAgentId,
           workspaceRoot: root,
           operation: 'turn',
-          chatTurn: { action: 'admit', id: crypto.randomUUID(), pid: process.pid, revision: 0 },
+          admission: {
+            action: 'admit',
+            id: crypto.randomUUID(),
+            pid: process.pid,
+            revision: 0,
+            workspaceIdentity: 'fixture',
+            accessKey: 'full-access',
+          },
         },
       );
       expect(response.status).toBe(403);

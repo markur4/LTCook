@@ -161,6 +161,19 @@ describe('authoritative planning workflow', () => {
       const nativeAgentId = session.members.find((member) => member.binding)?.binding
         ?.nativeAgentId;
       if (!nativeAgentId) throw new Error('Native fixture did not bind the Session Leader');
+      const request = { nativeAgentId, workspaceRoot, operation: 'turn' } as const;
+      expect(runtime.nativeWorkflowPolicy(request)).toMatchObject({
+        access: { kind: 'full-access' },
+      });
+      expect(
+        runtime.authorizeTool(
+          sessionId,
+          nativeAgentId,
+          'edit',
+          { path: join(directory, 'ordinary-file') },
+          { cwd: workspaceRoot, policyRevision: 0 },
+        ),
+      ).toMatchObject({ allowed: true });
       const setDesign = { type: 'mode.set', mode: 'design', expectedRevision: 0 } as const;
       await expect(
         runtime.execute(sessionId, { kind: 'agent', nativeAgentId }, setDesign),
@@ -189,7 +202,7 @@ describe('authoritative planning workflow', () => {
         managed: true,
         mode: 'design',
         revision: 1,
-        execution: false,
+        access: { kind: 'read-only' },
       });
       expect(
         runtime.authorizeTool(
@@ -261,10 +274,6 @@ describe('authoritative planning workflow', () => {
     });
     const policy = { nativeAgentId: id, workspaceRoot, operation: 'turn' } as const;
     const turnId = 'chat-turn';
-    const admit = {
-      ...policy,
-      chatTurn: { action: 'admit', id: turnId, pid: process.pid, revision: 0 },
-    } as const;
     let runtime = createRuntime(options);
     try {
       agents.observations.set(old, {
@@ -281,11 +290,21 @@ describe('authoritative planning workflow', () => {
       });
       await runtime.openSession(record(id));
       expect(agents.creates).toBe(0);
-      expect(runtime.nativeWorkflowPolicy(admit)).toMatchObject({
-        managed: true,
-        execution: false,
-        chatWrite: true,
-      });
+      const available = runtime.nativeWorkflowPolicy(policy);
+      expect(available).toMatchObject({ managed: true, access: { kind: 'full-access' } });
+      if (!available.managed) throw new Error('Expected a verified managed binding');
+      const admit = {
+        ...policy,
+        admission: {
+          action: 'admit',
+          id: turnId,
+          pid: process.pid,
+          revision: available.revision,
+          workspaceIdentity: available.workspaceIdentity,
+          accessKey: available.accessKey,
+        },
+      } as const;
+      expect(runtime.nativeWorkflowPolicy(admit)).toEqual(available);
       agents.agents.set(id, { id, status: 'ready' });
       agents.observations.set(id, {
         id,
@@ -302,11 +321,15 @@ describe('authoritative planning workflow', () => {
       await runtime.openSession({ id, workspaceRoot });
       const design = { type: 'mode.set', mode: 'design', expectedRevision: 0 } as const;
       await expect(runtime.execute(id, { kind: 'user' }, design)).rejects.toThrow(
-        'Chat turn to finish',
+        'managed native work to finish',
       );
       expect(() =>
-        runtime.nativeWorkflowPolicy({ ...admit, chatTurn: { ...admit.chatTurn, id: 'later' } }),
-      ).toThrow('previous managed Codex Chat turn');
+        runtime.nativeWorkflowPolicy({ ...admit, admission: { ...admit.admission, id: 'later' } }),
+      ).toThrow('Previous managed native work');
+      runtime.nativeWorkflowPolicy({ ...policy, admission: { action: 'settle', id: 'older' } });
+      expect(() =>
+        runtime.nativeWorkflowPolicy({ ...admit, admission: { ...admit.admission, id: 'later' } }),
+      ).toThrow('Previous managed native work');
       const prepare = {
         type: 'planning.design.start',
         title: 'Claim the active checkout',
@@ -322,25 +345,28 @@ describe('authoritative planning workflow', () => {
       const planner = 'claim-while-chat-running';
       await runtime.openSession({ id: planner, workspaceRoot: repository });
       await expect(runtime.execute(planner, { kind: 'user' }, prepare)).rejects.toThrow(
-        'Chat turn in this checkout',
+        'managed native work in this checkout',
       );
-      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({ chatWrite: true });
-      runtime.nativeWorkflowPolicy({ ...policy, chatTurn: { action: 'settle', id: turnId } });
+      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({
+        access: { kind: 'full-access' },
+      });
+      runtime.nativeWorkflowPolicy({ ...policy, admission: { action: 'settle', id: turnId } });
       const next = 'claim-after-chat-settled';
       await runtime.openSession({ id: next, workspaceRoot: repository });
       await expect(runtime.execute(next, { kind: 'user' }, prepare)).resolves.toMatchObject({
         documentCheckout: workspaceRoot,
       });
-      expect(runtime.nativeWorkflowPolicy(admit)).toMatchObject({
+      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({
         managed: true,
-        execution: false,
+        access: { kind: 'read-only' },
+        reason: 'A managed workflow has claimed this checkout',
       });
-      expect(runtime.nativeWorkflowPolicy(admit)).not.toHaveProperty('chatWrite');
+      expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('claimed this checkout');
       await expect(runtime.execute(id, { kind: 'user' }, design)).resolves.toEqual({
         mode: 'design',
         revision: 1,
       });
-      expect(runtime.nativeWorkflowPolicy(policy)).not.toHaveProperty('chatWrite');
+      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({ access: { kind: 'read-only' } });
       expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('Mode changed');
     } finally {
       await runtime.close();
@@ -876,20 +902,23 @@ describe('authoritative planning workflow', () => {
         operation: 'turn',
       } as const;
       const nativeExecution = () => f.runtime.nativeWorkflowPolicy(nativeRequest);
-      expect(nativeExecution()).toMatchObject({ managed: true, execution: true });
+      expect(nativeExecution()).toMatchObject({
+        managed: true,
+        access: { kind: 'checkout-write' },
+      });
       const records = new Database(f.databasePath);
       const assignmentStatus = records.query('UPDATE assignments SET status = ? WHERE id = ?');
       const assignmentAttempt = records.query('UPDATE assignments SET attempt = ? WHERE id = ?');
       const taskStatus = records.query('UPDATE tasks SET status = ? WHERE id = ?');
       try {
         assignmentStatus.run('uncertain', active.id);
-        expect(nativeExecution()).toMatchObject({ managed: true, execution: false });
+        expect(nativeExecution()).toMatchObject({ managed: true, access: { kind: 'read-only' } });
         assignmentStatus.run(active.status, active.id);
         assignmentAttempt.run((active.attempt ?? 1) + 1, active.id);
-        expect(nativeExecution()).toMatchObject({ managed: true, execution: false });
+        expect(nativeExecution()).toMatchObject({ managed: true, access: { kind: 'read-only' } });
         assignmentAttempt.run(active.attempt ?? 1, active.id);
         taskStatus.run('cancelled', implementation.id);
-        expect(nativeExecution()).toMatchObject({ managed: true, execution: false });
+        expect(nativeExecution()).toMatchObject({ managed: true, access: { kind: 'read-only' } });
         expect(
           f.runtime.authorizeTool(
             id,
@@ -1229,7 +1258,7 @@ describe('authoritative planning workflow', () => {
         } as const;
         expect(f.runtime.nativeWorkflowPolicy(policyRequest)).toMatchObject({
           managed: true,
-          execution: true,
+          access: { kind: 'checkout-write' },
         });
         const worktrees = git('worktree', 'list', '--porcelain');
         await f.runtime.close();
@@ -1242,12 +1271,12 @@ describe('authoritative planning workflow', () => {
         try {
           expect(reopened.nativeWorkflowPolicy(policyRequest)).toMatchObject({
             managed: true,
-            execution: false,
+            access: { kind: 'read-only' },
           });
           await reopened.openSession({ id, workspaceRoot: f.original });
           expect(reopened.nativeWorkflowPolicy(policyRequest)).toMatchObject({
             managed: true,
-            execution: true,
+            access: { kind: 'checkout-write' },
           });
           expect(await reopened.resolvePassWorktree(id, dispatched.nativeAgentId)).toMatchObject({
             kind: 'assigned',

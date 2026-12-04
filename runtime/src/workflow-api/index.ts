@@ -80,18 +80,33 @@ export interface NativeWorkflowPolicyRequest {
   nativeAgentId: string;
   workspaceRoot: string;
   operation: 'create' | 'resume' | 'turn';
-  chatTurn?:
-    | { action: 'admit'; id: string; pid: number; revision: number }
+  admission?:
+    | {
+        action: 'admit';
+        id: string;
+        pid: number;
+        revision: number;
+        workspaceIdentity: string;
+        accessKey: string;
+      }
     | { action: 'settle'; id: string };
 }
+
+export type NativeAccess =
+  | { kind: 'read-only' }
+  | { kind: 'full-access' }
+  | { kind: 'checkout-write'; assignmentId: string; taskId: string; attempt: number };
+
 export type NativeWorkflowPolicy =
   | { managed: false }
   | (SessionModeState & {
       managed: true;
       sessionId: string;
       workspaceRoot: string;
-      execution: boolean;
-      chatWrite?: boolean;
+      workspaceIdentity: string;
+      access: NativeAccess;
+      accessKey: string;
+      reason: string;
       guidance: string;
     });
 
