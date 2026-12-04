@@ -857,10 +857,9 @@ linked checkout’s `index.lock` whose full contents match the manifest’s
 
 `ltcook_explore_file` reads one relative file path in the authenticated workspace.
 Ordinary Pi and Codex in Paseo can use it with a workspace read grant. Trusted
-standalone Pi can also use it. Managed Pi's workspace tool route currently has
-no direct file-read grant. Reporting a Git worktree for **Changes** affects
-presentation only. The discovery cue follows tool exposure. Usage examples
-are in the tool help.
+standalone Pi can also use it. On Linux, managed Pi offers it when the current
+checkout has a read grant and `runtime.inspect_enabled` allows it. The discovery
+cue follows tool exposure. Usage examples are in the tool help.
 
 Supply `file` alone for the adaptive `auto` overview. Use `mode: "structure"`
 for a structural description or `mode: "get"` for exact values. For

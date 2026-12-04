@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import { openManagedNativeFile } from './native-policy.js';
+import { literalNativeFile, openManagedNativeFile } from './native-policy.js';
 import { canonicalWorkspace } from '../core/workspace.js';
 import { RepositoryFilterError } from '../repository/filter.js';
 import { redactDiagnosticText } from '../diagnostics/telemetry.js';
@@ -71,6 +71,7 @@ const toolRoutes = {
       response.writeHead(403).end('{"error":"Inspect requires a managed checkout read grant."}');
       return;
     }
+    const context = { cwd, policyRevision, accessKey, workspaceIdentity };
     const authorized = () => {
       if (runtime.managedCodexAgent?.(actor.nativeAgentId, cwd)) return false;
       const grant = runtime.authorizeTool(
@@ -78,12 +79,7 @@ const toolRoutes = {
         actor.nativeAgentId,
         INSPECT_TOOL_NAME,
         {},
-        {
-          cwd,
-          policyRevision,
-          accessKey,
-          workspaceIdentity,
-        },
+        context,
       );
       return grant.allowed && grant.workspaceRoot === cwd;
     };
@@ -114,7 +110,16 @@ const toolRoutes = {
         workspaceFileAccess: true,
         openWorkspaceFile: async (file) => {
           await assertCurrent();
-          return openManagedNativeFile(cwd, file);
+          const literal = literalNativeFile(cwd, file);
+          const readGrant = runtime.authorizeTool(
+            sessionId,
+            actor.nativeAgentId,
+            'read',
+            { path: literal },
+            context,
+          );
+          if (!readGrant.allowed) throw new Error(readGrant.reason);
+          return openManagedNativeFile(cwd, literal);
         },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
       });

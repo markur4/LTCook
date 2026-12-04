@@ -54,7 +54,7 @@ export const workspaceDiscoveryGuidance =
   'For authorized retirement of an idle linked checkout with local changes, use Deliver abandonment in its managed scope or the native ltcook worktree-retire command for ordinary work. ' +
   `Where offered in an unmanaged session, call ${WORKTREE_TOOL_NAME} with use after adopting a checkout and release after successful removal.`;
 
-const INSPECT_GUIDANCE = 'rules/file-exploration.md';
+export const INSPECT_GUIDANCE = 'rules/file-exploration.md';
 
 export function appendNativeModeGuidance(
   systemPrompt: string,

@@ -1,4 +1,4 @@
-import { readInspectGuidance } from './native-guidance.js';
+import { INSPECT_GUIDANCE, readInspectGuidance } from './native-guidance.js';
 import type { GuidanceInspection } from '../guidance-api/index.js';
 import {
   createBashToolDefinition,
@@ -630,21 +630,29 @@ export default async function activate(
         const { work, admitted } = await admit(policy, 'prompt');
         turnWork = work;
         turnPolicy = admitted;
-        const inspectOffered =
-          inspectTool &&
-          (await inspectRequest(admitted).then(
+        let inspectGuidance: string | undefined;
+        if (inspectTool) {
+          const offer = await inspectRequest(admitted).then(
             (response) => response.ok,
             () => false,
-          ));
-        if (inspectTool) {
+          );
           const tools = pi.getActiveTools().filter((name) => name !== inspectTool.name);
-          pi.setActiveTools(inspectOffered ? [...tools, inspectTool.name] : tools);
+          pi.setActiveTools(offer ? [...tools, inspectTool.name] : tools);
+          if (pi.getActiveTools().includes(inspectTool.name))
+            inspectGuidance = readInspectGuidance();
+          const resource = inspection?.().resources.find(
+            ({ name, scope }) => name === INSPECT_GUIDANCE && scope === 'core',
+          );
+          if (resource && resource.loaded !== Boolean(inspectGuidance)) {
+            resource.loaded = resource.applicable = Boolean(inspectGuidance);
+            await publishGuidance().catch(() => undefined);
+          }
         }
         return {
           systemPrompt: [
             appendNativeModeGuidance(event.systemPrompt, admitted),
             admitted.documentEdits?.text,
-            inspectOffered ? readInspectGuidance() : undefined,
+            inspectGuidance,
           ]
             .filter(Boolean)
             .join('\n\n'),
@@ -1126,6 +1134,7 @@ export default async function activate(
   if (!bugScan && !managedWorkflow) await activateOptionalBrowser(pi);
   if (catalog && !evaluation && !bugScan) {
     const ltcookNames = new Set([
+      INSPECT_TOOL_NAME,
       'ltcook_team',
       riedToolDefinition.name,
       DELIVER_TOOL_NAME,

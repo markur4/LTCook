@@ -10,7 +10,10 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ToolSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { TObject } from 'typebox';
 import { WorkspaceMcp } from '../runtime/src/integrations/mcp.js';
-import { NativeGuidance } from '../runtime/src/integrations/native-guidance.js';
+import {
+  NativeGuidance,
+  readInspectGuidance,
+} from '../runtime/src/integrations/native-guidance.js';
 import { paseoWorkspacePrompt } from '../runtime/src/integrations/paseo.js';
 import activateManagedPi from '../runtime/src/integrations/pi-extension.js';
 import { SessionWorktrees } from '../runtime/src/integrations/session-worktrees.js';
@@ -21,6 +24,7 @@ import { createTools } from '../runtime/src/tools/catalog.js';
 import { createDeliverTool, DELIVER_TOOL_NAME } from '../runtime/src/tools/deliver.js';
 import { createInspectTool } from '../runtime/src/tools/inspect.js';
 import { createSessionWorktreeTool } from '../runtime/src/tools/session-worktree.js';
+import { INSPECT_TOOL_NAME } from '../runtime/src/tools/workspace-tools.js';
 import { WebToolService } from '../runtime/src/tools/web.js';
 
 const checkout = path.resolve(import.meta.dir, '..');
@@ -134,10 +138,11 @@ async function captureWorkspaceMcp(
 export async function captureToolSelectionCatalog(workspace: string, expectedTool?: string) {
   const team = await loadTeam(teamSelection, checkout);
   const guidance = new NativeGuidance(team, team.definition.leaderKey, workspace, core);
+  const inspectCase = expectedTool === INSPECT_TOOL_NAME;
   const exposure: Exposure =
     expectedTool === undefined
       ? 'coverage'
-      : expectedTool === 'ltcook_team'
+      : expectedTool === 'ltcook_team' || inspectCase
         ? 'managed-pi'
         : expectedTool === DELIVER_TOOL_NAME
           ? 'delivery-mcp'
@@ -179,6 +184,7 @@ export async function captureToolSelectionCatalog(workspace: string, expectedToo
           ? paseoWorkspacePrompt(content, exposure === 'restart-mcp' || exposure === 'coverage')
           : content,
       ),
+      inspectCase ? readInspectGuidance(core) : undefined,
       ordinary?.instructions,
       delivery?.instructions,
     ]

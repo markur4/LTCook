@@ -1226,17 +1226,37 @@ describe('authoritative planning workflow', () => {
         operation: 'turn',
       } as const;
       const nativeExecution = () => f.runtime.nativeWorkflowPolicy(nativeRequest);
-      expect(nativeExecution()).toMatchObject({
+      const initialPolicy = nativeExecution();
+      expect(initialPolicy).toMatchObject({
         managed: true,
         access: { kind: 'checkout-write' },
       });
+      if (!initialPolicy.managed) throw new Error('Assigned native checkout policy is required');
+      const inspect = (policy: typeof initialPolicy) =>
+        f.runtime.authorizeTool(
+          id,
+          active.nativeAgentId,
+          'ltcook_explore_file',
+          {},
+          {
+            cwd: policy.workspaceRoot,
+            policyRevision: policy.revision,
+            accessKey: policy.accessKey,
+            workspaceIdentity: policy.workspaceIdentity,
+          },
+        );
+      expect(inspect(initialPolicy)).toMatchObject({ allowed: true, workspaceRoot: checkout.path });
       const records = new Database(f.databasePath);
       const assignmentStatus = records.query('UPDATE assignments SET status = ? WHERE id = ?');
       const assignmentAttempt = records.query('UPDATE assignments SET attempt = ? WHERE id = ?');
       const taskStatus = records.query('UPDATE tasks SET status = ? WHERE id = ?');
       try {
         assignmentStatus.run('uncertain', active.id);
-        expect(nativeExecution()).toMatchObject({ managed: true, access: { kind: 'read-only' } });
+        const downgraded = nativeExecution();
+        expect(downgraded).toMatchObject({ managed: true, access: { kind: 'read-only' } });
+        expect(inspect(initialPolicy).allowed).toBe(false);
+        if (!downgraded.managed) throw new Error('Expected the remaining bounded read grant');
+        expect(inspect(downgraded)).toMatchObject({ allowed: true, workspaceRoot: checkout.path });
         assignmentStatus.run(active.status, active.id);
         assignmentAttempt.run((active.attempt ?? 1) + 1, active.id);
         expect(nativeExecution()).toMatchObject({ managed: true, access: { kind: 'read-only' } });
