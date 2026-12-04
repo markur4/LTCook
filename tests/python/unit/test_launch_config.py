@@ -1614,8 +1614,9 @@ def test_timeout_on_unowned_port_allows_startup(monkeypatch, tmp_path):
     assert client.probe_runtime(environment) is None
 
 
+@pytest.mark.parametrize("mode", ["on", "off"])
 def test_evaluation_context_excludes_credentials_and_does_not_write_native_state(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, mode
 ):
     for key in tuple(os.environ):
         if key.startswith(("LTCOOK_", "PI_", "PASEO_")):
@@ -1632,6 +1633,7 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
         "OPENAI_API_KEY": "evaluation-secret-sentinel",
         "ANTHROPIC_API_KEY": "evaluation-secret-sentinel",
         "LTCOOK_API_TOKEN": "evaluation-secret-sentinel",
+        "LTCOOK_LOCAL_INFERENCE": mode,
         "LTCOOK_MODEL_LOCAL_EVALS": "fixture-local-evals:latest",
         "LTCOOK_SUMMARIZER_GENERATION": '{"think":false,"options":{"num_ctx":4096,"num_predict":128,"temperature":0.1}}',
     }.items():
@@ -1643,11 +1645,18 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
     assert context["sharedSkillsDirectory"]
     assert context["guidanceDirectory"]
     assert "webConfiguration" in context
-    assert context["localEvalsModel"] == "fixture-local-evals:latest"
-    assert context["summarization"]["model"] == "hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0"
-    assert (
-        json.loads(context["summarization"]["generation"])["options"]["num_ctx"] == 4096
-    )
+    if mode == "on":
+        assert context["localEvalsModel"] == "fixture-local-evals:latest"
+        assert (
+            context["summarization"]["model"] == "hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0"
+        )
+        assert (
+            json.loads(context["summarization"]["generation"])["options"]["num_ctx"]
+            == 4096
+        )
+    else:
+        assert "localEvalsModel" not in context
+        assert "summarization" not in context
     assert "evaluation-secret-sentinel" not in output
     assert not list(tmp_path.rglob("models.json"))
     assert not list(tmp_path.rglob("auth.json"))
