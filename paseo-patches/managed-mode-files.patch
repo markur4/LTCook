@@ -5,7 +5,7 @@ diff --git a/packages/app/src/plugins/host-navigation-model.ts b/packages/app/sr
  } from "@getpaseo/plugin/client";
  import type { NavigateToWorkspaceInput } from "@/stores/navigation-active-workspace-store";
  import { isHttpUrl } from "@/utils/http-url";
-+import { bindManagedWorkflowFile, flushManagedWorkflowFiles } from "@/file-pane/managed-workflow-file";
++import { bindManagedWorkflowFile, withManagedWorkflowFilesSaved } from "@/file-pane/managed-workflow-file";
 +import { openWorkspaceTargetAtLocation } from "@/workspace-tabs/open-beside";
 +import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 +import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -17,7 +17,7 @@ diff --git a/packages/app/src/plugins/host-navigation-model.ts b/packages/app/sr
      openWorkspace: ({ workspaceId, serverId: targetServerId }) =>
        owner.openWorkspace({ serverId: targetServerId ?? serverId, workspaceId }),
 -    openFileAtRange: ({ workspaceId, path, lineStart, lineEnd }) => {
-+    flushWorkingFiles: (agentId) => flushManagedWorkflowFiles(serverId, agentId),
++    withWorkingFilesSaved: (agentId, operation) => withManagedWorkflowFilesSaved(serverId, agentId, operation),
 +    openFileAtRange: ({ workspaceId, path, lineStart, lineEnd, managed }) => {
        const destination = owner.resolveWorkspace({ serverId, workspaceId });
        if (!destination) throw new Error("Workspace is unavailable on this host.");
@@ -64,12 +64,12 @@ diff --git a/packages/app/src/plugins/composer-items/index.tsx b/packages/app/sr
  }) {
    const model = useComposerModel();
    const { environment, props } = usePluginItemHost(plugin, theme);
-+  const { openFileAtRange, flushWorkingFiles } = usePluginHostNavigation(plugin.serverId);
++  const { openFileAtRange, withWorkingFilesSaved } = usePluginHostNavigation(plugin.serverId);
 +  const surfaceProps = useMemo(() => ({
 +    ...props,
 +    openFileAtRange,
-+    flushWorkingFiles,
-+  }), [flushWorkingFiles, openFileAtRange, props]);
++    withWorkingFilesSaved,
++  }), [withWorkingFilesSaved, openFileAtRange, props]);
    const state = useSyncExternalStore(
      model?.subscribe ?? subscribeNothing,
      model ? model.getState : noState,
@@ -113,8 +113,8 @@ diff --git a/packages/plugin/src/client/contracts.ts b/packages/plugin/src/clien
      readonly revealTimelineItem?: (input: PluginRevealTimelineItemInput) => Promise<void>;
      /** Opens a file range in the native file tab on this plugin's host. */
      readonly openFileAtRange?: PluginOpenFileAtRange;
-+    /** Save the open managed workflow drafts before handing execution back to the agent. */
-+    readonly flushWorkingFiles?: (agentId: string) => Promise<void>;
++    /** Save managed workflow drafts and hold editor input until the operation finishes. */
++    readonly withWorkingFilesSaved?: (agentId: string, operation: () => Promise<void>) => Promise<void>;
      readonly openWorkspace: (input: {
        readonly workspaceId: string;
        readonly serverId?: string;
@@ -193,26 +193,28 @@ diff --git a/packages/app/src/file-panels/source/panel.tsx b/packages/app/src/fi
        onReload: handleReload,
        onOverwrite: handleOverwrite,
      };
-@@ -242,6 +247,7 @@
+@@ -242,6 +247,8 @@
        ) : (
          <SourceEditor
            model={model}
 +          readOnly={readOnly}
++          inputHeld={binding?.inputHeld}
            filename={params.path}
            location={editorLocation}
            navigationRevision={revision}
 diff --git a/packages/app/src/file-panels/source/editor/view.web.tsx b/packages/app/src/file-panels/source/editor/view.web.tsx
 --- a/packages/app/src/file-panels/source/editor/view.web.tsx
 +++ b/packages/app/src/file-panels/source/editor/view.web.tsx
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,8 @@
  
  interface FileEditorViewProps {
    model: FileEditorModel;
 +  readOnly?: boolean;
++  inputHeld?: () => boolean;
    filename: string;
    location: WorkspaceFileLocation;
    navigationRevision: number;
-@@ -25,6 +26,7 @@
+@@ -25,6 +27,7 @@
  const wrappingCompartment = new Compartment();
  const themeCompartment = new Compartment();
  const vimCompartment = new Compartment();
@@ -220,15 +222,16 @@ diff --git a/packages/app/src/file-panels/source/editor/view.web.tsx b/packages/
  
  /** Markdown is prose, so its paragraphs wrap; code keeps its lines. */
  const WRAPPED_EXTENSIONS = new Set(["md", "markdown"]);
-@@ -36,6 +38,7 @@
+@@ -36,6 +39,8 @@
  
  export function FileEditorView({
    model,
 +  readOnly = false,
++  inputHeld,
    filename,
    location,
    navigationRevision,
-@@ -54,6 +57,7 @@
+@@ -54,8 +59,11 @@
      model,
      theme,
      vimEnabled,
@@ -236,15 +239,22 @@ diff --git a/packages/app/src/file-panels/source/editor/view.web.tsx b/packages/
      content: snapshot.content,
      onReady,
    });
-@@ -70,6 +74,7 @@
+   const onCursorChangeRef = useRef(onCursorChange);
+   onCursorChangeRef.current = onCursorChange;
++  const inputHeldRef = useRef(inputHeld);
++  inputHeldRef.current = inputHeld;
+@@ -70,6 +78,10 @@
          extensions: [
            vimCompartment.of(values.vimEnabled ? vim() : []),
            find.extension,
 +          editCompartment.of([EditorState.readOnly.of(values.readOnly), EditorView.editable.of(!values.readOnly)]),
++          EditorState.changeFilter.of((transaction) =>
++            transaction.annotation(remoteUpdate) === true || !inputHeldRef.current?.(),
++          ),
            ...editorBaseExtensions(() => void values.model.save()),
            languageCompartment.of(getLanguageForFile(values.filename)?.extension ?? []),
            wrappingCompartment.of(wrappingForFile(values.filename)),
-@@ -112,6 +117,12 @@
+@@ -112,6 +124,12 @@
        annotations: [remoteUpdate.of(true), Transaction.addToHistory.of(false)],
      });
    }, [snapshot.content]);
@@ -260,11 +270,12 @@ diff --git a/packages/app/src/file-panels/source/editor/view.web.tsx b/packages/
 diff --git a/packages/app/src/file-panels/source/editor/view.tsx b/packages/app/src/file-panels/source/editor/view.tsx
 --- a/packages/app/src/file-panels/source/editor/view.tsx
 +++ b/packages/app/src/file-panels/source/editor/view.tsx
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,8 @@
  
  export function FileEditorView(_props: {
    model: FileEditorModel;
 +  readOnly?: boolean;
++  inputHeld?: () => boolean;
    filename: string;
    location: WorkspaceFileLocation;
    navigationRevision: number;
@@ -315,7 +326,7 @@ diff --git a/packages/app/src/file-pane/managed-workflow-file.tsx b/packages/app
 new file mode 100644
 --- /dev/null
 +++ b/packages/app/src/file-pane/managed-workflow-file.tsx
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,163 @@
 +import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 +import { ScrollView, Text, View } from "react-native";
 +import { StyleSheet } from "react-native-unistyles";
@@ -330,10 +341,13 @@ new file mode 100644
 +  controls: Controls;
 +  register(model: FileEditorModel): () => void;
 +  models: Set<FileEditorModel>;
++  inputHeld(): boolean;
 +};
++type InputHold = { held: boolean };
 +const bindings = new Map<string, Binding>();
++const inputHolds = new Map<string, InputHold>();
 +const listeners = new Set<() => void>();
-+const identity = (server: string, file: string) => JSON.stringify([server, file]);
++const identity = (server: string, scope: string) => JSON.stringify([server, scope]);
 +function subscribe(listener: () => void) {
 +  listeners.add(listener);
 +  return () => { listeners.delete(listener); };
@@ -346,6 +360,7 @@ new file mode 100644
 +    serverId,
 +    controls,
 +    models,
++    inputHeld: () => inputHolds.get(identity(serverId, controls.agentId))?.held === true,
 +    register(model) {
 +      models.add(model);
 +      return () => { models.delete(model); };
@@ -366,6 +381,20 @@ new file mode 100644
 +  }
 +}
 +
++export async function withManagedWorkflowFilesSaved(serverId: string, agentId: string, operation: () => Promise<void>) {
++  const key = identity(serverId, agentId);
++  if (inputHolds.get(key)?.held) throw new Error("Wait for the current workflow change to finish.");
++  inputHolds.set(key, { held: true });
++  for (const listener of listeners) listener();
++  try {
++    await flushManagedWorkflowFiles(serverId, agentId);
++    await operation();
++  } finally {
++    inputHolds.set(key, { held: false });
++    for (const listener of listeners) listener();
++  }
++}
++
 +const ManagedContext = createContext<{ binding: Binding; writable: boolean } | null>(null);
 +export function useManagedWorkflowFile() {
 +  return useContext(ManagedContext);
@@ -376,7 +405,8 @@ new file mode 100644
 +  visible: boolean;
 +  children: ReactNode;
 +}) {
-+  const [status, setStatus] = useState<Status>();
++  const inputHold = useSyncExternalStore(subscribe, () => binding && inputHolds.get(identity(binding.serverId, binding.controls.agentId)));
++  const [observation, setObservation] = useState<{ binding?: Binding; inputHold?: InputHold; status?: Status }>();
 +  const [showDiff, setShowDiff] = useState(false);
 +  const [reviewError, setReviewError] = useState(false);
 +  const [reviewing, setReviewing] = useState(false);
@@ -388,14 +418,13 @@ new file mode 100644
 +    }
 +  }, [binding]);
 +  useEffect(() => {
-+    setStatus(undefined);
-+    if (!binding || !visible) return;
++    if (!binding || !visible || inputHold?.held) return;
 +    let active = true;
 +    let timer: ReturnType<typeof setTimeout>;
 +    const refresh = async () => {
 +      const current = await read();
 +      if (!active) return;
-+      setStatus(current);
++      setObservation({ binding, inputHold, status: current });
 +      timer = setTimeout(() => { void refresh(); }, 1200);
 +    };
 +    void refresh();
@@ -403,11 +432,12 @@ new file mode 100644
 +      active = false;
 +      clearTimeout(timer);
 +    };
-+  }, [binding, read, visible]);
++  }, [binding, inputHold, read, visible]);
++  const status = observation?.binding === binding && observation?.inputHold === inputHold ? observation?.status : undefined;
 +  const tracked = status?.kind === "tracked" ? status : undefined;
-+  const writable = tracked?.writable === true;
++  const writable = visible && !inputHold?.held && tracked?.writable === true;
 +  const context = useMemo(() => binding ? { binding, writable } : null, [binding, writable]);
-+  const reason = status?.kind === "busy" ? status.reason : tracked?.reason;
++  const reason = inputHold?.held ? "Saving working documents before the workflow changes." : status?.kind === "busy" ? status.reason : tracked?.reason;
 +
 +  async function review() {
 +    if (!binding || !tracked) return;
@@ -416,7 +446,7 @@ new file mode 100644
 +    try {
 +      const result = await binding.controls.review(tracked.digest);
 +      setReviewError(result.kind !== "tracked");
-+      setStatus(await read());
++      setObservation({ binding, inputHold, status: await read() });
 +    } catch {
 +      setReviewError(true);
 +    } finally {

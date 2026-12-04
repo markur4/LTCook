@@ -196,7 +196,6 @@ function ObservedWorkflowStatus({
 
   async function controlGoal(action: 'pause' | 'resume' | 'abandon', edit = false) {
     if (!goal) return;
-    const flush = action === 'resume' ? workingNavigation?.flushWorkingFiles : undefined;
     const confirmed = await observed.send(
       {
         type: 'goal.control',
@@ -204,7 +203,7 @@ function ObservedWorkflowStatus({
         expectedVersion: goal.version,
         action,
       },
-      flush && (() => flush(agentId)),
+      action === 'resume' ? workingNavigation?.withWorkingFilesSaved : undefined,
     );
     if (confirmed && edit) await openDocument('goal', true);
   }
@@ -235,11 +234,14 @@ function ObservedWorkflowStatus({
             disabled={unavailable}
             onValueChange={({ value }) => {
               if (value !== state.sessionMode.mode)
-                void observed.send({
-                  type: 'mode.set',
-                  mode: value,
-                  expectedRevision: state.sessionMode.revision,
-                });
+                void observed.send(
+                  {
+                    type: 'mode.set',
+                    mode: value,
+                    expectedRevision: state.sessionMode.revision,
+                  },
+                  workingNavigation?.withWorkingFilesSaved,
+                );
             }}
           />
         )}

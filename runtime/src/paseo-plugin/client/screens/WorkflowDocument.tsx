@@ -45,7 +45,7 @@ export type OpenWorkingFile = (input: {
 
 export type WorkingFileNavigation = {
   openFileAtRange?: OpenWorkingFile;
-  flushWorkingFiles?: (agentId: string) => Promise<void>;
+  withWorkingFilesSaved?: (agentId: string, operation: () => Promise<void>) => Promise<void>;
 };
 
 export function useOpenWorkingFile(open: OpenWorkingFile | undefined, workspaceId: string) {

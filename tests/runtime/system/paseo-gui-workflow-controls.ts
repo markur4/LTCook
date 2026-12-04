@@ -363,7 +363,10 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   const originalWorkflowFile = runtime.userWorkflowFile;
   assert(originalWorkflowFile);
   const pendingSave = Promise.withResolvers<void>();
+  const pendingResume = Promise.withResolvers<void>();
+  const originalExecute = runtime.execute;
   let saveStarted = false;
+  let resumeStarted = false;
   runtime.userWorkflowFile = async (request) => {
     if (
       request.action === 'write' &&
@@ -375,6 +378,15 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     }
     return originalWorkflowFile.call(runtime, request);
   };
+  runtime.execute = async (sessionId, actor, command) => {
+    if (sessionId === leaderId && command.type === 'goal.control' && command.action === 'resume') {
+      resumeStarted = true;
+      assert((await readFile(pausedGoalFile, 'utf8')).includes(resumedEdit));
+      await pendingResume.promise;
+    }
+    return originalExecute.call(runtime, sessionId, actor, command);
+  };
+  const inputHeld = `document.querySelector('${visibleEditor}')?.getAttribute('contenteditable') === 'false'`;
   try {
     await browser('click', visibleEditor);
     await browser('press', 'Control+End');
@@ -382,13 +394,22 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     await browser('type', visibleEditor, ` ${resumedEdit}`);
     await clickButton('Resume Goal');
     await waitForState('pending editor save', () => saveStarted);
+    await browser('wait', '--fn', inputHeld);
+    assert.equal(resumeStarted, false);
     assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
     assert(!(await readFile(pausedGoalFile, 'utf8')).includes(resumedEdit));
+    pendingSave.resolve();
+    await waitForState('resume entered Core', () => resumeStarted);
+    assert.equal((await browser('eval', inputHeld)).trim(), 'true');
+    assert.equal(runtime.snapshot(leaderId).goal?.status, 'paused');
   } finally {
     pendingSave.resolve();
+    pendingResume.resolve();
     runtime.userWorkflowFile = originalWorkflowFile;
+    runtime.execute = originalExecute;
   }
   await waitForState('resumed Goal', () => runtime.snapshot(leaderId).goal?.status === 'pursuing');
+  assert.equal((await browser('eval', inputHeld)).trim(), 'true');
   assert((await readFile(pausedGoalFile, 'utf8')).includes(resumedEdit));
   await browser('set', 'viewport', '390', '844');
   await waitForState('assigned verification', () =>
