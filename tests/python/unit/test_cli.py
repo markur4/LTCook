@@ -685,3 +685,21 @@ def test_shared_doctor_includes_host_metadata_without_creating_resources(tmp_pat
     assert payload["details"]["host"]["package"] == "ltcook"
     assert payload["details"]["host"]["version"] == _package_version()
     assert not root.exists()
+
+
+def test_worktree_retire_forwards_selected_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forward the repository and checkout selected by the native caller."""
+    monkeypatch.setattr(rc.cli.CliRuntime, "prepare", _skip_runtime_prepare)
+    command_module = importlib.import_module("ltcook.cli.app")
+    selected: list[tuple[Path, Path]] = []
+
+    def retire(repository: Path, checkout: Path) -> None:
+        selected.append((repository, checkout))
+
+    monkeypatch.setattr(command_module, "retire_linked_worktree", retire)
+    repository, checkout = tmp_path / "source", tmp_path / "linked checkout"
+    result = RUNNER.invoke(app, ["worktree-retire", str(repository), str(checkout)])
+    assert result.exit_code == 0, result.output
+    assert selected == [(repository, checkout)]

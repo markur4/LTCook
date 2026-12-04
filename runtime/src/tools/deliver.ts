@@ -163,7 +163,7 @@ export type DeliverResult = Static<typeof deliverOutput> & Record<string, unknow
 export const deliverDescription =
   'Deliver changes from an authorized managed preparation or Pass checkout. ' +
   'Inspect status, diff, and history. Commit, push, publish the bound PR and its records, integrate, and clean up within the current authorization. ' +
-  'Use abandon for an explicitly abandoned bound PR and recover for interrupted operations. ' +
+  'Use abandon for an explicitly abandoned bound PR and its recoverable linked-checkout retirement. Check the separate retirement result. Use recover for interrupted operations. ' +
   'Use ordinary authorized Git or GitHub operations for work outside a managed delivery context.';
 
 export function createDeliverTool(

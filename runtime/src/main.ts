@@ -10,7 +10,7 @@ import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
 import { createInspectTool } from './tools/inspect.js';
 import type { DeliverResult } from './tools/deliver.js';
-import { managedDeliverTool } from './integrations/deliver-runtime.js';
+import { managedDeliverTool, worktreeRetirementRunner } from './integrations/deliver-runtime.js';
 import { WebToolService } from './tools/web.js';
 import { WorkspaceMcp } from './integrations/mcp.js';
 import { readInspectGuidance } from './integrations/native-guidance.js';
@@ -84,6 +84,21 @@ async function run(): Promise<void> {
   if (args[0] === 'model-launch') {
     const { launchModel } = await import('./models/launcher.js');
     await launchModel(args.slice(1));
+    return;
+  }
+  if (args[0] === 'worktree-retire') {
+    const [, repositoryRoot, checkout] = args;
+    if (!repositoryRoot || !checkout || args.length !== 3)
+      throw new Error('Usage: runtime worktree-retire <repository> <checkout>');
+    const { archiveAndRetireWorktree } = await import('./integrations/worktree-retirement.js');
+    const result = await archiveAndRetireWorktree({
+      repositoryRoot,
+      checkout,
+      signal: AbortSignal.timeout(90_000),
+      run: worktreeRetirementRunner(path.resolve(repositoryRoot), path.resolve(checkout)),
+    });
+    process.stdout.write(JSON.stringify(result) + '\n');
+    if (!result.removed || result.blocker) process.exitCode = 1;
     return;
   }
   if (metadataCommand(args)) return;

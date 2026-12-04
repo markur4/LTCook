@@ -36,6 +36,12 @@ All notable changes to `ltcook` will be documented in this file.
 - Switch the Team of a managed Pi Session in Activity. LTCook waits for native
   work to settle, verifies the same conversation after reload, and archives
   outgoing members with their transcripts available in Team details.
+  [#215](https://github.com/markur4/LTCook/issues/215)
+
+- Preserve staged and working files when retiring an idle linked checkout.
+  Deliver abandonment and the native `ltcook worktree-retire` command share a
+  verified recovery archive and report removal separately.
+  [#229](https://github.com/markur4/LTCook/issues/229)
 
 - Open registered working Mode documents in Paseo’s native editor. Core protects
   saves with revision and writer checks, tracks changes since review, and delivers
