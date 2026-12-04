@@ -33,6 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Open registered working Mode documents in Paseo’s native editor. Core protects
+  saves with revision and writer checks, tracks changes since review, and delivers
+  pending user edits on the next applicable managed request.
+  [#202](https://github.com/markur4/LTCook/issues/202)
+
 - The managed Codex Mode menu shows confirmed approval, reviewer, sandbox,
   and profile details alongside the separately labelled last turn request.
   [#94](https://github.com/markur4/LTCook/issues/94)

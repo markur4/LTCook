@@ -221,7 +221,7 @@ export default async function activate(
   const managedWorkflow = !evaluation && !bugScan;
   const passWorktree = process.env.LTCOOK_PASS_WORKTREE;
   const policyError = 'LTCook workflow policy is unavailable or has changed. Start a new turn.';
-  type NativeWork = { id: string; cwd: string };
+  type NativeWork = { id: string; cwd: string; receipt?: string };
   let turnPolicy: ManagedNativePolicy | undefined;
   let turnWork: NativeWork | undefined;
   let unsettledWork: NativeWork | undefined;
@@ -247,19 +247,20 @@ export default async function activate(
     await readPolicy(work.cwd, { action: 'settle', id: work.id });
     if (unsettledWork?.id === work.id) unsettledWork = undefined;
   };
-  const admit = async (policy: ManagedNativePolicy) => {
+  const admit = async (policy: ManagedNativePolicy, purpose?: 'prompt') => {
     if (unsettledWork) await settle(unsettledWork);
     const work = { id: randomUUID(), cwd: policy.workspaceRoot };
     try {
-      await readPolicy(work.cwd, {
+      const admitted = await readPolicy(work.cwd, {
         action: 'admit',
         id: work.id,
         pid: process.pid,
         revision: policy.revision,
         workspaceIdentity: policy.workspaceIdentity,
         accessKey: policy.accessKey,
+        purpose,
       });
-      return work;
+      return { work: { ...work, receipt: admitted.documentEdits?.receipt }, admitted };
     } catch (error) {
       // > Core may have recorded the admission even if Pi lost the reply.
       await settle(work).catch(() => undefined);
@@ -587,9 +588,17 @@ export default async function activate(
       try {
         await publishGuidance(true);
         const policy = await readPolicy(context.cwd);
-        if (policy.access.kind !== 'read-only') turnWork = await admit(policy);
-        turnPolicy = policy;
-        return { systemPrompt: appendNativeModeGuidance(event.systemPrompt, policy) };
+        const { work, admitted } = await admit(policy, 'prompt');
+        turnWork = work;
+        turnPolicy = admitted;
+        return {
+          systemPrompt: [
+            appendNativeModeGuidance(event.systemPrompt, admitted),
+            admitted.documentEdits?.text,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        };
       } catch (error) {
         context.abort();
         context.ui.notify(error instanceof Error ? error.message : policyError, 'error');
@@ -635,7 +644,7 @@ export default async function activate(
       const policy = await currentPolicy(cwd);
       if (member.readOnly || policy.access.kind === 'read-only') throw new Error(policy.reason);
       await authorized('bash', { command }, cwd, policy);
-      const work = userCommand || !turnWork ? await admit(policy) : undefined;
+      const work = userCommand || !turnWork ? (await admit(policy)).work : undefined;
       try {
         return await managedPiShell(async () => currentPolicy(cwd)).exec(command, cwd, options);
       } finally {
@@ -660,6 +669,22 @@ export default async function activate(
         context.abort();
         context.ui.notify(policyError, 'error');
       }
+    });
+    pi.on('agent_end', async (event) => {
+      const work = turnWork;
+      if (
+        work?.receipt &&
+        event.messages.some(
+          (message) =>
+            message.role === 'assistant' &&
+            (message.stopReason === 'stop' || message.stopReason === 'toolUse'),
+        )
+      )
+        await readPolicy(work.cwd, {
+          action: 'acknowledge-documents',
+          id: work.id,
+          receipt: work.receipt,
+        }).catch(() => undefined);
     });
     pi.on('agent_settled', async (_event, context) => {
       const work = turnWork;

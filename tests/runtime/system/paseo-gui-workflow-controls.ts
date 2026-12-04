@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildAgentDeepLinkRoute } from '@getpaseo/protocol/agent-deep-link';
 import { agentBearer } from '../../../runtime/src/integrations/runtime-api.js';
@@ -34,7 +35,8 @@ interface WorkflowControlsFixture {
   releaseHandoff(): void;
   releaseVerification(): void;
   restartRuntime(): Promise<RuntimeController>;
-  codex: { prompt: string; reply: string; calls(): number; error(): unknown };
+  piEditor: { prompt: string; release(): void; sawDiff(): boolean };
+  codex: { prompt: string; reply: string; calls(): number; sawDiff(): boolean; error(): unknown };
 }
 
 /** Exercise packaged workflow controls across provider, restart, and viewport changes. */
@@ -60,6 +62,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     releaseHandoff,
     releaseVerification,
     restartRuntime,
+    piEditor,
     codex,
   } = fixture;
   let runtime = fixture.runtime;
@@ -106,6 +109,82 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   );
   await browser('wait', indicator);
   assert.match(await browser('get', 'text', indicator), /Preparing Goal/);
+  setStage('managed-working-goal-editor');
+  const working = '[data-testid="ltcook-working-file-status"]';
+  await browser('wait', working);
+  await browser('wait', '--text', 'Editable working document');
+  const goalFile = runtime.snapshot(leaderId).goal!.document.path;
+  const source = '[data-testid="file-mode-source"]';
+  await browser(
+    'wait',
+    '--fn',
+    `Array.from(document.querySelectorAll('${source}')).some(node => {
+    const bounds = node.getBoundingClientRect();
+    if (!node.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))) return false;
+    node.setAttribute('data-ltcook-visible-source', 'true');
+    return true;
+  })`,
+  );
+  await browser('click', '[data-ltcook-visible-source="true"]');
+  const editor = '[data-testid="workspace-file-pane"] .cm-content[contenteditable="true"]';
+  await browser(
+    'wait',
+    '--fn',
+    `Array.from(document.querySelectorAll('${editor}')).some(node => {
+    if (!node.checkVisibility()) return false;
+    node.setAttribute('data-ltcook-visible-workflow-editor', 'true');
+    return true;
+  })`,
+  );
+  const visibleEditor = '[data-ltcook-visible-workflow-editor="true"]';
+  await browser('click', visibleEditor);
+  await browser('press', 'Control+End');
+  await browser('press', 'End');
+  await browser('type', visibleEditor, ' Browser-authored objective.');
+  const savedDeadline = Date.now() + 10_000;
+  while (!(await readFile(goalFile, 'utf8')).includes('Browser-authored objective.')) {
+    if (Date.now() > savedDeadline)
+      throw new Error('The native editor did not save the working Goal');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  await browser('wait', '--text', 'User edits are pending delivery.');
+  await clickButton('Show changes since review');
+  assert.match(await browser('get', 'text', working), /\+.*Browser-authored objective/);
+  await clickButton('Mark current revision reviewed');
+  await browser('wait', '--text', 'User edits are pending delivery.');
+  await writeFile(goalFile, `${await readFile(goalFile, 'utf8')}\nExternal Goal note.\n`);
+  await browser('wait', '--text', 'The file has changes of unknown authorship.');
+  const piTurn = host.api.agents.ref(leaderId).run(piEditor.prompt, { timeoutMs: 35_000 });
+  try {
+    await browser('wait', '--text', 'Read-only working document');
+    await waitForState('Pi received the saved changes', piEditor.sawDiff);
+  } finally {
+    piEditor.release();
+  }
+  assert.equal((await piTurn).status, 'idle');
+  await browser('wait', '--text', 'Editable working document');
+  await browser(
+    'wait',
+    '--fn',
+    `!document.querySelector('${working}')?.textContent?.includes('User edits are pending delivery.')`,
+  );
+  await chooseMode('Chat', 'chat');
+  await browser('wait', '--text', 'Read-only working document');
+  await chooseMode('Goal', 'goal');
+  await browser('wait', '--text', 'Editable working document');
+  assert.equal(
+    (
+      await browser(
+        'eval',
+        `Array.from(document.querySelectorAll('${working}')).filter(node => node.checkVisibility()).length`,
+      )
+    ).trim(),
+    '1',
+    'Reentering Goal reuses the native working document tab',
+  );
+  setStage('native-workflow-controls');
+  await clickButton(leaderTitle);
+  await browser('wait', card);
   await clickButton('Start Plan');
   await browser('find', 'placeholder', 'Plan title', 'fill', 'Verify the managed workflow');
   await clickButton('Create Plan');
@@ -360,6 +439,33 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   );
   await browser('wait', '[aria-label="LTCook Mode: Design"]');
 
+  setStage('managed-codex-document-delivery');
+  const codexGoal = (await runtime.execute(managed.session.id, user, {
+    type: 'goal.register',
+    title: 'Verify Codex user edit delivery',
+  })) as { document: { path: string } };
+  const workingCodexGoal = codexGoal.document.path;
+  const before = await readFile(workingCodexGoal, 'utf8');
+  assert.deepEqual(
+    await runtime.userWorkflowFile?.({
+      action: 'write',
+      file: workingCodexGoal,
+      expectedDigest: createHash('sha256').update(before).digest('hex'),
+      markdown: `${before}\nCODEX_USER_DOCUMENT_EDIT\n`,
+    }),
+    { kind: 'written' },
+  );
+  const codexEditTurn = await host.api.agents.ref(codexId).run(codex.prompt, { timeoutMs: 35_000 });
+  assert.equal(codexEditTurn.status, 'idle', codexEditTurn.error);
+  assert(codex.sawDiff(), 'The real Codex provider request includes the authenticated user diff');
+  const ackDeadline = Date.now() + 10_000;
+  for (;;) {
+    const status = await runtime.userWorkflowFile?.({ action: 'status', file: workingCodexGoal });
+    if (status?.kind === 'tracked' && status.pending === 0) break;
+    assert(Date.now() < ackDeadline, 'Codex acknowledges the offered revision');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
   setStage('native-workflow-regular-codex-creation');
   await browser('find', 'role', 'button', 'click', '--name', 'New workspace', '--exact');
   await waitForComposer();
@@ -391,7 +497,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     (await host.api.agents.ref(regular.id).refresh())?.agent.runtimeInfo?.sessionId,
     regular.runtimeInfo.sessionId,
   );
-  assert.equal(codex.calls(), 2);
+  assert.equal(codex.calls(), 3);
 
   const newAgentTab = async () => {
     const newTab =
@@ -414,7 +520,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   )?.agent;
   assert(inExistingWorkspace?.runtimeInfo?.sessionId);
   assert.equal(runtime.managedSessionForAgent(inExistingWorkspace.id), inExistingWorkspace.id);
-  assert.equal(codex.calls(), 3);
+  assert.equal(codex.calls(), 4);
 
   assert.doesNotMatch(await browser('snapshot'), /Unmanaged Codex/);
   console.log(

@@ -42,6 +42,8 @@ interface NativeWork {
   id: string;
   workspaceRoot: string;
   turnId: string;
+  purpose?: 'prompt';
+  writable?: boolean;
   process?: { pid: number; started: string };
 }
 
@@ -157,7 +159,12 @@ export class NativeWorkflowAuthority {
     return turn !== undefined && this.activeNativeWork(turn);
   }
 
-  assertNoNativeWork(workspaceRoot: string): void {
+  isCurrentPrompt(sessionId: string, nativeAgentId: string, id: string): boolean {
+    const work = this.store.record<NativeWork>(sessionId, nativeWorkRecords, nativeAgentId);
+    return work?.purpose === 'prompt' && work.turnId === id && this.activeNativeWork(work);
+  }
+
+  assertNoNativeWork(workspaceRoot: string, includeReaders = false): void {
     const conflict = this.store
       .listSessions()
       .some(({ id }) =>
@@ -165,7 +172,9 @@ export class NativeWorkflowAuthority {
           .records<NativeWork>(id, nativeWorkRecords)
           .some(
             (turn) =>
-              workspacesOverlap(turn.workspaceRoot, workspaceRoot) && this.activeNativeWork(turn),
+              (includeReaders || turn.writable !== false) &&
+              workspacesOverlap(turn.workspaceRoot, workspaceRoot) &&
+              this.activeNativeWork(turn),
           ),
       );
     if (conflict)
@@ -198,7 +207,10 @@ export class NativeWorkflowAuthority {
         'state-conflict',
         'The authorized checkout changed before execution',
       );
-    if (policy.access.kind === 'read-only' || request.accessKey !== policy.accessKey)
+    if (
+      (policy.access.kind === 'read-only' && request.purpose !== 'prompt') ||
+      request.accessKey !== policy.accessKey
+    )
       throw new CommandRejectedError('state-conflict', policy.reason);
     if (existing && this.activeNativeWork(existing)) {
       if (existing.turnId === request.id && existing.process?.pid === request.pid) return policy;
@@ -215,6 +227,8 @@ export class NativeWorkflowAuthority {
       id: input.nativeAgentId,
       workspaceRoot: policy.workspaceRoot,
       turnId: request.id,
+      purpose: request.purpose,
+      writable: policy.access.kind !== 'read-only',
       process: { pid: request.pid, started },
     } satisfies NativeWork);
     return policy;

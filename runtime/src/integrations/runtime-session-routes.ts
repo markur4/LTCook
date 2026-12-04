@@ -37,6 +37,8 @@ type SessionRuntime = Pick<
   RuntimeController,
   | 'snapshot'
   | 'workflowDocument'
+  | 'workingWorkflowDocument'
+  | 'userWorkflowFile'
   | 'teamCatalog'
   | 'listSessions'
   | 'execute'
@@ -59,6 +61,8 @@ interface SessionRouteBody {
   passId?: unknown;
   document?: unknown;
   tasksScopeId?: unknown;
+  goalId?: unknown;
+  working?: unknown;
 }
 
 interface SessionRouteServices {
@@ -356,12 +360,14 @@ const sessionRoutes = {
     response.writeHead(200).end(JSON.stringify(services.runtime.snapshot(sessionId)));
   }),
   '/v1/session/workflow-document': sessionPost((input, response, _actor, services) => {
-    const { sessionId, planId, passId, document, leaderAgentId, tasksScopeId } = input;
+    const { sessionId, planId, goalId, passId, document, leaderAgentId, tasksScopeId } = input;
     if (
       typeof sessionId !== 'string' ||
       !sessionId ||
-      typeof planId !== 'string' ||
-      !planId ||
+      (planId === undefined
+        ? !(input.working === true && document === 'goal' && typeof goalId === 'string' && goalId)
+        : typeof planId !== 'string' || !planId) ||
+      (goalId !== undefined && (typeof goalId !== 'string' || !goalId)) ||
       (passId !== undefined && (typeof passId !== 'string' || !passId)) ||
       (document !== 'goal' &&
         document !== 'design' &&
@@ -382,12 +388,19 @@ const sessionRoutes = {
       if (leader?.binding?.state !== 'bound' || leader.binding.nativeAgentId !== leaderAgentId)
         throw new SessionRouteError(403, 'Session identity does not match its native Leader');
     }
-    const result = services.runtime.workflowDocument(sessionId, {
-      planId,
-      passId,
-      document,
-      tasksScopeId,
-    });
+    const selection = { passId, document, tasksScopeId } as const;
+    if (input.working === true) {
+      if (!leaderAgentId) throw new SessionRouteError(403, 'A verified native Leader is required');
+      const working = services.runtime.workingWorkflowDocument?.(sessionId, {
+        ...selection,
+        planId: typeof planId === 'string' ? planId : undefined,
+        goalId,
+      });
+      response.writeHead(200).end(JSON.stringify(working ?? null));
+      return;
+    }
+    if (typeof planId !== 'string') throw new SessionRouteError(400, 'A Plan is required');
+    const result = services.runtime.workflowDocument(sessionId, { ...selection, planId });
     response.writeHead(200).end(JSON.stringify(result));
   }, 'Workflow documents require an authenticated user'),
   '/v1/command': sessionPost(async (input, response, actor, { runtime, activation }) => {

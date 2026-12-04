@@ -42,6 +42,7 @@
     "build:inspect": "\"$npm_execpath\" build src/repository/inspect/worker.ts --target=node --format=esm --packages=external --outfile=dist/repository/inspect/worker.js"
   },
   "dependencies": {
+    "diff": "8.0.4",
     "@babel/parser": "7.29.14",
     "@babel/types": "7.29.14",
     "@earendil-works/pi-coding-agent": "1.5.2",

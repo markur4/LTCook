@@ -28,9 +28,7 @@ entry to its issue.
    3. [Architecture follow-ups](#architecture-follow-ups)
 2. [Planned Pass — Native conversation Team transitions](#planned-pass--native-conversation-team-transitions)
    1. [P2 / E1 \[Feature\] - _Verify native conversation Team changes_](#issue-215)
-3. [Planned Pass — Editable Mode documents](#planned-pass--editable-mode-documents)
-   1. [P2 / E1 \[Feature\] - _Editable Mode Documents in Paseo with live diffs and user-edit preservation_](#issue-202)
-4. [Deferred](#deferred)
+3. [Deferred](#deferred)
    1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
    2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
    3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
@@ -163,24 +161,8 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 <a id="planned-pass--effective-codex-permission-diagnostics"></a>
 <a id="issue-94"></a>
 
-# Planned Pass — Editable Mode documents
-
+<a id="planned-pass--editable-mode-documents"></a>
 <a id="issue-202"></a>
-
-## P2 / E1 [Feature] - _Editable Mode Documents in Paseo with live diffs and user-edit preservation_
-
-- **Issue:** https://github.com/markur4/LTCook/issues/202
-- **Area:** Managed document identity, Paseo file tabs, approval, and native writer ownership.
-- **Observed while:** Designing direct collaboration on Mode documents.
-- **Why not fixed now:** Editor hooks, version-checked saves, and writer handoff need design validation.
-- **Evidence:** [PR #193](https://github.com/markur4/LTCook/pull/193) delivered document navigation and immutable Plan review. User editing and edit delivery remain open.
-- **Suggested next step:** [Validate the design](https://github.com/markur4/LTCook/issues/202#issuecomment-7386658898) against the integrated native lifecycle and checkout owners. Prototype editor reuse, conflict detection, and restart-safe delivery of user-attributed diffs while preserving exact-revision Plan approval.
-
-<br>
-
----
-
-<br>
 
 # Deferred
 

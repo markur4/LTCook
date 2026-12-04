@@ -24,6 +24,7 @@
     - [Find and restore archived conversations](#find-and-restore-archived-conversations)
     - [Change the service settings](#change-the-service-settings)
   - [Plan work and answer decisions](#plan-work-and-answer-decisions)
+  - [Edit working Mode documents in Paseo](#edit-working-mode-documents-in-paseo)
   - [Pursue an approved Goal](#pursue-an-approved-goal)
   - [Configure guidance](#configure-guidance)
   - [Configure research tools](#configure-research-tools)
@@ -1122,6 +1123,31 @@ the same approval.
 The Tasks checklist and Pass report record progress, evidence, and emerging
 issues. Lasting design decisions also belong in the Design. A material change
 to the Design, scope or authorization requires a new user decision.
+
+## Edit working Mode documents in Paseo
+
+In a managed Session, entering Design, Plan, or Goal opens the registered
+working Markdown once it exists. Paseo reuses the native file tab. In a split
+layout it opens beside the conversation. Use **Tasks** to open the working
+checklist and reopen it after preparation moves it to a checkout. Use **Review
+Plan** to read the exact approval revision. The native file tab has **Source** for editing and **Preview** for
+reading rendered Markdown.
+
+A working file is editable while its Mode owns it and relevant managed work has
+settled. Paseo waits for local drafts to save before submitting a message or
+changing Mode. Resolve a conflicting or failed save in the file tab before
+continuing. The editor checks the disk revision on save. External edits can occur
+at any time and appear as changes of unknown authorship. Native source editing is
+available on the bundled web interface.
+
+Use **Show changes since review** to inspect the file relative to your review
+baseline. **Mark current revision reviewed** updates that baseline without
+clearing pending user edits. Core batches authenticated saves into the next
+applicable managed request and retains them until the native adapter confirms
+delivery. If a large diff exceeds the selected model’s request capacity, the
+changes stay pending. A save leaves the conversation idle. Editing the working Plan or Goal
+leaves its approved revision pinned. Material changes still go through the
+existing review and approval process.
 
 ## Pursue an approved Goal
 

@@ -88,8 +88,10 @@ export interface NativeWorkflowPolicyRequest {
         revision: number;
         workspaceIdentity: string;
         accessKey: string;
+        purpose?: 'prompt';
       }
-    | { action: 'settle'; id: string };
+    | { action: 'settle'; id: string }
+    | { action: 'acknowledge-documents'; id: string; receipt: string };
 }
 
 export interface NativeToolContext {
@@ -115,6 +117,7 @@ export type NativeWorkflowPolicy =
       accessKey: string;
       reason: string;
       guidance: string;
+      documentEdits?: { receipt: string; text: string };
     });
 
 export interface Pass {
@@ -258,7 +261,10 @@ export interface AgentBackend {
   list(): Promise<NativeAgent[]>;
   create(options: CreateAgentOptions): Promise<NativeAgent>;
   inspect(id: string): Promise<NativeAgent | null>;
-  inspectLifecycle?(id: string): Promise<NativeLifecycleObservation>;
+  inspectLifecycle?(
+    id: string,
+    options?: { descendants: 'pending-work' },
+  ): Promise<NativeLifecycleObservation>;
   subscribeLifecycle?(handler: (agentId: string, turn?: NativeTurnObservation) => void): () => void;
   send(id: string, message: string): Promise<void>;
   close(id: string): Promise<void | { archivedAt: string }>;
@@ -291,6 +297,25 @@ export interface WorkflowDocumentSelection {
   document: WorkflowDocumentKind;
   tasksScopeId?: string;
 }
+export interface WorkingWorkflowDocument {
+  file: string;
+  document: WorkflowDocumentKind;
+  id: string;
+}
+export interface WorkingDocumentSelection extends Omit<WorkflowDocumentSelection, 'planId'> {
+  planId?: string;
+  goalId?: string;
+}
+export type UserWorkflowFileRequest =
+  | { action: 'status'; file: string }
+  | { action: 'review'; file: string; expectedDigest: string }
+  | {
+      action: 'write';
+      file: string;
+      expectedDigest: string;
+      markdown: string;
+      expectedNativeRevision?: string;
+    };
 type PublishedWorkflowDocument = { kind: 'published'; url: string; parts?: string[] };
 type UnavailableWorkflowDocument = { kind: 'unavailable' };
 export type WorkflowDocumentResult =
@@ -386,6 +411,13 @@ export interface RuntimeController {
   listSessions(workspaceRoot: string, teamSelection?: string): Session[];
   snapshot(sessionId: string): SessionSnapshot;
   workflowDocument(sessionId: string, selection: WorkflowDocumentSelection): WorkflowDocumentResult;
+  workingWorkflowDocument?(
+    sessionId: string,
+    selection: WorkingDocumentSelection,
+  ): WorkingWorkflowDocument | undefined;
+  userWorkflowFile?(
+    request: UserWorkflowFileRequest,
+  ): Promise<import('../core/workflow-document-edits.js').UserWorkflowFileResult>;
   ried(
     sessionId: string,
     request: import('../repository/requests.js').RiedRequest,

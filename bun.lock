@@ -36,6 +36,7 @@
         "@nicknisi/pi-codesearch": "0.3.4",
         "agent-browser": "0.43.0",
         "csv-parse": "7.0.3",
+        "diff": "8.0.4",
         "jsonc-parser": "3.3.1",
         "libsql": "0.5.29",
         "pi-agent-browser-native": "0.9.24",

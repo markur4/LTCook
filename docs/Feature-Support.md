@@ -15,6 +15,7 @@ their own settings and integrations.
 | --- | --- | --- |
 | [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Supported · New Pi drafts start managed with No Team. | Limited · New Codex conversations start managed with No Team. Requires compatible stock Codex and host permissions. |
 | LTCook Modes, Plan approval, Goal pursuit and Pass execution | Supported | Limited · Requires the managed Linux path. Core governs each approved Pass. |
+| [Working Mode documents](How-To-User-Guides.md#edit-working-mode-documents-in-paseo) | Supported · Bundled web editor with managed writer handoff. | Limited · Bundled web editor in a verified managed Session. |
 | [Deliver](References.md#deliver) | Supported | Supported · Available with the applicable Core grant and workflow authority. |
 | Native permissions | Limited · Full Access in writable Chat. Bounded Pass commands use Bubblewrap. | Limited · Full Access in writable Chat. Native profiles enforce bounded access, including an explicit Read-only selection. |
 | [Workspace tools](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | Limited · Managed tools follow native registration and active authorization. | Limited · The managed workflow MCP grant supplies workflow tools and scoped repository search. |

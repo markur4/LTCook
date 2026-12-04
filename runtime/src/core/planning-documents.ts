@@ -39,6 +39,7 @@ function unchangedFile(before: fs.BigIntStats, after: fs.BigIntStats): boolean {
 interface DocumentSnapshot {
   identity: string;
   digest: string;
+  nativeRevision?: string;
 }
 
 function snapshotDocument(file: string, maxLinks = 1) {
@@ -69,6 +70,8 @@ function snapshotDocument(file: string, maxLinks = 1) {
       bytes,
       snapshot: {
         identity: fileIdentity(stat),
+        // > Match the pinned Paseo file panel’s version token.
+        nativeRevision: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`,
         digest: createHash('sha256').update(bytes).digest('hex'),
       },
     };
@@ -171,11 +174,14 @@ export function ensurePreparationDocuments(checkout: string, incarnation: string
   return path.join(agents, 'draft-pr');
 }
 
+export class DocumentRevisionConflict extends Error {}
+
 /** Write one previously authorized path through a pinned directory and return its content digest. */
 export function writeDocumentMarkdown(
   file: string,
   markdown: string,
   expectedDigest?: string,
+  expectedNativeRevision?: string,
 ): { digest: string } {
   if (!path.isAbsolute(file) || path.normalize(file) !== file)
     throw new Error('Document path must be canonical');
@@ -186,13 +192,21 @@ export function writeDocumentMarkdown(
     const target = path.join(directory, path.basename(file));
     const current = snapshotDocument(target)?.snapshot;
     if (expectedDigest !== current?.digest)
-      throw new Error('Document digest does not match the previous revision');
+      throw new DocumentRevisionConflict('Document digest does not match the previous revision');
+    if (expectedNativeRevision !== undefined && expectedNativeRevision !== current?.nativeRevision)
+      throw new DocumentRevisionConflict('Document no longer matches the editor revision');
+    if (current?.digest === createHash('sha256').update(bytes).digest('hex'))
+      return { digest: current.digest };
     const temporary = path.join(directory, `.ltcook-document-${randomUUID()}`);
     fs.writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 });
     try {
       const verified = snapshotDocument(target)?.snapshot;
-      if (current ? !matches(verified, current) : verified !== undefined)
-        throw new Error('Document changed before writing');
+      if (
+        (current ? !matches(verified, current) : verified !== undefined) ||
+        (expectedNativeRevision !== undefined &&
+          verified?.nativeRevision !== expectedNativeRevision)
+      )
+        throw new DocumentRevisionConflict('Document changed before writing');
       if (current) fs.renameSync(temporary, target);
       else fs.linkSync(temporary, target);
       return { digest: createHash('sha256').update(bytes).digest('hex') };

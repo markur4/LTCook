@@ -123,6 +123,10 @@ async function browser(...args: string[]): Promise<string> {
 const firstReply = Promise.withResolvers<void>();
 const workflowHandoff = Promise.withResolvers<void>();
 const workflowVerification = Promise.withResolvers<void>();
+const workflowEditorReply = Promise.withResolvers<void>();
+const workflowEditorPrompt = 'Read the updated working Goal for verification.';
+let piSawWorkflowDiff = false;
+let codexSawWorkflowDiff = false;
 const bugHunterReply = Promise.withResolvers<void>();
 const bugHunterPrompt = 'Investigate native BugHunter browser fixture.';
 const bugHunterResponse = 'BugHunter is following the indexing investigation.';
@@ -161,6 +165,11 @@ const provider = createHttpServer(async (request, response) => {
           body.includes(catalogRuntimeInstruction),
           'The actual native Codex request includes injected guidance that Catalog cannot inspect',
         );
+      if (
+        body.includes('+CODEX_USER_DOCUMENT_EDIT') &&
+        body.includes('The user saved changes to managed workflow documents')
+      )
+        codexSawWorkflowDiff = true;
       catalogCodexCalls++;
       const id = 'response_catalog_comparison';
       const item = {
@@ -194,6 +203,13 @@ const provider = createHttpServer(async (request, response) => {
     const lastUser = input.messages?.findLastIndex(({ role }) => role === 'user') ?? -1;
     const prompt = JSON.stringify(input.messages?.[lastUser]?.content ?? '');
     if (prompt.includes('GUI desktop launch')) await firstReply.promise;
+    if (workflowOnly && prompt.includes(workflowEditorPrompt)) {
+      piSawWorkflowDiff =
+        body.includes('The user saved changes to managed workflow documents') &&
+        body.includes('Browser-authored objective.') &&
+        body.includes('unknown authorship');
+      await workflowEditorReply.promise;
+    }
     if (workflowOnly && prompt.includes('Approved Plan execution handoff'))
       await workflowHandoff.promise;
     if (workflowOnly && prompt.includes('Verify accepted workflow evidence'))
@@ -1241,7 +1257,13 @@ acceptance: try {
         api.setRuntime(runtime);
         return runtime;
       },
+      piEditor: {
+        prompt: workflowEditorPrompt,
+        release: () => workflowEditorReply.resolve(),
+        sawDiff: () => piSawWorkflowDiff,
+      },
       codex: {
+        sawDiff: () => codexSawWorkflowDiff,
         prompt: catalogCodexPrompt,
         reply: catalogCodexReply,
         calls: () => catalogCodexCalls,
@@ -2974,6 +2996,7 @@ acceptance: try {
   firstReply.resolve();
   workflowHandoff.resolve();
   workflowVerification.resolve();
+  workflowEditorReply.resolve();
   await browser('close').catch(() => undefined);
   await memory?.close();
   await cleanupMemory?.close();

@@ -1051,33 +1051,42 @@ function nativeWorkPending(agent: PaseoAgent): boolean {
   );
 }
 
-async function hasManagedChildren(api: PaseoApi, id: string): Promise<boolean> {
+async function hasManagedChildren(
+  api: PaseoApi,
+  id: string,
+  pendingOnly = false,
+): Promise<boolean> {
   const expiresAt = Date.now() + lifecycleInventoryTimeoutMs;
-  const cursors = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    const timeout = expiresAt - Date.now();
-    if (timeout <= 0) throw new Error('Paseo agent inventory exceeded its deadline.');
-    const page = await api.agents.list({
-      filter: {
-        labels: { [PARENT_AGENT_ID_LABEL]: id },
-        includeArchived: false,
-        includeBackground: true,
-      },
-      page: { limit: 200, cursor },
-      timeout,
-    });
-    if (
-      page.entries.some(
-        ({ agent }) => !agent.archivedAt && agent.labels[PARENT_AGENT_ID_LABEL] === id,
-      )
-    )
-      return true;
-    cursor = page.pageInfo.nextCursor ?? undefined;
-    if ((page.pageInfo.hasMore && !cursor) || (cursor && cursors.has(cursor)))
-      throw new Error('Paseo agent inventory has an incomplete cursor.');
-    if (cursor) cursors.add(cursor);
-  } while (cursor);
+  const parents = [id];
+  const checked = new Set<string>();
+  for (const parent of parents) {
+    if (checked.has(parent)) throw new Error('Paseo descendant inventory is cyclic.');
+    checked.add(parent);
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const timeout = expiresAt - Date.now();
+      if (timeout <= 0) throw new Error('Paseo agent inventory exceeded its deadline.');
+      const page = await api.agents.list({
+        filter: {
+          labels: { [PARENT_AGENT_ID_LABEL]: parent },
+          includeArchived: false,
+          includeBackground: true,
+        },
+        page: { limit: 200, cursor },
+        timeout,
+      });
+      const children = page.entries.flatMap(({ agent }) =>
+        !agent.archivedAt && agent.labels[PARENT_AGENT_ID_LABEL] === parent ? [agent] : [],
+      );
+      if (children.some((agent) => !pendingOnly || nativeWorkPending(agent))) return true;
+      if (pendingOnly) parents.push(...children.map(({ id }) => id));
+      cursor = page.pageInfo.nextCursor ?? undefined;
+      if ((page.pageInfo.hasMore && !cursor) || (cursor && cursors.has(cursor)))
+        throw new Error('Paseo agent inventory has an incomplete cursor.');
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+  }
   return false;
 }
 
@@ -1465,7 +1474,7 @@ export async function createPaseoAgentBackend(input: {
       const result = await input.api.agents.ref(id).refresh();
       return result ? state(result.agent) : null;
     },
-    async inspectLifecycle(id): Promise<NativeLifecycleObservation> {
+    async inspectLifecycle(id, options): Promise<NativeLifecycleObservation> {
       const handle = input.api.agents.ref(id);
       let agent: PaseoAgent;
       let descendants: 'clear' | 'active' | 'unknown' = 'unknown';
@@ -1477,7 +1486,7 @@ export async function createPaseoAgentBackend(input: {
         if (agent.archivedAt) return { state: 'archived', id, archivedAt: agent.archivedAt };
         if (!nativeWorkPending(agent)) {
           try {
-            if (await hasManagedChildren(input.api, id)) {
+            if (await hasManagedChildren(input.api, id, options?.descendants === 'pending-work')) {
               descendants = 'active';
             } else if (agent.status === 'closed') {
               // > Paseo stops provider subagents when closing the runtime. Listing them would reopen it.

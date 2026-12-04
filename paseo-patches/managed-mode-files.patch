@@ -1,0 +1,453 @@
+diff --git a/packages/app/src/plugins/host-navigation-model.ts b/packages/app/src/plugins/host-navigation-model.ts
+--- a/packages/app/src/plugins/host-navigation-model.ts
++++ b/packages/app/src/plugins/host-navigation-model.ts
+@@ -4,6 +4,10 @@
+ } from "@getpaseo/plugin/client";
+ import type { NavigateToWorkspaceInput } from "@/stores/navigation-active-workspace-store";
+ import { isHttpUrl } from "@/utils/http-url";
++import { bindManagedWorkflowFile } from "@/file-pane/managed-workflow-file";
++import { openWorkspaceTargetAtLocation } from "@/workspace-tabs/open-beside";
++import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
++import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+ import {
+   createWorkspaceFileTabTarget,
+   normalizeWorkspaceFileLocation,
+@@ -34,17 +38,32 @@
+     }),
+     openWorkspace: ({ workspaceId, serverId: targetServerId }) =>
+       owner.openWorkspace({ serverId: targetServerId ?? serverId, workspaceId }),
+-    openFileAtRange: ({ workspaceId, path, lineStart, lineEnd }) => {
++    openFileAtRange: ({ workspaceId, path, lineStart, lineEnd, managed }) => {
+       const destination = owner.resolveWorkspace({ serverId, workspaceId });
+       if (!destination) throw new Error("Workspace is unavailable on this host.");
+       if (
+-        !Number.isSafeInteger(lineStart) || lineStart < 1 ||
+-        (lineEnd !== undefined && (!Number.isSafeInteger(lineEnd) || lineEnd < lineStart))
++        (lineStart !== undefined && (!Number.isSafeInteger(lineStart) || lineStart < 1)) ||
++        (lineEnd !== undefined && (lineStart === undefined || !Number.isSafeInteger(lineEnd) || lineEnd < lineStart))
+       ) {
+         throw new Error("A valid file range is required.");
+       }
+       const location = normalizeWorkspaceFileLocation({ path, lineStart, lineEnd });
+       if (!location) throw new Error("A file path is required.");
++      if (managed) {
++        bindManagedWorkflowFile(serverId, location.path, managed);
++        const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId: destination });
++        if (!workspaceKey) throw new Error("Workspace is unavailable.");
++        const store = useWorkspaceLayoutStore.getState();
++        const target = createWorkspaceFileTabTarget(location);
++        if (store.layoutMode !== "split-panes") {
++          store.openTab({ workspaceKey, target, asTab: true, intent: managed.automatic ? "background" : "reveal" });
++          return;
++        }
++        const previousPane = store.layoutByWorkspace[workspaceKey]?.focusedPaneId;
++        openWorkspaceTargetAtLocation({ workspaceKey, target, location: "side" });
++        if (managed.automatic && previousPane) store.focusPane(workspaceKey, previousPane);
++        return;
++      }
+       owner.openWorkspace({
+         serverId,
+         workspaceId: destination,
+diff --git a/packages/app/src/plugins/composer-items/index.tsx b/packages/app/src/plugins/composer-items/index.tsx
+--- a/packages/app/src/plugins/composer-items/index.tsx
++++ b/packages/app/src/plugins/composer-items/index.tsx
+@@ -13,6 +13,8 @@
+ import { useInstalledPlugins } from "../registry";
+ import type { InstalledPlugin } from "../types";
+ import { toPluginComposer } from "./model";
++import { usePluginHostNavigation } from "../host-navigation";
++import { flushManagedWorkflowFiles } from "@/file-pane/managed-workflow-file";
+ 
+ // The bundled LTCook web UI keeps workflow registration mounted in compact composers.
+ function isPersistentItem(pluginId: string, itemId: string): boolean {
+@@ -84,6 +86,12 @@
+ }) {
+   const model = useComposerModel();
+   const { environment, props } = usePluginItemHost(plugin, theme);
++  const { openFileAtRange } = usePluginHostNavigation(plugin.serverId);
++  const surfaceProps = useMemo(() => ({
++    ...props,
++    openFileAtRange,
++    flushWorkingFiles: (agentId: string) => flushManagedWorkflowFiles(plugin.serverId, agentId),
++  }), [openFileAtRange, plugin.serverId, props]);
+   const state = useSyncExternalStore(
+     model?.subscribe ?? subscribeNothing,
+     model ? model.getState : noState,
+@@ -102,7 +110,7 @@
+           items={plugin.composerItems.filter(
+             ({ id }) => isPersistentItem(plugin.id, id) === persistent,
+           )}
+-          props={props}
++          props={surfaceProps}
+         />
+       </PluginComposerProvider>
+     </PluginEnvironmentProvider>
+diff --git a/packages/plugin/src/client/contracts.ts b/packages/plugin/src/client/contracts.ts
+--- a/packages/plugin/src/client/contracts.ts
++++ b/packages/plugin/src/client/contracts.ts
+@@ -64,9 +64,22 @@
+ export type PluginOpenFileAtRange = (input: {
+   readonly workspaceId: string;
+   readonly path: string;
+-  readonly lineStart: number;
++  readonly lineStart?: number;
+   readonly lineEnd?: number;
++  readonly managed?: PluginManagedFile;
+ }) => void;
++
++export interface PluginManagedFile {
++  readonly agentId: string;
++  readonly automatic: boolean;
++  read(): Promise<PluginManagedFileStatus>;
++  review(expectedDigest: string): Promise<PluginManagedFileStatus>;
++}
++
++export type PluginManagedFileStatus =
++  | { kind: "tracked"; writable: boolean; reviewable: boolean; reason?: string; digest: string; diff: string; pending: number; external: boolean }
++  | { kind: "busy"; reason: string }
++  | { kind: "conflict" | "unavailable" | "file" };
+ 
+ interface PluginNavigableHostProps extends PluginHostProps {
+   /** Client-owned navigation. Undefined on older hosts; hide dependent affordances when absent. */
+diff --git a/packages/app/src/file-pane/pane.tsx b/packages/app/src/file-pane/pane.tsx
+--- a/packages/app/src/file-pane/pane.tsx
++++ b/packages/app/src/file-pane/pane.tsx
+@@ -8,6 +8,7 @@
+ import { useRetainedPanelActive } from "@/components/retained-panel";
+ import { useFileHandle, useFileHandleSnapshot } from "@/file-panels/file";
+ import { FilePanelLoading } from "@/file-panels/loading";
++import { ManagedWorkflowFile, useManagedWorkflowFileBinding } from "./managed-workflow-file";
+ import { FilePanelPicker, FilePanelView, useFilePanelChoice, type FilePanel } from "@/file-panels";
+ import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
+ import { useAppActivelyVisible } from "@/hooks/use-app-visible";
+@@ -55,6 +56,7 @@
+     observing: isActive && isAppVisible,
+   });
+   const snapshot = useFileHandleSnapshot(handle);
++  const managed = useManagedWorkflowFileBinding(serverId, absolutePath);
+   const targetKey = target ? `${target.cwd}:${target.path}` : null;
+   const { panel, choice } = useFilePanelChoice({
+     serverId,
+@@ -106,14 +108,16 @@
+     return (
+       <View style={styles.container} testID="workspace-file-pane">
+         <FilePanelPicker choice={choice} />
+-        <MountedFilePanel
+-          key={`${panel.id}:${targetKey}`}
+-          panel={panel}
+-          file={handle.file}
+-          params={panelLocation}
+-          revision={navigationRevision}
+-          onModifiedChange={setModified}
+-        />
++        <ManagedWorkflowFile binding={managed} visible={isActive && isAppVisible && connected}>
++          <MountedFilePanel
++            key={`${panel.id}:${targetKey}`}
++            panel={panel}
++            file={handle.file}
++            params={panelLocation}
++            revision={navigationRevision}
++            onModifiedChange={setModified}
++          />
++        </ManagedWorkflowFile>
+       </View>
+     );
+   }
+diff --git a/packages/app/src/file-panels/source/panel.tsx b/packages/app/src/file-panels/source/panel.tsx
+--- a/packages/app/src/file-panels/source/panel.tsx
++++ b/packages/app/src/file-panels/source/panel.tsx
+@@ -22,6 +22,7 @@
+ import { formatFileSize } from "@/utils/format-file-size";
+ import type { Theme } from "@/styles/theme";
+ import { FilePanelLoading } from "../loading";
++import { useManagedWorkflowFile } from "@/file-pane/managed-workflow-file";
+ import type { FileConflictAlertState } from "./conflict-alert";
+ import { FileEditorModel, getFileConflictCallout } from "./editor/model";
+ import { FileEditorView } from "./editor/view";
+@@ -166,6 +167,10 @@
+   const { settings } = useAppSettings();
+   const { t } = useTranslation();
+   const [model] = useState(() => new FileEditorModel({ file }));
++  const managed = useManagedWorkflowFile();
++  const binding = managed?.binding;
++  useEffect(() => binding?.register(model), [binding, model]);
++  const readOnly = managed?.writable === false;
+   const [view, setView] = useTextFileView(params, revision);
+   const [cursor, setCursor] = useState({ line: 1, column: 1 });
+   const [vimMode, setVimMode] = useState<string | null>(settings.vimKeybindings ? "NORMAL" : null);
+@@ -219,7 +224,7 @@
+   else if (callout) {
+     conflict = {
+       kind: "changed",
+-      canOverwrite: callout.canOverwrite,
++      canOverwrite: callout.canOverwrite && !readOnly,
+       onReload: handleReload,
+       onOverwrite: handleOverwrite,
+     };
+@@ -242,6 +247,7 @@
+       ) : (
+         <SourceEditor
+           model={model}
++          readOnly={readOnly}
+           filename={params.path}
+           location={editorLocation}
+           navigationRevision={revision}
+diff --git a/packages/app/src/file-panels/source/editor/view.web.tsx b/packages/app/src/file-panels/source/editor/view.web.tsx
+--- a/packages/app/src/file-panels/source/editor/view.web.tsx
++++ b/packages/app/src/file-panels/source/editor/view.web.tsx
+@@ -10,6 +10,7 @@
+ 
+ interface FileEditorViewProps {
+   model: FileEditorModel;
++  readOnly?: boolean;
+   filename: string;
+   location: WorkspaceFileLocation;
+   navigationRevision: number;
+@@ -25,6 +26,7 @@
+ const wrappingCompartment = new Compartment();
+ const themeCompartment = new Compartment();
+ const vimCompartment = new Compartment();
++const editCompartment = new Compartment();
+ 
+ /** Markdown is prose, so its paragraphs wrap; code keeps its lines. */
+ const WRAPPED_EXTENSIONS = new Set(["md", "markdown"]);
+@@ -36,6 +38,7 @@
+ 
+ export function FileEditorView({
+   model,
++  readOnly = false,
+   filename,
+   location,
+   navigationRevision,
+@@ -54,6 +57,7 @@
+     model,
+     theme,
+     vimEnabled,
++    readOnly,
+     content: snapshot.content,
+     onReady,
+   });
+@@ -70,6 +74,7 @@
+         extensions: [
+           vimCompartment.of(values.vimEnabled ? vim() : []),
+           find.extension,
++          editCompartment.of([EditorState.readOnly.of(values.readOnly), EditorView.editable.of(!values.readOnly)]),
+           ...editorBaseExtensions(() => void values.model.save()),
+           languageCompartment.of(getLanguageForFile(values.filename)?.extension ?? []),
+           wrappingCompartment.of(wrappingForFile(values.filename)),
+@@ -112,6 +117,12 @@
+       annotations: [remoteUpdate.of(true), Transaction.addToHistory.of(false)],
+     });
+   }, [snapshot.content]);
++
++  useEffect(() => {
++    viewRef.current?.dispatch({
++      effects: editCompartment.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
++    });
++  }, [readOnly]);
+ 
+   useEffect(() => {
+     const view = viewRef.current;
+diff --git a/packages/app/src/file-panels/source/editor/view.tsx b/packages/app/src/file-panels/source/editor/view.tsx
+--- a/packages/app/src/file-panels/source/editor/view.tsx
++++ b/packages/app/src/file-panels/source/editor/view.tsx
+@@ -6,6 +6,7 @@
+ 
+ export function FileEditorView(_props: {
+   model: FileEditorModel;
++  readOnly?: boolean;
+   filename: string;
+   location: WorkspaceFileLocation;
+   navigationRevision: number;
+diff --git a/packages/app/src/file-panels/source/editor/model.ts b/packages/app/src/file-panels/source/editor/model.ts
+--- a/packages/app/src/file-panels/source/editor/model.ts
++++ b/packages/app/src/file-panels/source/editor/model.ts
+@@ -100,9 +100,22 @@
+     else this.clearAutosave();
+   }
+ 
++  private activeSave?: Promise<void>;
++
++  async flushWorkflowSave(): Promise<void> {
++    await this.activeSave;
++    await this.save();
++    if (this.snapshot.modified) throw new Error("Resolve the unsaved workflow document before sending.");
++  }
++
+   async save(): Promise<void> {
+     if (this.snapshot.status !== "dirty" && this.snapshot.status !== "error") return;
+-    await this.write({ force: false });
++    this.activeSave = this.write({ force: false });
++    try {
++      await this.activeSave;
++    } finally {
++      this.activeSave = undefined;
++    }
+   }
+ 
+   /** Writes the buffer over a file that changed on disk. */
+diff --git a/packages/app/src/composer/index.tsx b/packages/app/src/composer/index.tsx
+--- a/packages/app/src/composer/index.tsx
++++ b/packages/app/src/composer/index.tsx
+@@ -1,3 +1,4 @@
++import { flushManagedWorkflowFiles } from "@/file-pane/managed-workflow-file";
+ import {
+   useComposerEditingSession,
+   useComposerFullscreen,
+@@ -1686,6 +1687,7 @@
+       if (!client) {
+         throw new Error(t("workspace.terminal.hostDisconnected"));
+       }
++      await flushManagedWorkflowFiles(serverId, targetAgentId);
+       await dispatchComposerAgentMessage({
+         client,
+         agentId: targetAgentId,
+diff --git a/packages/app/src/file-pane/managed-workflow-file.tsx b/packages/app/src/file-pane/managed-workflow-file.tsx
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/file-pane/managed-workflow-file.tsx
+@@ -0,0 +1,144 @@
++import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
++import { ScrollView, Text, View } from "react-native";
++import { StyleSheet } from "react-native-unistyles";
++import { Button } from "@/components/ui/button";
++import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
++import type { FileEditorModel } from "@/file-panels/source/editor/model";
++
++type Controls = NonNullable<Parameters<NonNullable<NonNullable<PluginSurfaceProps["navigation"]>["openFileAtRange"]>>[0]["managed"]>;
++type Status = Awaited<ReturnType<Controls["read"]>>;
++type Binding = {
++  serverId: string;
++  controls: Controls;
++  register(model: FileEditorModel): () => void;
++  models: Set<FileEditorModel>;
++};
++const bindings = new Map<string, Binding>();
++const listeners = new Set<() => void>();
++const identity = (server: string, file: string) => JSON.stringify([server, file]);
++function subscribe(listener: () => void) {
++  listeners.add(listener);
++  return () => { listeners.delete(listener); };
++}
++
++export function bindManagedWorkflowFile(serverId: string, file: string, controls: Controls) {
++  const key = identity(serverId, file);
++  const models = bindings.get(key)?.models ?? new Set<FileEditorModel>();
++  bindings.set(key, {
++    serverId,
++    controls,
++    models,
++    register(model) {
++      models.add(model);
++      return () => { models.delete(model); };
++    },
++  });
++  for (const listener of listeners) listener();
++}
++
++export function useManagedWorkflowFileBinding(serverId: string, file: string) {
++  const key = identity(serverId, file);
++  return useSyncExternalStore(subscribe, () => bindings.get(key));
++}
++
++export async function flushManagedWorkflowFiles(serverId: string, agentId: string) {
++  for (const binding of bindings.values()) {
++    if (binding.serverId !== serverId || binding.controls.agentId !== agentId) continue;
++    for (const model of binding.models) await model.flushWorkflowSave();
++  }
++}
++
++const ManagedContext = createContext<{ binding: Binding; writable: boolean } | null>(null);
++export function useManagedWorkflowFile() {
++  return useContext(ManagedContext);
++}
++
++export function ManagedWorkflowFile({ binding, visible, children }: {
++  binding?: Binding;
++  visible: boolean;
++  children: ReactNode;
++}) {
++  const [status, setStatus] = useState<Status>();
++  const [showDiff, setShowDiff] = useState(false);
++  const [reviewError, setReviewError] = useState(false);
++  const [reviewing, setReviewing] = useState(false);
++  const read = useCallback(async () => {
++    try {
++      return await binding?.controls.read();
++    } catch {
++      return undefined;
++    }
++  }, [binding]);
++  useEffect(() => {
++    setStatus(undefined);
++    if (!binding || !visible) return;
++    let active = true;
++    let timer: ReturnType<typeof setTimeout>;
++    const refresh = async () => {
++      const current = await read();
++      if (!active) return;
++      setStatus(current);
++      timer = setTimeout(() => { void refresh(); }, 1200);
++    };
++    void refresh();
++    return () => {
++      active = false;
++      clearTimeout(timer);
++    };
++  }, [binding, read, visible]);
++  const tracked = status?.kind === "tracked" ? status : undefined;
++  const writable = tracked?.writable === true;
++  const context = useMemo(() => binding ? { binding, writable } : null, [binding, writable]);
++  const reason = status?.kind === "busy" ? status.reason : tracked?.reason;
++
++  async function review() {
++    if (!binding || !tracked) return;
++    setReviewing(true);
++    setReviewError(false);
++    try {
++      const result = await binding.controls.review(tracked.digest);
++      setReviewError(result.kind !== "tracked");
++      setStatus(await read());
++    } catch {
++      setReviewError(true);
++    } finally {
++      setReviewing(false);
++    }
++  }
++
++  return (
++    <ManagedContext.Provider value={context}>
++      {binding && visible && (
++        <View style={styles.summary} testID="ltcook-working-file-status">
++          <Text style={styles.label}>{writable ? "Editable working document" : "Read-only working document"}</Text>
++          {reason && <Text style={styles.label}>{reason}</Text>}
++          {tracked?.external && <Text style={styles.label}>The file has changes of unknown authorship.</Text>}
++          {tracked && tracked.pending > 0 && <Text style={styles.label}>User edits are pending delivery.</Text>}
++          {tracked?.diff && (
++            <Button variant="outline" onPress={() => setShowDiff(!showDiff)}>
++              {showDiff ? "Hide changes" : "Show changes since review"}
++            </Button>
++          )}
++          {showDiff && tracked?.diff && (
++            <ScrollView style={{ maxHeight: 180 }}>
++              <Text selectable style={styles.diff}>{tracked.diff}</Text>
++            </ScrollView>
++          )}
++          {tracked?.reviewable && (tracked.diff || !tracked.writable) && (
++            <Button variant="outline" onPress={() => void review()} disabled={reviewing || !tracked.reviewable}>
++              Mark current revision reviewed
++            </Button>
++          )}
++          {reviewError && <Text style={styles.label}>The file or its editor access changed. Review the current revision.</Text>}
++        </View>
++      )}
++      {children}
++    </ManagedContext.Provider>
++  );
++}
++
++const styles = StyleSheet.create((theme) => ({
++  summary: { padding: 8, gap: 6 },
++  label: { color: theme.colors.foreground },
++  diff: { color: theme.colors.foreground, fontFamily: theme.fontFamily.mono },
++}));

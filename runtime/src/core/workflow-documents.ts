@@ -37,7 +37,8 @@ type WorkflowReadPorts = {
   journal(checkout: PassWorktreeRecord): readonly DeliverRecord[];
 };
 type DocumentSource =
-  { kind: 'local'; read(): string } | Exclude<WorkflowDocumentResult, { kind: 'local' }>;
+  | { kind: 'local'; file?: string; read(): string }
+  | Exclude<WorkflowDocumentResult, { kind: 'local' }>;
 const unavailable = { kind: 'unavailable' } as const;
 
 function checkoutIsReady(checkout: PassWorktreeRecord | undefined): checkout is PassWorktreeRecord {
@@ -53,9 +54,10 @@ function localDocument(plan: PlanningRecord, file: string): DocumentSource {
   try {
     safeDocument(path.dirname(file), file);
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (stat?.isFile() && stat.size)
+    if (stat?.isFile())
       return {
         kind: 'local',
+        file,
         read: () => readPlanMarkdown({ ...plan, plan: { ...plan.plan, path: file } }),
       };
   } catch {
@@ -390,7 +392,8 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
     pullRequest: passRemote.pullRequest(),
     ...(anchor && { planAnchorPullRequest: anchorRemote.pullRequest() }),
   };
-  return { snapshot, documents };
+  const working = { goal: goalFile, design: designFile, plan: planFile, tasks: tasksFile };
+  return { snapshot, documents, working };
 }
 
 function documentLink(source: DocumentSource): NativeWorkflowDocumentLink {

@@ -1,4 +1,5 @@
 import { createServer } from 'node:net';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
@@ -9,6 +10,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,6 +42,196 @@ afterEach(() => {
 });
 
 describe('authoritative planning workflow', () => {
+  test('gates managed saves and delivers exact user edits across a restart without changing approval', async () => {
+    const agents = new LifecycleAgents();
+    const f = await fixture(team, false, false, true, false, 'direct', agents);
+    const id = f.snapshot.session.id;
+    const user = { kind: 'user' } as const;
+    const digest = (markdown: string) => createHash('sha256').update(markdown).digest('hex');
+    const exact = '# Plan\n';
+    const firstExternal = `${exact}External text before the first save.\n`;
+    const first = `${firstExternal}Keep the first user decision.\n`;
+    const external = `${first}Unattributed external line.\n`;
+    const second = `${first}User edit before external context.\nUnattributed external line.\nKeep the second user decision.\n`;
+    const committedBeforeCrash = `${second}Saved immediately before interruption.\n`;
+    let runtime = f.runtime;
+    try {
+      await answerMandatory(f);
+      await finishStages(f);
+      await runtime.execute(id, user, approval(f));
+      const selection = { document: 'plan' as const, planId: f.plan.id };
+      const working = runtime.workingWorkflowDocument(id, selection);
+      expect(working).toMatchObject({ file: f.plan.plan.path, document: 'plan' });
+      const file = working!.file;
+      expect(runtime.workflowDocument(id, selection)).toEqual({ kind: 'local', markdown: exact });
+      const leaderId = runtime.snapshot(id).members.find(({ member }) => member.key === 'leader')!
+        .binding!.nativeAgentId!;
+      expect(await runtime.userWorkflowFile({ action: 'status', file })).toMatchObject({
+        kind: 'tracked',
+        writable: true,
+        digest: digest(exact),
+        pending: 0,
+      });
+      const observed = statSync(file, { bigint: true });
+      const nativeRevision = `${observed.dev}:${observed.ino}:${observed.size}:${observed.mtimeNs}`;
+      const replacement = `${file}.outside`;
+      writeFileSync(replacement, exact);
+      renameSync(replacement, file);
+      expect(
+        await runtime.userWorkflowFile({
+          action: 'write',
+          file,
+          expectedDigest: digest(exact),
+          expectedNativeRevision: nativeRevision,
+          markdown: first,
+        }),
+      ).toEqual({ kind: 'conflict' });
+      expect(readFileSync(file, 'utf8')).toBe(exact);
+      const leader = agents.observations.get(leaderId)!;
+      if (leader.state !== 'present') throw new Error('Expected the managed Leader');
+      agents.observations.set(leaderId, { ...leader, descendants: 'unknown' });
+      expect(
+        await runtime.userWorkflowFile({
+          action: 'write',
+          file,
+          expectedDigest: digest(exact),
+          markdown: first,
+        }),
+      ).toMatchObject({ kind: 'busy' });
+      agents.observations.set(leaderId, leader);
+      const request = {
+        nativeAgentId: leaderId,
+        workspaceRoot: f.original,
+        operation: 'turn' as const,
+      };
+      const admitPrompt = () => {
+        const policy = runtime.nativeWorkflowPolicy(request);
+        if (!policy.managed) throw new Error('Expected the managed native Mode');
+        const id = randomUUID();
+        const result = runtime.nativeWorkflowPolicy({
+          ...request,
+          admission: {
+            action: 'admit',
+            purpose: 'prompt',
+            id,
+            pid: process.pid,
+            revision: policy.revision,
+            workspaceIdentity: policy.workspaceIdentity,
+            accessKey: policy.accessKey,
+          },
+        });
+        if (!result.managed || !result.documentEdits)
+          throw new Error('Expected pending user edits');
+        return { id, ...result.documentEdits };
+      };
+      const settlePrompt = (id: string) =>
+        runtime.nativeWorkflowPolicy({ ...request, admission: { action: 'settle', id } });
+      writeFileSync(file, firstExternal);
+      expect(
+        await runtime.userWorkflowFile({
+          action: 'write',
+          file,
+          expectedDigest: digest(firstExternal),
+          markdown: first,
+        }),
+      ).toEqual({ kind: 'written' });
+      const firstOffer = admitPrompt();
+      expect(firstOffer.text).toContain('unknown authorship');
+      expect(firstOffer.text).not.toContain('+External text before the first save.');
+      settlePrompt(firstOffer.id);
+      writeFileSync(file, external);
+      expect(
+        await runtime.userWorkflowFile({
+          action: 'write',
+          file,
+          expectedDigest: digest(first),
+          markdown: 'Stale editor draft',
+        }),
+      ).toEqual({ kind: 'conflict' });
+      expect(readFileSync(file, 'utf8')).toBe(external);
+      expect(
+        await runtime.userWorkflowFile({
+          action: 'write',
+          file,
+          expectedDigest: digest(external),
+          markdown: second,
+        }),
+      ).toEqual({ kind: 'written' });
+      expect(await runtime.userWorkflowFile({ action: 'status', file })).toMatchObject({
+        kind: 'tracked',
+        external: true,
+        pending: 2,
+      });
+
+      await runtime.close();
+      // > Simulate interruption after the atomic file write and before the durable receipt.
+      const database = new Database(f.databasePath);
+      try {
+        const row = database
+          .query<{ value: string }, [string, string]>(
+            "SELECT value FROM workflow_records WHERE session_id=? AND kind='working-document-edits' AND id=?",
+          )
+          .get(id, working!.id)!;
+        const record = JSON.parse(row.value);
+        database.run(
+          "UPDATE workflow_records SET value=? WHERE session_id=? AND kind='working-document-edits' AND id=?",
+          [
+            JSON.stringify({
+              ...record,
+              writing: {
+                before: { digest: digest(second), markdown: second },
+                after: { digest: digest(committedBeforeCrash), markdown: committedBeforeCrash },
+              },
+            }),
+            id,
+            working!.id,
+          ],
+        );
+      } finally {
+        database.close();
+      }
+      writeFileSync(file, committedBeforeCrash);
+      runtime = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents,
+      });
+      await runtime.openSession({ id, workspaceRoot: f.original });
+      const offered = admitPrompt();
+      expect(offered.text).toContain('+Keep the first user decision.');
+      expect(offered.text).toContain('+Keep the second user decision.');
+      expect(offered.text).not.toContain('+Unattributed external line.');
+      expect(offered.text).toContain('unknown authorship');
+      expect(offered.text).toContain('+Saved immediately before interruption.');
+      settlePrompt(offered.id);
+      expect(await runtime.userWorkflowFile({ action: 'status', file })).toMatchObject({
+        kind: 'tracked',
+        pending: 2,
+      });
+      const retry = admitPrompt();
+      runtime.nativeWorkflowPolicy({
+        ...request,
+        admission: {
+          action: 'acknowledge-documents',
+          id: retry.id,
+          receipt: retry.receipt,
+        },
+      });
+      settlePrompt(retry.id);
+      expect(
+        await runtime.userWorkflowFile({
+          action: 'review',
+          file,
+          expectedDigest: digest(committedBeforeCrash),
+        }),
+      ).toMatchObject({ kind: 'tracked', pending: 0, diff: '', external: false });
+      expect(runtime.workflowDocument(id, selection)).toEqual({ kind: 'local', markdown: exact });
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test('keeps No Team bound to its native owner and dispatches Plan preparation there', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ltcook-no-team-'));
     temporaryDirectories.push(directory);

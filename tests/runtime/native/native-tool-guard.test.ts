@@ -221,7 +221,7 @@ test.skipIf(process.platform !== 'linux')(
     let aborted = 0;
     let workspaceRoot = cwd;
     let access: 'read-only' | 'full-access' = 'read-only';
-    const admissions: string[] = [];
+    const admissions: { action: string; id: string; purpose?: string; accessKey?: string }[] = [];
     const server = Bun.serve({
       port: 0,
       fetch: async (request) => {
@@ -234,13 +234,13 @@ test.skipIf(process.platform !== 'linux')(
           return Response.json({});
         }
         if (resource === '/v1/workflow/native-policy') {
-          const requestBody = (await request.json()) as { admission?: { action: string } };
+          const requestBody = (await request.json()) as { admission?: (typeof admissions)[number] };
           expect(requestBody).toMatchObject({
             operation: 'turn',
             nativeAgentId: 'native',
             workspaceRoot: cwd,
           });
-          if (requestBody.admission) admissions.push(requestBody.admission.action);
+          if (requestBody.admission) admissions.push(requestBody.admission);
           return failure
             ? new Response('Unavailable', { status: 503 })
             : Response.json({
@@ -292,6 +292,7 @@ test.skipIf(process.platform !== 'linux')(
         guard({ toolName, input }, ctx);
       const startTurn = () =>
         handlers.get('before_agent_start')![0]!({ systemPrompt: 'Standing guidance.' }, ctx);
+      const settleTurn = () => handlers.get('agent_settled')![0]!({}, ctx);
       const registered = registeredTools.get('ltcook_team');
       if (!registered) throw new Error('Coordination tool was not registered');
       expect(registeredTools.has('ltcook_ried')).toBe(true);
@@ -370,6 +371,7 @@ test.skipIf(process.platform !== 'linux')(
       revision++;
       mode = 'plan';
       expect(await call('read', { path: 'Plan.md' })).toMatchObject({ block: true });
+      await settleTurn();
       expect(await startTurn()).toEqual({
         systemPrompt: `Standing guidance.\n\n${workspaceDiscoveryGuidance}\n\nCurrent Mode is plan.`,
       });
@@ -381,7 +383,7 @@ test.skipIf(process.platform !== 'linux')(
       expect(await startTurn()).toBeUndefined();
       expect(aborted).toBe(1);
       expect(await call('read', { path: 'Plan.md' })).toMatchObject({ block: true });
-      await handlers.get('agent_settled')![0]!({}, ctx);
+      await settleTurn();
       failure = false;
       allowed = true;
       access = 'full-access';
@@ -396,7 +398,15 @@ test.skipIf(process.platform !== 'linux')(
         }),
       ).resolves.toEqual({ exitCode: 0 });
       expect(output).toBe('user-shell');
-      expect(admissions).toEqual(['admit', 'settle']);
+      expect(admissions).toMatchObject([
+        { action: 'admit', purpose: 'prompt', accessKey: 'read-only' },
+        { action: 'settle', id: admissions[0]!.id },
+        { action: 'admit', purpose: 'prompt', accessKey: 'read-only' },
+        { action: 'settle', id: admissions[2]!.id },
+        { action: 'settle', id: admissions[2]!.id },
+        { action: 'admit', accessKey: 'full-access' },
+        { action: 'settle', id: admissions[5]!.id },
+      ]);
       const cancellation = new AbortController();
       await expect(
         shell.operations.exec('printf running; sleep 40', cwd, {
@@ -404,7 +414,10 @@ test.skipIf(process.platform !== 'linux')(
           signal: cancellation.signal,
         }),
       ).rejects.toThrow('aborted');
-      expect(admissions).toEqual(['admit', 'settle', 'admit', 'settle']);
+      expect(admissions.slice(7)).toMatchObject([
+        { action: 'admit', accessKey: 'full-access' },
+        { action: 'settle', id: admissions[7]!.id },
+      ]);
     } finally {
       server.stop(true);
     }
