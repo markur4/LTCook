@@ -40,11 +40,10 @@ packaging internals, verification limits, troubleshooting, and release procedure
 ## Harness support policy
 
 Pi is LTCook’s primary harness and the first target for new product features.
-Stock Codex remains an independently usable fallback for essential workflows
-and provides a second integration target for compatibility. Additional Codex
-features are desirable when their benefit justifies the implementation and
-maintenance cost. Optional enhancements must preserve native Codex behavior
-and fallback reliability.
+The bundled Paseo host supports managed Pi and managed stock Codex. Core owns
+the access grant for both harnesses. Ordinary managed Chat uses Full Access for
+a writable leader on a compatible host. Preparation and approved Pass work
+use their respective grants.
 
 LTCook forbids compiling or recompiling Codex from source for LTCook
 purposes. LTCook must never maintain, build, package or distribute a modified
@@ -66,7 +65,7 @@ that changes delivered support.
 
 ## Prototype workflow
 
-For instruction and skill changes, keep the Codex-first prototype workflow. Use ordinary Codex
+For instruction and skill changes, keep the Codex-first prototype workflow. Use managed Codex
 chats in Paseo to check that the project and personal guidance, shared skills,
 and LTCook workspace tools reach the agent together. Keep the policy in its
 owning instructions or skill and use the fixed
@@ -81,14 +80,10 @@ the integration Task and its dependents pending in the same Pass. Preserve the
 checkout and report the denied action, the reason, and the relevant user
 authorization. Leave the Pass open until the agreed integration succeeds.
 
-For an ordinary Codex chat in Paseo, start with **Default Permissions** when
-testing guidance with the user's command approval flow. That preset uses
-`on-request`, `workspace-write`, and the `user` reviewer. LTCook's pinned
-Paseo adapter defaults to **Auto-review** when the host Codex version supports
-it (0.115.0 and newer). Auto-review keeps the same policy and sandbox, and
-passes `approvalsReviewer: "auto_review"` to Codex app-server, overriding the
-user's reviewer setting for that chat. Check the effective mode when diagnosing
-a denial, including after resuming. [Pinned Paseo adapter](https://github.com/getpaseo/paseo/blob/23bae61535542a45ade7196a7b3c152705f16de3/packages/server/src/server/agent/providers/codex-app-server-agent.ts#L8012-L8032)
+Use managed Chat to verify the normal development entry point. Managed Codex
+uses the grant from Core with command approval set to `never`. Confirm the
+effective profile and behavior after resume or a Mode change. Use isolated
+scripted native fixtures to qualify command, filesystem, and network behavior.
 
 The Codex command approval flow and the Team's code review Task have separate
 criteria and authority. In Codex 0.171.0, the app-server entry point supplies
@@ -308,7 +303,7 @@ owning implementation, support matrix, and verification.
 | --- | --- |
 | Implementation | Name the owner, schemas, permitted effects, and result meaning. |
 | Registration | Include the definition in the existing catalog and applicable native or MCP adapters. |
-| Support | Record an explicit outcome for ordinary Pi, managed Pi, ordinary Codex, and managed Codex. |
+| Support | Record an explicit outcome for managed Pi and managed Codex. |
 | Authority | Document required grants and scope. Check current authority at invocation, including the requested action. |
 | Education | Give a concise selection cue and an appropriate alternative for unavailable tools or incomplete evidence. Keep examples in tool help or an existing on-demand skill. |
 | Exposure | Match generated guidance to the offered capabilities. Name deferred tools and their purpose before discovery. |
@@ -1075,8 +1070,8 @@ Alternate run order and score citations before comparing elapsed times.
 Include a Paseo run with retrieval disabled to measure the tool's contribution.
 
 For a spot check of natural stopping, the native Paseo fixture can also send
-three questions to an installed loopback Ollama model. It starts ordinary Pi
-sessions with built-in tools disabled so the cases exercise workspace MCP. The
+three questions to an installed loopback Ollama model. It starts managed Pi
+sessions and records the calls made through LTCook repository tools. The
 cases cover citations to adjacent source lines, a successful empty search, and
 missing ColGREP assets. The fixture records the model's outcome, evidence
 grade, and tool calls without steering or retrying the answer. The fixture's

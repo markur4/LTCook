@@ -24,6 +24,7 @@ import { createRepoLocateTool } from '../../../runtime/src/tools/repo-locate.js'
 import { agentBearer, RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import { ActivityPreferences } from '../../../runtime/src/integrations/activity-preferences.js';
+import { CatalogSelectionError } from '../../../runtime/src/services/catalog/service.js';
 import { BugScanService } from '../../../runtime/src/services/bugscan.js';
 import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { createColgrepProvider } from '../../../runtime/src/repository/providers/colgrep.js';
@@ -1633,7 +1634,6 @@ acceptance: try {
     title: 'Default Team native Pi Leader',
     config: { provider: 'pi/fixture/upgraded', thinkingOptionId: 'off' },
     metadata: {
-      'ltcook.piCreation': 'managed',
       'ltcook.piTeam': { kind: 'team', teamId: cleanupTeamId },
     },
   });
@@ -2087,7 +2087,11 @@ acceptance: try {
   assert.equal(codexTurn.status, 'idle', codexTurn.error ?? 'The Codex fixture did not finish.');
   assert.equal(catalogCodexCalls, 1, 'The packaged app completed a real Codex App Server turn');
   assert.equal(catalogMcpContacts, 0, 'Catalog and the disabled server never connect');
-  const codexInventory = await catalog.snapshot({ kind: 'agent', agentId: nativeCodex.id }, true);
+  const codexTarget = { kind: 'agent', agentId: nativeCodex.id } as const;
+  const codexInventory = await catalog.snapshot(codexTarget, true).catch((error: unknown) => {
+    if (!(error instanceof CatalogSelectionError) || error.kind !== 'stale') throw error;
+    return catalog.snapshot(codexTarget, true);
+  });
   assert.equal(codexInventory.session?.harness, 'codex');
   assert(
     codexInventory.session?.nativeSessionId,

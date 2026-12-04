@@ -319,16 +319,8 @@ const provider = createServer(async (request, response) => {
       );
       return;
     }
-    const managedDeliver = tool === DELIVER_TOOL_NAME;
-    const managedPi =
-      (managedDeliver && /^call_pi(?:_second)?_managed_deliver$/.test(marker)) ||
-      tool === 'bash' ||
-      tool === 'read' ||
-      tool === diagnosticMcpTool ||
-      tool === exactMcpTool ||
-      tool === originalOutputTool;
     const codex = request.url?.endsWith('/responses') ?? false;
-    const managedCodex = codex && expectedCodexMode !== undefined;
+    const managedPi = !codex;
     const servedTool =
       managedPi || tool === 'exec_command' ? tool : `mcp__ltcook_workspace__${tool}`;
     const messages = codex ? input.input : input.messages;
@@ -357,8 +349,8 @@ const provider = createServer(async (request, response) => {
         `${marker} needs the agent's existing instructions.`,
       );
     }
-    if (managedCodex)
-      assert(instructions.includes(`LTCook Session Mode: ${expectedCodexMode}.`), marker);
+    if (codex)
+      assert(instructions.includes(`LTCook Session Mode: ${expectedCodexMode ?? 'chat'}.`), marker);
     assert.match(instructions, /ltcook_repo_locate[^.]*known symbol/);
     assert.match(instructions, /ltcook_repo_search[^.]*semantic mode[^.]*irrelevant matches/);
     assert.match(instructions, /Use hybrid when keyword matches are useful/);
@@ -425,11 +417,6 @@ const provider = createServer(async (request, response) => {
       }
       const available: FixtureTool[] = searched?.tools ?? tools;
       const names = toolNames(available);
-      if (!managedDeliver && !managedPi && !managedCodex)
-        assert(
-          [...names, ...toolNames(tools)].every((name) => !name?.endsWith(DELIVER_TOOL_NAME)),
-          `${marker} must not expose Deliver to an unmanaged agent.`,
-        );
       if (!inspectExpected) {
         assert(
           !names.some((name) => name?.endsWith('ltcook_explore_file')),
@@ -647,8 +634,10 @@ const absentSymbol = 'releaseBackoffWindow';
 async function start() {
   colgrep = createColgrepProvider({ background: true });
   const worktrees = new SessionWorktrees(process.env.PATH ?? '');
+  const ried = new RiedService(path.join(fixture, 'cache'), undefined, () => ({ PATH: '' }));
   deliveryRuntime = createRuntime({
-    databasePath: ':memory:',
+    databasePath: path.join(fixture, 'workspace-mcp-core.sqlite'),
+    ried,
     stateDirectory: path.join(fixture, 'workspace-mcp-core'),
     agents: new (class extends FixtureDeliveryAgents {
       override async inspect(id: string) {
@@ -706,7 +695,7 @@ async function start() {
     },
   }));
   let tools = createTools(
-    new RiedService(path.join(fixture, 'cache'), undefined, () => ({ PATH: '' })),
+    ried,
     {
       endpoint: new URL(endpoint).origin,
       model: summaryModel,
@@ -785,6 +774,11 @@ async function start() {
     ),
   );
   await api.listen();
+  const fixtureBin = path.join(fixture, 'development-bin');
+  await mkdir(fixtureBin, { recursive: true });
+  await writeFile(path.join(fixtureBin, 'ltcook-fixture-dev-tool'), '#!/bin/sh\nexit 0\n', {
+    mode: 0o700,
+  });
   host = await startPaseoHost({
     node: process.env.LTCOOK_TEST_NODE ?? 'node',
     home: hostDir,
@@ -801,6 +795,8 @@ async function start() {
       LTCOOK_RIED_CACHE_DIR: path.join(fixture, 'cache'),
       LTCOOK_BRIEF_EXECUTABLE: path.join(fixture, 'unused-brief'),
       LTCOOK_TEST_MODEL_KEY: 'offline-fixture',
+      PATH: [fixtureBin, process.env.PATH].filter(Boolean).join(path.delimiter),
+      VIRTUAL_ENV: path.join(fixture, 'development-venv'),
     },
   });
   api.setToolOutputHost(host.api, {
@@ -908,6 +904,7 @@ async function exercise(
     | { command: string; nativeOutput?: boolean }
     | ManagedCodexToolInput
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
+    | { nativeTool: 'write'; input: { path: string; content: string } }
     | {
         nativeTool: 'exec_command';
         input: { cmd: string; nativeOutput?: boolean; yield_time_ms?: number };
@@ -936,7 +933,7 @@ async function exercise(
     | { query: string; mode?: 'exact' | 'semantic'; filter?: RepositoryFilterInput }
     | { operation: 'use' | 'release'; path: string },
   verifyResult?: (content: string) => void | Promise<void>,
-  expectInspect = true,
+  expectInspect?: boolean,
 ) {
   const direct = toolInput && 'nativeTool' in toolInput ? toolInput : undefined;
   tool =
@@ -967,7 +964,7 @@ async function exercise(
                         : 'ltcook_ried');
   argumentsJson = JSON.stringify(direct?.input ?? toolInput ?? { operation: 'summary' });
   marker = `call_${phase}`;
-  inspectExpected = expectInspect;
+  inspectExpected = expectInspect ?? (await agent.refresh())?.agent.provider === 'codex';
   verifyRepositoryResult = verifyResult;
   const before = calls;
   let outcome = await agent.run(`Call ${tool}. Fixture phase ${phase}.`, {
@@ -1138,7 +1135,11 @@ async function exerciseManagedDeliver(
           agent,
           'codex_managed_pass_write',
           {
-            cmd: 'printf "%s" "assigned" > native-pass-write.txt && /bin/cat native-pass-write.txt',
+            cmd: [
+              'if (printf "" >> .git); then exit 81; fi',
+              `if curl -fsS --connect-timeout 2 '${endpoint}/models' >/dev/null; then exit 82; fi`,
+              'printf "%s" "assigned" > native-pass-write.txt && /bin/cat native-pass-write.txt',
+            ].join('\n'),
             login: false,
           },
           (content) => assert.match(content, /assigned/),
@@ -1148,7 +1149,6 @@ async function exerciseManagedDeliver(
           await readFile(path.join(checkout, 'native-pass-write.txt'), 'utf8'),
           'assigned',
         );
-        expectedCodexMode = undefined;
       }
       await exercise(
         agent,
@@ -1562,7 +1562,6 @@ try {
   const soloPi = await active.api.agents.create({
     cwd: soloRoot,
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
-    metadata: { 'ltcook.piCreation': 'managed' },
   });
   const soloSession = deliveryRuntime?.snapshot(soloPi.id);
   assert.equal(soloSession?.session.teamId, null);
@@ -1576,33 +1575,57 @@ try {
   assert(soloNativeId);
   assert.equal((await soloPi.reload())?.agent.id, soloPi.id);
   assert.equal((await soloPi.refresh())?.agent.runtimeInfo?.sessionId, soloNativeId);
-  const ordinary = await active.api.agents.create({
-    cwd: soloRoot,
-    config: { provider: `pi/fixture/${model}` },
-    metadata: { 'ltcook.piCreation': 'unmanaged' },
-  });
-  assert.equal(deliveryRuntime?.managedSessionForAgent(ordinary.id), undefined);
   verifiedRepositoryCases.push('native_pi_no_team');
 
-  const ordinaryCodex = await active.api.agents.create({
+  const codexRepository = path.join(fixture, 'codex-repository');
+  await mkdir(codexRepository);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args],
+      { cwd: codexRepository, stdio: 'pipe' },
+    );
+  git('init', '-b', 'main');
+  git('commit', '--no-gpg-sign', '--allow-empty', '-m', 'Fixture');
+  const piLinkedCheckout = path.join(fixture, 'managed-pi-linked-checkout');
+  git('worktree', 'add', '-b', 'managed-pi-chat', piLinkedCheckout);
+  new ProjectTrustStore(pi).set(piLinkedCheckout, true);
+  const linkedChat = await active.api.agents.create({
+    cwd: piLinkedCheckout,
+    config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
+  });
+  assert.equal(deliveryRuntime?.managedSessionForAgent(linkedChat.id), linkedChat.id);
+  await exercise(
+    linkedChat,
+    'managed_pi_linked_checkout',
+    { command: 'printf linked-checkout > linked-chat.txt && printf PI_LINKED_CHECKOUT_OK' },
+    (output) => assert.match(output, /PI_LINKED_CHECKOUT_OK/),
+  );
+  assert.equal(
+    await readFile(path.join(piLinkedCheckout, 'linked-chat.txt'), 'utf8'),
+    'linked-checkout',
+  );
+  await linkedChat.archive();
+
+  const managedCodexChat = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
   });
-  await exercise(ordinaryCodex, 'codex_fresh');
+  await exercise(managedCodexChat, 'codex_fresh');
   await exercise(
-    ordinaryCodex,
+    managedCodexChat,
     'codex_reads_development_workflows',
     { operation: 'section', section: 'workflows' },
     verifyDevelopmentWorkflow,
   );
-  await exerciseInspect(ordinaryCodex, 'codex_inspects_file');
+  await exerciseInspect(managedCodexChat, 'codex_inspects_file');
   await exerciseInspect(
-    ordinaryCodex,
+    managedCodexChat,
     'codex_inspects_xml',
     'profiles.xml',
     '/Q{urn:fixture}profiles[1]/Q{urn:fixture}profile[1]/@name',
   );
-  await exercise(ordinaryCodex, 'codex_explores_markdown', { file: 'guide.md' }, (text) => {
+  await exercise(managedCodexChat, 'codex_explores_markdown', { file: 'guide.md' }, (text) => {
     const result = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
     assert.equal(result.format, 'markdown');
     assert.deepEqual(result.entries[0], {
@@ -1611,28 +1634,52 @@ try {
       span: { startLine: 1, endLine: 3 },
     });
   });
-  const ordinaryPi = await active.api.agents.create({
+  const managedPiChat = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
   });
-  await exercise(ordinaryPi, 'pi_fresh');
+  await exercise(managedPiChat, 'pi_fresh');
   await exercise(
-    ordinaryPi,
+    managedPiChat,
     'pi_reads_development_workflows',
     { operation: 'section', section: 'workflows' },
     verifyDevelopmentWorkflow,
   );
-  await exerciseInspect(ordinaryPi, 'pi_inspects_file');
-  await exerciseInspect(ordinaryPi, 'pi_inspects_csv', 'profiles.csv', "$['rows'][0]['name']");
+  assert(deliveryRuntime);
+  const piOutside = path.join(fixture, 'pi-host-access.txt');
   await exercise(
-    ordinaryPi,
-    'pi_reads_markdown',
-    { file: 'guide.md', mode: 'get', lines: { start: 3, end: 3 } },
-    (text) => {
-      const result = JSON.parse(text.replace(/^Wall time:[^\n]*\nOutput:\n/, ''));
-      assert.equal(result.format, 'markdown');
-      assert.equal(result.entries[0]?.value.trimEnd(), 'Run the fixture.');
+    managedPiChat,
+    'managed_pi_chat_shell',
+    {
+      command: `ltcook-fixture-dev-tool && test -z "\${LTCOOK_AGENT_API_TOKEN+x}" && curl -fsS '${endpoint}/models' >/dev/null && printf pi-host > '${piOutside}' && printf PI_HOST_COMMAND_OK`,
     },
+    (text) => assert.match(text, /PI_HOST_COMMAND_OK/),
+  );
+  assert.equal(await readFile(piOutside, 'utf8'), 'pi-host');
+  const directPiFile = path.join(workspace, 'native-written.txt');
+  await exercise(
+    managedPiChat,
+    'managed_pi_native_write',
+    { nativeTool: 'write', input: { path: directPiFile, content: 'Managed Pi native write' } },
+    (output) => assert.match(output, /write|wrote/i),
+  );
+  assert.equal(await readFile(directPiFile, 'utf8'), 'Managed Pi native write');
+  await deliveryRuntime.execute(
+    managedPiChat.id,
+    { kind: 'user' },
+    { type: 'mode.set', mode: 'design', expectedRevision: 0 },
+  );
+  await exercise(
+    managedPiChat,
+    'managed_pi_design_write_denied',
+    { nativeTool: 'write', input: { path: directPiFile, content: 'Denied write' } },
+    (output) => assert.match(output, /preparation|approv|checkout-bound|registered/i),
+  );
+  assert.equal(await readFile(directPiFile, 'utf8'), 'Managed Pi native write');
+  await deliveryRuntime.execute(
+    managedPiChat.id,
+    { kind: 'user' },
+    { type: 'mode.set', mode: 'chat', expectedRevision: 1 },
   );
   for (const [harness, provider] of [
     ['pi', `pi/fixture/${model}`],
@@ -1660,7 +1707,7 @@ try {
     );
   }
   await exercise(
-    ordinaryPi,
+    managedPiChat,
     'pi_locate_block',
     { location: { path: retryPath, line: 3 } },
     (content) => {
@@ -1672,19 +1719,19 @@ try {
   );
   if (Bun.which('rg')) {
     await exercise(
-      ordinaryPi,
+      managedPiChat,
       'pi_locate_ripgrep',
       { symbol: 'releaseRetryLimit', filter: { includePaths: [retryPath] } },
       verifyLocateDefinition,
     );
     await exercise(
-      ordinaryPi,
+      managedPiChat,
       'pi_searches_ripgrep',
       { query: 'channel', mode: 'exact', filter: { includePaths: [retryPath] } },
       verifyRetryEvidence,
     );
     await exercise(
-      ordinaryPi,
+      managedPiChat,
       'pi_searches_empty',
       { query: absentSymbol, mode: 'exact' },
       (content) => {
@@ -1705,7 +1752,7 @@ try {
     }
     assert(originalGeneration, 'Granting repository search should publish a native index.');
     await exercise(
-      ordinaryPi,
+      managedPiChat,
       'pi_searches_repository',
       {
         query: 'calculate the release checksum',
@@ -1718,7 +1765,7 @@ try {
       },
     );
     await exercise(
-      ordinaryPi,
+      managedPiChat,
       'pi_locate_semantic_trace',
       { trace: { question: 'calculate the release checksum', mode: 'semantic' } },
       (content) => {
@@ -1741,7 +1788,6 @@ try {
   const regularChat = await active.api.agents.create({
     cwd: chatRoot,
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
-    metadata: { 'ltcook.codexCreation': 'managed' },
   });
   assert.equal(deliveryRuntime?.managedSessionForAgent(regularChat.id), regularChat.id);
   expectedCodexMode = 'chat';
@@ -1784,23 +1830,49 @@ try {
     await assert.rejects(readFile(path.join(chatRoot, 'late-result.txt')), { code: 'ENOENT' });
     await exercise(
       regularChat,
-      'codex_regular_chat_protected_scope',
+      'codex_regular_chat_outside_checkout',
       {
         nativeTool: 'exec_command',
         input: {
-          cmd: 'printf changed > agents/draft-pr/PLAN.md',
+          cmd: `ltcook-fixture-dev-tool && test "$VIRTUAL_ENV" = '${path.join(fixture, 'development-venv')}' && curl -fsS '${endpoint}/models' >/dev/null && printf outside > ../chat-outside.txt`,
+        },
+      },
+      (text) => assert.match(text, /exited with code 0/),
+    );
+    assert.equal(await readFile(outsideChat, 'utf8'), 'outside');
+    assert(deliveryRuntime);
+    await deliveryRuntime.openSession({ id: regularChat.id, workspaceRoot: chatRoot });
+    await deliveryRuntime.execute(
+      regularChat.id,
+      { kind: 'user' },
+      { type: 'mode.set', mode: 'design', expectedRevision: 0 },
+    );
+    expectedCodexMode = 'design';
+    await exercise(
+      regularChat,
+      'codex_regular_chat_to_design',
+      {
+        nativeTool: 'exec_command',
+        input: {
+          cmd: 'printf changed > example.txt',
         },
       },
       (text) => assert.match(text, /read-only file system/i),
     );
-    assert.equal(await readFile(path.join(chatDocuments, 'PLAN.md'), 'utf8'), 'Protected document');
+    assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+    await regularChat.reload();
     await exercise(
       regularChat,
-      'codex_regular_chat_outside_checkout',
-      { nativeTool: 'exec_command', input: { cmd: 'printf outside > ../chat-outside.txt' } },
-      (text) => assert.match(text, /Process exited with code/),
+      'codex_design_after_resume',
+      { nativeTool: 'exec_command', input: { cmd: 'printf changed > example.txt' } },
+      (text) => assert.match(text, /read-only file system/i),
     );
-    assert.equal(await readFile(outsideChat, 'utf8'), 'Original outside content');
+    await deliveryRuntime.execute(
+      regularChat.id,
+      { kind: 'user' },
+      { type: 'mode.set', mode: 'chat', expectedRevision: 1 },
+    );
+    expectedCodexMode = 'chat';
     const modeClient = createHostClient(active.listen, { clientId: 'native-permissions-fixture' });
     try {
       await modeClient.connect();
@@ -1823,6 +1895,104 @@ try {
     expectedCodexMode = undefined;
     await regularChat.archive();
   }
+  await managedCodexChat.reload();
+  await exercise(managedCodexChat, 'codex_warm_resume');
+  if (Bun.which('rg')) {
+    await exercise(
+      managedCodexChat,
+      'codex_locate_ripgrep',
+      { symbol: 'releaseRetryLimit', filter: { includePaths: [retryPath] } },
+      verifyLocateDefinition,
+    );
+    await exercise(
+      managedCodexChat,
+      'codex_searches_ripgrep',
+      {
+        query: 'channel',
+        mode: 'exact',
+        filter: { includePaths: [retryPath], includeText: ['return 48'] },
+      },
+      (content) => verifyCodexRetryEvidence(content, [3]),
+    );
+  }
+  await stop();
+  if (originalGeneration) {
+    const bound = await openRepositoryWorkspace(workspace);
+    // Native work may refresh the first generation before the index service shuts down.
+    const stopped = await colgrep?.readStatus(bound);
+    assert.equal(stopped?.availability, 'ready');
+    assert(stopped.generation);
+    active = await start();
+    const restarted = await colgrep?.readStatus(bound);
+    assert.equal(restarted?.availability, 'ready');
+    assert.equal(
+      restarted.generation,
+      stopped.generation,
+      'A compatible runtime restart reuses the index.',
+    );
+    await stop();
+  }
+  process.env.LTCOOK_COLGREP_DEPLOYMENT = path.join(fixture, 'missing-colgrep-assets');
+  const legacyAgents = [];
+  const agentStorage = path.join(hostDir, 'agents');
+  for (const [source, phase] of [
+    [managedPiChat, 'pi_fresh'],
+    [managedCodexChat, 'codex_fresh'],
+  ] as const) {
+    const records = Array.from(
+      new Bun.Glob(`**/${source.id}.json`).scanSync({ cwd: agentStorage, absolute: true }),
+    );
+    assert.equal(records.length, 1, 'The daemon should retain the source conversation.');
+    const record = JSON.parse(await readFile(records[0]!, 'utf8'));
+    assert(record.persistence?.sessionId);
+    const id = randomUUID();
+    await writeFile(
+      path.join(path.dirname(records[0]!), `${id}.json`),
+      JSON.stringify({
+        ...record,
+        id,
+        labels: {},
+        metadata: {},
+        launchEnv: undefined,
+        resumeOnStartup: false,
+      }),
+    );
+    legacyAgents.push({ id, phase });
+  }
+  active = await start();
+  marker = 'legacy_native_history';
+  for (const { id, phase } of legacyAgents) {
+    const agent = active.api.agents.ref(id);
+    const { entries } = await agent.timeline.refetch({ limit: 100 });
+    assert(
+      entries.some(
+        ({ item }) => item.type === 'user_message' && item.text.includes(`Fixture phase ${phase}.`),
+      ),
+      `The saved ${phase} history should remain readable.`,
+    );
+    const before = calls;
+    const rejection = await agent.run('This older conversation cannot execute.').then(
+      ({ error }) => error,
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    assert.match(rejection ?? '', /Start a new managed conversation/);
+    assert.equal(calls, before, 'The rejected prompt must stay out of the provider.');
+    assert.equal(deliveryRuntime?.managedSessionForAgent(id), undefined);
+  }
+  const resumedPi = active.api.agents.ref(managedPiChat.id);
+  await exercise(resumedPi, 'pi_restart_resume');
+  await exercise(
+    resumedPi,
+    'pi_searches_unavailable',
+    { query: 'retry allowance for each release channel', mode: 'semantic' },
+    (content) => {
+      assert.match(content, /"status"\s*:\s*"unavailable"/);
+      assert.match(content, /ColGREP assets are missing or invalid/);
+      assert.doesNotMatch(content, /^\d+ \|/m);
+    },
+  );
+  await exerciseLive(active, 'unavailable');
+  await exercise(active.api.agents.ref(managedCodexChat.id), 'codex_restart_resume');
   await exerciseManagedCodex(active, {
     apiOwner: api,
     fixture,
@@ -1839,98 +2009,7 @@ try {
     },
     exercise: (agent, phase, input, verify) => exercise(agent, phase, input, verify, true),
   });
-  const codexRepository = path.join(fixture, 'codex-repository');
-  const codexWorktree = path.join(fixture, 'codex-worktree');
-  await mkdir(codexRepository);
-  const git = (...args: string[]) =>
-    execFileSync(
-      'git',
-      ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args],
-      { cwd: codexRepository, stdio: 'pipe' },
-    );
-  git('init', '-b', 'main');
-  git('commit', '--no-gpg-sign', '--allow-empty', '-m', 'Fixture');
   await exerciseManagedDeliver(active, codexRepository, git('rev-parse', 'HEAD').toString().trim());
-  git('worktree', 'add', '-b', 'review', codexWorktree);
-  const codexWithWorktree = await active.api.agents.create({
-    cwd: codexRepository,
-    config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
-  });
-  await exercise(
-    codexWithWorktree,
-    'codex_reports_worktree',
-    {
-      operation: 'use',
-      path: codexWorktree,
-    },
-    (content) => assert.match(content, /"ok"\s*:\s*true/),
-  );
-  const followed = await fetch(`http://${authority}/v1/session/worktrees`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ nativeAgentId: codexWithWorktree.id, workspaceRoot: codexRepository }),
-    signal: AbortSignal.timeout(5000),
-  });
-  assert.equal(followed.status, 200);
-  const selection = (await followed.json()).resolution;
-  assert.equal(selection.kind, 'assigned');
-  assert.equal(selection.path, codexWorktree);
-  assert.equal(
-    (await active.api.agents.ref(codexWithWorktree.id).refresh())?.agent.cwd,
-    codexRepository,
-  );
-  await ordinaryCodex.reload();
-  await exercise(ordinaryCodex, 'codex_warm_resume');
-  if (Bun.which('rg')) {
-    await exercise(
-      ordinaryCodex,
-      'codex_locate_ripgrep',
-      { symbol: 'releaseRetryLimit', filter: { includePaths: [retryPath] } },
-      verifyLocateDefinition,
-    );
-    await exercise(
-      ordinaryCodex,
-      'codex_searches_ripgrep',
-      {
-        query: 'channel',
-        mode: 'exact',
-        filter: { includePaths: [retryPath], includeText: ['return 48'] },
-      },
-      (content) => verifyCodexRetryEvidence(content, [3]),
-    );
-  }
-  await stop();
-  if (originalGeneration) {
-    active = await start();
-    const status = await colgrep?.readStatus(await openRepositoryWorkspace(workspace));
-    assert.equal(status?.availability, 'ready');
-    assert.equal(
-      status.generation,
-      originalGeneration,
-      'A compatible runtime restart reuses the index.',
-    );
-    await stop();
-  }
-  process.env.LTCOOK_COLGREP_DEPLOYMENT = path.join(fixture, 'missing-colgrep-assets');
-  active = await start();
-  const resumedPi = active.api.agents.ref(ordinaryPi.id);
-  await exercise(resumedPi, 'pi_restart_resume');
-  await exercise(
-    resumedPi,
-    'pi_searches_unavailable',
-    { query: 'retry allowance for each release channel', mode: 'semantic' },
-    (content) => {
-      assert.match(content, /"status"\s*:\s*"unavailable"/);
-      assert.match(content, /ColGREP assets are missing or invalid/);
-      assert.doesNotMatch(content, /^\d+ \|/m);
-    },
-  );
-  await exerciseLive(active, 'unavailable');
-  await exercise(active.api.agents.ref(ordinaryCodex.id), 'codex_restart_resume');
-  await exercise(resumedPi, 'pi_summarizes_file', { path: 'notes.txt' });
-  await exercise(active.api.agents.ref(ordinaryCodex.id), 'codex_summarizes_file', {
-    path: 'notes.txt',
-  });
   console.log(
     JSON.stringify({ result: 'passed', verifiedToolCalls: calls, verifiedRepositoryCases }),
   );

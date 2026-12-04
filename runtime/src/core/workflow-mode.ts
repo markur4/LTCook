@@ -1,5 +1,5 @@
 import type { CoordinationStore } from '../storage/coordination.js';
-import type { SessionMode, SessionModeState } from '../workflow-api/index.js';
+import type { NativeAccess, SessionMode, SessionModeState } from '../workflow-api/index.js';
 
 const recordKind = 'session-mode';
 const recordId = 'mode';
@@ -26,21 +26,18 @@ export function changeSessionMode(
 }
 
 const guidance = {
-  chat: 'Use permitted discussion and investigation. Follow current Task authority for execution.',
+  chat: 'Use the current Chat grant for ordinary development.',
   design: 'Develop the registered Design and use only authorized preparation validation paths.',
   plan: 'Prepare the registered Plan, resolve blocking decisions and request exact approval.',
   goal: 'Follow the authorized Goal and Plan. Continue eligible work from accepted runtime evidence.',
 } satisfies Record<SessionMode, string>;
 
-export function sessionModeGuidance(
-  mode: SessionMode,
-  execution: boolean,
-  chatWrite = false,
-): string {
-  const task = execution
-    ? 'You have an active approved checkout-bound assignment. Work within it.'
-    : chatWrite
-      ? 'Ordinary edits and local tests are available inside the verified checkout when native permissions allow. Workflow documents and operations use their existing authorization.'
-      : '';
-  return [`LTCook Session Mode: ${mode}.`, guidance[mode], task].filter(Boolean).join(' ');
+export function sessionModeGuidance(mode: SessionMode, access: NativeAccess['kind']): string {
+  const grant =
+    access === 'checkout-write'
+      ? 'You have an active approved checkout-bound assignment. Work within it.'
+      : access === 'full-access'
+        ? 'Ordinary development can use the host account environment. Workflow operations still require their own authorization.'
+        : 'Native access is bounded. Use only the available investigation and preparation tools.';
+  return [`LTCook Session Mode: ${mode}.`, guidance[mode], grant].join(' ');
 }

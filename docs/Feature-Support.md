@@ -1,11 +1,8 @@
 # Feature support
 
-Pi is LTCook’s primary harness. Stock Codex is an independently usable
-fallback. The tables describe delivered behavior on LTCook’s Paseo host.
-An ordinary agent session uses its native workflow and any LTCook workspace
-grants it receives. A managed LTCook Session also binds its agent to Core.
-Independent CLI use follows its native settings and explicitly configured
-integrations.
+Pi is LTCook’s primary harness. The bundled Paseo host supports managed Pi and
+managed stock Codex on supported Linux hosts. Independent CLI sessions use
+their own settings and integrations.
 
 - **Supported** — Implemented, qualified and maintained.
 - **Limited** — Supported with the restrictions shown.
@@ -14,27 +11,27 @@ integrations.
 
 ## Essential workflow functionality
 
-| Feature | Ordinary Pi | Managed Pi | Ordinary Codex | Managed Codex |
-| --- | --- | --- | --- | --- |
-| [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Native · The draft offers Unmanaged Pi. | Supported · New Pi drafts start managed with No Team. | Unsupported | Limited · Regular creation starts managed in the bundled app on supported Linux hosts with stock Codex. The draft offers Unmanaged Codex. |
-| LTCook Modes, Plan approval, Goal pursuit and Pass execution | Unsupported | Supported | Unsupported | Limited · Requires the managed Linux path. Core governs each approved Pass. Native Codex Plan mode in an ordinary agent session is separate. |
-| [Deliver](References.md#deliver) | Unsupported | Supported | Unsupported | Supported · Available with the applicable Core grant and workflow authority. |
-| Native permissions | Native | Limited · Linux checkout enforcement with Bubblewrap for shell execution. | Native | Limited · Chat honors Read-only or verified-checkout writes. Native Linux profiles enforce workflow and checkout authority. |
-| [Workspace tools](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | Supported · Requires the workspace grant. | Limited · Managed tools follow native registration and active authorization. | Supported · Requires the workspace MCP grant. | Limited · The managed workflow MCP grant supplies workflow tools and scoped repository search. |
-| [Search and Locate](Development.md#workspace-tool-guidance) | Supported · Requires the workspace grant and configured retrieval. | Supported · Uses managed repository registration. | Supported · Requires the workspace MCP grant and configured retrieval. | Limited · Scope follows the verified managed checkout and configured retrieval. |
-| [RIED](References.md#repository-inventory) | Supported | Supported | Supported · Requires the workspace MCP grant. | Limited · Requires the managed workflow grant and its current verified checkout. |
+| Feature | Managed Pi | Managed Codex |
+| --- | --- | --- |
+| [Managed LTCook Sessions](How-To-User-Guides.md#pursue-an-approved-goal) | Supported · New Pi drafts start managed with No Team. | Limited · New Codex conversations start managed with No Team. Requires compatible stock Codex and host permissions. |
+| LTCook Modes, Plan approval, Goal pursuit and Pass execution | Supported | Limited · Requires the managed Linux path. Core governs each approved Pass. |
+| [Deliver](References.md#deliver) | Supported | Supported · Available with the applicable Core grant and workflow authority. |
+| Native permissions | Limited · Full Access in writable Chat. Bounded Pass commands use Bubblewrap. | Limited · Full Access in writable Chat. Native profiles enforce bounded access, including an explicit Read-only selection. |
+| [Workspace tools](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | Limited · Managed tools follow native registration and active authorization. | Limited · The managed workflow MCP grant supplies workflow tools and scoped repository search. |
+| [Search and Locate](Development.md#workspace-tool-guidance) | Supported · Uses managed repository registration. | Limited · Scope follows the verified managed checkout and configured retrieval. |
+| [RIED](References.md#repository-inventory) | Supported | Limited · Requires the managed workflow grant and its current verified checkout. |
 
 ## Optional LTCook enhancements
 
-| Feature | Ordinary Pi | Managed Pi | Ordinary Codex | Managed Codex |
-| --- | --- | --- | --- | --- |
-| Inspect | Supported · Requires the workspace grant. | Unsupported · Managed Pi has no file explorer read grant. | Supported · Requires the workspace MCP grant. | Limited · Requires a current managed checkout file-read grant and Inspect enabled for that checkout. |
-| Activity | Supported | Supported | Supported | Supported |
-| Team selection at creation | Native | Supported · Installed Teams or No Team | Native | Limited · No Team is available in the native draft. |
-| Agent Evals Current Setup | Unsupported | Limited · Requires a Team | Unsupported | Limited · Requires a Team |
-| [Catalog](How-To-User-Guides.md#browse-catalog-in-paseo) | Limited · Coverage follows available source and native evidence. | Supported · Shows observed registration and active tools with evidence limits. | Limited · Shows workspace MCP adapter offers with a matching grant. Native model exposure remains unknown. | Limited · Shows matching scoped adapter offers. Native model exposure remains unknown. |
-| [Instruction Audit](How-To-User-Guides.md#audit-written-instructions-in-paseo) | Supported | Supported | Supported | Supported |
-| [Output Compression](References.md#tool-output-compression) | Native | Supported · Qualified Bash, whole diagnostic log reads and single-text direct MCP results. | Native | Native |
+| Feature | Managed Pi | Managed Codex |
+| --- | --- | --- |
+| Inspect | Unsupported · Managed Pi has no file explorer read grant. | Limited · Requires a current managed checkout file-read grant and Inspect enabled for that checkout. |
+| Activity | Supported | Supported |
+| Team selection at creation | Supported · Installed Teams or No Team | Limited · No Team is available in the native draft. |
+| Agent Evals Current Setup | Limited · Requires a Team | Limited · Requires a Team |
+| [Catalog](How-To-User-Guides.md#browse-catalog-in-paseo) | Supported · Shows observed registration and active tools with evidence limits. | Limited · Shows matching scoped adapter offers. Native model exposure remains unknown. |
+| [Instruction Audit](How-To-User-Guides.md#audit-written-instructions-in-paseo) | Supported | Supported |
+| [Output Compression](References.md#tool-output-compression) | Supported · Qualified Bash, whole diagnostic log reads and single-text direct MCP results. | Native |
 
 Activity uses available native events. Instruction Audit is a Paseo service
 for authorized written instructions, with its own inference authorization.

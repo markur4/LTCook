@@ -1,8 +1,9 @@
 import { CommandRejectedError } from './command-outcome.js';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type {
+  NativeAccess,
   NativeBinding,
   NativeWorkflowPolicy,
   NativeWorkflowPolicyRequest,
@@ -14,6 +15,7 @@ import {
   type PassWorktreeRecord,
 } from '../integrations/pass-worktree-preparation.js';
 import { isWithin } from '../path-containment.js';
+import { repositoryWorkspaceIdentity } from '../repository/workspace.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import { canonicalWorkspace } from './workspace.js';
 import { taskGateBlockers } from './task-gates.js';
@@ -35,8 +37,8 @@ interface NativeWorkflowDependencies {
   checkoutClaimed(workspaceRoot: string): boolean;
 }
 
-const chatTurnRecords = 'native-chat-turn';
-interface ChatTurn {
+const nativeWorkRecords = 'native-chat-turn';
+interface NativeWork {
   id: string;
   workspaceRoot: string;
   turnId: string;
@@ -146,30 +148,30 @@ export class NativeWorkflowAuthority {
       );
   }
 
-  private activeChatTurn(turn: ChatTurn): boolean {
+  private activeNativeWork(turn: NativeWork): boolean {
     return turn.process !== undefined && processStart(turn.process.pid) === turn.process.started;
   }
 
-  hasChatTurn(sessionId: string, nativeAgentId: string): boolean {
-    const turn = this.store.record<ChatTurn>(sessionId, chatTurnRecords, nativeAgentId);
-    return turn !== undefined && this.activeChatTurn(turn);
+  hasNativeWork(sessionId: string, nativeAgentId: string): boolean {
+    const turn = this.store.record<NativeWork>(sessionId, nativeWorkRecords, nativeAgentId);
+    return turn !== undefined && this.activeNativeWork(turn);
   }
 
-  assertNoChatTurn(workspaceRoot: string): void {
+  assertNoNativeWork(workspaceRoot: string): void {
     const conflict = this.store
       .listSessions()
       .some(({ id }) =>
         this.store
-          .records<ChatTurn>(id, chatTurnRecords)
+          .records<NativeWork>(id, nativeWorkRecords)
           .some(
             (turn) =>
-              workspacesOverlap(turn.workspaceRoot, workspaceRoot) && this.activeChatTurn(turn),
+              workspacesOverlap(turn.workspaceRoot, workspaceRoot) && this.activeNativeWork(turn),
           ),
       );
     if (conflict)
       throw new CommandRejectedError(
         'state-conflict',
-        'Wait for the managed Codex Chat turn in this checkout to finish',
+        'Wait for the managed native work in this checkout to finish',
       );
   }
 
@@ -177,39 +179,44 @@ export class NativeWorkflowAuthority {
     const launch = this.launches.get(input.nativeAgentId);
     const sessionId = this.managedSessionForAgent(input.nativeAgentId) ?? launch?.sessionId;
     if (!sessionId) return { managed: false };
+    const request = input.admission;
+    const existing = request
+      ? this.store.record<NativeWork>(sessionId, nativeWorkRecords, input.nativeAgentId)
+      : undefined;
+    if (request?.action === 'settle' && existing?.turnId === request.id)
+      this.store.putRecord(sessionId, nativeWorkRecords, { ...existing, process: undefined });
     const policy = this.policyForBinding(
       input,
       sessionId,
       this.boundAgent(sessionId, input.nativeAgentId),
     );
-    const request = input.chatTurn;
-    if (!request || !policy.managed) return policy;
-    const existing = this.store.record<ChatTurn>(sessionId, chatTurnRecords, input.nativeAgentId);
-    if (request.action === 'settle') {
-      if (existing?.turnId === request.id)
-        this.store.putRecord(sessionId, chatTurnRecords, { ...existing, process: undefined });
-      return policy;
-    }
+    if (request?.action !== 'admit' || !policy.managed) return policy;
     if (request.revision !== policy.revision)
       throw new CommandRejectedError('state-conflict', 'The active LTCook Mode changed');
-    if (!policy.chatWrite) return policy;
-    if (existing && this.activeChatTurn(existing)) {
+    if (request.workspaceIdentity !== policy.workspaceIdentity)
+      throw new CommandRejectedError(
+        'state-conflict',
+        'The authorized checkout changed before execution',
+      );
+    if (policy.access.kind === 'read-only' || request.accessKey !== policy.accessKey)
+      throw new CommandRejectedError('state-conflict', policy.reason);
+    if (existing && this.activeNativeWork(existing)) {
       if (existing.turnId === request.id && existing.process?.pid === request.pid) return policy;
       throw new CommandRejectedError(
         'state-conflict',
-        'A previous managed Codex Chat turn has yet to finish',
+        'Previous managed native work is still running',
       );
     }
     const started = processStart(request.pid);
     if (!started)
-      throw new CommandRejectedError('unavailable', 'The Codex app server is unavailable');
+      throw new CommandRejectedError('unavailable', 'The managed native process is unavailable');
     // > The positive decision and admission are synchronous with Core checkout claims.
-    this.store.putRecord(sessionId, chatTurnRecords, {
+    this.store.putRecord(sessionId, nativeWorkRecords, {
       id: input.nativeAgentId,
       workspaceRoot: policy.workspaceRoot,
       turnId: request.id,
       process: { pid: request.pid, started },
-    } satisfies ChatTurn);
+    } satisfies NativeWork);
     return policy;
   }
 
@@ -224,29 +231,44 @@ export class NativeWorkflowAuthority {
       return { managed: false };
     const workspaceRoot = canonicalWorkspace(input.workspaceRoot);
     this.assertWorkspace(workspaceRoot);
+    let workspaceIdentity: string;
+    try {
+      const info = statSync(workspaceRoot, { bigint: true });
+      if (!info.isDirectory()) throw new Error('Expected a directory');
+      workspaceIdentity = repositoryWorkspaceIdentity(info);
+    } catch {
+      throw new CommandRejectedError('state-conflict', 'The native checkout is unavailable');
+    }
     const sessionMode = readSessionMode(this.store, sessionId);
+    const grant = (access: NativeAccess, reason: string): NativeWorkflowPolicy => ({
+      managed: true,
+      sessionId,
+      ...sessionMode,
+      workspaceRoot,
+      workspaceIdentity,
+      access,
+      accessKey:
+        access.kind === 'checkout-write'
+          ? JSON.stringify([access.kind, access.assignmentId, access.attempt])
+          : access.kind,
+      reason,
+      guidance: sessionModeGuidance(sessionMode.mode, access.kind),
+    });
     if (!binding) {
       if (input.operation !== 'create' || launch?.workspaceRoot !== workspaceRoot)
         throw new CommandRejectedError(
           'forbidden',
           'The managed native agent has no verified Session binding',
         );
-      return {
-        managed: true,
-        sessionId,
-        ...sessionMode,
-        workspaceRoot,
-        execution: false,
-        guidance: sessionModeGuidance(sessionMode.mode, false),
-      };
+      return grant({ kind: 'read-only' }, 'Waiting for the managed Session binding');
     }
     if (binding.workspaceRoot !== workspaceRoot)
       throw new CommandRejectedError(
         'state-conflict',
         'The native workspace changed after binding',
       );
+
     const scoped = 'passId' in binding ? binding : undefined;
-    let execution = false;
     if (scoped) {
       const checkout = this.dependencies.checkout(sessionId, scoped.passId, scoped.repositoryRoot);
       if (
@@ -259,42 +281,45 @@ export class NativeWorkflowAuthority {
           'state-conflict',
           'The authenticated Pass checkout is unavailable',
         );
-      execution =
+    }
+    if (input.operation !== 'turn')
+      return grant({ kind: 'read-only' }, 'Waiting for the managed Session binding');
+    if (this.dependencies.isReadOnly(session, binding.memberKey))
+      return grant({ kind: 'read-only' }, 'This Team member is read-only');
+
+    if (scoped) {
+      if (
         this.dependencies.isInitialized(sessionId) &&
-        !this.dependencies.isReadOnly(session, binding.memberKey) &&
-        this.dependencies.isPassActive(sessionId, scoped.passId) &&
-        this.store.listAssignments(sessionId).some((assignment) => {
+        this.dependencies.isPassActive(sessionId, scoped.passId)
+      ) {
+        for (const assignment of this.store.listAssignments(sessionId)) {
           if (
             assignment.nativeAgentId !== input.nativeAgentId ||
             (assignment.status !== 'sending' && assignment.status !== 'sent')
           )
-            return false;
+            continue;
           const task = this.store.getTask(sessionId, assignment.taskId);
-          return (
+          const attempt = task.attempt ?? 1;
+          if (
             task.passId === scoped.passId &&
             task.workType === 'task.execute' &&
             task.status === 'running' &&
             (task.repositoryRoot === undefined || task.repositoryRoot === scoped.repositoryRoot) &&
-            (task.attempt ?? 1) === (assignment.attempt ?? 1) &&
+            attempt === (assignment.attempt ?? 1) &&
             taskGateBlockers(this.store, sessionId, task).length === 0
-          );
-        });
+          )
+            return grant(
+              { kind: 'checkout-write', assignmentId: assignment.id, taskId: task.id, attempt },
+              'Current approved checkout-bound Task',
+            );
+        }
+      }
+      return grant({ kind: 'read-only' }, 'A current approved checkout-bound Task is required');
     }
-    const chatWrite =
-      sessionMode.mode === 'chat' &&
-      !scoped &&
-      binding.memberKey === this.dependencies.leaderKey(session) &&
-      !this.dependencies.isReadOnly(session, binding.memberKey) &&
-      this.managedCodexAgent(input.nativeAgentId, workspaceRoot) &&
-      !this.dependencies.checkoutClaimed(workspaceRoot);
-    return {
-      managed: true,
-      sessionId,
-      ...sessionMode,
-      workspaceRoot,
-      execution,
-      ...(chatWrite && { chatWrite }),
-      guidance: sessionModeGuidance(sessionMode.mode, execution, chatWrite),
-    };
+    if (sessionMode.mode !== 'chat' || binding.memberKey !== this.dependencies.leaderKey(session))
+      return grant({ kind: 'read-only' }, 'This LTCook Mode or role grants bounded investigation');
+    if (this.dependencies.checkoutClaimed(workspaceRoot))
+      return grant({ kind: 'read-only' }, 'A managed workflow has claimed this checkout');
+    return grant({ kind: 'full-access' }, 'Verified writable managed Chat leader');
   }
 }

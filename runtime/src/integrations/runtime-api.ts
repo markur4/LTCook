@@ -481,8 +481,8 @@ export class RuntimeApi {
       ({ parsed, response, actor, input }) => {
         const { nativeAgentId, workspaceRoot } = input;
         const operation = 'operation' in parsed ? parsed.operation : undefined;
-        const chatTurn =
-          'chatTurn' in parsed
+        const admission =
+          'admission' in parsed
             ? z
                 .discriminatedUnion('action', [
                   z.object({
@@ -490,13 +490,22 @@ export class RuntimeApi {
                     id: z.uuid(),
                     pid: z.number().int().positive(),
                     revision: z.number().int().nonnegative(),
+                    workspaceIdentity: z.string().min(1),
+                    accessKey: z.string().min(1),
                   }),
                   z.object({ action: z.literal('settle'), id: z.uuid() }),
                 ])
-                .parse(parsed.chatTurn)
+                .parse(parsed.admission)
             : undefined;
-        if (chatTurn && (actor.kind !== 'user' || operation !== 'turn')) {
-          response.writeHead(403).end('{"error":"Trusted native turn admission is required"}');
+        if (
+          admission &&
+          (operation !== 'turn' ||
+            (actor.kind === 'agent' &&
+              (actor.nativeAgentId !== nativeAgentId ||
+                (typeof workspaceRoot === 'string' &&
+                  this.runtime?.managedCodexAgent?.(actor.nativeAgentId, workspaceRoot)))))
+        ) {
+          response.writeHead(403).end('{"error":"Trusted native work admission is required"}');
           return;
         }
         if (
@@ -526,7 +535,7 @@ export class RuntimeApi {
           nativeAgentId,
           workspaceRoot,
           operation,
-          chatTurn,
+          admission,
         });
         response.writeHead(200).end(JSON.stringify(policy));
       },
@@ -644,31 +653,29 @@ export class RuntimeApi {
       }
       if (typeof input.workspaceRoot !== 'string')
         throw new SessionRouteError(400, 'A trusted launch workspace is required.');
-      // > The authenticated Paseo launch authorizes LTCook reads in its workspace.
       const provider = 'provider' in parsed ? parsed.provider : undefined;
       const managedSessionId = this.runtime?.managedSessionForAgent(input.nativeAgentId);
-      if (
-        provider === 'codex' &&
-        managedSessionId &&
-        'unmanagedCodex' in parsed &&
-        parsed.unmanagedCodex === true
-      )
-        throw new SessionRouteError(
-          409,
-          'This draft already has a managed binding. Choose Unmanaged Codex in a new draft.',
-        );
-      const deliveryOnly =
-        ('deliveryOnly' in parsed && parsed.deliveryOnly === true) || Boolean(managedSessionId);
       const workflowManaged =
         provider === 'codex' &&
         this.runtime?.managedCodexAgent?.(input.nativeAgentId, input.workspaceRoot) === true;
-      const workspaceFileAccess =
-        !deliveryOnly && !workflowManaged && (provider === 'pi' || provider === 'codex');
+      if ((provider === 'pi' || provider === 'codex') && !managedSessionId && !workflowManaged)
+        throw new SessionRouteError(403, 'Start a new managed conversation to use LTCook tools.');
+      if ((provider === 'pi' || provider === 'codex') && !workflowManaged) {
+        const policy = this.runtime?.nativeWorkflowPolicy?.({
+          nativeAgentId: input.nativeAgentId,
+          workspaceRoot: input.workspaceRoot,
+          operation: 'resume',
+        });
+        if (!policy?.managed)
+          throw new SessionRouteError(403, 'The managed native checkout binding is unavailable.');
+      }
+      const deliveryOnly =
+        ('deliveryOnly' in parsed && parsed.deliveryOnly === true) || Boolean(managedSessionId);
       const token = await mcp.grant(
         input.nativeAgentId,
         input.workspaceRoot,
-        workflowManaged || workspaceFileAccess,
-        workflowManaged || workspaceFileAccess,
+        workflowManaged,
+        workflowManaged,
         deliveryOnly || workflowManaged,
         workflowManaged,
       );
