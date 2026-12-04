@@ -19,7 +19,17 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { z } from 'zod';
@@ -739,6 +749,61 @@ export function paseoWorkspacePrompt(terminology: string, restartAvailable: bool
   );
 }
 
+type HistoryReadLogger = {
+  child(): HistoryReadLogger;
+  error(details: { filePath?: string }): void;
+};
+
+/** Let the pinned native readers identify incompatible retained metadata before writes. */
+async function prepareRetainedHistory(home: string, serverEntry: string): Promise<string[]> {
+  const agentStorage = path.join(home, 'agents');
+  const marker = path.join(agentStorage, '.ltcook-retained');
+  if (!(await lstat(marker).catch(() => undefined))?.isFile()) return [];
+  if ((await realpath(agentStorage)) !== agentStorage)
+    throw new Error('Retained Paseo history is outside its managed home.');
+
+  type NativeReader = { initialize(): Promise<void> };
+  type NativeReaderConstructor = new (file: string, logger: HistoryReadLogger) => NativeReader;
+  const importNativeModule = (relativePath: string) =>
+    import(new URL(relativePath, pathToFileURL(serverEntry)).href);
+  const { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } = (await importNativeModule(
+    './workspace-registry.js',
+  )) as {
+    FileBackedProjectRegistry: NativeReaderConstructor;
+    FileBackedWorkspaceRegistry: NativeReaderConstructor;
+  };
+  const { AgentStorage } = (await importNativeModule('./agent/agent-storage.js')) as {
+    AgentStorage: NativeReaderConstructor;
+  };
+  const rejected = new Set<string>();
+  const logger: HistoryReadLogger = {
+    child: () => logger,
+    error: ({ filePath }) => {
+      if (filePath) rejected.add(filePath);
+    },
+  };
+  await new FileBackedProjectRegistry(
+    path.join(home, 'projects', 'projects.json'),
+    logger,
+  ).initialize();
+  await new FileBackedWorkspaceRegistry(
+    path.join(home, 'projects', 'workspaces.json'),
+    logger,
+  ).initialize();
+  await new AgentStorage(agentStorage, logger).initialize();
+  const preserved: string[] = [];
+  for (const file of rejected) {
+    if (!isWithin(home, file) || !(await lstat(file)).isFile() || (await realpath(file)) !== file) {
+      throw new Error('Cannot safely preserve an unreadable Paseo history file.');
+    }
+    const saved = file + '.unreadable-' + randomUUID();
+    await rename(file, saved);
+    preserved.push(saved);
+  }
+  await unlink(marker);
+  return preserved;
+}
+
 /** Start Paseo's supported supervisor and connect with its native host client. */
 export async function startPaseoHost(input: {
   node: string;
@@ -752,6 +817,7 @@ export async function startPaseoHost(input: {
   environment?: NodeJS.ProcessEnv;
   piCommand?: string;
   telemetry?: Telemetry;
+  onUnreadableHistory?: (paths: string[]) => void;
   evaluation?: {
     arm: 'A' | 'B' | 'C' | 'D';
     captureDirectory: string;
@@ -902,7 +968,11 @@ export async function startPaseoHost(input: {
     'register.mjs',
   );
   const hasMaintenanceLoader = (await stat(maintenanceLoader).catch(() => undefined))?.isFile();
-  if (!(await readDaemonInstance(home))) await seedWorkspaceLabels(home);
+  if (!(await readDaemonInstance(home))) {
+    const unreadable = await prepareRetainedHistory(home, serverEntry);
+    if (unreadable.length) input.onUnreadableHistory?.(unreadable);
+    await seedWorkspaceLabels(home);
+  }
   const started = await startDaemonInstance({
     home,
     command: input.node,

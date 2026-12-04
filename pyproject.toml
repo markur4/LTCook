@@ -11,8 +11,8 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
-    "apprc-core @ git+https://github.com/HisQu/apprc.git@26aa613b3a0de5e1b63a3dc30a7ae3c42fa7c9b1",
-    "apprc @ git+https://github.com/HisQu/apprc.git@26aa613b3a0de5e1b63a3dc30a7ae3c42fa7c9b1#subdirectory=src/apprc_dev/packaging/terminal",
+    "apprc-core @ git+https://github.com/HisQu/apprc.git@2dea8f4b2b1a55ad75976cabe771e3fa6323f682",
+    "apprc @ git+https://github.com/HisQu/apprc.git@2dea8f4b2b1a55ad75976cabe771e3fa6323f682#subdirectory=src/apprc_dev/packaging/terminal",
     "filelock>=3.18",
     "typer",
     "rich>=13.9",
@@ -23,7 +23,7 @@ Repository = "https://github.com/markur4/LTCook.git"
 
 [dependency-groups]
 dev = [
-    "apprc-core[distribution] @ git+https://github.com/HisQu/apprc.git@26aa613b3a0de5e1b63a3dc30a7ae3c42fa7c9b1",
+    "apprc-core[distribution] @ git+https://github.com/HisQu/apprc.git@2dea8f4b2b1a55ad75976cabe771e3fa6323f682",
     "setuptools>=68",
     "pytest>=8.2",
     "ruff>=0.4",
@@ -72,6 +72,7 @@ windows = "assets/LTCook-Icon-Final.ico"
 [tool.apprc.distribution.hooks]
 initialize = "ltcook_distr.payload.app_lifecycle.actions:initialize"
 cleanup = "ltcook_distr.payload.app_lifecycle.actions:cleanup"
+retention = "ltcook_distr.payload.app_lifecycle.conversation_retention:conversation_choices"
 
 [project.scripts]
 ltcook = "ltcook.main:main"

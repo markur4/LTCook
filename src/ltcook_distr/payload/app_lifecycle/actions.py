@@ -73,6 +73,9 @@ def cleanup(context: OperationContext) -> None:
     appdata = context.placement.appdata_dir
     if appdata is not None:
         _stop_owned_services(appdata / "deployment")
+    from .conversation_retention import prepare_retained_conversations
+
+    prepare_retained_conversations(context)
 
 
 def ensure_service_secrets(environment: Mapping[str, str]) -> None:
