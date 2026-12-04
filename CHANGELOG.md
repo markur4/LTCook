@@ -33,6 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Preserve staged and working files when retiring an idle linked checkout.
+  Deliver abandonment and the native `ltcook worktree-retire` command share a
+  verified recovery archive and report removal separately.
+  [#229](https://github.com/markur4/LTCook/issues/229)
+
 - Open registered working Mode documents in Paseo’s native editor. Core protects
   saves with revision and writer checks, tracks changes since review, and delivers
   pending user edits on the next applicable managed request.

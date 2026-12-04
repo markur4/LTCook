@@ -847,10 +847,7 @@ export class ManagedDelivery {
       throw new Error('Deliver cleanup requires a verified integrated and idle Pass checkout.');
   }
 
-  retireDeliverDocuments(
-    binding: DeliverBinding,
-    trackedDocuments: ReadonlySet<string> = new Set(),
-  ): void {
+  retireDeliverDocuments(binding: DeliverBinding, preserveSources = false): void {
     const checkout = this.checkouts.checkoutRecord(
       binding.sessionId,
       binding.passId,
@@ -889,7 +886,7 @@ export class ManagedDelivery {
           plan.id,
           kind,
           directory,
-          trackedDocuments.has(filename),
+          preserveSources,
           checkout.incarnation,
         );
         continue;
@@ -906,7 +903,7 @@ export class ManagedDelivery {
         directory,
         filename,
       );
-      if (!trackedDocuments.has(filename)) unlinkSync(source);
+      if (!preserveSources) unlinkSync(source);
     }
   }
 

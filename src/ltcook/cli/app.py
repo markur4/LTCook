@@ -39,6 +39,7 @@ from ltcook.launch import (
     desktop_command,
     launch_cli,
     resolve_launch,
+    retire_linked_worktree,
     services_cli,
 )
 from ltcook_distr.payload.app_lifecycle.actions import maintenance_handlers
@@ -66,6 +67,19 @@ app.add_typer(
     help="Manage local and configured remote service connections.",
 )
 app.add_typer(eval_cli, name="eval", help="Run and inspect Agent Evals.")
+
+
+@app.command("worktree-retire")
+def worktree_retire(
+    repository: Annotated[
+        Path, typer.Argument(help="Repository root outside the checkout.")
+    ],
+    checkout: Annotated[
+        Path, typer.Argument(help="Absolute path of the linked checkout.")
+    ],
+) -> None:
+    """Preserve local work and retire one idle linked Git checkout."""
+    retire_linked_worktree(repository, checkout)
 
 
 def _package_version() -> str:
