@@ -579,6 +579,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- Managed Codex accepts enabled host MCP servers in Full Access Chat,
+  including with No Team, and verifies their isolation before restricted turns.
+
 - Cancelling a Paseo web build on Linux stops its subprocesses and removes its
   temporary build files.
 

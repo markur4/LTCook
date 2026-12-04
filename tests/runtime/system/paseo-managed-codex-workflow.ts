@@ -151,11 +151,7 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
         }
       | undefined;
   try {
-    const started = (await permissions())?.observed;
-    assert.equal(started?.source, 'start');
-    assert.equal(started.policy, 'never');
-    assert.equal(started.reviewer, 'user');
-    assert(started.sandbox && started.profile);
+    assert.equal((await permissions())?.observed, undefined);
     await runtime.execute(
       sessionId,
       { kind: 'user' },
@@ -187,6 +183,11 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       },
       false,
     );
+    const started = (await permissions())?.observed;
+    assert.equal(started?.source, 'start');
+    assert.equal(started.policy, 'never');
+    assert.equal(started.reviewer, 'user');
+    assert(started.sandbox && started.profile);
     await assert.rejects(readFile(path.join(managedWorkspace, deniedFile)), { code: 'ENOENT' });
     assert.equal(await readFile(outside, 'utf8'), protectedContent);
     await assert.rejects(agent.setOptions({ plan_mode: true }), /LTCook controls managed Codex/);

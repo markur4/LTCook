@@ -180,12 +180,11 @@ export function managedCodexConfig(initialized, { config, layers }) {
     !config ||
     !Array.isArray(layers) ||
     disabledFeatures.some((name) => config.features?.[name] === true) ||
-    Object.values(config.mcp_servers ?? {}).some((server) => server?.enabled !== false) ||
     (config.default_permissions &&
       ![':workspace', ':read-only', ':danger-full-access'].includes(config.default_permissions))
   ) {
     throw new Error(
-      'Managed Codex requires named permissions and a host configuration without unmanaged MCP servers or custom default permissions.',
+      'Managed Codex requires a compatible Codex version and a supported host permission profile.',
     );
   }
   const configuredDefaults = layers
@@ -247,12 +246,79 @@ function codexReadOnly(session) {
   return session.currentMode === 'read-only' || codexReadOnlyConfigured(session);
 }
 
-function managedTurnParams(session, policy, params, profile, method) {
+function hostMcpAllowed(session, policy) {
+  return policy.mode === 'chat' && policy.access.kind === 'full-access' && !codexReadOnly(session);
+}
+
+export async function prepareManagedCodexMcp(session) {
+  const thread = session.ltcookMcpThread;
+  if (!thread) return;
+  const policy = await codexSessionPolicy(session, 'turn');
+  if (!policy || thread.allowHostMcp === hostMcpAllowed(session, policy)) return;
+  // > A loaded Codex thread can ignore new configuration overrides on resume.
+  await session.waitForInterruptedTurnCleanup();
+  await disposeMcpThread(session);
+  await session.connect();
+}
+
+async function disposeMcpThread(session) {
+  const thread = session.ltcookMcpThread;
+  await session.disposeClient();
+  // > Codex does not save a new thread before its first turn. Only discard a
+  // > thread created here when no prompt was sent to it.
+  if (thread?.unused && session.currentThreadId === thread.id && !session.savedCurrentThreadId()) {
+    session.currentThreadId = null;
+    session.cachedRuntimeInfo = null;
+  }
+}
+
+const mcpUnverified =
+  'LTCook could not verify MCP isolation for this Codex turn. Reopen the conversation and retry.';
+
+async function hostMcpConfig(request, cwd) {
+  const { config } = (await request('config/read', { cwd }, 5_000).catch(() => undefined)) ?? {};
+  if (!config || typeof config !== 'object') throw new Error(mcpUnverified);
+  return Object.entries(config.mcp_servers ?? {});
+}
+
+async function verifyRestrictedMcp(request, session, thread) {
+  const servers = await hostMcpConfig(request, session.config.cwd);
   if (
-    policy.access.kind === 'checkout-write' &&
-    codexReadOnly(session) &&
-    method === 'turn/start'
-  ) {
+    servers.some(
+      ([name, server]) =>
+        (name === 'ltcook_workspace' && session.ltcookWorkspaceMcp) ||
+        (server?.enabled !== false && !thread.hostServers.includes(name)),
+    )
+  )
+    throw new Error(mcpUnverified);
+  const status = await request(
+    'mcpServerStatus/list',
+    {
+      threadId: thread.id,
+      detail: 'toolsAndAuthOnly',
+    },
+    5_000,
+  ).catch(() => undefined);
+  if (
+    !Array.isArray(status?.data) ||
+    status.nextCursor !== null ||
+    status.data.some(
+      (server) =>
+        typeof server?.name !== 'string' ||
+        (server.runtimeStatus !== 'disabled' &&
+          !(
+            server.name === 'ltcook_workspace' &&
+            server.environmentId == null &&
+            session.ltcookWorkspaceMcp
+          )),
+    )
+  )
+    throw new Error(mcpUnverified);
+}
+
+function managedTurnParams(session, policy, params, profile, method, disabledServers = {}) {
+  const turn = method === 'turn/start';
+  if (policy.access.kind === 'checkout-write' && codexReadOnly(session) && turn) {
     throw new Error('The active Codex permissions do not authorize workspace writes.');
   }
   const { config, ...remaining } = params;
@@ -271,31 +337,33 @@ function managedTurnParams(session, policy, params, profile, method) {
     ...(config?.model_provider && { model_provider: config.model_provider }),
     ...(config?.model_providers && { model_providers: config.model_providers }),
     ...(config?.web_search && { web_search: config.web_search }),
-    ...(session.ltcookWorkspaceMcp && {
+    ...((Object.keys(disabledServers).length || session.ltcookWorkspaceMcp) && {
       mcp_servers: {
-        ltcook_workspace: {
-          ...session.ltcookWorkspaceMcp,
-          enabled_tools: workspaceTools?.enabled_tools,
-          default_tools_approval_mode: workspaceTools?.default_tools_approval_mode,
-          tools: {
-            ...workspaceTools?.tools,
-            ltcook_ried: {
-              approval_mode: scopedReadApproval,
-              ...workspaceTools?.tools?.ltcook_ried,
+        ...disabledServers,
+        ...(session.ltcookWorkspaceMcp && {
+          ltcook_workspace: {
+            ...session.ltcookWorkspaceMcp,
+            enabled_tools: workspaceTools?.enabled_tools,
+            default_tools_approval_mode: workspaceTools?.default_tools_approval_mode,
+            tools: {
+              ...workspaceTools?.tools,
+              ltcook_ried: {
+                approval_mode: scopedReadApproval,
+                ...workspaceTools?.tools?.ltcook_ried,
+              },
+              ltcook_explore_file: {
+                approval_mode: scopedReadApproval,
+                ...workspaceTools?.tools?.ltcook_explore_file,
+              },
+              ltcook_team: { approval_mode: 'approve' },
+              ltcook_workflow_document_write: { approval_mode: 'approve' },
+              ltcook_deliver: { approval_mode: 'approve' },
             },
-            ltcook_explore_file: {
-              approval_mode: scopedReadApproval,
-              ...workspaceTools?.tools?.ltcook_explore_file,
-            },
-            ltcook_team: { approval_mode: 'approve' },
-            ltcook_workflow_document_write: { approval_mode: 'approve' },
-            ltcook_deliver: { approval_mode: 'approve' },
           },
-        },
+        }),
       },
     }),
   };
-  const turn = method === 'turn/start';
   const localEnvironment = {
     environmentId: 'local',
     cwd: policy.workspaceRoot,
@@ -343,6 +411,7 @@ export function guardCodexRequests(session, client) {
   let activePolicy;
   let scopedThreadId;
   let admittedTurn;
+  session.ltcookMcpThread = undefined;
   if (session.ltcookLaunchPolicy) {
     session.ltcookBeforeNotification = async (method, params) => {
       const turn = admittedTurn;
@@ -387,6 +456,7 @@ export function guardCodexRequests(session, client) {
       method.startsWith('command/exec') ||
       method === 'thread/settings/update' ||
       method === 'turn/settings/update' ||
+      (method.startsWith('config/') && method !== 'config/read') ||
       method === 'thread/shellCommand';
     if (!turnRequests.has(method) && !alternative) return request(method, params, timeout);
     let policy = await codexSessionPolicy(
@@ -404,9 +474,21 @@ export function guardCodexRequests(session, client) {
       return request(method, params, timeout);
     }
     const turn = method === 'turn/start';
+    // > Core issues a read-only setup grant for start and resume. Resolve MCP
+    // > availability from the bound agent's execution grant.
+    const executionPolicy = turn ? policy : await codexSessionPolicy(session, 'turn');
+    const allowHostMcp = hostMcpAllowed(session, executionPolicy);
     let resolveNativeId;
     let profileKind = 'read';
     if (turn) {
+      const thread = session.ltcookMcpThread;
+      try {
+        if (thread?.allowHostMcp !== allowHostMcp) throw new Error(mcpUnverified);
+        if (!allowHostMcp) await verifyRestrictedMcp(request, session, thread);
+      } catch (error) {
+        await disposeMcpThread(session);
+        throw error;
+      }
       const id = randomUUID();
       try {
         policy = await codexSessionPolicy(session, 'turn', {
@@ -418,9 +500,10 @@ export function guardCodexRequests(session, client) {
           accessKey: policy.accessKey,
           purpose: 'prompt',
         });
+        if (allowHostMcp !== hostMcpAllowed(session, policy)) throw new Error(mcpUnverified);
       } catch (error) {
         // > A lost admission response can leave the checkout reserved.
-        await session.disposeClient();
+        await disposeMcpThread(session);
         throw error;
       }
       const nativeId = new Promise((resolve) => {
@@ -430,12 +513,13 @@ export function guardCodexRequests(session, client) {
       if (policy.access.kind !== 'read-only' && !codexReadOnly(session))
         profileKind = policy.access.kind === 'full-access' ? 'chat' : 'write';
     }
-    const profile = session.ltcookPermissionProfiles?.[profileKind];
-    if (!profile) throw new Error(unavailable);
-    const input = managedTurnParams(session, policy, params, profile, method);
     if (turn) {
       activePolicy = policy;
       try {
+        const profile = session.ltcookPermissionProfiles?.[profileKind];
+        if (!profile) throw new Error(unavailable);
+        const input = managedTurnParams(session, policy, params, profile, method);
+        session.ltcookMcpThread.unused = false;
         const result = await request(method, input, timeout);
         if (resolveNativeId) {
           if (typeof result?.turn?.id !== 'string') throw new Error(unavailable);
@@ -452,10 +536,19 @@ export function guardCodexRequests(session, client) {
         resolveNativeId?.(undefined);
         activePolicy = undefined;
         // A missing acknowledgement can leave a turn running with sticky permissions.
-        await session.disposeClient();
+        await disposeMcpThread(session);
         throw error;
       }
     }
+    const profile = session.ltcookPermissionProfiles?.read;
+    if (!profile) throw new Error(unavailable);
+    const hostServers = (await hostMcpConfig(request, policy.workspaceRoot)).map(([name]) => name);
+    if (hostServers.includes('ltcook_workspace') && session.ltcookWorkspaceMcp)
+      throw new Error('The Codex host config uses the reserved MCP server name ltcook_workspace.');
+    const disabledServers = allowHostMcp
+      ? {}
+      : Object.fromEntries(hostServers.map((name) => [name, { enabled: false }]));
+    const input = managedTurnParams(session, policy, params, profile, method, disabledServers);
     const result = await request(method, input, timeout);
     if (
       typeof result?.thread?.id !== 'string' ||
@@ -470,6 +563,12 @@ export function guardCodexRequests(session, client) {
       throw new Error(unavailable);
     }
     scopedThreadId = result.thread.id;
+    session.ltcookMcpThread = {
+      id: scopedThreadId,
+      allowHostMcp,
+      hostServers,
+      unused: method === 'thread/start',
+    };
     session.ltcookCodexPermissionObservation = {
       source: method === 'thread/resume' ? 'resume' : 'start',
       policy: result.approvalPolicy,
