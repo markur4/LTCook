@@ -5,24 +5,16 @@ import {
   type PluginClientContext,
   type PluginWorkspacePanelProps,
 } from '@getpaseo/plugin/client';
-import { Select } from '@getpaseo/plugin/client/ui';
 import {
   workflowAgentMetadataKey,
   type WorkflowControlCommand,
   type WorkflowSnapshot,
 } from '../../shared/workflow';
-import {
-  modeOptions,
-  useWorkflowState,
-  workflowGoalLabels,
-  workflowModeLabels,
-} from '../components/ModeComposerItem';
+import { useWorkflowState, workflowGoalLabels } from '../components/ModeComposerItem';
 import { Action, Card, Label, type Theme } from '../components/PanelChrome';
 import {
   openWorkflowDocument,
-  openWorkflowReview,
   useOpenWorkingFile,
-  WorkflowDecisionInput,
   workflowDocumentTitles,
   type WorkingFileNavigation,
 } from './WorkflowDocument';
@@ -48,7 +40,7 @@ const phaseLabels = {
 
 const documentKinds = ['goal', 'design', 'plan', 'tasks'] as const;
 type DocumentKind = (typeof documentKinds)[number];
-type StartKind = 'goal' | 'design' | 'plan' | 'attach';
+type StartKind = 'goal' | 'attach';
 type WorkflowStatusProps = {
   agentId: string;
   theme: Theme;
@@ -115,12 +107,6 @@ function ObservedWorkflowStatus({
   }
   const pass = workflow?.pass;
   const pullRequest = workflow?.pullRequest ?? workflow?.planAnchorPullRequest;
-  const canStartPreparation = !workflow || workflow.mode === 'complete';
-  const canReview =
-    workflow &&
-    (workflow.approvalPending ||
-      (activeGoal && goal?.status === 'preparing' && goal.planId === workflow.planId));
-
   async function openDocument(document: DocumentKind, working = false) {
     if (!sessionId) return;
     const goalDocument = document === 'goal' ? goal : undefined;
@@ -152,19 +138,6 @@ function ObservedWorkflowStatus({
     }
   }
 
-  function openReview() {
-    if (!workflow) return;
-    setFailedTarget(undefined);
-    try {
-      openWorkflowReview(client, hostId, workspaceId, {
-        leaderAgentId: agentId,
-        planId: workflow.planId,
-      });
-    } catch {
-      setFailedTarget('Plan review');
-    }
-  }
-
   function openLink(url: string, title: string) {
     setFailedTarget(undefined);
     void Linking.openURL(url).catch(() => setFailedTarget(title));
@@ -174,19 +147,12 @@ function ObservedWorkflowStatus({
     const name = title.trim();
     if (!name || !startKind) return;
     const details = goalDetails.trim();
-    const command: WorkflowControlCommand =
-      startKind === 'goal' || startKind === 'attach'
-        ? {
-            type: 'goal.register',
-            title: name,
-            ...(details ? { markdown: `# ${name}\n\n${details}\n` } : {}),
-            ...(startKind === 'attach' && workflow ? { planId: workflow.planId } : {}),
-          }
-        : {
-            type: startKind === 'design' ? 'planning.design.start' : 'planning.start',
-            title: name,
-            ...(activeGoal && goal?.status === 'preparing' ? { goalId: goal.id } : {}),
-          };
+    const command: WorkflowControlCommand = {
+      type: 'goal.register',
+      title: name,
+      ...(details ? { markdown: `# ${name}\n\n${details}\n` } : {}),
+      ...(startKind === 'attach' && workflow ? { planId: workflow.planId } : {}),
+    };
     if (await observed.send(command)) {
       setTitle('');
       setGoalDetails('');
@@ -225,26 +191,6 @@ function ObservedWorkflowStatus({
             {phaseGroups[workflow.mode]} · {phaseLabels[workflow.phase]}
           </Label>
         )}
-        {state && (
-          <Select
-            title={`LTCook Mode · ${workflowModeLabels[state.sessionMode.mode]}`}
-            icon="Layers"
-            value={state.sessionMode.mode}
-            options={[...modeOptions]}
-            disabled={unavailable}
-            onValueChange={({ value }) => {
-              if (value !== state.sessionMode.mode)
-                void observed.send(
-                  {
-                    type: 'mode.set',
-                    mode: value,
-                    expectedRevision: state.sessionMode.revision,
-                  },
-                  workingNavigation?.withWorkingFilesSaved,
-                );
-            }}
-          />
-        )}
         {goal && (
           <Label theme={theme}>
             {workflowGoalLabels[goal.status]} · {goal.title}
@@ -276,26 +222,6 @@ function ObservedWorkflowStatus({
             {blocker}
           </Text>
         ))}
-        {state?.blockingDecisions?.map(
-          (decision) =>
-            workflow && (
-              <WorkflowDecisionInput
-                key={JSON.stringify([decision.id, decision.prompt])}
-                decision={decision}
-                theme={theme}
-                disabled={unavailable}
-                submit={(answer) =>
-                  void observed.send({
-                    type: 'decision.answer',
-                    planId: workflow.planId,
-                    decisionId: decision.id,
-                    expectedPrompt: decision.prompt,
-                    answer,
-                  })
-                }
-              />
-            ),
-        )}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {documentKinds.map((document) => {
             const reference = workflow?.documents[document];
@@ -335,52 +261,9 @@ function ObservedWorkflowStatus({
                 onPress={() => openLink(workflow.planAnchorPullRequest!, 'Plan Pull Request')}
               />
             )}
-          {canReview && (
-            <Action theme={theme} title="Review Plan" disabled={unavailable} onPress={openReview} />
-          )}
-          {state?.canRevise && workflow && (
-            <Action
-              theme={theme}
-              title="Revise Plan"
-              disabled={unavailable}
-              onPress={() =>
-                void observed.send({
-                  type: 'planning.continue',
-                  planId: workflow.planId,
-                  expectedPresentationId: state.presentationId,
-                })
-              }
-            />
-          )}
-          {state?.canContinue && workflow && (
-            <Action
-              theme={theme}
-              title="Continue to Plan"
-              disabled={unavailable}
-              onPress={() =>
-                void observed.send({ type: 'planning.continue', planId: workflow.planId })
-              }
-            />
-          )}
         </View>
         {state && (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {canStartPreparation && (
-              <>
-                <Action
-                  theme={theme}
-                  title="Start Design"
-                  disabled={unavailable}
-                  onPress={() => setStartKind('design')}
-                />
-                <Action
-                  theme={theme}
-                  title="Start Plan"
-                  disabled={unavailable}
-                  onPress={() => setStartKind('plan')}
-                />
-              </>
-            )}
             {!activeGoal && (
               <>
                 <Action
@@ -439,14 +322,10 @@ function ObservedWorkflowStatus({
         {state && startKind && (
           <View style={{ gap: 8 }}>
             <TextInput
-              accessibilityLabel={
-                startKind === 'goal' || startKind === 'attach' ? 'Goal title' : 'Plan title'
-              }
+              accessibilityLabel="Goal title"
               value={title}
               onChangeText={setTitle}
-              placeholder={
-                startKind === 'goal' || startKind === 'attach' ? 'Goal title' : 'Plan title'
-              }
+              placeholder="Goal title"
               placeholderTextColor={theme.colors.foregroundMuted}
               style={{
                 color: theme.colors.foreground,
@@ -456,35 +335,27 @@ function ObservedWorkflowStatus({
                 padding: 8,
               }}
             />
-            {(startKind === 'goal' || startKind === 'attach') && (
-              <TextInput
-                accessibilityLabel="Goal details"
-                value={goalDetails}
-                onChangeText={setGoalDetails}
-                placeholder="Goal details (optional)"
-                placeholderTextColor={theme.colors.foregroundMuted}
-                multiline
-                style={{
-                  color: theme.colors.foreground,
-                  borderColor: theme.colors.border,
-                  borderWidth: 1,
-                  borderRadius: 6,
-                  minHeight: 76,
-                  padding: 8,
-                  textAlignVertical: 'top',
-                }}
-              />
-            )}
+            <TextInput
+              accessibilityLabel="Goal details"
+              value={goalDetails}
+              onChangeText={setGoalDetails}
+              placeholder="Goal details (optional)"
+              placeholderTextColor={theme.colors.foregroundMuted}
+              multiline
+              style={{
+                color: theme.colors.foreground,
+                borderColor: theme.colors.border,
+                borderWidth: 1,
+                borderRadius: 6,
+                minHeight: 76,
+                padding: 8,
+                textAlignVertical: 'top',
+              }}
+            />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               <Action
                 theme={theme}
-                title={
-                  startKind === 'goal' || startKind === 'attach'
-                    ? 'Register Goal'
-                    : startKind === 'design'
-                      ? 'Create Design'
-                      : 'Create Plan'
-                }
+                title="Register Goal"
                 disabled={unavailable || !title.trim()}
                 onPress={() => void begin()}
               />

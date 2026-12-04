@@ -31,13 +31,18 @@ import { piThinking } from '../models/adapters.js';
 import { useCodexOpenAiAuth } from './codex-auth.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import { WORKSPACE_MCP_SERVER } from '../paseo-plugin/shared/workspace-tools.js';
-import { isInspectEnabled, REPO_SEARCH_TIMEOUT_MS } from '../tools/workspace-tools.js';
+import {
+  isInspectEnabled,
+  managedCodeModeTool,
+  REPO_SEARCH_TIMEOUT_MS,
+} from '../tools/workspace-tools.js';
 import { openRepositoryWorkspace } from '../repository/workspace.js';
 import type { ModelsRequestTransforms } from '@earendil-works/pi-ai';
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
+  createCodemodeExtension,
   createMcpExtension,
   DefaultPackageManager,
   getAgentDir,
@@ -435,6 +440,41 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         ? (await loadNativeExtension()).registerMcpOutputTool
         : undefined;
     const mcpOutputTools = new Set<string>();
+    const managedCodemode =
+      managedWorkflow &&
+      !parsed.noTools &&
+      !parsed.noExtensions &&
+      (!parsed.tools || parsed.tools.includes('codemode'));
+    const codemode: ExtensionFactory = (pi) => {
+      createCodemodeExtension({ mode: 'on', models: false })({
+        ...pi,
+        appendEntry() {},
+        registerTool(definition) {
+          pi.registerTool({
+            ...definition,
+            defaultActive: true,
+            prepareLoadout:
+              definition.prepareLoadout &&
+              ((loadout) =>
+                definition.prepareLoadout!({
+                  ...loadout,
+                  callable: loadout.callable.filter(({ name }) => managedCodeModeTool(name)),
+                })),
+            execute(id, input, signal, update, context) {
+              return definition.execute(id, input, signal, update, {
+                ...context,
+                executeTool: context.executeTool.bind(context),
+                tools: context.tools.filter(({ name }) => managedCodeModeTool(name)),
+                sessionManager: new Proxy(context.sessionManager, {
+                  get: (session, key) =>
+                    key === 'getBranch' ? () => [] : Reflect.get(session, key, session),
+                }),
+              });
+            },
+          });
+        },
+      });
+    };
     const builtinSelected = (name: string) =>
       !parsed.noBuiltinTools &&
       !parsed.excludeTools?.length &&
@@ -549,6 +589,7 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         additionalPromptTemplatePaths: promptTemplatePaths,
         additionalThemePaths: themePaths,
         extensionFactories: [
+          ...(managedCodemode ? [codemode] : []),
           ...(injectedWorkspaceTools || directPaseoTools || managedMcp
             ? [
                 {
@@ -637,8 +678,10 @@ export async function createPiRpcRuntime(argv: string[]): Promise<AgentSessionRu
         // > Keep the trusted LTCook factory while preventing project code and native Goal loops.
         noExtensions:
           bugScan || managedWorkflow || Boolean(process.env.LTCOOK_EVAL_ARM) || parsed.noExtensions,
-        disabledBuiltinExtensions:
-          bugScan || (managedWorkflow && !managedMcp) || parsed.noMcp ? ['mcp'] : undefined,
+        disabledBuiltinExtensions: [
+          ...(bugScan || (managedWorkflow && !managedMcp) || parsed.noMcp ? ['mcp'] : []),
+          ...(managedWorkflow ? ['codemode'] : []),
+        ],
         noSkills: parsed.noSkills,
         noPromptTemplates: managedWorkflow || parsed.noPromptTemplates,
         noThemes: parsed.noThemes,

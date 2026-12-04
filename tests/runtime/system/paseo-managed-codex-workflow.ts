@@ -203,7 +203,13 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       'codex_managed_write_design',
       {
         nativeTool: 'ltcook_workflow_document_write',
-        input: { path: design.design.path, text: designText },
+        input: {
+          path: design.design.path,
+          text: designText,
+          expectedDigest: createHash('sha256')
+            .update(await readFile(design.design.path))
+            .digest('hex'),
+        },
       },
       (content) => assert.match(content, /"digest"\s*:\s*"[0-9a-f]{64}"/),
       false,

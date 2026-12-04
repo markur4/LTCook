@@ -363,7 +363,9 @@ const provider = createServer(async (request, response) => {
     const managedPi = !codex;
     const workspaceNamespace = tool === hostMcpTool ? hostMcpNamespace : 'mcp__ltcook_workspace';
     const servedTool =
-      managedPi || tool === 'exec_command' ? tool : `${workspaceNamespace}__${tool}`;
+      managedPi || tool === 'exec_command' || tool === 'exec'
+        ? tool
+        : `${workspaceNamespace}__${tool}`;
     const messages = codex ? input.input : input.messages;
     if (!codex && verifyPiProjectedHistory) {
       const expected = verifyPiProjectedHistory;
@@ -426,7 +428,8 @@ const provider = createServer(async (request, response) => {
     );
     const result = messages?.findLast((item: Record<string, unknown>) =>
       codex
-        ? item.type === 'function_call_output' && item.call_id === marker
+        ? (item.type === 'function_call_output' || item.type === 'custom_tool_call_output') &&
+          item.call_id === marker
         : item.role === 'tool' && item.tool_call_id === marker,
     );
     const searched =
@@ -510,23 +513,32 @@ const provider = createServer(async (request, response) => {
               { type: 'output_text', text: 'The MCP tool returned a result.', annotations: [] },
             ],
           }
-        : useSearch
+        : tool === 'exec'
           ? {
-              type: 'tool_search_call',
-              execution: 'client',
-              id: 'search_' + marker,
-              call_id: 'search_' + marker,
-              arguments: { query: tool },
-              status: 'completed',
-            }
-          : {
-              type: 'function_call',
+              type: 'custom_tool_call',
               id: 'fc_' + marker,
               call_id: marker,
-              ...(namespace ? { namespace, name: tool } : { name: servedTool }),
-              arguments: argumentsJson,
+              name: tool,
+              input: JSON.parse(argumentsJson).code,
               status: 'completed',
-            };
+            }
+          : useSearch
+            ? {
+                type: 'tool_search_call',
+                execution: 'client',
+                id: 'search_' + marker,
+                call_id: 'search_' + marker,
+                arguments: { query: tool },
+                status: 'completed',
+              }
+            : {
+                type: 'function_call',
+                id: 'fc_' + marker,
+                call_id: marker,
+                ...(namespace ? { namespace, name: tool } : { name: servedTool }),
+                arguments: argumentsJson,
+                status: 'completed',
+              };
       const send = (type: string, fields: object) =>
         response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
       const id = `response_${marker}_${result ? 'final' : useSearch ? 'search' : 'call'}`;
@@ -1001,6 +1013,7 @@ async function exercise(
   toolInput?:
     | { command: string; nativeOutput?: boolean }
     | ManagedCodexToolInput
+    | { nativeTool: 'codemode' | 'exec'; input: { code: string } }
     | { nativeTool: typeof hostMcpTool; input: Record<string, never> }
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
     | { nativeTool: 'write'; input: { path: string; content: string } }
@@ -1755,6 +1768,17 @@ try {
   await exercise(managedCodexChat, 'codex_fresh');
   await exercise(
     managedCodexChat,
+    'exec_nested_repository_calls',
+    {
+      nativeTool: 'exec',
+      input: {
+        code: "const r = await Promise.all([tools.mcp__ltcook_workspace__ltcook_ried({operation:'summary'}), tools.mcp__ltcook_workspace__ltcook_ried({operation:'summary'})]); text(r.map(x => JSON.stringify(x).includes('workspaceRoot')));",
+      },
+    },
+    (output) => assert.match(output, /true[^a-z]+true/),
+  );
+  await exercise(
+    managedCodexChat,
     'codex_reads_development_workflows',
     { operation: 'section', section: 'workflows' },
     verifyDevelopmentWorkflow,
@@ -1868,6 +1892,17 @@ try {
     config: { provider: `pi/fixture/${model}`, systemPrompt: agentPrompt },
   });
   await exercise(managedPiChat, 'pi_fresh');
+  await exercise(
+    managedPiChat,
+    'codemode_nested_repository_calls',
+    {
+      nativeTool: 'codemode',
+      input: {
+        code: "const r = await Promise.all([tools.ltcook_ried({operation:'summary'}), tools.ltcook_ried({operation:'summary'})]); text(r.map(x => JSON.stringify(x).includes('workspaceRoot')));",
+      },
+    },
+    (output) => assert.match(output, /true[^a-z]+true/),
+  );
   await exerciseInspect(managedPiChat, 'pi_inspects_file');
   await exercise(
     managedPiChat,

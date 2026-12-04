@@ -19,6 +19,7 @@ const disabledFeatures = [
   'browser_use',
   'computer_use',
   'js_repl',
+  'code_mode_only',
   'multi_agent',
   'multi_agent_v2',
   'shell_snapshot',
@@ -125,6 +126,8 @@ export function managedCodexLaunch(launchPrefix, policy) {
   const profile = { read: `${id}-read`, write: `${id}-write`, chat: ':danger-full-access' };
   const args = [
     ...disabledFeatures.flatMap((feature) => ['--disable', feature]),
+    '--enable',
+    'code_mode',
     '-c',
     'allow_login_shell=false',
     '-c',

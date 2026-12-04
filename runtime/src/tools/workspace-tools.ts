@@ -16,3 +16,8 @@ export const REPOSITORY_TOOL_NAMES = [REPO_SEARCH_TOOL_NAME, REPO_LOCATE_TOOL_NA
 export function isRepositoryTool(name: unknown): name is (typeof REPOSITORY_TOOL_NAMES)[number] {
   return name === REPO_SEARCH_TOOL_NAME || name === REPO_LOCATE_TOOL_NAME;
 }
+
+/** Keep scripts on the managed repository tools and their per-call grants. */
+export function managedCodeModeTool(name: string): boolean {
+  return isRepositoryTool(name) || name === INSPECT_TOOL_NAME || name === 'ltcook_ried';
+}

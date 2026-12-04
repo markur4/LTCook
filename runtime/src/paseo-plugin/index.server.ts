@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { TeamSelectionSchema, nativeTeamMetadataKey } from './shared/team-catalog';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -49,6 +50,8 @@ import { createPaseoDiagnosticReporter, observePaseoTimeline } from './server/pa
 import { readSkillDocument } from './server/skill-documents';
 import {
   codexPermissionsRpc,
+  WORKFLOW_CHAT_KIND,
+  WORKFLOW_QUESTION_PREVIEW_LENGTH,
   workflowAgentMetadataKey,
   WorkflowGoalPursuitSchema,
   workflowControlRpc,
@@ -58,6 +61,8 @@ import {
   WorkflowDocumentResultSchema,
   workflowReviewRpc,
   workflowStateSubscription,
+  type WorkflowChatRequest,
+  type WorkflowControlState,
 } from './shared/workflow';
 import { WORKSPACE_MCP_SERVER } from './shared/workspace-tools';
 import { SessionWorktreesSchema, sessionWorktreesSubscription } from './shared/session-worktrees';
@@ -446,6 +451,53 @@ async function repositoryWorkspaceRoot(paseo: PaseoApi, workspaceId: string) {
 }
 
 export default function contribute(server: PluginServerContext) {
+  const chatRequests = new Map<string, Set<string>>();
+
+  async function publishWorkflowRequest(
+    paseo: PaseoApi,
+    agentId: string,
+    state: WorkflowControlState,
+  ) {
+    const planId = state.workflow?.planId;
+    if (!planId) return;
+    const approvalReady =
+      state.approval === 'pending' ||
+      state.approval === 'rejected' ||
+      (state.approval === 'approved' &&
+        state.goal?.status === 'preparing' &&
+        state.goal.planId === planId);
+    const question =
+      state.blockingDecisions?.[0] ?? (approvalReady ? undefined : state.pendingDecisions?.[0]);
+    const presentationId = state.presentationId;
+    const data: WorkflowChatRequest | undefined = question
+      ? {
+          kind: 'question',
+          planId,
+          decisionId: question.id,
+          promptPreview: question.prompt.slice(0, WORKFLOW_QUESTION_PREVIEW_LENGTH),
+        }
+      : presentationId && approvalReady
+        ? { kind: 'approval', planId, presentationId }
+        : undefined;
+    if (!data) return;
+    const key =
+      data.kind === 'question'
+        ? [planId, question?.id, question?.prompt]
+        : [planId, presentationId];
+    const id = `workflow-${createHash('sha256').update(JSON.stringify(key)).digest('hex')}`;
+    const emitted = chatRequests.get(agentId) ?? new Set<string>();
+    chatRequests.set(agentId, emitted);
+    if (emitted.has(id)) return;
+    emitted.add(id);
+    const timeline = paseo.agents.ref(agentId).timeline;
+    try {
+      const { entries } = await timeline.refetch({ direction: 'tail', limit: 50 });
+      if (!entries.some(({ item }) => item.type === 'plugin' && item.id === id))
+        await timeline.append({ type: 'plugin', kind: WORKFLOW_CHAT_KIND, version: 1, data, id });
+    } catch {
+      emitted.delete(id);
+    }
+  }
   const diagnosticEndpoint = process.env.LTCOOK_RUNTIME_API_URL;
   const diagnosticToken = process.env.LTCOOK_RUNTIME_USER_TOKEN;
   const reportPaseo =
@@ -1298,7 +1350,7 @@ export default function contribute(server: PluginServerContext) {
     const { stage, presentationId, presented } = z
       .object({
         value: z.object({
-          stage: z.enum(['awaiting-approval', 'approved']),
+          stage: z.enum(['awaiting-approval', 'approved', 'rejected']),
           presentationId: z.string(),
           presented: z.object({
             id: z.string(),
@@ -1377,6 +1429,8 @@ export default function contribute(server: PluginServerContext) {
             clearTimeout(deadline);
             retry = 250;
             if (!signal.aborted) await push(event);
+            if (!signal.aborted && event.kind === 'snapshot')
+              await publishWorkflowRequest(paseo, agentId, event.snapshot);
           }
         }
       } catch {

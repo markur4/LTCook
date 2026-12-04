@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
 import {
   useAgent,
   useComposer,
@@ -15,7 +15,6 @@ import {
   workflowAgentMetadataKey,
   workflowControlRpc,
   workflowStateSubscription,
-  type CodexPermissions,
   type WorkflowControlCommand,
   type WorkflowControlState,
 } from '../../shared/workflow';
@@ -37,6 +36,13 @@ export const workflowGoalLabels = {
   blocked: 'Goal blocked',
   completed: 'Goal completed',
   abandoned: 'Goal abandoned',
+} as const;
+
+const modeColors = {
+  chat: '#94a3b8',
+  design: '#a78bfa',
+  plan: '#38bdf8',
+  goal: '#34d399',
 } as const;
 
 export const modeOptions = [
@@ -125,7 +131,6 @@ function ModeControls({
   agentId,
   workspaceId,
   client,
-  theme,
   openFileAtRange,
   withWorkingFilesSaved,
 }: ModeComposerProps & { agentId: string; workspaceId: string }) {
@@ -134,7 +139,6 @@ function ModeControls({
   const toast = useToast();
   const codex = agent.provider?.split('/')[0] === 'codex';
   const readPermissions = useRpc(codexPermissionsRpc);
-  const [permissions, setPermissions] = useState<CodexPermissions>();
   const current = useRef(state);
   current.current = state;
   const snapshot = state.snapshot?.leaderAgentId === agentId ? state.snapshot : undefined;
@@ -171,8 +175,10 @@ function ModeControls({
   const modeButton = useRef<PluginButton | undefined>(undefined);
   modeButton.current = mode && {
     title: `LTCook Mode: ${workflowModeLabels[mode]}`,
-    label: `LTCook Mode · ${workflowModeLabels[mode]}`,
-    icon: 'Layers',
+    label: workflowModeLabels[mode],
+    icon: () => (
+      <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: modeColors[mode] }} />
+    ),
     disabled: state.busy || state.stale,
     behavior: {
       kind: 'menu',
@@ -183,18 +189,23 @@ function ModeControls({
               kind: 'item',
               id: value,
               title: label,
-              disabled: value === mode,
+              disabled:
+                value === mode &&
+                ((mode !== 'design' && mode !== 'plan') ||
+                  !!(snapshot?.workflow && snapshot.workflow.mode !== 'complete')),
               behavior: {
                 kind: 'action',
                 onPress: async () => {
                   const active = current.current.snapshot;
                   if (active?.leaderAgentId !== agentId) return;
                   await current.current.send(
-                    {
-                      type: 'mode.set',
-                      mode: value,
-                      expectedRevision: active.sessionMode.revision,
-                    },
+                    value === 'plan' && active.canContinue && active.workflow
+                      ? { type: 'planning.continue', planId: active.workflow.planId }
+                      : {
+                          type: 'mode.set',
+                          mode: value,
+                          expectedRevision: active.sessionMode.revision,
+                        },
                     withWorkingFilesSaved,
                   );
                 },
@@ -211,9 +222,21 @@ function ModeControls({
                   kind: 'action',
                   onPress: async () => {
                     try {
-                      setPermissions(await readPermissions({ agentId }));
+                      const { observed, turnRequest } = await readPermissions({ agentId });
+                      const access = current.current.snapshot?.nativeAccess;
+                      toast.show(
+                        [
+                          access?.reason,
+                          observed &&
+                            `Confirmed at thread ${observed.source} · policy ${observed.policy ?? 'unknown'} · reviewer ${observed.reviewer ?? 'unknown'} · sandbox ${observed.sandbox ?? 'unknown'} · profile ${observed.profile ?? 'unknown'}`,
+                          turnRequest &&
+                            `Turn request · policy ${turnRequest.policy ?? 'unknown'} · reviewer ${turnRequest.reviewer ?? 'unknown'} · profile ${turnRequest.profile ?? 'unknown'}`,
+                        ]
+                          .filter(Boolean)
+                          .join('\n') || 'Codex permissions are unknown.',
+                      );
                     } catch {
-                      setPermissions({});
+                      toast.error('Codex permission details are unavailable.');
                     }
                   },
                 },
@@ -277,33 +300,39 @@ function ModeControls({
     return () => pill.remove();
   }, [agentId, client, goalLabel, workspaceId]);
 
-  if (!snapshot?.nativeAccess || state.stale) return null;
-  const { kind, reason } = snapshot.nativeAccess;
-  const nativeReadOnly = agent.mode === 'read-only';
-  const label =
-    nativeReadOnly || kind === 'read-only'
-      ? 'Read-only'
-      : kind === 'full-access'
-        ? 'Full Access'
-        : 'Checkout write';
-  const detail = nativeReadOnly ? 'Native Codex permissions are read-only' : reason;
-  const observed = permissions?.observed;
-  const requested = permissions?.turnRequest;
-  return (
-    <View>
-      <Text style={{ color: theme.colors.foregroundMuted }}>
-        {label} · {detail}
-      </Text>
-      {codex && permissions && (
-        <Text style={{ color: theme.colors.foregroundMuted }}>
-          {'Permission details from the last check\n'}
-          {observed
-            ? `Confirmed at thread ${observed.source} · policy ${observed.policy ?? 'unknown'} · reviewer ${observed.reviewer ?? 'unknown'} · sandbox ${observed.sandbox ?? 'unknown'} · profile ${observed.profile ?? 'unknown'}${observed.parentProfile ? ` · parent ${observed.parentProfile}` : ''}`
-            : 'Confirmed native permissions are unknown.'}
-          {requested &&
-            `\nTurn request at check · policy ${requested.policy ?? 'unknown'} · reviewer ${requested.reviewer ?? 'unknown'} · profile ${requested.profile ?? 'unknown'}`}
-        </Text>
-      )}
-    </View>
-  );
+  const continuePlanId =
+    mode === 'design' && snapshot?.canContinue ? snapshot.workflow?.planId : undefined;
+  useEffect(() => {
+    if (!continuePlanId || state.stale) return;
+    const pill = client.addComposerPill({
+      id: 'workflow-continue-plan',
+      workspaceId,
+      agentId,
+      button: {
+        title: 'Continue to Plan',
+        label: 'Continue to Plan',
+        icon: 'ArrowRight',
+        disabled: state.busy,
+        behavior: {
+          kind: 'action',
+          onPress: async () => {
+            await current.current.send(
+              { type: 'planning.continue', planId: continuePlanId },
+              withWorkingFilesSaved,
+            );
+          },
+        },
+      },
+    });
+    return () => pill.remove();
+  }, [
+    agentId,
+    client,
+    continuePlanId,
+    state.busy,
+    state.stale,
+    withWorkingFilesSaved,
+    workspaceId,
+  ]);
+  return null;
 }

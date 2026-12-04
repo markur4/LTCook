@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import team from '@ltcook/team-default-minimal';
@@ -150,7 +150,8 @@ export async function finishStages(
     'checkout' | 'passSpecs'
   > = {},
 ) {
-  if (!existsSync(f.plan.design.path)) writeFileSync(f.plan.design.path, '# Design\n');
+  if (!statSync(f.plan.design.path, { throwIfNoEntry: false })?.size)
+    writeFileSync(f.plan.design.path, '# Design\n');
   writeFileSync(f.plan.plan.path, '# Plan\n');
   const first = f.runtime
     .snapshot(f.snapshot.session.id)

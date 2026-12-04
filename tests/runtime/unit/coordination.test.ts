@@ -372,6 +372,8 @@ describe('scheduled Task persistence', () => {
       nativeAgentId: 'native',
       message: 'Work',
     });
+    expect(task.id).toMatch(/^T-[a-f0-9]{8}$/);
+    expect(assignment.id).toMatch(/^A-[a-f0-9]{8}$/);
     const result = {
       assignmentId: assignment.id,
       nativeAgentId: 'native',
