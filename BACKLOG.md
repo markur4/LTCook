@@ -160,43 +160,34 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 
 ## P3 / E1 [Question] - _Measure authorized conversation retrieval scaling_
 
+- **Problem:** Broad transcript retrieval walks many pages. At larger workloads, that can make historical evidence slow to recover.
+- **Expected outcome:** Measure when retrieval latency or recall warrants an index on a representative workload.
 - **Issue:** https://github.com/markur4/LTCook/issues/98
-- **Area:** `runtime/src/session-memory/conversation.ts` and `runtime/src/integrations/paseo-memory.ts`.
-- **Observed while:** Measuring authorized retrieval on the local Paseo pilot.
-- **Why not fixed now:** The current implementation met the measured deadlines and recall checks.
-- **Evidence:** Exact lookup remained bounded while targeted broad search traversed more history.
-- **Suggested next step:** Reassess indexing only when representative loads show missed deadlines or recall loss. CSC-06B.
+- **Revisit when:** Representative searches miss their deadlines or lose expected results.
 
 <a id="issue-194"></a>
 
 ## P2 / E1 [Code smell] - _Give approved Pass progression and recovery one Core owner_
 
+- **Problem:** Several components decide how approved work advances. A stalled Pass can therefore be hard to explain or resume.
+- **Expected outcome:** Core owns progression and exposes a consistent blocker and next action for the affected scope.
 - **Issue:** https://github.com/markur4/LTCook/issues/194
-- **Area:** Core workflow progression, Session projection, and approved Plan handoff.
-- **Evidence:** Pass eligibility and Goal reconciliation are distributed, and
-  the Leader translates approved scope into routine lifecycle dependencies.
-- **Suggested next step:** Settle Task ownership and scoped recovery guidance
-  after explicit Core ownership is established in [#204](https://github.com/markur4/LTCook/issues/204) and [#205](https://github.com/markur4/LTCook/issues/205).
-  CSC-11/13/17 and the scheduler part of CSC-06A.
+- **Revisit when:** After comparing the remaining responsibility split with the delivered Core ownership changes.
 
 <a id="issue-195"></a>
 
 ## P2 / E1 [Code smell] - _Reuse managed Pass and Deliver operations for BugFix_
 
+- **Problem:** BugFix has separate delivery and recovery operations, so repair behavior can diverge from ordinary Pass delivery.
+- **Expected outcome:** Reuse shared delivery operations where they provide equivalent behavior and preserve the applicable repair grant.
 - **Issue:** https://github.com/markur4/LTCook/issues/195
-- **Area:** BugFix, managed Passes, and Deliver.
-- **Evidence:** BugFix separately verifies checkouts and handles Git, GitHub,
-  and recovery operations also owned by Deliver.
-- **Suggested next step:** Compare both delivery contracts and share equivalent
-  operations while preserving BugFix's narrow repair grant. CSC-12.
+- **Revisit when:** The two routes can be compared on the same authorization and recovery contract.
 
 <a id="issue-103"></a>
 
 ## P2 / E2 [Tooling] - _Release Activity observation when native mobile hides a retained tab_
 
+- **Problem:** A hidden Activity panel can continue observing while Paseo stays in the foreground on native mobile.
+- **Expected outcome:** Hiding Activity stops observation, and the agent's background work continues.
 - **Issue:** https://github.com/markur4/LTCook/issues/103
-- **Area:** `runtime/src/paseo-plugin/client/screens/ActivityPanel.tsx` and Paseo's Explorer panel contract.
-- **Observed while:** Reviewing native mobile retained tabs.
-- **Why not fixed now:** The pinned native host does not expose a retained-panel visibility signal.
-- **Evidence:** A retained tab can keep Activity observation while hidden.
-- **Suggested next step:** Revisit when a supported visibility signal exists or material mobile impact justifies validated host changes.
+- **Revisit when:** A supported native visibility signal is available on a selected Paseo pin, or measured mobile impact warrants a validated local host change.

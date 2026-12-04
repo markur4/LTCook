@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 3 || ( "$1" != classify && "$1" != check ) ]]; then
-    printf 'Usage: %s <classify|check> BASE HEAD\n' "$0" >&2
+if [[ $# != 3 || ( "$1" != classify && "$1" != check && "$1" != validate ) ]]; then
+    printf 'Usage: %s <classify|check|validate> BASE HEAD\n' "$0" >&2
     exit 2
 fi
 
@@ -19,7 +19,10 @@ bookkeeping_candidate() {
     [[ "$base_entry" == '100644 blob '* && "$head_entry" == '100644 blob '* ]]
 }
 
-if ! bookkeeping_candidate "$2" "$3"; then
+if [[ "$1" == validate ]]; then
+    base=$(git rev-parse --verify --end-of-options "$2^{commit}")
+    head=$(git rev-parse --verify --end-of-options "$3^{commit}")
+elif ! bookkeeping_candidate "$2" "$3"; then
     if [[ "$1" == classify ]]; then
         printf 'normal\n'
         exit 0
@@ -66,7 +69,7 @@ except (subprocess.CalledProcessError, UnicodeError):
 if action == "classify":
     print("bookkeeping" if eligible else "normal")
     sys.exit(0)
-if not eligible:
+if action == "check" and not eligible:
     sys.exit("Backlog governing text changed or could not be verified. Use the normal path.")
 
 whitespace = subprocess.run(["git", "diff", "--check", base, head, "--"], check=False)
@@ -98,6 +101,7 @@ for anchor, count in anchors.items():
     if count > 1:
         errors.append(f"Duplicate anchor: {anchor}")
 
+deferred = re.search(r"^# Deferred$", backlog, re.MULTILINE)
 for match in re.finditer(r"^## P[1-3] / E[1-3] \[.+$", backlog, re.MULTILINE):
     section = re.split(r"^#{1,2} ", backlog[match.end():], maxsplit=1, flags=re.MULTILINE)[0]
     issue = re.search(
@@ -108,6 +112,21 @@ for match in re.finditer(r"^## P[1-3] / E[1-3] \[.+$", backlog, re.MULTILINE):
     anchor = re.search(r'<a id="issue-([1-9]\d*)"></a>\s*$', backlog[:match.start()])
     if anchor is None or issue is None or anchor[1] != issue[1]:
         errors.append(f"Expected matching issue anchor and canonical issue URL for {match[0]}")
+    required = ["Problem", "Expected outcome", "Issue"]
+    if deferred is not None and match.start() > deferred.start():
+        required.append("Revisit when")
+    fields = list(re.finditer(
+        r"^- \*\*([^*\n]+):\*\*[ \t]*(.*(?:\n[ \t]+[^\n]+)*)",
+        section,
+        re.MULTILINE,
+    ))
+    headings = [field[1] for field in fields if field[1] in required]
+    if headings != required:
+        errors.append(f"Expected exactly one of each ordered field {', '.join(required)} for {match[0]}")
+    for field in fields:
+        if field[1] in required and not field[2].strip():
+            errors.append(f"Empty {field[1]} for {match[0]}")
+
 
 for target in re.findall(r"\[(?:\\.|[^\]\\\n])*\]\(([^)\s]+)\)", backlog):
     link = urlsplit(target)

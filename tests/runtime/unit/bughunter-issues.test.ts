@@ -10,7 +10,20 @@ import {
 const draft = {
   id: 'hunt-1:finding-0',
   title: 'Repair index progress detection',
-  body: 'Area: runtime/src/services/repository-index.ts\nAuthorization: Bearer example-private-value',
+  body: [
+    '### Problem',
+    '',
+    'Index progress can stall without a visible explanation.',
+    '',
+    '### Expected outcome',
+    '',
+    'Show why indexing stalled.',
+    '',
+    '### Evidence',
+    '',
+    'Area: runtime/src/services/repository-index.ts',
+    'Authorization: Bearer example-private-value',
+  ].join('\n'),
 };
 const issueUrl = 'https://github.com/example/fixture/issues/4';
 const signal = new AbortController().signal;
@@ -60,6 +73,12 @@ test('reconciles an uncertain issue by marker after restart without creating a d
     expect(await createBugHunterIssueReporter(options).publish(draft, { signal })).toMatchObject({
       status: 'uncertain',
     });
+    expect(publishedBody?.match(/^### .*$/gm)).toEqual([
+      '### Problem',
+      '### Expected outcome',
+      '### Evidence',
+    ]);
+    expect(publishedBody).toContain('<!-- ltcook-bughunter:');
     expect(publishedBody).not.toContain('example-private-value');
     expect(JSON.stringify(saved)).not.toContain('example-private-value');
     expect(await createBugHunterIssueReporter(options).publish(draft, { signal })).toMatchObject({
