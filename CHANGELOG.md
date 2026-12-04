@@ -541,6 +541,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- Managed Plans distinguish abandonment from completion. Required repository
+  delivery needs accepted integration and cleanup evidence.
+
 - Uninstall blocks new runtime starts and waits for the recorded runtime
   process to exit before removing managed data.
   [#105](https://github.com/markur4/LTCook/issues/105)

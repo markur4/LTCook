@@ -60,6 +60,18 @@ interface DocumentRelocation {
 
 type StoredDecisionPresentation = DecisionPresentation & { id: string; presentationId?: string };
 
+export function planPassIds(plan: PlanningRecord): readonly string[] {
+  return plan.passIds ?? (plan.passId ? [plan.passId] : []);
+}
+
+export function approvedPlanComplete(
+  plan: PlanningRecord,
+  passSatisfied: (passId: string) => boolean,
+): boolean {
+  const passIds = planPassIds(plan);
+  return plan.stage === 'approved' && passIds.length > 0 && passIds.every(passSatisfied);
+}
+
 export interface PlanningDependencies {
   executionAllowed?(sessionId: string, passId: string): boolean;
   stateDirectory: string;
