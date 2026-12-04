@@ -19,7 +19,7 @@ const cases = [
         id: 'grantRoute',
         value: '/v1/mcp/grant',
         path: 'runtime/src/paseo-plugin/index.server.ts',
-        lines: ["await runtimeJson('/v1/mcp/grant', {"],
+        lines: [".parse(await runtimeJson('/v1/mcp/grant', { ...workspace, provider: 'codex' }));"],
       },
       {
         id: 'otherProvider',

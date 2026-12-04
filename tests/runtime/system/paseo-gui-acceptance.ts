@@ -1633,7 +1633,6 @@ acceptance: try {
     title: 'Default Team native Pi Leader',
     config: { provider: 'pi/fixture/upgraded', thinkingOptionId: 'off' },
     metadata: {
-      'ltcook.piCreation': 'managed',
       'ltcook.piTeam': { kind: 'team', teamId: cleanupTeamId },
     },
   });

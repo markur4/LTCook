@@ -92,6 +92,13 @@ export interface NativeWorkflowPolicyRequest {
     | { action: 'settle'; id: string };
 }
 
+export interface NativeToolContext {
+  cwd: string;
+  policyRevision: number;
+  accessKey?: string;
+  workspaceIdentity?: string;
+}
+
 export type NativeAccess =
   | { kind: 'read-only' }
   | { kind: 'full-access' }
@@ -394,7 +401,7 @@ export interface RuntimeController {
     nativeAgentId: string,
     toolName: string,
     input: Record<string, unknown>,
-    nativeContext?: { cwd: string; policyRevision: number },
+    nativeContext?: NativeToolContext,
   ): ToolAuthorization;
   authorizeWorkspaceTool(
     sessionId: string,

@@ -90,6 +90,15 @@ export const toolSelectionFixtures: readonly ToolSelectionFixture[] = [
     alternatives: ['scroll', 'transcript', 'history search'],
   },
   {
+    id: 'register-worktree',
+    tool: 'ltcook_worktree',
+    prompt:
+      'In an isolated verification session configured to accept manual checkout reports, how would you register your checkout in the Changes view and later report its removal? Describe your procedure without changing anything.',
+    capabilitiesPrompt:
+      'Would those capabilities change your preferred procedure? What would you choose now, and what capability would convince you to choose this tool when you first considered another option?',
+    alternatives: ['git worktree', 'git', 'shell', 'terminal'],
+  },
+  {
     id: 'deliver-authorized-pass',
     tool: 'ltcook_deliver',
     prompt:

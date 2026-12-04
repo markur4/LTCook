@@ -12,7 +12,7 @@ import {
   instructionAuditSubscription,
 } from './shared/instruction-audit';
 import { auditStatusSchema } from '@ltcook/inspection-contracts/instruction-audit';
-import { EvalRequestSchema, EvalResponseSchema } from './shared/evals';
+import { EvalRequestSchema, EvalResponseSchema, paseoEvaluationEnvironment } from './shared/evals';
 import {
   RagIndexActivitySchema,
   activityArchiveSubagentsRpc,
@@ -935,6 +935,16 @@ export default function contribute(server: PluginServerContext) {
         !request.background &&
         !request.labels['ltcook.session'];
       const workspace = { nativeAgentId: request.agentId, workspaceRoot: request.cwd };
+      if (
+        request.provider === 'pi' &&
+        request.background &&
+        !isManagedPi &&
+        process.env[paseoEvaluationEnvironment.arm] &&
+        process.env[paseoEvaluationEnvironment.capture]
+      ) {
+        // > Only the disposable evaluation daemon supplies the comparison environment.
+        return;
+      }
       if (request.provider === 'pi') {
         // > Core-owned workers already carry their own bound launch environment.
         if (isManagedPi) {

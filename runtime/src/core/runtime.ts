@@ -42,6 +42,7 @@ import type {
   AgentBackend,
   Assignment,
   ManagedCodexLaunch,
+  NativeToolContext,
   NativeWorkflowPolicy,
   NativeWorkflowPolicyRequest,
   SessionMode,
@@ -2914,7 +2915,7 @@ Task to register: ${input.description}`,
     nativeAgentId: string,
     toolName: string,
     input: Record<string, unknown>,
-    nativeContext?: { cwd: string; policyRevision: number },
+    nativeContext?: NativeToolContext,
   ): ToolAuthorization {
     this.assertOpen();
     const binding = this.nativeAuthority.boundAgent(sessionId, nativeAgentId);
@@ -2945,6 +2946,15 @@ Task to register: ${input.description}`,
     if (!policy.managed) return { allowed: authorization.allowed, reason: authorization.reason };
     if (policy.sessionId !== sessionId || policy.revision !== nativeContext.policyRevision)
       return { allowed: false, reason: 'The Session Mode changed before tool execution' };
+    if (
+      (nativeContext.accessKey !== undefined && nativeContext.accessKey !== policy.accessKey) ||
+      (nativeContext.workspaceIdentity !== undefined &&
+        nativeContext.workspaceIdentity !== policy.workspaceIdentity)
+    )
+      return {
+        allowed: false,
+        reason: 'The native checkout or Task grant changed before tool execution',
+      };
     const modifiesFile = toolName === 'write' || toolName === 'edit';
     if (policy.access.kind === 'full-access') {
       if (toolName === 'bash')

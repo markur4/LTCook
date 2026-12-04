@@ -337,6 +337,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('set', 'viewport', '1440', '1000');
   await openAgent(codexId);
   await browser('wait', '[aria-label="LTCook Mode: Chat"]');
+  await browser('wait', '--text', 'Verified writable managed Chat leader');
   await showNativeFeatures();
   assert.doesNotMatch(
     await browser('snapshot'),
@@ -369,7 +370,10 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('wait', '--text', codex.reply);
   await browser('wait', '[aria-label="LTCook Mode: Chat"]');
   const regular = (await host.api.agents.list()).entries.find(
-    (entry) => entry.agent.metadata?.['ltcook.workflowAgentId'] === agent.id,
+    ({ agent }) =>
+      agent.id !== codexId &&
+      agent.provider === 'codex' &&
+      agent.metadata?.['ltcook.workflowAgentId'] === agent.id,
   )?.agent;
   assert(regular?.runtimeInfo?.sessionId, 'Regular creation returns a managed native thread');
   assert.equal(runtime.managedSessionForAgent(regular.id), regular.id);

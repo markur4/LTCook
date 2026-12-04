@@ -50,10 +50,7 @@ export async function readWorkflowPolicy(nativeAgentId, workspaceRoot, operation
   });
   const policy = await result.json().catch(() => undefined);
   if (!result.ok) throw new Error(typeof policy?.error === 'string' ? policy.error : unavailable);
-  if (policy?.managed === false)
-    throw new Error(
-      'This Codex conversation has no managed binding. Start a new managed conversation.',
-    );
+  if (policy?.managed === false) return null;
   if (
     policy?.managed !== true ||
     typeof policy.sessionId !== 'string' ||

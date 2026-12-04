@@ -274,7 +274,12 @@ export default async function activate(
     const response = await rpc('/v1/tool/authorize', {
       toolName,
       input,
-      ...(policy && { cwd, policyRevision: policy.revision }),
+      ...(policy && {
+        cwd,
+        policyRevision: policy.revision,
+        accessKey: policy.accessKey,
+        workspaceIdentity: policy.workspaceIdentity,
+      }),
     });
     if (!response.ok) throw new Error(`Runtime authorization unavailable (${response.status}).`);
     const value: unknown = await response.json();

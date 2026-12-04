@@ -21,6 +21,8 @@ interface ToolRouteBody {
   input?: unknown;
   cwd?: unknown;
   policyRevision?: unknown;
+  accessKey?: unknown;
+  workspaceIdentity?: unknown;
 }
 
 interface ToolRouteServices {
@@ -194,14 +196,16 @@ const toolRoutes = {
       response.writeHead(400).end('{"error":"Session, toolName and input mapping required"}');
       return;
     }
-    const { cwd, policyRevision } = input;
+    const { cwd, policyRevision, accessKey, workspaceIdentity } = input;
     if (
       (cwd !== undefined || policyRevision !== undefined) &&
       (typeof cwd !== 'string' ||
         !cwd ||
         typeof policyRevision !== 'number' ||
         !Number.isSafeInteger(policyRevision) ||
-        policyRevision < 0)
+        policyRevision < 0 ||
+        (accessKey !== undefined && typeof accessKey !== 'string') ||
+        (workspaceIdentity !== undefined && typeof workspaceIdentity !== 'string'))
     ) {
       response
         .writeHead(400)
@@ -214,7 +218,13 @@ const toolRoutes = {
       input.toolName,
       input.input as Record<string, unknown>,
       typeof cwd === 'string' && typeof policyRevision === 'number'
-        ? { cwd, policyRevision }
+        ? {
+            cwd,
+            policyRevision,
+            accessKey: typeof accessKey === 'string' ? accessKey : undefined,
+            workspaceIdentity:
+              typeof workspaceIdentity === 'string' ? workspaceIdentity : undefined,
+          }
         : undefined,
     );
     response.writeHead(200).end(JSON.stringify(authorization));

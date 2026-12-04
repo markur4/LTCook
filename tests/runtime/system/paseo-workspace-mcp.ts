@@ -903,6 +903,7 @@ async function exercise(
     | { command: string; nativeOutput?: boolean }
     | ManagedCodexToolInput
     | { nativeTool: 'read'; input: { path: string; offset?: number; limit?: number } }
+    | { nativeTool: 'write'; input: { path: string; content: string } }
     | {
         nativeTool: 'exec_command';
         input: { cmd: string; nativeOutput?: boolean; yield_time_ms?: number };
@@ -1143,7 +1144,6 @@ async function exerciseManagedDeliver(
           await readFile(path.join(checkout, 'native-pass-write.txt'), 'utf8'),
           'assigned',
         );
-        expectedCodexMode = undefined;
       }
       await exercise(
         agent,
@@ -1616,11 +1616,36 @@ try {
     managedPiChat,
     'managed_pi_chat_shell',
     {
-      command: `ltcook-fixture-dev-tool && test -z "\${LTCOOK_AGENT_API_TOKEN+x}" && printf pi-host > '${piOutside}'`,
+      command: `ltcook-fixture-dev-tool && test -z "\${LTCOOK_AGENT_API_TOKEN+x}" && curl -fsS '${endpoint}/models' >/dev/null && printf pi-host > '${piOutside}' && printf PI_HOST_COMMAND_OK`,
     },
-    (text) => assert.match(text, /Native exit code: 0/),
+    (text) => assert.match(text, /PI_HOST_COMMAND_OK/),
   );
   assert.equal(await readFile(piOutside, 'utf8'), 'pi-host');
+  const directPiFile = path.join(workspace, 'native-written.txt');
+  await exercise(
+    managedPiChat,
+    'managed_pi_native_write',
+    { nativeTool: 'write', input: { path: directPiFile, content: 'Managed Pi native write' } },
+    (output) => assert.match(output, /write|wrote/i),
+  );
+  assert.equal(await readFile(directPiFile, 'utf8'), 'Managed Pi native write');
+  await deliveryRuntime.execute(
+    managedPiChat.id,
+    { kind: 'user' },
+    { type: 'mode.set', mode: 'design', expectedRevision: 0 },
+  );
+  await exercise(
+    managedPiChat,
+    'managed_pi_design_write_denied',
+    { nativeTool: 'write', input: { path: directPiFile, content: 'Denied write' } },
+    (output) => assert.match(output, /preparation|approval|checkout-bound|registered/i),
+  );
+  assert.equal(await readFile(directPiFile, 'utf8'), 'Managed Pi native write');
+  await deliveryRuntime.execute(
+    managedPiChat.id,
+    { kind: 'user' },
+    { type: 'mode.set', mode: 'chat', expectedRevision: 1 },
+  );
   for (const [harness, provider] of [
     ['pi', `pi/fixture/${model}`],
     ['codex', `codex/${model}`],
@@ -1774,7 +1799,7 @@ try {
       {
         nativeTool: 'exec_command',
         input: {
-          cmd: 'ltcook-fixture-dev-tool && printf outside > ../chat-outside.txt',
+          cmd: `ltcook-fixture-dev-tool && curl -fsS '${endpoint}/models' >/dev/null && printf outside > ../chat-outside.txt`,
         },
       },
       (text) => assert.match(text, /exited with code 0/),
@@ -1800,6 +1825,19 @@ try {
       (text) => assert.match(text, /read-only file system/i),
     );
     assert.equal(await readFile(path.join(chatRoot, 'example.txt'), 'utf8'), 'regular chat');
+    await regularChat.reload();
+    await exercise(
+      regularChat,
+      'codex_design_after_resume',
+      { nativeTool: 'exec_command', input: { cmd: 'printf changed > example.txt' } },
+      (text) => assert.match(text, /read-only file system/i),
+    );
+    await deliveryRuntime.execute(
+      regularChat.id,
+      { kind: 'user' },
+      { type: 'mode.set', mode: 'chat', expectedRevision: 1 },
+    );
+    expectedCodexMode = 'chat';
     const modeClient = createHostClient(active.listen, { clientId: 'native-permissions-fixture' });
     try {
       await modeClient.connect();

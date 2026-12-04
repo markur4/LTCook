@@ -1,3 +1,4 @@
+import { paseoEvaluationEnvironment } from '../paseo-plugin/shared/evals.js';
 import { redactDiagnosticText, type Telemetry } from '../diagnostics/telemetry.js';
 import { paseoDiagnosticEvent } from '../diagnostics/paseo.js';
 import {
@@ -38,7 +39,7 @@ import { agentEnvironment } from './native-policy.js';
 import { configurePiExtensions } from './pi-settings.js';
 import { isWithin } from '../path-containment.js';
 import { PASEO_EVAL_READ_ONLY_TOOLS } from '../guidance-api/index.js';
-import { paseoEvaluationEnvironment, workspaceDiscoveryGuidance } from './native-guidance.js';
+import { workspaceDiscoveryGuidance } from './native-guidance.js';
 import { memoryDispatchId } from './paseo-memory.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import {

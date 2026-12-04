@@ -1,3 +1,4 @@
+import { paseoEvaluationEnvironment } from '../paseo-plugin/shared/evals.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,
@@ -330,14 +331,6 @@ export function coreGuidanceDirectory(): string {
 export function readInspectGuidance(coreDirectory = coreGuidanceDirectory()): string {
   return readFileSync(path.join(coreDirectory, INSPECT_GUIDANCE), 'utf8').trim();
 }
-
-export const paseoEvaluationEnvironment = {
-  arm: 'LTCOOK_PASEO_EVAL_ARM',
-  capture: 'LTCOOK_PASEO_EVAL_CAPTURE',
-  education: 'LTCOOK_PASEO_EVAL_EDUCATION',
-  reference: 'LTCOOK_PASEO_EVAL_REFERENCE',
-  referenceDigest: 'LTCOOK_PASEO_EVAL_REFERENCE_DIGEST',
-} as const;
 
 export function readPaseoInstructionEvaluation() {
   const arm = process.env[paseoEvaluationEnvironment.arm];

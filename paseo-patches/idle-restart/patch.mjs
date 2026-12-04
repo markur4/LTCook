@@ -82,6 +82,8 @@ function patchCodex(source, options) {
       anchor,
       `${declaration}
         const ltcookPolicy = await readWorkflowPolicy(launchContext?.agentId, ${cwd}, "${operation}");
+        if (launchContext?.agentId && !ltcookPolicy)
+            throw new Error("This Codex conversation has no managed binding. Start a new managed conversation.");
         const goalsEnabled = !ltcookPolicy && await this.resolveGoalsEnabled();`,
     );
     updated = replaceOnce(
@@ -248,6 +250,11 @@ function patchAgentManager(source, options) {
     source,
     '            reason: "create",\n            purpose: "interactive",',
     '            reason: ltcookOpenReason,\n            purpose: "interactive",',
+  );
+  source = replaceOnce(
+    source,
+    '        await this.deleteAgentState(resolvedAgentId);\n        const { storedConfig',
+    '        if (ltcookOpenReason === "create" || !["pi", "codex"].includes(config.provider))\n            await this.deleteAgentState(resolvedAgentId);\n        const { storedConfig',
   );
   source = replaceOnce(
     source,

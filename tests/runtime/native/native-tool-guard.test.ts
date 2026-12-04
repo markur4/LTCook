@@ -220,6 +220,8 @@ test.skipIf(process.platform !== 'linux')(
     let mode = 'design';
     let aborted = 0;
     let workspaceRoot = cwd;
+    let access: 'read-only' | 'full-access' = 'read-only';
+    const admissions: string[] = [];
     const server = Bun.serve({
       port: 0,
       fetch: async (request) => {
@@ -232,11 +234,13 @@ test.skipIf(process.platform !== 'linux')(
           return Response.json({});
         }
         if (resource === '/v1/workflow/native-policy') {
-          expect(await request.json()).toMatchObject({
+          const requestBody = (await request.json()) as { admission?: { action: string } };
+          expect(requestBody).toMatchObject({
             operation: 'turn',
             nativeAgentId: 'native',
             workspaceRoot: cwd,
           });
+          if (requestBody.admission) admissions.push(requestBody.admission.action);
           return failure
             ? new Response('Unavailable', { status: 503 })
             : Response.json({
@@ -246,8 +250,8 @@ test.skipIf(process.platform !== 'linux')(
                 revision,
                 mode,
                 workspaceIdentity: 'fixture',
-                access: { kind: 'read-only' },
-                accessKey: 'read-only',
+                access: { kind: access },
+                accessKey: access,
                 reason: 'Fixture permits bounded investigation.',
                 guidance: `Current Mode is ${mode}.`,
               });
@@ -377,6 +381,22 @@ test.skipIf(process.platform !== 'linux')(
       expect(await startTurn()).toBeUndefined();
       expect(aborted).toBe(1);
       expect(await call('read', { path: 'Plan.md' })).toMatchObject({ block: true });
+      await handlers.get('agent_settled')![0]!({}, ctx);
+      failure = false;
+      allowed = true;
+      access = 'full-access';
+      mode = 'chat';
+      revision++;
+      let output = '';
+      await expect(
+        shell.operations.exec('test -z "${LTCOOK_AGENT_API_TOKEN+x}" && printf user-shell', cwd, {
+          onData: (data) => {
+            output += data.toString();
+          },
+        }),
+      ).resolves.toEqual({ exitCode: 0 });
+      expect(output).toBe('user-shell');
+      expect(admissions).toEqual(['admit', 'settle']);
     } finally {
       server.stop(true);
     }
