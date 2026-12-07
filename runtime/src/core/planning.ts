@@ -732,7 +732,7 @@ export class PlanningWorkflow {
           ...record,
           preparationCheckout: checkout,
           validationPaths,
-          preparationOnly: false,
+          ...(continuationId && { preparationOnly: false }),
         };
         const commit = () => {
           this.save(authorized);
@@ -1016,9 +1016,9 @@ export class PlanningWorkflow {
   }
   async resumeContinuation(session: Session, planId: string): Promise<PlanningRecord> {
     let record = this.get(session.id, planId);
-    if (record.stage === 'preparing' && !record.preparationOnly) {
+    if (record.stage === 'preparing') {
       const prepared = await this.prepare(session, record);
-      record = this.save({ ...prepared, stage: 'prefill' });
+      record = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
       this.registerMandatoryDecisions(record);
     }
     if (record.stage === 'prefill') await this.advance(session, record);

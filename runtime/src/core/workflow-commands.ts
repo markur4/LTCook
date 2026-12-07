@@ -381,6 +381,12 @@ export function createWorkflowCommands(
         const target = command.goal ? stockModes.goal : noMode;
         if (actor.kind === 'user' && before.mode !== target) {
           if (planning.get(session.id, command.planId).stage === 'awaiting-approval') {
+            await deps.requireModeIdle(session);
+            if (readSessionMode(store, session.id).revision !== before.revision)
+              throw new CommandRejectedError(
+                'state-conflict',
+                'Session Mode changed. Refresh the Session before retrying approval.',
+              );
             const goal = goals.active(session.id);
             if (
               before.mode === stockModes.goal &&
@@ -391,12 +397,6 @@ export function createWorkflowCommands(
               throw new CommandRejectedError(
                 'state-conflict',
                 'Pause the active Goal before approving a standalone Plan',
-              );
-            await deps.requireModeIdle(session);
-            if (readSessionMode(store, session.id).revision !== before.revision)
-              throw new CommandRejectedError(
-                'state-conflict',
-                'Session Mode changed. Refresh the Session before retrying approval.',
               );
           }
         }

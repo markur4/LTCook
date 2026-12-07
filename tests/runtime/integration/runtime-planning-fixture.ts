@@ -223,7 +223,10 @@ export function approval(f: Awaited<ReturnType<typeof fixture>>) {
   };
 }
 export async function answerMandatory(f: Awaited<ReturnType<typeof fixture>>) {
-  for (const decision of f.runtime.snapshot(f.snapshot.session.id).decisions)
+  const decisions = f.runtime
+    .snapshot(f.snapshot.session.id)
+    .decisions.filter(({ planId }) => planId === f.plan.id);
+  for (const decision of decisions)
     await f.runtime.execute(
       f.snapshot.session.id,
       { kind: 'user' },
