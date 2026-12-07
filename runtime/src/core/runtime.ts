@@ -331,10 +331,8 @@ export class RuntimeController implements RuntimeControllerContract {
       },
       selectPreparationMode: async (session, mode, verify, commitPreparation) => {
         const selected = readSessionMode(this.store, session.id);
-        if (
-          selected.mode === stockModes.goal &&
-          this.goals.active(session.id)?.status === 'preparing'
-        ) {
+        const goal = selected.mode === stockModes.goal ? this.goals.active(session.id) : undefined;
+        if (goal?.status === 'preparing') {
           verify?.();
           return changeSessionMode(
             this.store,
@@ -344,6 +342,11 @@ export class RuntimeController implements RuntimeControllerContract {
             commitPreparation,
           );
         }
+        if (goal?.approvedLink && ['pursuing', 'blocked', 'pausing'].includes(goal.status))
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Pause the active Goal before preparing another Plan',
+          );
         return this.selectSessionMode(session, mode, selected.revision, verify, commitPreparation);
       },
       assertGoalAvailable: (session, goalId, planId) => {
