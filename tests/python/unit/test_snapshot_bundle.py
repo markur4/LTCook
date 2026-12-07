@@ -52,6 +52,23 @@ def _committed_project(root: Path) -> str:
         "containers/compose.yaml": "services: {}\n",
         "paseo-patches/build-check.js": "// snapshot update notice\n",
     }
+    declarations["modules/modes/test-mode/package.json"] = json.dumps(
+        {
+            "name": "@ltcook/test-mode",
+            "ltcookMode": {
+                "apiVersion": 1,
+                "id": "test-mode",
+                "name": "Test Mode",
+                "guidance": "guidance.md",
+                "skills": [],
+                "templates": [],
+                "actions": [],
+            },
+        }
+    )
+    declarations["modules/modes/test-mode/guidance.md"] = (
+        "Use the installed Test Mode guidance.\n"
+    )
     for team in ("default", "default-minimal"):
         declarations[f"teams/{team}/package.json"] = '{"name":"' + team + '"}'
         declarations[f"teams/{team}/resources/rules.md"] = f"{team} rules\n"
@@ -148,11 +165,8 @@ with patch.dict(os.environ, {'LTCOOK_BROWSER_ENABLED': 'false', 'LTCOOK_SERVICE_
 """
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux native payload contract.")
-def test_finished_snapshot_wheel_initializes_compiled_assets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Exercise the final SDK snapshot rather than the pre-cleanup export tree.
+def _initialize_snapshot_wheel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Build and install an offline snapshot wheel and check the deployed payload.
 
     :param tmp_path: Isolated repository, package build, and deployment workspace.
     :param monkeypatch: Replace Bun calls with the prepared offline fixture.
@@ -313,3 +327,33 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
     assert runtime["node_version"] == "26.13.1"
     assert runtime["browser_available"] is False
     assert services["connection"] == "direct"
+
+    return deployment
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux native payload contract.")
+def test_finished_snapshot_wheel_initializes_compiled_assets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the final SDK snapshot rather than the pre-cleanup export tree."""
+    _initialize_snapshot_wheel(tmp_path, monkeypatch)
+
+
+@pytest.mark.system
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux native payload contract.")
+def test_installed_mode_is_selectable_through_the_runtime_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise a contributed package from the clean deployed app through Core."""
+    bun = shutil.which(os.environ.get("BUN", "bun"))
+    assert bun, "Run the locked repository setup before checking an installed Mode"
+    deployment = _initialize_snapshot_wheel(tmp_path, monkeypatch)
+    selected = subprocess.run(
+        [bun, "tests/runtime/system/installed-mode-catalog.ts", str(deployment)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert selected.returncode == 0, selected.stdout + selected.stderr
