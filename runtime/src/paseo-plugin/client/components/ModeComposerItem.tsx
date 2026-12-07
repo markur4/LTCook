@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { modeDocument, stockModes } from '../../shared/mode-selection.js';
 import { View } from 'react-native';
 import {
   useAgent,
@@ -21,13 +22,6 @@ import {
 import { TASKS_PANEL_ID } from '../explorer-panels';
 import { useOpenWorkingFile, type WorkingFileNavigation } from '../screens/WorkflowDocument';
 
-export const workflowModeLabels = {
-  chat: 'Chat',
-  design: 'Design',
-  plan: 'Plan',
-  goal: 'Goal',
-} as const;
-
 export const workflowGoalLabels = {
   preparing: 'Preparing Goal',
   pursuing: 'Pursuing Goal',
@@ -38,19 +32,11 @@ export const workflowGoalLabels = {
   abandoned: 'Goal abandoned',
 } as const;
 
-const modeColors = {
-  chat: '#94a3b8',
+const documentColors = {
   design: '#a78bfa',
   plan: '#38bdf8',
   goal: '#34d399',
 } as const;
-
-export const modeOptions = [
-  { value: 'chat', label: 'Chat' },
-  { value: 'design', label: 'Design' },
-  { value: 'plan', label: 'Plan' },
-  { value: 'goal', label: 'Goal' },
-] as const;
 
 /** Scope callers by native agent ID with a React key. Keep streamed confirmations ahead of RPC replies. */
 export function useWorkflowState(agentId: string) {
@@ -145,9 +131,12 @@ function ModeControls({
   const mode = snapshot?.sessionMode.mode;
   const openWorking = useOpenWorkingFile(openFileAtRange, workspaceId);
   const opened = useRef<string | undefined>(undefined);
-  const document = mode === 'chat' ? undefined : mode;
-  const goalId = mode === 'goal' ? snapshot?.goal?.id : undefined;
-  const planId = mode === 'goal' ? snapshot?.goal?.planId : snapshot?.workflow?.planId;
+  const modes = snapshot?.modeCatalog;
+  const selectedMode = modes?.find(({ id }) => id === mode);
+  const label = selectedMode?.name ?? `${mode} (unavailable)`;
+  const document = selectedMode && modeDocument(selectedMode.id);
+  const goalId = mode === stockModes.goal ? snapshot?.goal?.id : undefined;
+  const planId = mode === stockModes.goal ? snapshot?.goal?.planId : snapshot?.workflow?.planId;
   const sessionId = snapshot?.sessionId;
   const modeRevision = snapshot?.sessionMode.revision;
   const documentLink = document ? snapshot?.workflow?.documents[document]?.kind : undefined;
@@ -173,79 +162,89 @@ function ModeControls({
   const canShowMode = mode !== undefined;
   const modeRegistration = useRef<ReturnType<typeof client.addComposerPill> | undefined>(undefined);
   const modeButton = useRef<PluginButton | undefined>(undefined);
-  modeButton.current = mode && {
-    title: `LTCook Mode: ${workflowModeLabels[mode]}`,
-    label: workflowModeLabels[mode],
-    icon: () => (
-      <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: modeColors[mode] }} />
-    ),
-    disabled: state.busy || state.stale,
-    behavior: {
-      kind: 'menu',
-      items: [
-        ...modeOptions.map(
-          ({ value, label }) =>
-            ({
-              kind: 'item',
-              id: value,
-              title: label,
-              disabled:
-                value === mode &&
-                ((mode !== 'design' && mode !== 'plan') ||
-                  !!(snapshot?.workflow && snapshot.workflow.mode !== 'complete')),
-              behavior: {
-                kind: 'action',
-                onPress: async () => {
-                  const active = current.current.snapshot;
-                  if (active?.leaderAgentId !== agentId) return;
-                  await current.current.send(
-                    value === 'plan' && active.canContinue && active.workflow
-                      ? { type: 'planning.continue', planId: active.workflow.planId }
-                      : {
-                          type: 'mode.set',
-                          mode: value,
-                          expectedRevision: active.sessionMode.revision,
+  modeButton.current =
+    mode !== undefined && modes
+      ? {
+          title: `LTCook Mode: ${label}`,
+          label,
+          icon: () => (
+            <View
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: 5,
+                backgroundColor: document ? documentColors[document] : '#94a3b8',
+              }}
+            />
+          ),
+          disabled: state.busy || state.stale,
+          behavior: {
+            kind: 'menu',
+            items: [
+              ...modes.map(
+                ({ id, name }) =>
+                  ({
+                    kind: 'item',
+                    id,
+                    title: name,
+                    disabled:
+                      id === mode &&
+                      ((mode !== stockModes.design && mode !== stockModes.plan) ||
+                        !!(snapshot?.workflow && snapshot.workflow.mode !== 'complete')),
+                    behavior: {
+                      kind: 'action',
+                      onPress: async () => {
+                        const active = current.current.snapshot;
+                        if (active?.leaderAgentId !== agentId) return;
+                        await current.current.send(
+                          id === stockModes.plan && active.canContinue && active.workflow
+                            ? { type: 'planning.continue', planId: active.workflow.planId }
+                            : {
+                                type: 'mode.set',
+                                mode: id,
+                                expectedRevision: active.sessionMode.revision,
+                              },
+                          withWorkingFilesSaved,
+                        );
+                      },
+                    },
+                  }) as const,
+              ),
+              ...(codex
+                ? [
+                    {
+                      kind: 'item',
+                      id: 'codex-permissions',
+                      title: 'Codex permission details',
+                      behavior: {
+                        kind: 'action',
+                        onPress: async () => {
+                          try {
+                            const { observed, turnRequest } = await readPermissions({ agentId });
+                            const access = current.current.snapshot?.nativeAccess;
+                            toast.show(
+                              [
+                                access?.reason,
+                                observed &&
+                                  `Confirmed at thread ${observed.source} · policy ${observed.policy ?? 'unknown'} · reviewer ${observed.reviewer ?? 'unknown'} · sandbox ${observed.sandbox ?? 'unknown'} · profile ${observed.profile ?? 'unknown'}`,
+                                turnRequest &&
+                                  `Turn request · policy ${turnRequest.policy ?? 'unknown'} · reviewer ${turnRequest.reviewer ?? 'unknown'} · profile ${turnRequest.profile ?? 'unknown'}`,
+                              ]
+                                .filter(Boolean)
+                                .join('\n') || 'Codex permissions are unknown.',
+                            );
+                          } catch {
+                            toast.error('Codex permission details are unavailable.');
+                          }
                         },
-                    withWorkingFilesSaved,
-                  );
-                },
-              },
-            }) as const,
-        ),
-        ...(codex
-          ? [
-              {
-                kind: 'item',
-                id: 'codex-permissions',
-                title: 'Codex permission details',
-                behavior: {
-                  kind: 'action',
-                  onPress: async () => {
-                    try {
-                      const { observed, turnRequest } = await readPermissions({ agentId });
-                      const access = current.current.snapshot?.nativeAccess;
-                      toast.show(
-                        [
-                          access?.reason,
-                          observed &&
-                            `Confirmed at thread ${observed.source} · policy ${observed.policy ?? 'unknown'} · reviewer ${observed.reviewer ?? 'unknown'} · sandbox ${observed.sandbox ?? 'unknown'} · profile ${observed.profile ?? 'unknown'}`,
-                          turnRequest &&
-                            `Turn request · policy ${turnRequest.policy ?? 'unknown'} · reviewer ${turnRequest.reviewer ?? 'unknown'} · profile ${turnRequest.profile ?? 'unknown'}`,
-                        ]
-                          .filter(Boolean)
-                          .join('\n') || 'Codex permissions are unknown.',
-                      );
-                    } catch {
-                      toast.error('Codex permission details are unavailable.');
-                    }
-                  },
-                },
-              } as const,
-            ]
-          : []),
-      ],
-    },
-  };
+                      },
+                    } as const,
+                  ]
+                : []),
+            ],
+          },
+        }
+      : undefined;
   useEffect(() => {
     if (!canShowMode || !modeButton.current) return;
     try {
@@ -266,7 +265,7 @@ function ModeControls({
   }, [agentId, canShowMode, client, workspaceId]);
   useEffect(() => {
     if (modeButton.current) modeRegistration.current?.update(modeButton.current);
-  }, [mode, state.busy, state.stale]);
+  }, [mode, modes, snapshot?.workflow, state.busy, state.stale]);
   useEffect(() => {
     if (state.error) toast.error(state.error);
   }, [state.error, toast]);
@@ -301,7 +300,7 @@ function ModeControls({
   }, [agentId, client, goalLabel, workspaceId]);
 
   const continuePlanId =
-    mode === 'design' && snapshot?.canContinue ? snapshot.workflow?.planId : undefined;
+    mode === stockModes.design && snapshot?.canContinue ? snapshot.workflow?.planId : undefined;
   useEffect(() => {
     if (!continuePlanId || state.stale) return;
     const pill = client.addComposerPill({

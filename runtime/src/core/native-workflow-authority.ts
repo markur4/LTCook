@@ -19,9 +19,12 @@ import { repositoryWorkspaceIdentity } from '../repository/workspace.js';
 import { bugHunterTeamId } from '../services/bughunter-team.js';
 import { canonicalWorkspace } from './workspace.js';
 import { taskGateBlockers } from './task-gates.js';
+import { noMode } from '../mode-api/index.js';
+import type { ModeRegistry } from '../integrations/mode-loader.js';
 import { readSessionMode, sessionModeGuidance } from './workflow-mode.js';
 
 interface NativeWorkflowDependencies {
+  modes: ModeRegistry;
   stateDirectory?: string;
   evaluationSessionId?: string;
   session(sessionId: string): Session;
@@ -266,7 +269,7 @@ export class NativeWorkflowAuthority {
           ? JSON.stringify([access.kind, access.assignmentId, access.attempt])
           : access.kind,
       reason,
-      guidance: sessionModeGuidance(sessionMode.mode, access.kind),
+      guidance: sessionModeGuidance(this.dependencies.modes, sessionMode.mode, access.kind),
     });
     if (!binding) {
       if (input.operation !== 'create' || launch?.workspaceRoot !== workspaceRoot)
@@ -330,7 +333,7 @@ export class NativeWorkflowAuthority {
       }
       return grant({ kind: 'read-only' }, 'A current approved checkout-bound Task is required');
     }
-    if (sessionMode.mode !== 'chat' || binding.memberKey !== this.dependencies.leaderKey(session))
+    if (sessionMode.mode !== noMode || binding.memberKey !== this.dependencies.leaderKey(session))
       return grant({ kind: 'read-only' }, 'This LTCook Mode or role grants bounded investigation');
     if (this.dependencies.checkoutClaimed(workspaceRoot))
       return grant({ kind: 'read-only' }, 'A managed workflow has claimed this checkout');

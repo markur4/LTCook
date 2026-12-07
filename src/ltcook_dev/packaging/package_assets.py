@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT_DECLARATIONS = ("package.json", "package-lock.json", ".node-version")
+STOCK_MODES = frozenset({"ltcook-design", "ltcook-plan", "ltcook-goal"})
 REQUIRED_RUNTIME_ENTRIES = (
     "dist/main.js",
     "dist/paseo-idle-restart/register.mjs",
@@ -29,10 +30,12 @@ REQUIRED_RUNTIME_ENTRIES = (
     "resources/evals/verify.cjs",
     "dist/integrations/pi-rpc.js",
     "dist/team-api/index.js",
+    "dist/mode-api/index.js",
     "dist/guidance-api/index.js",
     "dist/workflow-api/index.js",
 )
 REQUIRED_CONTRACT_ASSETS = (
+    "runtime/src/paseo-plugin/shared/mode-selection.ts",
     "runtime/src/models/contracts/package.json",
     "runtime/src/models/contracts/index.ts",
     "runtime/src/models/contracts/token-estimation.ts",
@@ -59,6 +62,7 @@ REQUIRED_PASEO_PLUGIN_ASSETS = (
     "shared/catalog.ts",
     "shared/instruction-audit.ts",
     "shared/team-catalog.ts",
+    "shared/mode-selection.ts",
     "shared/panel-snapshot.ts",
     "shared/panel-details.ts",
     "shared/view-model.ts",
@@ -115,6 +119,56 @@ def _team_packages(root: Path) -> tuple[Path, ...]:
     if not packages:
         raise ValueError("Production bundle requires at least one local Team package.")
     return tuple(packages)
+
+
+def _mode_resources(package: str, declaration: bytes) -> tuple[str, ...]:
+    """List the package-owned resources that must survive staging and installation."""
+    try:
+        mode = json.loads(declaration)["ltcookMode"]
+        if mode["id"] != package:
+            raise ValueError("Mode ID must match its directory")
+        skills, templates = mode["skills"], mode["templates"]
+        if not isinstance(skills, list) or not isinstance(templates, list):
+            raise TypeError("Mode skills and templates must be lists")
+        resources = (mode["guidance"], *skills, *templates)
+        for resource in resources:
+            if (
+                not isinstance(resource, str)
+                or "\\" in resource
+                or any(part in ("", ".", "..") for part in resource.split("/"))
+            ):
+                raise ValueError(
+                    "Mode resources must use paths relative to their package"
+                )
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Invalid Mode package {package}: {error}") from error
+    return tuple(dict.fromkeys(("package.json", *resources)))
+
+
+def _stage_modes(root: Path, staging: Path) -> None:
+    directory = root / "modules/modes"
+    _no_links(directory)
+    packages: set[str] = set()
+    for source in sorted(directory.iterdir()):
+        _no_links(source)
+        if not source.is_dir():
+            continue
+        manifest = source / "package.json"
+        _no_links(manifest)
+        target = staging / source.relative_to(root)
+        for resource in _mode_resources(source.name, manifest.read_bytes()):
+            asset = source / resource
+            _no_links(asset)
+            if not asset.is_file():
+                raise FileNotFoundError(
+                    f"Missing Mode resource: {source.name}/{resource}"
+                )
+            output = target / resource
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(asset, output)
+        packages.add(source.name)
+    if missing := STOCK_MODES - packages:
+        raise ValueError(f"Missing stock Mode packages: {', '.join(sorted(missing))}")
 
 
 def _stage_web_build(root: Path, staging: Path) -> None:
@@ -235,7 +289,7 @@ def stage_assets(root: Path, destination: Path) -> tuple[Path, ...]:
             shutil.copyfile(root / declaration, staging / declaration)
         shutil.copyfile(runtime_manifest, staging / "runtime/package.json")
         _copy_tree(root / "runtime/dist", staging / "runtime/dist", required=True)
-        for boundary in ("team-api", "guidance-api", "workflow-api"):
+        for boundary in ("team-api", "mode-api", "guidance-api", "workflow-api"):
             _copy_tree(
                 root / "runtime/src" / boundary,
                 staging / "runtime/src" / boundary,
@@ -248,6 +302,7 @@ def stage_assets(root: Path, destination: Path) -> tuple[Path, ...]:
         _copy_tree(
             root / "runtime/resources", staging / "runtime/resources", required=True
         )
+        _stage_modes(root, staging)
         _stage_web_build(root, staging)
         launcher = staging / "runtime/dist/integrations/pi-rpc.js"
         launcher.chmod(launcher.stat().st_mode | 0o111)
@@ -297,7 +352,7 @@ def validate_bundle(archive: Path) -> tuple[str, ...]:
         "runtime/package.json",
         *(
             f"runtime/src/{boundary}/index.ts"
-            for boundary in ("team-api", "guidance-api", "workflow-api")
+            for boundary in ("team-api", "mode-api", "guidance-api", "workflow-api")
         ),
         "runtime/src/workflow-api/commands.ts",
         *(f"runtime/{entry}" for entry in REQUIRED_RUNTIME_ENTRIES),
@@ -366,6 +421,29 @@ def validate_bundle(archive: Path) -> tuple[str, ...]:
                         )
                 if f"teams/{team}/package.json" not in names:
                     raise ValueError("Production bundle is missing a team declaration.")
+            mode_prefix = "modules/modes/"
+            modes = {
+                parts[2]
+                for name in names
+                if name.startswith(mode_prefix)
+                and len(parts := PurePosixPath(name).parts) >= 4
+            }
+            if missing := STOCK_MODES - modes:
+                raise ValueError(
+                    f"Missing stock Mode packages: {', '.join(sorted(missing))}"
+                )
+            for mode in sorted(modes):
+                root = f"{mode_prefix}{mode}/"
+                manifest = f"{root}package.json"
+                if manifest not in names:
+                    raise ValueError(
+                        f"Production bundle is missing the Mode declaration: {mode}"
+                    )
+                for resource in _mode_resources(mode, source.read(manifest)):
+                    if f"{root}{resource}" not in names:
+                        raise ValueError(
+                            f"Production bundle is missing a Mode resource: {mode}/{resource}"
+                        )
             if source.read(".ltcook-bundle") != b"ltcook\n":
                 raise ValueError("Production bundle ownership marker does not match.")
     except (OSError, zipfile.BadZipFile) as error:

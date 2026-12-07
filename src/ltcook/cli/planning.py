@@ -151,7 +151,10 @@ def start_design(
 def mode(
     session: Session,
     selected: Annotated[
-        str | None, typer.Option("--set", help="Select Chat, Design, Plan or Goal.")
+        str | None,
+        typer.Option(
+            "--set", help="Select a Mode by ID (see the current Mode catalog)."
+        ),
     ] = None,
     revision: Annotated[int | None, typer.Option("--expected-revision", min=0)] = None,
 ) -> None:

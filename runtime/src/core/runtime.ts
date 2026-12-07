@@ -13,6 +13,8 @@ import {
   inspectPassWorktree,
   worktreeIncarnation,
 } from '../integrations/pass-worktree-preparation.js';
+import { ModeRegistry } from '../integrations/mode-loader.js';
+import { canonicalModeId, modeDocument, noMode, stockModes } from '../mode-api/index.js';
 import { TeamRegistry } from '../integrations/team-loader.js';
 import { approvedPlanComplete, PlanningWorkflow } from './planning.js';
 import { ManagedCheckout } from './managed-checkout.js';
@@ -114,6 +116,7 @@ type RuntimeOptions = {
   databasePath: string;
   team?: TeamPackage;
   teams?: TeamRegistry;
+  modes?: ModeRegistry;
   agents: AgentBackend;
   stateDirectory?: string;
   ried?: RiedService;
@@ -140,6 +143,7 @@ export function createRuntime(options: RuntimeOptions): RuntimeController {
 
 export class RuntimeController implements RuntimeControllerContract {
   private readonly store: CoordinationStore;
+  private readonly modes: ModeRegistry;
   private readonly checkouts: ManagedCheckout;
   private readonly executionHandoffs = new Map<string, Promise<void>>();
   private readonly publication: WorkflowPublication;
@@ -175,6 +179,7 @@ export class RuntimeController implements RuntimeControllerContract {
   private readonly bugFixExecutions = new Map<string, BugFixExecution>();
   constructor(private readonly options: RuntimeOptions) {
     this.defaultTeam = options.team;
+    this.modes = options.modes ?? ModeRegistry.load();
     this.teams = options.teams ?? new TeamRegistry(options.team ? [options.team] : []);
     this.evaluationSessionId = options.evaluation?.sessionId;
     this.evaluationToolBudget = options.evaluation?.toolBudget ?? 64;
@@ -194,6 +199,7 @@ export class RuntimeController implements RuntimeControllerContract {
       emit: (event) => this.emit(event),
     });
     this.nativeAuthority = new NativeWorkflowAuthority(this.store, {
+      modes: this.modes,
       stateDirectory: options.stateDirectory,
       evaluationSessionId: this.evaluationSessionId,
       session: (id) => this.session(id),
@@ -281,7 +287,10 @@ export class RuntimeController implements RuntimeControllerContract {
       },
       selectPreparationMode: async (session, mode, verify) => {
         const selected = readSessionMode(this.store, session.id);
-        if (selected.mode === 'goal' && this.goals.active(session.id)?.status === 'preparing') {
+        if (
+          selected.mode === stockModes.goal &&
+          this.goals.active(session.id)?.status === 'preparing'
+        ) {
           verify?.();
           return selected;
         }
@@ -319,7 +328,7 @@ export class RuntimeController implements RuntimeControllerContract {
         return () => {
           this.goals.commitStart(next);
           const current = readSessionMode(this.store, session.id);
-          changeSessionMode(this.store, session.id, 'goal', current.revision);
+          changeSessionMode(this.store, session.id, stockModes.goal, current.revision);
         };
       },
       verifyApprovedGoal: (session, plan, approval) => {
@@ -528,6 +537,7 @@ export class RuntimeController implements RuntimeControllerContract {
           memoryContext: (agentId) => this.memoryContext(agentId),
         }),
         ...createWorkflowCommands({
+          modes: this.modes,
           store: this.store,
           goals: this.goals,
           planning: this.planning,
@@ -763,7 +773,7 @@ export class RuntimeController implements RuntimeControllerContract {
       if (
         goal?.approvedLink &&
         (goal.status === 'pausing' || goal.status === 'paused') &&
-        readSessionMode(this.store, sessionId).mode === 'goal' &&
+        readSessionMode(this.store, sessionId).mode === stockModes.goal &&
         !this.nativeAuthority.isCurrentPrompt(sessionId, input.nativeAgentId, input.admission.id)
       )
         throw new CommandRejectedError(
@@ -804,8 +814,9 @@ export class RuntimeController implements RuntimeControllerContract {
       'passId' in binding
         ? document === 'tasks' &&
           path.dirname(file) === path.join(binding.workspaceRoot, 'agents/draft-pr')
-        : document === policy.mode ||
-          (document === 'tasks' && ['goal', 'plan'].includes(policy.mode)),
+        : document === modeDocument(policy.mode) ||
+          (document === 'tasks' &&
+            [stockModes.goal, stockModes.plan].some((id) => id === policy.mode)),
     );
     if (input.admission.action === 'acknowledge-documents') {
       if (
@@ -833,7 +844,7 @@ export class RuntimeController implements RuntimeControllerContract {
     const policy = this.nativeWorkflowPolicy({ nativeAgentId, workspaceRoot, operation: 'turn' });
     if (!policy.managed || !path.isAbsolute(file) || path.normalize(file) !== file)
       throw new Error('A managed, canonical document path is required');
-    if (policy.mode === 'chat')
+    if (policy.mode === noMode)
       throw new Error('Select a preparation Mode to edit registered workflow documents');
     const session = this.session(policy.sessionId);
     const auth = this.authorizeWorkspaceTool(policy.sessionId, nativeAgentId, 'edit', {
@@ -1892,7 +1903,7 @@ Task to register: ${input.description}`,
     return Boolean(
       goal.approvedLink &&
       plan &&
-      readSessionMode(this.store, sessionId).mode === 'goal' &&
+      readSessionMode(this.store, sessionId).mode === stockModes.goal &&
       goal.approvedLink.revision === plan.revision &&
       ['pursuing', 'blocked'].includes(goal.status) &&
       this.goalPassDecision(goal, plan, passId) === 'ready',
@@ -2009,7 +2020,7 @@ Task to register: ${input.description}`,
     }
     const selected = readSessionMode(this.store, session.id);
     let active: GoalRecord | undefined;
-    await this.selectSessionMode(session, 'goal', selected.revision, () => {
+    await this.selectSessionMode(session, stockModes.goal, selected.revision, () => {
       if (
         Array.from(this.editorSaves.values()).includes(session.id) ||
         this.documentEdits.hasInterruptedSave(session.id, this.activeWorkingDocuments(session.id))
@@ -2065,7 +2076,7 @@ Task to register: ${input.description}`,
         )
           return;
         const selected = readSessionMode(this.store, session.id);
-        if (goal.requestedMode && selected.mode === 'goal') {
+        if (goal.requestedMode && selected.mode === stockModes.goal) {
           changeSessionMode(this.store, session.id, goal.requestedMode, selected.revision);
           this.emit({ type: 'workflow.mode.changed', sessionId: session.id });
         }
@@ -2316,6 +2327,7 @@ Task to register: ${input.description}`,
     return {
       ...snapshot,
       sessionMode: readSessionMode(this.store, sessionId),
+      modeCatalog: this.modes.catalog(),
       goal: this.goals.latest(sessionId),
       ...(workflow ? { workflow } : {}),
     };
@@ -2401,8 +2413,11 @@ Task to register: ${input.description}`,
       return 'Reconnect to the managed Session to edit this file.';
     const current = readSessionMode(this.store, session.id).mode;
     if (
-      current !== document.document &&
-      !(document.document === 'tasks' && ['plan', 'goal'].includes(current))
+      modeDocument(current) !== document.document &&
+      !(
+        document.document === 'tasks' &&
+        (current === stockModes.plan || current === stockModes.goal)
+      )
     )
       return 'Select the Mode that owns this working document to edit it.';
     const snapshot = this.snapshot(session.id).workflow;
@@ -2734,24 +2749,27 @@ Task to register: ${input.description}`,
 
   private async selectSessionMode(
     session: Session,
-    mode: SessionMode,
+    requestedMode: SessionMode,
     expectedRevision: number,
     verify?: () => void,
   ) {
+    const mode = canonicalModeId(requestedMode);
     const current = readSessionMode(this.store, session.id);
     if (current.revision !== expectedRevision)
       throw new CommandRejectedError(
         'state-conflict',
         'Session Mode changed. Refresh the Session before retrying.',
       );
+    if (mode !== noMode && !this.modes.get(mode))
+      throw new CommandRejectedError('invalid-request', `Mode is unavailable: ${mode}`);
     const active = this.goals.active(session.id);
     if (
-      current.mode === 'goal' &&
-      mode !== 'goal' &&
+      current.mode === stockModes.goal &&
+      mode !== stockModes.goal &&
       active?.approvedLink &&
       ['pursuing', 'blocked', 'pausing'].includes(active.status)
     ) {
-      if (active.requestedMode && active.requestedMode !== mode)
+      if (active.requestedMode && canonicalModeId(active.requestedMode) !== mode)
         throw new CommandRejectedError(
           'state-conflict',
           'A different Mode change is waiting for Goal work to settle',
@@ -3432,7 +3450,7 @@ Task to register: ${input.description}`,
     if (!authorization.allowed) return { allowed: false, reason: authorization.reason };
     const session = this.session(sessionId);
     if (modifiesFile && policy.access.kind !== 'checkout-write') {
-      if (policy.mode === 'chat') return { allowed: false, reason: policy.reason };
+      if (policy.mode === noMode) return { allowed: false, reason: policy.reason };
       if (
         typeof input.path !== 'string' ||
         !this.preparationFileAllowed(
@@ -3937,7 +3955,7 @@ Task to register: ${input.description}`,
     for (const { id, workspaceRoot } of this.store.listSessions()) {
       if (
         id !== event.sessionId &&
-        readSessionMode(this.store, id).mode === 'chat' &&
+        readSessionMode(this.store, id).mode === noMode &&
         paths.some((checkout) => workspacesOverlap(workspaceRoot, checkout))
       )
         this.onEvent({ type: 'workflow.chat-access.changed', sessionId: id });

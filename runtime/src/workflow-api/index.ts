@@ -6,6 +6,7 @@ export {
   AgentRuntimeCommandInputSchema,
   isRuntimeCommand,
 } from './commands.js';
+import type { ModeCatalogEntry } from '../mode-api/index.js';
 import type { TeamDefinition, TeamMember } from '../team-api/index.js';
 import type { GoalRecord } from '../core/goal.js';
 export type { GoalRecord } from '../core/goal.js';
@@ -404,6 +405,7 @@ export interface SessionSnapshot {
   decisions: Decision[];
   workflow?: NativeWorkflowSnapshot;
   sessionMode?: SessionModeState;
+  modeCatalog?: ModeCatalogEntry[];
   goal?: GoalRecord;
   subagentHandoffs?: SubagentHandoff[];
 }

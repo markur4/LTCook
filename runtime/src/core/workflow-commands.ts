@@ -1,3 +1,5 @@
+import type { ModeRegistry } from '../integrations/mode-loader.js';
+import { stockModes } from '../mode-api/index.js';
 import type { RuntimeCommand, RuntimeEvent, Session, SessionMode } from '../workflow-api/index.js';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type { CommandContext, CommandRoutes } from './command-dispatch.js';
@@ -17,6 +19,7 @@ type WorkflowCommandKind = Extract<
 
 interface WorkflowCommandsDependencies {
   store: CoordinationStore;
+  modes: ModeRegistry;
   goals: GoalWorkflow;
   planning: PlanningWorkflow;
   initializeSession(session: Session): Promise<void>;
@@ -103,7 +106,10 @@ export function createWorkflowCommands(
     'guidance.inspect': { run: runPlanning, effects: [] },
     'mode.show': {
       effects: [],
-      run: ({ session }) => readSessionMode(store, session.id),
+      run: ({ session }) => ({
+        ...readSessionMode(store, session.id),
+        catalog: deps.modes.catalog(),
+      }),
     },
     'mode.set': {
       async run({ session, actor, recordCommit }, command) {
@@ -144,7 +150,7 @@ export function createWorkflowCommands(
           if (command.planId) planning.get(session.id, command.planId);
           const current = readSessionMode(store, session.id);
           let registered: GoalRecord | undefined;
-          await deps.selectSessionMode(session, 'goal', current.revision, () => {
+          await deps.selectSessionMode(session, stockModes.goal, current.revision, () => {
             registered = recordStoredCommand(
               context.recordCommit,
               command.type,
@@ -177,7 +183,7 @@ export function createWorkflowCommands(
             );
           const current = readSessionMode(store, session.id);
           let active: GoalRecord | undefined;
-          await deps.selectSessionMode(session, 'goal', current.revision, () => {
+          await deps.selectSessionMode(session, stockModes.goal, current.revision, () => {
             const next = goals.prepareStart(session.id, { ...command, plan }, presented?.goal);
             active = recordStoredCommand(
               context.recordCommit,
@@ -217,7 +223,7 @@ export function createWorkflowCommands(
         if (
           command.goal &&
           actor.kind === 'user' &&
-          readSessionMode(store, session.id).mode !== 'goal' &&
+          readSessionMode(store, session.id).mode !== stockModes.goal &&
           planning.get(session.id, command.planId).stage !== 'approved' &&
           !(await deps.modeLeaderIsIdle(session))
         )

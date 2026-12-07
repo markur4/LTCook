@@ -52,7 +52,8 @@ describe('Paseo Team RPC', () => {
     const accepted = {
       sessionId: 'managed-session',
       leaderAgentId: 'leader',
-      sessionMode: { mode: 'goal', revision: 3 },
+      sessionMode: { mode: 'ltcook-goal', revision: 3 },
+      modeCatalog: [{ id: 'ltcook-goal', name: 'LTCook-Goal' }],
       workflow: {
         planId: 'active-plan',
         mode: 'preparation',

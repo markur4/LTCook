@@ -331,7 +331,7 @@ describe('Goal pursuit', () => {
       expect(after.approvals).toEqual(before.approvals);
       expect(after.passes).toEqual(before.passes);
       expect(after.goal?.status).toBe('pursuing');
-      expect(after.sessionMode?.mode).toBe('goal');
+      expect(after.sessionMode?.mode).toBe('ltcook-goal');
       await f.runtime.execute(id, user, {
         type: 'approval.create',
         scope: after.approvals[0]!.scope,
@@ -503,7 +503,7 @@ describe('Goal pursuit', () => {
         type: 'planning.continue',
         planId: f.plan.id,
       })) as typeof f.plan;
-      expect(f.runtime.snapshot(id).sessionMode.mode).toBe('goal');
+      expect(f.runtime.snapshot(id).sessionMode.mode).toBe('ltcook-goal');
       await finishStages({ ...f, plan: planning }, 'Resolved', {
         passSpecs: [
           {

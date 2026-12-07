@@ -1124,10 +1124,10 @@ Linux and a compatible Codex binary and configuration. If managed startup is
 unavailable, the creation error explains the prerequisite. The CLI remains
 available for approval when chat controls are unavailable.
 
-Use the colored Mode selector beside the chat input. Select **Design** to
-open an editable `DESIGN.md` beside the chat, then use **Continue to Plan** to
-carry that Design and checkout forward. **Tasks** shows progress, blockers,
-and links to the working documents.
+Use the **LTCook Mode** selector above the chat input. Select **LTCook-Design**
+to open an editable `DESIGN.md` beside the chat, then use **Continue to Plan**
+to carry that Design and checkout forward. Select **No Mode** for ordinary
+development. **Tasks** shows progress, blockers, and working-document links.
 
 Answer workflow questions where they appear in chat. Open **Review Plan** in
 the conversation to see the exact Plan and Pass scope before choosing

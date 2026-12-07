@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { RuntimeApi } from '../../../runtime/src/integrations/runtime-api.js';
 import { SessionActivation } from '../../../runtime/src/integrations/session-activation.js';
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,11 +15,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
+import { ModeRegistry } from '../../../runtime/src/integrations/mode-loader.js';
+import { CoordinationStore } from '../../../runtime/src/storage/coordination.js';
 import { PassScheduler } from '../../../runtime/src/core/pass-scheduler.js';
 import {
   readWorkflowDocument,
@@ -376,7 +379,7 @@ describe('authoritative planning workflow', () => {
       const { assignments, sessionMode, members } = runtime.snapshot(id);
       expect(assignments.map(({ nativeAgentId }) => nativeAgentId)).toEqual([id]);
       expect(members).toHaveLength(1);
-      expect(sessionMode?.mode).toBe('plan');
+      expect(sessionMode?.mode).toBe('ltcook-plan');
     } finally {
       await runtime.close();
     }
@@ -472,7 +475,7 @@ describe('authoritative planning workflow', () => {
     const sessionId = 'mode-session';
     try {
       const session = await runtime.openSession({ id: sessionId, workspaceRoot });
-      expect(session.sessionMode).toEqual({ mode: 'chat', revision: 0 });
+      expect(session.sessionMode).toEqual({ mode: 'no-mode', revision: 0 });
       const nativeAgentId = session.members.find((member) => member.binding)?.binding
         ?.nativeAgentId;
       if (!nativeAgentId) throw new Error('Native fixture did not bind the Session Leader');
@@ -500,12 +503,12 @@ describe('authoritative planning workflow', () => {
           { type: 'planning.continue', planId: 'missing' },
         ),
       ).rejects.toThrow('not registered');
-      expect(runtime.snapshot(sessionId).sessionMode).toEqual({ mode: 'chat', revision: 0 });
+      expect(runtime.snapshot(sessionId).sessionMode).toEqual({ mode: 'no-mode', revision: 0 });
       agents.agents.set(nativeAgentId, { id: nativeAgentId, status: 'running' });
       await expect(runtime.execute(sessionId, { kind: 'user' }, setDesign)).rejects.toThrow('idle');
       agents.agents.set(nativeAgentId, { id: nativeAgentId, status: 'ready' });
       await expect(runtime.execute(sessionId, { kind: 'user' }, setDesign)).resolves.toEqual({
-        mode: 'design',
+        mode: 'ltcook-design',
         revision: 1,
       });
       await expect(runtime.execute(sessionId, { kind: 'user' }, setDesign)).rejects.toThrow(
@@ -515,7 +518,7 @@ describe('authoritative planning workflow', () => {
         runtime.nativeWorkflowPolicy({ nativeAgentId, workspaceRoot, operation: 'turn' }),
       ).toMatchObject({
         managed: true,
-        mode: 'design',
+        mode: 'ltcook-design',
         revision: 1,
         access: { kind: 'read-only' },
       });
@@ -546,10 +549,111 @@ describe('authoritative planning workflow', () => {
     } finally {
       await runtime.close();
     }
+    const previousStore = new CoordinationStore(options.databasePath);
+    try {
+      previousStore.putRecord(sessionId, 'session-mode', {
+        id: 'mode',
+        mode: 'design',
+        revision: 1,
+      });
+    } finally {
+      previousStore.close();
+    }
     const recovered = createRuntime(options);
     try {
       const snapshot = await recovered.openSession({ id: sessionId, workspaceRoot });
-      expect(snapshot.sessionMode).toEqual({ mode: 'design', revision: 1 });
+      expect(snapshot.sessionMode).toEqual({ mode: 'ltcook-design', revision: 1 });
+    } finally {
+      await recovered.close();
+    }
+  });
+
+  test('discovers and selects a Mode contributed by an installed package', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ltcook-mode-catalog-'));
+    temporaryDirectories.push(directory);
+    const app = join(directory, 'app');
+    const modules = join(app, 'modules', 'modes');
+    cpSync(resolve(import.meta.dir, '../../../modules/modes'), modules, { recursive: true });
+    const custom = join(modules, 'test-mode');
+    mkdirSync(custom);
+    const manifest = {
+      apiVersion: 1,
+      id: 'test-mode',
+      name: 'Test Mode',
+      guidance: 'guidance.md',
+      skills: [],
+      templates: [],
+      actions: [],
+    };
+    const declare = (ltcookMode: typeof manifest) =>
+      writeFileSync(join(custom, 'package.json'), JSON.stringify({ ltcookMode }));
+    declare(manifest);
+    writeFileSync(join(custom, 'guidance.md'), 'Use the installed Test Mode guidance.');
+    const workspaceRoot = join(directory, 'workspace');
+    mkdirSync(workspaceRoot);
+    const sessionId = 'installed-mode';
+    const agents = new FakeAgents();
+    agents.agents.set(sessionId, { id: sessionId, status: 'ready', workspaceRoot });
+    const options = {
+      databasePath: join(directory, 'state.sqlite'),
+      stateDirectory: join(directory, 'state'),
+      agents,
+    };
+    const user = { kind: 'user' } as const;
+    const runtime = createRuntime({ ...options, modes: ModeRegistry.load(app) });
+    try {
+      const opened = await runtime.openSession({
+        id: sessionId,
+        leaderAgentId: sessionId,
+        workspaceRoot,
+        teamSelection: { kind: 'none' },
+      });
+      expect(opened.modeCatalog).toContainEqual({ id: 'test-mode', name: 'Test Mode' });
+      expect(opened.session.teamId).toBeNull();
+      const leaderId = opened.members.find(({ binding }) => binding?.state === 'bound')?.binding
+        ?.nativeAgentId;
+      if (!leaderId) throw new Error('Missing fixture owner');
+      await runtime.openSession({ id: sessionId, workspaceRoot });
+      await runtime.execute(sessionId, user, {
+        type: 'mode.set',
+        mode: 'test-mode',
+        expectedRevision: 0,
+      });
+      expect(
+        runtime.nativeWorkflowPolicy({ nativeAgentId: leaderId, workspaceRoot, operation: 'turn' }),
+      ).toMatchObject({
+        mode: 'test-mode',
+        guidance: expect.stringContaining('Use the installed Test Mode guidance.'),
+        access: { kind: 'read-only' },
+      });
+    } finally {
+      await runtime.close();
+    }
+
+    declare({ ...manifest, id: 'ltcook-design' });
+    expect(() => ModeRegistry.load(app)).toThrow('Duplicate Mode ID: ltcook-design');
+    declare({ ...manifest, apiVersion: 2 });
+    expect(() => ModeRegistry.load(app)).toThrow('apiVersion');
+    declare({ ...manifest, guidance: 'missing.md' });
+    expect(() => ModeRegistry.load(app)).toThrow('missing.md');
+    rmSync(custom, { recursive: true });
+
+    const recovered = createRuntime({ ...options, modes: ModeRegistry.load(app) });
+    try {
+      const reopened = await recovered.openSession({
+        id: sessionId,
+        workspaceRoot,
+        teamSelection: { kind: 'none' },
+      });
+      expect(reopened.sessionMode).toEqual({ mode: 'test-mode', revision: 1 });
+      expect(reopened.modeCatalog?.some(({ id }) => id === 'test-mode')).toBe(false);
+      await expect(
+        recovered.execute(sessionId, user, {
+          type: 'mode.set',
+          mode: 'no-mode',
+          expectedRevision: 1,
+        }),
+      ).resolves.toEqual({ mode: 'no-mode', revision: 2 });
     } finally {
       await recovered.close();
     }
@@ -687,7 +791,7 @@ describe('authoritative planning workflow', () => {
       });
       expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('claimed this checkout');
       await expect(runtime.execute(id, { kind: 'user' }, design)).resolves.toEqual({
-        mode: 'design',
+        mode: 'ltcook-design',
         revision: 1,
       });
       expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({ access: { kind: 'read-only' } });

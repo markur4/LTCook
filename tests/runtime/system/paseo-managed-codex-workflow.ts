@@ -256,7 +256,7 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
           expectedRevision: 1,
         },
       ),
-      { mode: 'plan', revision: 2 },
+      { mode: 'ltcook-plan', revision: 2 },
     );
     await agent.reload();
     const resumed = (await permissions())?.observed;
@@ -270,7 +270,7 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       'codex_managed_resume_mode',
       { command: { type: 'mode.show' } },
       (content) => {
-        assert.match(content, /"mode"\s*:\s*"plan"/);
+        assert.match(content, /"mode"\s*:\s*"ltcook-plan"/);
         assert.match(content, /"revision"\s*:\s*2/);
       },
       false,

@@ -1,0 +1,21 @@
+{
+  "name": "@ltcook/mode-goal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "ltcookMode": {
+    "apiVersion": 1,
+    "id": "ltcook-goal",
+    "name": "LTCook-Goal",
+    "guidance": "guidance.md",
+    "skills": [],
+    "templates": [
+      "templates/GOAL.md"
+    ],
+    "actions": [
+      "pause-goal",
+      "resume-goal",
+      "complete-goal"
+    ]
+  }
+}

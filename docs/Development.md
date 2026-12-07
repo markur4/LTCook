@@ -13,6 +13,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Maintainer environment](#maintainer-environment)
   - [Repository routing](#repository-routing)
     - [Paseo service navigation](#paseo-service-navigation)
+  - [Mode packages](#mode-packages)
   - [Workspace tool guidance](#workspace-tool-guidance)
     - [Tool-registration policy](#tool-registration-policy)
   - [Shared personal skill discovery](#shared-personal-skill-discovery)
@@ -320,6 +321,25 @@ Put workspace-specific trackers under **Activity → Workspace Services**.
 They inherit the active Paseo workspace and its authorized context. Service
 panels must not add workspace selectors. The Instruction Audit tracker uses
 this workspace context for its reports, controls, and source navigation.
+
+## Mode packages
+
+Add a direct directory under `modules/modes/`. Its `package.json` declares an
+`ltcookMode` manifest that follows the `ModeManifest` type exported by
+`@ltcook/runtime/mode-api`. The directory and manifest ID match. Choose a stable
+machine ID and a display name for the Paseo selector. `no-mode` and the legacy
+aliases `chat`, `design`, `plan` and `goal` are reserved.
+
+Declare the guidance file, skills under `skills/`, templates under `templates/`,
+and named workflow actions. Resource paths are relative to the package. The
+runtime discovers repository-owned packages at startup and checks their
+manifests and every declared resource. Bundle assembly stages the same packages
+and resources in the installed application. The root workspace glob includes new Mode packages. Refresh `bun.lock` and
+`package-lock.json` when adding or removing a package.
+
+Core validates authenticated selection against the active catalog and Session
+revision. Use the existing Mode selector or `ltcook planning mode` to exercise a
+package through the normal entry point.
 
 ## Workspace tool guidance
 

@@ -3,7 +3,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 
 const unavailable = 'LTCook could not establish safe managed Codex permissions.';
-const modes = new Set(['chat', 'design', 'plan', 'goal']);
+const modeIdPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const sensitiveEnvironment = [
   'LTCOOK_API_TOKEN',
   'LTCOOK_RUNTIME_USER_TOKEN',
@@ -56,7 +56,8 @@ export async function readWorkflowPolicy(nativeAgentId, workspaceRoot, operation
     policy?.managed !== true ||
     typeof policy.sessionId !== 'string' ||
     !policy.sessionId ||
-    !modes.has(policy.mode) ||
+    typeof policy.mode !== 'string' ||
+    !modeIdPattern.test(policy.mode) ||
     !Number.isSafeInteger(policy.revision) ||
     policy.revision < 0 ||
     !isAbsolute(workspaceRoot) ||
@@ -250,7 +251,11 @@ function codexReadOnly(session) {
 }
 
 function hostMcpAllowed(session, policy) {
-  return policy.mode === 'chat' && policy.access.kind === 'full-access' && !codexReadOnly(session);
+  return (
+    (policy.mode === 'no-mode' || policy.mode === 'chat') &&
+    policy.access.kind === 'full-access' &&
+    !codexReadOnly(session)
+  );
 }
 
 export async function prepareManagedCodexMcp(session) {

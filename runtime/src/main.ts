@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { SessionSnapshot } from './workflow-api/index.js';
+import { ModeRegistry } from './integrations/mode-loader.js';
 import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
@@ -198,6 +199,7 @@ async function run(): Promise<void> {
     throw new Error('LTCook runtime ownership could not be established for startup.');
   }
   const teams = await TeamRegistry.load(appRoot);
+  const modes = ModeRegistry.load(appRoot);
   const team = workspaceRoot ? teams.resolve(teamSelection) : undefined;
   await fs.mkdir(deploymentRoot, { recursive: true, mode: 0o700 });
   const canonicalDeploymentRoot = await fs.realpath(deploymentRoot);
@@ -630,6 +632,7 @@ async function run(): Promise<void> {
       ried,
       ...(team ? { team } : {}),
       teams,
+      modes,
       agents: backend,
       memory,
       invokeDelivery: (input, context) => deliver.invoke(input, context) as Promise<DeliverResult>,

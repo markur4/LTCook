@@ -52,7 +52,7 @@ export interface GoalRecord {
   approvedRevision?: string;
   skippedPassIds: string[];
   blocker?: string;
-  requestedMode?: Exclude<SessionMode, 'goal'>;
+  requestedMode?: SessionMode;
 }
 
 export interface GoalRevision {

@@ -78,7 +78,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     });
   assert.equal((await readState(agentBearer(secret, leaderId))).status, 403);
   assert.equal((await readState(secret, deployment)).status, 404);
-  assert.equal((await (await readState(secret)).json()).sessionMode?.mode, 'chat');
+  assert.equal((await (await readState(secret)).json()).sessionMode?.mode, 'no-mode');
   const waitForState = async (label: string, predicate: () => boolean) => {
     const deadline = Date.now() + 10_000;
     while (!predicate()) {
@@ -86,15 +86,15 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   };
-  const chooseMode = async (label: string, mode: 'chat' | 'design' | 'plan' | 'goal') => {
-    const selected = runtime.snapshot(leaderId).sessionMode?.mode;
-    assert(selected, 'The fixture has a confirmed Session Mode');
-    const currentLabel = selected.charAt(0).toUpperCase() + selected.slice(1);
+  const chooseMode = async (label: string, mode: string) => {
+    const { sessionMode, modeCatalog } = runtime.snapshot(leaderId);
+    const currentLabel = modeCatalog?.find(({ id }) => id === sessionMode?.mode)?.name;
+    assert(currentLabel, 'The fixture has a confirmed Session Mode');
     await clickButton(`LTCook Mode: ${currentLabel}`);
     await browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact');
     await waitForState(label, () => runtime.snapshot(leaderId).sessionMode?.mode === mode);
   };
-  await chooseMode('Goal', 'goal');
+  await chooseMode('LTCook-Goal', 'ltcook-goal');
   await openExplorerPanel('Tasks');
   await browser('wait', card);
   await clickButton('New Goal');
@@ -168,9 +168,9 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     '--fn',
     `!document.querySelector('${working}')?.textContent?.includes('User edits are pending delivery.')`,
   );
-  await chooseMode('Chat', 'chat');
+  await chooseMode('No Mode', 'no-mode');
   await browser('wait', '--text', 'Read-only working document');
-  await chooseMode('Goal', 'goal');
+  await chooseMode('LTCook-Goal', 'ltcook-goal');
   await browser('wait', '--text', 'Editable working document');
   assert.equal(
     (
@@ -185,8 +185,8 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   setStage('native-workflow-controls');
   await clickButton(leaderTitle);
   await browser('wait', card);
-  await clickButton('LTCook Mode: Goal');
-  await browser('find', 'role', 'menuitem', 'click', '--name', 'Plan', '--exact');
+  await clickButton('LTCook Mode: LTCook-Goal');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'LTCook-Plan', '--exact');
   await waitForState('assigned Plan', () => {
     const plan = runtime.snapshot(leaderId).planning[0];
     return plan?.stage === 'prefill' && !!plan.assignmentId;
@@ -510,8 +510,8 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   };
   await browser('set', 'viewport', '1440', '1000');
   await openAgent(codexId);
-  await browser('wait', '[aria-label="LTCook Mode: Chat"]');
-  await clickButton('LTCook Mode: Chat');
+  await browser('wait', '[aria-label="LTCook Mode: No Mode"]');
+  await clickButton('LTCook Mode: No Mode');
   await browser('find', 'text', 'Codex permission details', 'click', '--exact');
   await browser('wait', '--text', 'Confirmed at thread start');
   const permissions = await browser('snapshot');
@@ -522,15 +522,15 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     await browser('snapshot'),
     /(?:button|switch) "(?:Plan|Toggle plan mode)"|agent-feature-plan_mode/,
   );
-  assert.equal(runtime.snapshot(managed.session.id).sessionMode?.mode, 'chat');
+  assert.equal(runtime.snapshot(managed.session.id).sessionMode?.mode, 'no-mode');
   await browser('press', 'Escape');
-  await clickButton('LTCook Mode: Chat');
-  await browser('find', 'role', 'menuitem', 'click', '--name', 'Design', '--exact');
+  await clickButton('LTCook Mode: No Mode');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'LTCook-Design', '--exact');
   await waitForState(
     'Codex Design Mode',
-    () => runtime.snapshot(managed.session.id).sessionMode?.mode === 'design',
+    () => runtime.snapshot(managed.session.id).sessionMode?.mode === 'ltcook-design',
   );
-  await browser('wait', '[aria-label="LTCook Mode: Design"]');
+  await browser('wait', '[aria-label="LTCook Mode: LTCook-Design"]');
   await browser('wait', working);
   await browser('wait', '--text', 'DESIGN.md');
   const codexDesign = runtime.snapshot(managed.session.id).planning[0]!;
@@ -578,7 +578,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
   await clickButton('Create');
   await browser('wait', '--text', codex.reply);
-  await browser('wait', '[aria-label="LTCook Mode: Chat"]');
+  await browser('wait', '[aria-label="LTCook Mode: No Mode"]');
   const regular = (await host.api.agents.list()).entries.find(
     ({ agent }) =>
       agent.id !== codexId &&
@@ -588,9 +588,9 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   assert(regular?.runtimeInfo?.sessionId, 'Regular creation returns a managed native thread');
   assert.equal(runtime.managedSessionForAgent(regular.id), regular.id);
   assert.equal(codex.calls(), 3);
-  await clickButton('LTCook Mode: Chat');
-  await browser('find', 'role', 'menuitem', 'click', '--name', 'Plan', '--exact');
-  await browser('wait', '[aria-label="LTCook Mode: Plan"]');
+  await clickButton('LTCook Mode: No Mode');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'LTCook-Plan', '--exact');
+  await browser('wait', '[aria-label="LTCook Mode: LTCook-Plan"]');
   assert.equal(
     (await host.api.agents.ref(regular.id).refresh())?.agent.runtimeInfo?.sessionId,
     regular.runtimeInfo.sessionId,
@@ -608,7 +608,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
   await clickButton('Send message');
   await browser('wait', '--text', codex.reply);
-  await browser('wait', '[aria-label="LTCook Mode: Chat"]');
+  await browser('wait', '[aria-label="LTCook Mode: No Mode"]');
   const inExistingWorkspace = (await host.api.agents.list()).entries.find(
     ({ agent }) =>
       agent.workspaceId === regular.workspaceId &&
@@ -619,8 +619,8 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   assert.equal(runtime.managedSessionForAgent(inExistingWorkspace.id), inExistingWorkspace.id);
   assert(codex.calls() >= 4, 'Both normal Codex conversations completed their first prompt');
   setStage('native-design-to-plan');
-  await clickButton('LTCook Mode: Chat');
-  await browser('find', 'role', 'menuitem', 'click', '--name', 'Design', '--exact');
+  await clickButton('LTCook Mode: No Mode');
+  await browser('find', 'role', 'menuitem', 'click', '--name', 'LTCook-Design', '--exact');
   await browser('wait', working);
   await browser('wait', '--text', 'DESIGN.md');
   const draft = runtime.snapshot(inExistingWorkspace.id).planning[0]!;
@@ -630,7 +630,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await waitForState(
     'the same preparation entering Plan',
     () =>
-      runtime.snapshot(inExistingWorkspace.id).sessionMode?.mode === 'plan' &&
+      runtime.snapshot(inExistingWorkspace.id).sessionMode?.mode === 'ltcook-plan' &&
       runtime.snapshot(inExistingWorkspace.id).planning[0]?.preparationOnly !== true,
   );
   const advanced = runtime.snapshot(inExistingWorkspace.id).planning[0]!;
