@@ -17,6 +17,8 @@ import type {
   PassReviewRequirement,
   PlanPassSpec,
   PlanPresentation,
+  PreparationScope,
+  QuestionAnswer,
   PlanningRecord,
   RuntimeActor,
   RuntimeCommand,
@@ -25,6 +27,7 @@ import type {
 } from '../workflow-api/index.js';
 import type { GuidanceInspection } from '../guidance-api/index.js';
 import { CoordinationStore } from '../storage/coordination.js';
+import { legacyPlanDecisions } from './questions.js';
 import { worktreeIncarnation } from '../integrations/pass-worktree-preparation.js';
 import {
   beginDocumentMove,
@@ -41,8 +44,7 @@ import {
 } from './planning-documents.js';
 
 const topics = ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'] as const;
-const mandatory = ['intent', 'breaking-changes', 'verification'] as const;
-const mandatoryPrompts = {
+const legacyPrompts = {
   intent: 'What user intent and outcome must this Plan preserve?',
   'breaking-changes': 'What breaking changes, compatibility, and migration decisions apply?',
   verification: 'What validation and potentially lengthy verification is authorized?',
@@ -78,6 +80,10 @@ export interface PlanningDependencies {
   documentTemplate(kind: 'design' | 'plan'): Buffer | undefined;
   finishStandaloneApproval?(session: Session): void;
   planPresented(sessionId: string, planId: string, presentation: PlanPresentation): void;
+  recordPlanChoice(sessionId: string, plan: PlanningRecord, answer: QuestionAnswer): void;
+  pendingQuestion(sessionId: string, planId: string, kind?: 'design' | 'plan'): boolean;
+  hasAnsweredQuestion(sessionId: string, planId: string, questionId: string): boolean;
+  acceptedScope(sessionId: string, planId: string): PreparationScope | undefined;
   scheduleExecution(session: Session, record: PlanningRecord): Promise<void>;
   prepareCheckout?(session: Session, record: PlanningRecord): Promise<void>;
   preparationLeader?(session: Session): string;
@@ -129,7 +135,12 @@ export class PlanningWorkflow {
     return this.store.records(sessionId, 'planning');
   }
   decisions(sessionId: string): Decision[] {
-    return this.store.records(sessionId, 'decision');
+    return legacyPlanDecisions(this.store, sessionId).filter(
+      (item) =>
+        item.answer !== undefined ||
+        item.category === 'other' ||
+        item.prompt !== legacyPrompts[item.category],
+    );
   }
   get(sessionId: string, planId: string): PlanningRecord {
     const record = this.list(sessionId).find((item) => item.id === planId);
@@ -186,36 +197,6 @@ export class PlanningWorkflow {
         'Design must be a registered Session document or a saved Design in runtime storage',
       );
     return undefined;
-  }
-  private registerMandatoryDecisions(record: PlanningRecord, prior?: PlanningRecord): void {
-    const decisions = this.decisions(record.sessionId);
-    for (const category of mandatory) {
-      if (
-        decisions.some(
-          (decision) => decision.planId === record.id && decision.category === category,
-        )
-      )
-        continue;
-      const answer =
-        prior &&
-        decisions.find(
-          (decision) =>
-            decision.planId === prior.id &&
-            decision.category === category &&
-            decision.answer !== undefined,
-        );
-      this.store.putRecord(record.sessionId, 'decision', {
-        id: randomUUID(),
-        sessionId: record.sessionId,
-        planId: record.id,
-        category,
-        prompt: mandatoryPrompts[category],
-        blocking: true,
-        ...(answer?.answer !== undefined
-          ? { answer: answer.answer, answeredAt: answer.answeredAt }
-          : {}),
-      });
-    }
   }
   presented(sessionId: string, planId: string): PlanPresentation | undefined {
     const record = this.get(sessionId, planId);
@@ -490,6 +471,19 @@ export class PlanningWorkflow {
           'Final Plan checkout conflicts with its first Pass scope',
         );
     }
+    const agreed = this.dependencies.acceptedScope(session.id, record.id);
+    if (
+      agreed &&
+      passSpecs.some(({ repositories }) =>
+        repositories.some(
+          ({ root }) => !agreed.repositories.some((repository) => repository.root === root),
+        ),
+      )
+    )
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Confirm the expanded repository scope before presenting the Plan',
+      );
     return passSpecs.map((spec) => ({
       ...spec,
       reviewRequirement: this.dependencies.reviewRequirement(session, spec.reviewRequirement),
@@ -564,14 +558,13 @@ export class PlanningWorkflow {
         plan,
         stage: command.checkout || prepareOnly ? 'preparing' : 'prefill',
         coverage: [],
+        scopeRequired: true,
         ...(command.checkout ? { preparationCheckout: command.checkout } : {}),
         ...(prepareOnly ? { preparationOnly: true } : {}),
         ...(command.validationPaths?.length ? { validationPaths: command.validationPaths } : {}),
       });
       recordStoredCommand(recordCommit, command.type, record);
       if (command.goalId) this.dependencies.linkGoal?.(session, command.goalId, record.id);
-      // > Persist registration and questions before the first externally visible dispatch.
-      if (!prepareOnly) this.registerMandatoryDecisions(record, prior);
       if (record.stage === 'preparing') {
         record = await this.prepare(session, record);
         if (!prepareOnly) record = this.save({ ...record, stage: 'prefill' });
@@ -654,6 +647,7 @@ export class PlanningWorkflow {
             'edit',
             { path: reference.path },
             false,
+            true,
           ).allowed
         )
           throw new CommandRejectedError(
@@ -674,6 +668,23 @@ export class PlanningWorkflow {
       }
       case 'planning.continue': {
         this.user(actor);
+        const feedback = command.reviewFeedback?.trim();
+        if (
+          command.reviewFeedback !== undefined &&
+          (!feedback ||
+            record.stage !== 'awaiting-approval' ||
+            !command.expectedPresentationId ||
+            command.expectedPresentationId !== record.presentationId)
+        )
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Feedback must target the open Plan presentation',
+          );
+        if (this.dependencies.pendingQuestion(sessionId, record.id, 'design'))
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Answer the blocking Design Questions before continuing',
+          );
         if (
           command.expectedPresentationId !== undefined &&
           command.expectedPresentationId !== record.presentationId
@@ -695,12 +706,22 @@ export class PlanningWorkflow {
             'Checkout authorization belongs to preparation',
           );
         if (record.stage === 'rejected' || record.stage === 'awaiting-approval') {
-          await this.dependencies.selectPreparationMode?.(session, 'plan', verify);
-          const next = this.save({
+          const next: PlanningRecord = {
             ...record,
             stage: 'finalize',
             planningAttempt: (record.planningAttempt ?? 1) + 1,
-          });
+            reviewFeedback: feedback,
+          };
+          const answer: QuestionAnswer = feedback
+            ? { kind: 'text', text: feedback }
+            : { kind: 'option', optionId: 'revise-plan' };
+          const recordAnswer = () => this.dependencies.recordPlanChoice(sessionId, record, answer);
+          if (this.dependencies.selectPreparationMode)
+            await this.dependencies.selectPreparationMode(session, 'plan', verify, () => {
+              this.save(next);
+              recordAnswer();
+            });
+          else this.store.commitPlanDecision(next, recordAnswer);
           recordStoredCommand(recordCommit, command.type, next);
           await this.advance(session, next);
           return this.get(sessionId, next.id);
@@ -773,19 +794,8 @@ export class PlanningWorkflow {
             item.prompt === command.prompt,
         );
         if (duplicate) return recordStoredCommand(recordCommit, command.type, duplicate);
-        const placeholder = this.decisions(sessionId).find(
-          (item) =>
-            item.planId === record.id &&
-            item.category === command.category &&
-            item.answer === undefined &&
-            item.category !== 'other' &&
-            item.prompt === mandatoryPrompts[item.category] &&
-            !this.store
-              .records<DecisionPresentation & { id: string }>(sessionId, 'presentation')
-              .some((presentation) => presentation.decisionId === item.id),
-        );
         const decision: Decision = {
-          id: placeholder?.id ?? randomUUID(),
+          id: randomUUID(),
           sessionId,
           planId: record.id,
           category: command.category,
@@ -841,6 +851,7 @@ export class PlanningWorkflow {
             'state-conflict',
             'Assigned Team must write a nonempty Design before submitting the Plan',
           );
+        const scope = this.approvedPreparationScope(record);
         const markdown = readPlanMarkdown(record);
         if (markdown === this.dependencies.documentTemplate('plan')?.toString('utf8'))
           throw new CommandRejectedError(
@@ -852,21 +863,25 @@ export class PlanningWorkflow {
           const coverage = command.coverage ?? [];
           if (
             coverage.length !== topics.length ||
-            topics.some((topic) => coverage.filter((item) => item.topic === topic).length !== 1)
+            topics.some((topic) => coverage.filter((item) => item.topic === topic).length !== 1) ||
+            coverage.some(({ detail }) => !detail.trim())
           )
             throw new CommandRejectedError(
               'invalid-request',
               'Final Plan must register all six coverage topics exactly once',
             );
           record.coverage = coverage as PlanCoverage[];
+          if (record.scopeRequired) this.validateCoverageEvidence(record);
           record.passSpecs = this.approvedSpecs(session, record, command);
           const presentation = {
             ...planPresentation(
               markdown,
               record.passSpecs,
               this.dependencies.presentGoal?.(sessionId, record),
+              scope,
             ),
             id: randomUUID(),
+            proposerNativeId: actor.nativeAgentId,
           };
           this.store.putRecord(sessionId, 'plan-revision', presentation);
           finishedPresentation = presentation;
@@ -923,13 +938,13 @@ export class PlanningWorkflow {
               'state-conflict',
               'Only a Plan awaiting approval can be rejected',
             );
-          return this.projected(
-            recordStoredCommand(
-              recordCommit,
-              command.type,
-              this.save({ ...record, stage: 'rejected' }),
-            ),
+          const rejected = this.store.commitPlanDecision({ ...record, stage: 'rejected' }, () =>
+            this.dependencies.recordPlanChoice(sessionId, record, {
+              kind: 'option',
+              optionId: 'reject-plan',
+            }),
           );
+          return this.projected(recordStoredCommand(recordCommit, command.type, rejected));
         }
         if (!record.revision || !presentation)
           throw new CommandRejectedError(
@@ -958,30 +973,28 @@ export class PlanningWorkflow {
             'Unresolved Plan coverage blocks approval',
           );
         const decisions = this.decisions(sessionId).filter((item) => item.planId === record.id);
-        if (
-          mandatory.some(
-            (category) =>
-              !decisions.some((item) => item.category === category && item.answer !== undefined),
-          )
-        )
-          throw new CommandRejectedError(
-            'state-conflict',
-            'All mandatory question categories require recorded user answers',
-          );
+        if (record.scopeRequired) this.validateCoverageEvidence(record);
         if (decisions.some((item) => item.blocking && item.answer === undefined))
           throw new CommandRejectedError('state-conflict', 'Blocking decisions remain unanswered');
+        if (this.dependencies.pendingQuestion(sessionId, record.id))
+          throw new CommandRejectedError('state-conflict', 'Blocking Questions remain unanswered');
         const adoption = this.relocation(sessionId, `adopt:${record.id}`);
         if (adoption && record.documentCheckout)
           this.checkRelocationCheckout(adoption.checkout, adoption.incarnation);
         const specs =
           record.passSpecs && this.approvedSpecs(session, record, { passSpecs: record.passSpecs });
         const goal = this.dependencies.presentGoal?.(sessionId, record);
+        const scope = this.approvedPreparationScope(record);
         if (
           !specs ||
-          planPresentation(readPlanMarkdown(record), specs, goal).revision !==
+          planPresentation(readPlanMarkdown(record), specs, goal, scope).revision !==
             presentation.revision ||
-          planPresentation(presentation.markdown, presentation.passSpecs, presentation.goal)
-            .revision !== presentation.revision
+          planPresentation(
+            presentation.markdown,
+            presentation.passSpecs,
+            presentation.goal,
+            presentation.scope,
+          ).revision !== presentation.revision
         )
           throw new CommandRejectedError(
             'state-conflict',
@@ -995,10 +1008,14 @@ export class PlanningWorkflow {
             'state-conflict',
             'This Plan has no verified Goal to start',
           );
-        const approved = this.store.approvePlan(
-          record,
-          startGoal ?? (() => this.dependencies.finishStandaloneApproval?.(session)),
-        );
+        const approved = this.store.approvePlan(record, () => {
+          if (startGoal) startGoal();
+          else this.dependencies.finishStandaloneApproval?.(session);
+          this.dependencies.recordPlanChoice(sessionId, record, {
+            kind: 'option',
+            optionId: command.goal ? 'approve-goal' : 'approve-plan',
+          });
+        });
         const receipt = {
           command: 'planning.approve',
           planId: approved.id,
@@ -1014,12 +1031,47 @@ export class PlanningWorkflow {
         throw new CommandRejectedError('invalid-request', 'Unsupported planning command');
     }
   }
+  private approvedPreparationScope(record: PlanningRecord): PlanPresentation['scope'] {
+    const scope = this.dependencies.acceptedScope(record.sessionId, record.id);
+    if (scope) {
+      const { revision, questionId, tree } = scope;
+      return { revision, questionId, tree };
+    }
+    if (record.scopeRequired)
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Agree on the expected file changes before drafting the Plan',
+      );
+  }
+
+  private validateCoverageEvidence(record: PlanningRecord): void {
+    for (const { topic, disposition, evidence } of record.coverage) {
+      if (disposition === 'Unresolved' || disposition === 'Not applicable') continue;
+      const verified =
+        evidence?.kind === 'user-answer'
+          ? this.dependencies.hasAnsweredQuestion(
+              record.sessionId,
+              record.id,
+              evidence.questionId,
+            ) ||
+            this.decisions(record.sessionId).some(
+              ({ id, planId, answer }) =>
+                id === evidence.questionId && planId === record.id && answer !== undefined,
+            )
+          : Boolean(evidence?.reference.trim());
+      if (!verified)
+        throw new CommandRejectedError(
+          'state-conflict',
+          `Record applicable evidence for the Plan's ${topic} coverage`,
+        );
+    }
+  }
+
   async resumeContinuation(session: Session, planId: string): Promise<PlanningRecord> {
     let record = this.get(session.id, planId);
     if (record.stage === 'preparing') {
       const prepared = await this.prepare(session, record);
       record = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
-      this.registerMandatoryDecisions(record);
     }
     if (record.stage === 'prefill') await this.advance(session, record);
     return this.get(session.id, planId);
@@ -1126,8 +1178,6 @@ export class PlanningWorkflow {
         }
         record = this.get(session.id, record.id);
       }
-      if (!record.preparationOnly && ['preparing', 'prefill', 'finalize'].includes(record.stage))
-        this.registerMandatoryDecisions(record);
       if (record.assignmentId && ['prefill', 'finalize'].includes(record.stage)) {
         const assignment = this.store.getAssignment(session.id, record.assignmentId);
         if (assignment.status === 'reported') {
@@ -1263,6 +1313,7 @@ export class PlanningWorkflow {
     toolName: string,
     input: Record<string, unknown>,
     allowExecution = true,
+    documentRead = false,
   ): ToolAuthorization {
     const sessionId = session.id;
     if (allowsRestrictedTool(toolName))
@@ -1312,6 +1363,16 @@ export class PlanningWorkflow {
             (record.stage !== 'preparing' && record.plan.path === candidate) ||
             record.design.path === candidate
           ) {
+            if (
+              !documentRead &&
+              record.plan.path === candidate &&
+              record.scopeRequired &&
+              !this.dependencies.acceptedScope(sessionId, record.id)
+            )
+              return {
+                allowed: false,
+                reason: 'Confirm the proposed scope before drafting the Plan',
+              };
             try {
               safeDocument(parent, candidate);
               return { allowed: true, reason: 'Assigned Plan preparation document' };

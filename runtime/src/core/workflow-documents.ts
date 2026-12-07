@@ -20,6 +20,7 @@ import type {
 import type { GoalRecord, GoalRevision } from './goal.js';
 import { approvedPlanComplete, planPassIds } from './planning.js';
 import { readPlanMarkdown, safeDocument } from './planning-documents.js';
+import { formatPresentedPlan } from '../paseo-plugin/shared/plan-markdown.js';
 
 type WorkflowSource = Pick<
   SessionSnapshot,
@@ -331,7 +332,7 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
     plan: presented
       ? planFile.kind !== 'local' && publishedPlan.kind === 'published'
         ? publishedPlan
-        : { kind: 'local', read: () => presented.markdown }
+        : { kind: 'local', read: () => formatPresentedPlan(presented) }
       : planFile.kind === 'local'
         ? planFile
         : publishedPlan,

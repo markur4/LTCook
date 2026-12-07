@@ -336,6 +336,7 @@ function managedTurnParams(session, policy, params, profile, method, disabledSer
     params.developerInstructions,
     policy.guidance,
     policy.documentEdits?.text,
+    policy.questionAnswers?.text,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -438,6 +439,12 @@ export function guardCodexRequests(session, client) {
             id: turn.id,
             receipt: turn.receipt,
           }).catch(() => undefined);
+        if (turn.questionsReceipt && params.turn.status === 'completed')
+          await codexSessionPolicy(session, 'turn', {
+            action: 'acknowledge-questions',
+            id: turn.id,
+            receipt: turn.questionsReceipt,
+          }).catch(() => undefined);
         // > A completed model turn can leave native commands running with its permissions.
         const terminals = await request(
           'thread/backgroundTerminals/list',
@@ -517,7 +524,12 @@ export function guardCodexRequests(session, client) {
       const nativeId = new Promise((resolve) => {
         resolveNativeId = resolve;
       });
-      admittedTurn = { id, nativeId, receipt: policy.documentEdits?.receipt };
+      admittedTurn = {
+        id,
+        nativeId,
+        receipt: policy.documentEdits?.receipt,
+        questionsReceipt: policy.questionAnswers?.receipt,
+      };
       if (policy.access.kind !== 'read-only' && !codexReadOnly(session))
         profileKind = policy.access.kind === 'full-access' ? 'chat' : 'write';
     }

@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Keep shared Questions and exact Plan consent across reconnects in managed Pi
+  and Codex. Paseo shows researched decisions and the expected file changes
+  before full Plan drafting.
+
 - Managed Mode actions now settle Designs, continue into Planning and control
   Goals through Core. New working documents use the packaged templates, and
   the active Mode supplies guidance to admitted Pi and Codex turns.

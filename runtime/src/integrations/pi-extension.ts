@@ -242,7 +242,7 @@ export default async function activate(
       signal,
     );
   const policyError = 'LTCook workflow policy is unavailable or has changed. Start a new turn.';
-  type NativeWork = { id: string; cwd: string; receipt?: string };
+  type NativeWork = { id: string; cwd: string; receipt?: string; questionsReceipt?: string };
   let turnPolicy: ManagedNativePolicy | undefined;
   let turnWork: NativeWork | undefined;
   let unsettledWork: NativeWork | undefined;
@@ -281,7 +281,14 @@ export default async function activate(
         accessKey: policy.accessKey,
         purpose,
       });
-      return { work: { ...work, receipt: admitted.documentEdits?.receipt }, admitted };
+      return {
+        work: {
+          ...work,
+          receipt: admitted.documentEdits?.receipt,
+          questionsReceipt: admitted.questionAnswers?.receipt,
+        },
+        admitted,
+      };
     } catch (error) {
       // > Core may have recorded the admission even if Pi lost the reply.
       await settle(work).catch(() => undefined);
@@ -662,6 +669,7 @@ export default async function activate(
           systemPrompt: [
             appendNativeModeGuidance(event.systemPrompt, admitted),
             admitted.documentEdits?.text,
+            admitted.questionAnswers?.text,
             inspectGuidance,
           ]
             .filter(Boolean)
@@ -741,18 +749,26 @@ export default async function activate(
     pi.on('agent_end', async (event) => {
       const work = turnWork;
       if (
-        work?.receipt &&
+        work &&
         event.messages.some(
           (message) =>
             message.role === 'assistant' &&
             (message.stopReason === 'stop' || message.stopReason === 'toolUse'),
         )
-      )
-        await readPolicy(work.cwd, {
-          action: 'acknowledge-documents',
-          id: work.id,
-          receipt: work.receipt,
-        }).catch(() => undefined);
+      ) {
+        if (work.receipt)
+          await readPolicy(work.cwd, {
+            action: 'acknowledge-documents',
+            id: work.id,
+            receipt: work.receipt,
+          }).catch(() => undefined);
+        if (work.questionsReceipt)
+          await readPolicy(work.cwd, {
+            action: 'acknowledge-questions',
+            id: work.id,
+            receipt: work.questionsReceipt,
+          }).catch(() => undefined);
+      }
     });
     pi.on('agent_settled', async (_event, context) => {
       const work = turnWork;

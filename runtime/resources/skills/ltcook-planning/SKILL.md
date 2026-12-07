@@ -29,15 +29,22 @@ In managed Codex, call `planning.show` with the Plan ID and
 working document. Use `ltcook_workflow_document_write` with the returned path
 and digest when replacing its content. An absent document has no digest, while
 a blank working file has the digest of empty content.
-The user answers registered decisions in the Paseo conversation or through the
-CLI. Ask concrete questions through `decision.create` and wait for the user’s
-recorded response.
+Open a researched Question with `question.ask`. The user can choose an option
+or write a reply in Paseo or through the planning CLI. Continue independent
+work while the affected transition or Task waits for the recorded answer.
+
+During Design validation, use `scope.propose` with the working Design digest,
+expected file changes, and what can be simplified. Direct Plan entry starts
+with the minimum Design and uses the same checkpoint. Read the confirmed scope
+with `scope.show` and include the agreed tree near the Plan outcome and scope.
 
 Adjutant prefills the Plan. Leader resolves feasibility and finalizes the work,
 including the exact repository and checkout scope, Pass sequence, and Task
 dependencies. Cover intent, design, scope, implementation, verification and
-delivery. Resolve outstanding decisions and the runtime's mandatory question
-categories. Only the user's actual answers resolve decisions.
+delivery. Cite applicable standing policy, repository evidence or confirmed
+answers for resolved topics. Extend the existing suite for changed behavior and
+regressions. Raise blocking Questions for unresolved decisions that affect the
+planned work.
 
 In Paseo chat, use **Review Plan** to inspect the immutable Plan and its execution
 scope before approving. A message such as “approved” does not record approval.

@@ -210,8 +210,27 @@ describe('Goal pursuit', () => {
       expect(f.runtime.snapshot(id).sessionMode).toEqual(paused.sessionMode);
       release.resolve();
       await expect(standaloneApproval).rejects.toThrow('Pause the active Goal');
+      const resumed = f.runtime.snapshot(id);
+      expect(resumed.goal?.status).toBe('pursuing');
+      expect(resumed.approvals).toHaveLength(1);
+      const question = resumed.questions?.find(
+        ({ subject }) => subject.kind === 'plan-approval' && subject.planId === standalone.id,
+      )!;
+      await expect(
+        f.runtime.execute(id, user, {
+          type: 'question.answer',
+          questionId: question.id,
+          expectedRevision: question.revision,
+          answer: { kind: 'option', optionId: 'revise-plan' },
+        }),
+      ).rejects.toThrow('Pause the active Goal');
+      expect(f.runtime.snapshot(id).planning.find(({ id }) => id === standalone.id)?.stage).toBe(
+        'awaiting-approval',
+      );
+      expect(f.runtime.snapshot(id).questions?.find(({ id }) => id === question.id)?.status).toBe(
+        'pending',
+      );
       expect(f.runtime.snapshot(id).goal?.status).toBe('pursuing');
-      expect(f.runtime.snapshot(id).approvals).toHaveLength(1);
     } finally {
       release.resolve();
       await standaloneApproval?.catch(() => undefined);

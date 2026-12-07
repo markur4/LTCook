@@ -11,6 +11,7 @@ import {
   formatPlanForApproval,
   type PlanningDialogEvent,
 } from '../../../runtime/src/integrations/planning-dialogs.js';
+import { acceptFixtureScope } from '../integration/runtime-fixtures.js';
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -147,6 +148,7 @@ test('authenticated host correlates exact question and identity; cancellation an
       );
     }
     let registered = runtime.snapshot(snapshot.session.id).planning[0]!;
+    await acceptFixtureScope(runtime, snapshot.session.id, registered);
     writeFileSync(registered.plan.path, '# Proposed Plan\nImplement the framework.');
     for (let stage = 0; stage < 2; stage += 1) {
       const assignment = runtime
@@ -163,7 +165,15 @@ test('authenticated host correlates exact question and identity; cancellation an
           evidence: 'Document written',
           coverage: (
             ['intent', 'design', 'scope', 'implementation', 'verification', 'delivery'] as const
-          ).map((topic) => ({ topic, disposition: 'Resolved' as const, detail: 'Settled' })),
+          ).map((topic) => ({
+            topic,
+            disposition: 'Resolved' as const,
+            detail: 'Settled',
+            evidence: {
+              kind: 'standing-policy' as const,
+              reference: 'Native dialog fixture policy',
+            },
+          })),
         },
       );
       registered = runtime.snapshot(snapshot.session.id).planning[0]!;

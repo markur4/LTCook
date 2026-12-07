@@ -38,6 +38,8 @@ import { PassScheduler } from './pass-scheduler.js';
 import { projectSessionSnapshot } from './session-snapshot.js';
 import { readWorkflowDocument, resolveWorkflow } from './workflow-documents.js';
 import { WorkflowDocumentEdits } from './workflow-document-edits.js';
+import { Questions } from './questions.js';
+import { PreparationScopes } from './preparation-scope.js';
 import { taskGateBlockers } from './task-gates.js';
 import { GoalWorkflow, type GoalRecord } from './goal.js';
 import {
@@ -73,6 +75,7 @@ import type {
   TeamChangeBlocker,
   TeamChangeRequest,
   PlanningRecord,
+  PlanPresentation,
   NativeTurnObservation,
   PassWorktreeResolution,
   DecisionPresentation,
@@ -160,6 +163,8 @@ export class RuntimeController implements RuntimeControllerContract {
   private readonly nativeAuthority: NativeWorkflowAuthority;
   private closed = false;
   private readonly planning: PlanningWorkflow;
+  private readonly questions: Questions;
+  private readonly preparationScopes: PreparationScopes;
   private readonly goals: GoalWorkflow;
   private readonly riedService: RiedService | undefined;
   private readonly initializedSessions = new Set<string>();
@@ -186,6 +191,10 @@ export class RuntimeController implements RuntimeControllerContract {
     this.agents = options.agents;
     this.onEvent = options.onEvent ?? (() => undefined);
     this.store = new CoordinationStore(options.databasePath);
+    this.questions = new Questions(this.store);
+    this.preparationScopes = new PreparationScopes(this.store, this.questions, () =>
+      this.modes.documentTemplate('design'),
+    );
     this.documentEdits = new WorkflowDocumentEdits(this.store);
     this.checkouts = new ManagedCheckout(this.store, {
       planning: () => this.planning,
@@ -255,14 +264,33 @@ export class RuntimeController implements RuntimeControllerContract {
         const selected = readSessionMode(this.store, session.id);
         changeSessionMode(this.store, session.id, noMode, selected.revision);
       },
-      planPresented: (sessionId, planId, presentation) =>
+      planPresented: (sessionId, planId, presentation) => {
+        this.openPlanConsent(sessionId, planId, presentation);
         this.emit({
           type: 'plan.presented',
           sessionId,
           planId,
           presentationId: presentation.id,
           revision: presentation.revision,
-        }),
+        });
+      },
+      recordPlanChoice: (sessionId, plan, answer) =>
+        this.questions.recordPlanChoice(sessionId, plan, answer),
+      pendingQuestion: (sessionId, planId, kind) =>
+        this.questions.blocksPlan(sessionId, planId, kind),
+      hasAnsweredQuestion: (sessionId, planId, questionId) => {
+        const answer = this.questions.get(sessionId, questionId);
+        if (answer?.status !== 'answered') return false;
+        const { subject } = answer;
+        return (
+          subject.kind === 'session' ||
+          ((subject.kind === 'design' || subject.kind === 'plan') && subject.planId === planId) ||
+          (subject.kind === 'scope' &&
+            subject.planId === planId &&
+            this.preparationScopes.accepted(sessionId, planId)?.questionId === questionId)
+        );
+      },
+      acceptedScope: (sessionId, planId) => this.preparationScopes.accepted(sessionId, planId),
       executionAllowed: (sessionId, passId) => this.executionAllowed(sessionId, passId),
       dispatch: (session, record, stage) => this.dispatchPlanning(session, record, stage),
       scheduleExecution: (session) => this.scheduler.schedule(session),
@@ -303,10 +331,8 @@ export class RuntimeController implements RuntimeControllerContract {
       },
       selectPreparationMode: async (session, mode, verify, commitPreparation) => {
         const selected = readSessionMode(this.store, session.id);
-        if (
-          selected.mode === stockModes.goal &&
-          this.goals.active(session.id)?.status === 'preparing'
-        ) {
+        const goal = selected.mode === stockModes.goal ? this.goals.active(session.id) : undefined;
+        if (goal?.status === 'preparing') {
           verify?.();
           return changeSessionMode(
             this.store,
@@ -316,6 +342,11 @@ export class RuntimeController implements RuntimeControllerContract {
             commitPreparation,
           );
         }
+        if (goal?.approvedLink && ['pursuing', 'blocked', 'pausing'].includes(goal.status))
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Pause the active Goal before preparing another Plan',
+          );
         return this.selectSessionMode(session, mode, selected.revision, verify, commitPreparation);
       },
       assertGoalAvailable: (session, goalId, planId) => {
@@ -577,6 +608,10 @@ export class RuntimeController implements RuntimeControllerContract {
             this.goalDraftAllowed(session, agentId, document, mode),
           emit: (event) => this.emit(event),
         }),
+        ...this.questions.commands((sessionId, command) =>
+          this.execute(sessionId, { kind: 'user' }, command),
+        ),
+        ...this.preparationScopes.commands(),
         ...this.members.commands,
       },
       (effect, caller) => this.applyCommandEffect(effect, caller),
@@ -829,6 +864,30 @@ export class RuntimeController implements RuntimeControllerContract {
     if (!policy.managed || !input.admission) return policy;
     const binding = this.nativeAuthority.boundAgent(policy.sessionId, input.nativeAgentId);
     if (!binding || binding.workspaceRoot !== policy.workspaceRoot) return policy;
+    if (input.admission.action === 'acknowledge-questions') {
+      if (
+        this.nativeAuthority.isCurrentPrompt(
+          policy.sessionId,
+          input.nativeAgentId,
+          input.admission.id,
+        )
+      )
+        this.questions.acknowledgeAnswers(
+          policy.sessionId,
+          input.nativeAgentId,
+          input.admission.id,
+          input.admission.receipt,
+        );
+      return policy;
+    }
+    if (input.admission.action === 'admit' && input.admission.purpose === 'prompt') {
+      const questionAnswers = this.questions.offerAnswers(
+        policy.sessionId,
+        input.nativeAgentId,
+        input.admission.id,
+      );
+      if (questionAnswers) policy = { ...policy, questionAnswers };
+    }
     const session = this.session(policy.sessionId);
     if (
       !('passId' in binding) &&
@@ -2324,6 +2383,11 @@ Task to register: ${input.description}`,
     const initialization = (async () => {
       await this.members.reconcile(session);
       await this.planning.recover(session);
+      for (const plan of this.planning.list(session.id)) {
+        if (plan.stage !== 'awaiting-approval') continue;
+        const presentation = this.planning.presented(session.id, plan.id);
+        if (presentation) this.openPlanConsent(session.id, plan.id, presentation);
+      }
       await this.recoverGoalAssignments(session);
       this.initializedSessions.add(session.id);
       this.emit({ type: 'session.initialized', sessionId: session.id });
@@ -2351,6 +2415,7 @@ Task to register: ${input.description}`,
       ...snapshot,
       sessionMode: readSessionMode(this.store, sessionId),
       modeCatalog: this.modes.catalog(),
+      questions: this.questions.project(sessionId),
       goal: this.goals.latest(sessionId),
       ...(workflow ? { workflow } : {}),
     };
@@ -2657,6 +2722,8 @@ Task to register: ${input.description}`,
       this.evaluationSessionId === sessionId &&
       (command.type.startsWith('planning.') ||
         command.type.startsWith('decision.') ||
+        command.type.startsWith('question.') ||
+        command.type.startsWith('scope.') ||
         command.type.startsWith('goal.'))
     )
       throw new Error('Interactive planning and user decisions are outside evaluation coverage');
@@ -3371,6 +3438,18 @@ Task to register: ${input.description}`,
     await this.deliverAssignment(assignment);
   }
 
+  private openPlanConsent(sessionId: string, planId: string, presentation: PlanPresentation): void {
+    const goal = this.goals.forPlan(sessionId, planId);
+    this.questions.openPlanConsent(
+      sessionId,
+      planId,
+      presentation,
+      presentation.goal && goal?.id === presentation.goal.id && goal.status === 'preparing'
+        ? { goalId: goal.id, revision: presentation.goal.revision, expectedVersion: goal.version }
+        : undefined,
+    );
+  }
+
   private async dispatchPlanning(
     session: Session,
     record: PlanningRecord,
@@ -3422,11 +3501,17 @@ Task to register: ${input.description}`,
     const goalContext = goal
       ? ` Read the linked Goal ${goal.id} at ${goal.document.path} using goal.show to obtain the working text and digest. Preserve its objective, strategy and stopping conditions in the Plan scope.`
       : '';
+    const scopeContext = record.scopeRequired
+      ? ' Propose the expected changes with scope.propose against the working Design digest. Continue independent investigation while the scope Question is pending. After agreement, include the confirmed change tree near the Plan outcome and scope.'
+      : '';
+    const reviewFeedback = record.reviewFeedback
+      ? ` Confirmed user feedback for this revision: ${JSON.stringify(record.reviewFeedback)}.`
+      : '';
     const task =
       this.store.listTasks(session.id).find((task) => task.requestId === requestId) ??
       this.store.createTask(session.id, {
         title: `${workType}: ${record.title}`,
-        description: `Read the registered Design at ${record.design.path}. Write the minimum necessary Design there if it is missing or still contains only its template. Then ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. Repository inventory: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh when it is offered. Otherwise, use authorized native reads to inspect repository guidance.`,
+        description: `Read the registered Design at ${record.design.path}. Write the minimum necessary Design there if it is missing or still contains only its template.${scopeContext} Then ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext}${reviewFeedback} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register material user Questions through question.ask. Submit planning.submit for this assignment. Repository inventory: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh when it is offered. Otherwise, use authorized native reads to inspect repository guidance.`,
         acceptance:
           'Team-authored Plan with all six coverage topics; required user decisions are persisted',
         workType: 'design',

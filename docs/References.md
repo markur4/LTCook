@@ -84,7 +84,9 @@ commands provide launch operations and diagnostics:
 | `ltcook planning open-codex --session SESSION --workspace ROOT` | Open an LTCook Session with a managed Codex Leader. |
 | `ltcook planning start --session SESSION --title TITLE [--design PATH]` | Start Planning directly or with a registered Design. |
 | `ltcook planning show --session SESSION --plan PLAN_ID [--json]` | Read current Plan Markdown and workflow state, or raw state with `--json`. |
-| `ltcook planning questions --session SESSION --plan PLAN_ID` | Inspect registered user decisions. |
+| `ltcook planning questions --session SESSION` | Inspect the Session's durable Questions and confirmed answers. Add `--plan PLAN_ID` to inspect legacy Plan decisions. |
+| `ltcook planning answer-question QUESTION --session SESSION --expected-revision REVISION` | Answer the current Question using `--option OPTION` or `--text TEXT`. |
+| `ltcook planning scope --session SESSION --plan PLAN_ID` | Inspect the expected file changes and whether the user agreed to the proposed scope. |
 | `ltcook planning answer --session SESSION --plan PLAN_ID --decision ID --answer TEXT` | Persist an explicit authenticated user answer. |
 | `ltcook planning continue --session SESSION --plan PLAN_ID` | Continue authorized preparation or revise a presented Plan. |
 | `ltcook planning approve --session SESSION --plan PLAN_ID --revision SHA256 --presentation PRESENTATION_ID` | Approve the exact Plan presentation after coverage and decision gates pass. |
@@ -981,17 +983,19 @@ Session Mode. Agent bindings can read the effective state. Only the user
 can change it, using the current Mode revision.
 
 Planning operations include `planning.design.start`, `planning.start`, `planning.continue`, `planning.show`,
-`planning.questions`, `planning.submit`, `decision.create`, `decision.answer`,
-`planning.approve` and `planning.reject`. Answers and approvals require explicit
-Session and Plan identity. Approval also requires the exact presented revision
-and presentation identity. Native user dialogs are correlated through the trusted host bridge;
-cancellation, missing events and timeouts remain pending. Duplicate matching
-responses are idempotent. The CLI provides recovery after interrupted delivery.
+`planning.questions`, `planning.submit`, `question.ask`, `question.list`,
+`question.answer`, `scope.propose`, `scope.show`, `decision.create`, `decision.answer`,
+`planning.approve` and `planning.reject`. Each shared Question carries a Session,
+subject, revision, choices and any blocking dependency. An explicit answer
+identifies that Question and its current revision. Approval uses the exact Plan
+presentation and any selected Goal revision. Dismissal leaves the Question
+pending, and an exact repeat returns the recorded answer.
 
-Plans register six coverage topics: intent, design, scope, implementation,
+Plans register six coverage topics covering intent, design, scope, implementation,
 verification and delivery. Dispositions are `Resolved`, `Defaulted`, `Unresolved`
-and `Not applicable`. Unresolved coverage, unanswered mandatory question categories
-or outstanding blocking decisions prevent approval. Approval permits the Plan's
+and `Not applicable`. Evidence can come from standing policy, repository
+investigation or recorded user answers. Unresolved coverage and outstanding
+blocking Questions prevent approval. Approval permits the Plan's
 Passes to execute in dependency order. Teams seek renewed approval for material
 changes to the Design, scope or authorization. Record execution progress in the
 Tasks and Pass report.

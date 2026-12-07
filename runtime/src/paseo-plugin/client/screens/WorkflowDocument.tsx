@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Text, TextInput, View } from 'react-native';
 import {
   useRpc,
+  useSubscription,
   useTabState,
   type PluginAgentPanelProps,
   type PluginClientContext,
@@ -17,9 +18,11 @@ import {
   workingWorkflowFileRpc,
   type WorkingWorkflowFile,
   workflowReviewRpc,
+  workflowStateSubscription,
   type WorkflowControlCommand,
   type WorkflowControlState,
   type WorkflowDecision,
+  type WorkflowQuestion,
   type WorkflowChatRequest,
   type WorkflowDocumentResultSchema,
 } from '../../shared/workflow';
@@ -189,7 +192,6 @@ export function WorkflowDecisionInput({
   disabled: boolean;
   submit(answer: string): void;
 }) {
-  const [answer, setAnswer] = useState('');
   const label = decisionLabels[decision.category];
   return (
     <View style={{ gap: 6 }}>
@@ -197,6 +199,25 @@ export function WorkflowDecisionInput({
         {label}
       </Label>
       <Label theme={theme}>{decision.prompt}</Label>
+      <QuestionAnswerInput theme={theme} disabled={disabled} submit={submit} label={label} />
+    </View>
+  );
+}
+
+function QuestionAnswerInput({
+  theme,
+  disabled,
+  label,
+  submit,
+}: {
+  theme: Theme;
+  disabled: boolean;
+  label: string;
+  submit(answer: string): void;
+}) {
+  const [answer, setAnswer] = useState('');
+  return (
+    <View style={{ gap: 6 }}>
       <TextInput
         accessibilityLabel={`Answer · ${label}`}
         editable={!disabled}
@@ -216,6 +237,141 @@ export function WorkflowDecisionInput({
         disabled={disabled || !answer.trim()}
         onPress={() => submit(answer.trim())}
       />
+    </View>
+  );
+}
+
+function SharedQuestion({
+  agentId,
+  questionId,
+  preview,
+  initial,
+  theme,
+}: {
+  agentId: string;
+  questionId: string;
+  preview: string;
+  initial?: WorkflowQuestion;
+  theme: Theme;
+}) {
+  const control = useRpc(workflowControlRpc);
+  const [confirmed, setConfirmed] = useState<WorkflowQuestion>();
+  const [review, setReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  useSubscription(workflowStateSubscription, { agentId }, (event) => {
+    if (event.kind === 'snapshot') {
+      const current = event.snapshot.questions?.find(({ id }) => id === questionId);
+      if (current)
+        setConfirmed((prior) => (!prior || current.revision >= prior.revision ? current : prior));
+    }
+  });
+  const question = confirmed ?? initial;
+  async function respond(answer: NonNullable<WorkflowQuestion['answer']>) {
+    if (busy || question?.status !== 'pending') return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const state = await control({
+        agentId,
+        command: {
+          type: 'question.answer',
+          questionId,
+          expectedRevision: question.revision,
+          answer,
+        },
+      });
+      setConfirmed(state.questions?.find(({ id }) => id === questionId));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not save your answer.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  const answer = question?.answer;
+  const approval =
+    question?.subject.kind === 'plan-approval' &&
+    question.subject.planId &&
+    question.subject.presentationId
+      ? { planId: question.subject.planId, presentationId: question.subject.presentationId }
+      : undefined;
+  return (
+    <View
+      style={{ gap: 6 }}
+      testID={
+        approval ? `ltcook-approval-${approval.presentationId}` : `ltcook-question-${questionId}`
+      }
+    >
+      <Label theme={theme} heading>
+        {question?.prompt ?? preview}
+      </Label>
+      {question?.attachment && <Markdown>{question.attachment.markdown}</Markdown>}
+      {approval &&
+        (review ? (
+          <WorkflowReview agentId={agentId} {...approval} theme={theme} />
+        ) : (
+          <Action theme={theme} title="Review Plan" onPress={() => setReview(true)} />
+        ))}
+      {question && (
+        <>
+          <Label theme={theme}>{question.whyNow}</Label>
+          <Label theme={theme} muted>
+            {question.evidence}
+          </Label>
+          <Label theme={theme} muted>
+            {question.reason}
+          </Label>
+        </>
+      )}
+      {question?.status === 'pending' && (
+        <>
+          {!approval &&
+            question.options.map((option, index) => (
+              <View key={option.id} style={{ gap: 4 }}>
+                <Action
+                  theme={theme}
+                  title={
+                    index === 0 && question.recommendation
+                      ? `${option.label} (Recommended)`
+                      : option.label
+                  }
+                  disabled={busy}
+                  onPress={() => void respond({ kind: 'option', optionId: option.id })}
+                />
+                <Label theme={theme} muted>
+                  {option.consequence}
+                </Label>
+                {index === 0 && question.recommendation && (
+                  <Label theme={theme}>{question.recommendation}</Label>
+                )}
+              </View>
+            ))}
+          <QuestionAnswerInput
+            theme={theme}
+            label="Question"
+            disabled={busy}
+            submit={(text) => void respond({ kind: 'text', text })}
+          />
+        </>
+      )}
+      {answer && (
+        <Label theme={theme} muted>
+          Answered ·{' '}
+          {answer.kind === 'text'
+            ? answer.text
+            : question?.options.find(({ id }) => id === answer.optionId)?.label}
+        </Label>
+      )}
+      {question?.status === 'superseded' && (
+        <Label theme={theme} muted>
+          Question superseded
+        </Label>
+      )}
+      {error && (
+        <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>
+          {error}
+        </Text>
+      )}
     </View>
   );
 }
@@ -474,6 +630,18 @@ export function WorkflowChat({
     };
   }, [agentId, control]);
 
+  if (data.kind === 'durable-question') {
+    return (
+      <SharedQuestion
+        agentId={agentId}
+        questionId={data.questionId}
+        preview={data.promptPreview}
+        initial={current?.questions?.find(({ id }) => data.questionId === id)}
+        theme={theme}
+      />
+    );
+  }
+
   if (data.kind === 'approval') {
     const isCurrent =
       current?.workflow?.planId === data.planId && current.presentationId === data.presentationId;
@@ -508,8 +676,9 @@ export function WorkflowChat({
       </View>
     );
   }
+  const { planId } = data;
   const pending =
-    current?.workflow?.planId === data.planId
+    current?.workflow?.planId === planId
       ? current.pendingDecisions?.find(
           ({ id, prompt }) =>
             id === data.decisionId &&
@@ -525,7 +694,7 @@ export function WorkflowChat({
         agentId,
         command: {
           type: 'decision.answer',
-          planId: data.planId,
+          planId,
           decisionId: pending.id,
           expectedPrompt: pending.prompt,
           answer: value,

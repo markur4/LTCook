@@ -25,6 +25,7 @@ type SchedulingStore = Pick<
   | 'listReviews'
   | 'listTasks'
   | 'reopenStaleReview'
+  | 'records'
   | 'setTaskAssignee'
   | 'updatePass'
   | 'updateTask'

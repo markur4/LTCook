@@ -665,6 +665,7 @@ function readWorkflowState(
     pendingDecisions: snapshot.decisions.filter(
       ({ planId, answer }) => planId === plan?.id && answer === undefined,
     ),
+    questions: snapshot.questions,
     canRevise: plan?.stage === 'awaiting-approval' || plan?.stage === 'rejected',
     presentationId: plan?.presentationId,
     canContinue: plan?.stage === 'preparing' && plan.preparationOnly === true,

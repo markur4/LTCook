@@ -10,6 +10,14 @@ import type { ModeGuidanceSource } from '../guidance-api/index.js';
 import type { ModeCatalogEntry } from '../mode-api/index.js';
 import type { TeamDefinition, TeamMember } from '../team-api/index.js';
 import type { GoalRecord } from '../core/goal.js';
+import type { QuestionRecord } from './questions.js';
+export type {
+  QuestionAnswer,
+  QuestionDraft,
+  QuestionRecord,
+  QuestionSubject,
+} from './questions.js';
+export type { PreparationScope, ScopeChange, ScopeProposal } from './scope.js';
 export type { GoalRecord } from '../core/goal.js';
 export type { TeamDefinition, TeamMember, TeamPackage, ModelAlias } from '../team-api/index.js';
 /** Public, versioned contract shared by native hosts and interchangeable teams. */
@@ -116,7 +124,7 @@ export interface NativeWorkflowPolicyRequest {
         purpose?: 'prompt';
       }
     | { action: 'settle'; id: string }
-    | { action: 'acknowledge-documents'; id: string; receipt: string };
+    | { action: 'acknowledge-documents' | 'acknowledge-questions'; id: string; receipt: string };
 }
 
 export interface NativeToolContext {
@@ -144,6 +152,7 @@ export type NativeWorkflowPolicy =
       guidance: string;
       modeGuidance?: ModeGuidanceSource[];
       documentEdits?: { receipt: string; text: string };
+      questionAnswers?: { receipt: string; text: string };
     });
 
 export interface Pass {
@@ -405,6 +414,7 @@ export interface SessionSnapshot {
   blockers: string[];
   planning: PlanningRecord[];
   decisions: Decision[];
+  questions?: QuestionRecord[];
   workflow?: NativeWorkflowSnapshot;
   sessionMode?: SessionModeState;
   modeCatalog?: ModeCatalogEntry[];
@@ -596,8 +606,10 @@ export interface PlanningRecord {
   checkout?: PassCheckoutIntent;
   preparationCheckout?: PassCheckoutIntent;
   preparationOnly?: boolean;
+  scopeRequired?: true;
   preparationBlocker?: string;
   planningAttempt?: number;
+  reviewFeedback?: string;
   validationPaths?: string[];
   documentCheckout?: string;
   revision?: string;
@@ -612,6 +624,8 @@ export interface PlanPresentation {
   markdown: string;
   passSpecs: PlanPassSpec[];
   goal?: { id: string; revision: string };
+  scope?: { revision: string; questionId: string; tree: string };
+  proposerNativeId?: string;
 }
 export interface Decision {
   id: string;

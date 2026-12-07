@@ -50,6 +50,7 @@ import { createSessionWorktreeTool } from '../../../runtime/src/tools/session-wo
 import type { NativeLifecycleObservation, Task } from '../../../runtime/src/workflow-api/index.js';
 import { approveExecutionFixture } from '../integration/runtime-fixtures.js';
 import {
+  codexQuestionAnswer,
   exerciseManagedCodex,
   FixtureDeliveryAgents,
   type ManagedCodexToolInput,
@@ -408,6 +409,11 @@ const provider = createServer(async (request, response) => {
         };
         assert(instructions.includes(modeGuidance[expectedCodexMode]), marker);
       }
+      if (marker === 'call_codex_managed_question_answer')
+        assert(
+          instructions.includes(codexQuestionAnswer),
+          'Codex receives the confirmed shared answer',
+        );
     }
     if (marker === 'call_codex_fresh')
       assert.doesNotMatch(instructions, /\[Default(?: Minimal)? · rules\//);

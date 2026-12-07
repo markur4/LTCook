@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { formatPresentedPlan } from './shared/plan-markdown.js';
 import { TeamSelectionSchema, nativeTeamMetadataKey } from './shared/team-catalog';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -458,6 +459,14 @@ export default function contribute(server: PluginServerContext) {
     agentId: string,
     state: WorkflowControlState,
   ) {
+    for (const question of state.questions ?? []) {
+      if (question.status !== 'pending') continue;
+      await appendWorkflowRequest(paseo, agentId, `question-${question.id}`, {
+        kind: 'durable-question',
+        questionId: question.id,
+        promptPreview: question.prompt.slice(0, WORKFLOW_QUESTION_PREVIEW_LENGTH),
+      });
+    }
     const planId = state.workflow?.planId;
     if (!planId) return;
     const approvalReady =
@@ -469,6 +478,12 @@ export default function contribute(server: PluginServerContext) {
     const question =
       state.blockingDecisions?.[0] ?? (approvalReady ? undefined : state.pendingDecisions?.[0]);
     const presentationId = state.presentationId;
+    const sharedApproval = state.questions?.some(
+      ({ subject }) =>
+        subject.kind === 'plan-approval' &&
+        subject.planId === planId &&
+        subject.presentationId === presentationId,
+    );
     const data: WorkflowChatRequest | undefined = question
       ? {
           kind: 'question',
@@ -476,7 +491,7 @@ export default function contribute(server: PluginServerContext) {
           decisionId: question.id,
           promptPreview: question.prompt.slice(0, WORKFLOW_QUESTION_PREVIEW_LENGTH),
         }
-      : presentationId && approvalReady
+      : presentationId && approvalReady && !sharedApproval
         ? { kind: 'approval', planId, presentationId }
         : undefined;
     if (!data) return;
@@ -485,6 +500,15 @@ export default function contribute(server: PluginServerContext) {
         ? [planId, question?.id, question?.prompt]
         : [planId, presentationId];
     const id = `workflow-${createHash('sha256').update(JSON.stringify(key)).digest('hex')}`;
+    await appendWorkflowRequest(paseo, agentId, id, data);
+  }
+
+  async function appendWorkflowRequest(
+    paseo: PaseoApi,
+    agentId: string,
+    id: string,
+    data: WorkflowChatRequest,
+  ) {
     const emitted = chatRequests.get(agentId) ?? new Set<string>();
     chatRequests.set(agentId, emitted);
     if (emitted.has(id)) return;
@@ -1358,6 +1382,9 @@ export default function contribute(server: PluginServerContext) {
             markdown: z.string(),
             passSpecs: z.unknown(),
             goal: z.object({ id: z.string(), revision: z.string() }).optional(),
+            scope: z
+              .object({ revision: z.string(), questionId: z.string(), tree: z.string() })
+              .optional(),
           }),
         }),
       })
@@ -1373,7 +1400,7 @@ export default function contribute(server: PluginServerContext) {
       stage,
       presentationId,
       revision: presented.revision,
-      markdown: presented.markdown,
+      markdown: formatPresentedPlan(presented),
       passSpecs: presented.passSpecs,
       blockingDecisions: state.blockingDecisions,
       ...(goal?.presented && {

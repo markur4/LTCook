@@ -7,6 +7,7 @@ import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
 import type { GoalRecord, RuntimeEvent } from '../../../runtime/src/workflow-api/index.js';
 import {
+  acceptFixtureScope,
   FakeAgents,
   LifecycleAgents,
   lifecycleMemory,
@@ -127,6 +128,7 @@ export async function fixture(
       }),
     },
   )) as import('../../../runtime/src/workflow-api/index.js').PlanningRecord;
+  if (entry === 'legacy') await acceptFixtureScope(runtime, snapshot.session.id, plan);
   return {
     directory,
     original,
@@ -158,6 +160,12 @@ export async function finishStages(
   );
   const design = existsSync(f.plan.design.path) ? readFileSync(f.plan.design.path, 'utf8') : '';
   if (!design || design === designTemplate) writeFileSync(f.plan.design.path, '# Design\n');
+  await acceptFixtureScope(
+    f.runtime,
+    f.snapshot.session.id,
+    f.plan,
+    scope.passSpecs?.flatMap(({ repositories }) => repositories.map(({ root }) => root)),
+  );
   writeFileSync(f.plan.plan.path, '# Plan\n');
   const first = f.runtime
     .snapshot(f.snapshot.session.id)
@@ -206,6 +214,10 @@ export async function finishFinalStage(
           topic: topic as import('../../../runtime/src/workflow-api/index.js').PlanTopic,
           disposition: coverageDisposition,
           detail: 'Investigated',
+          evidence: {
+            kind: 'standing-policy' as const,
+            reference: 'Planning fixture acceptance policy',
+          },
         }),
       ),
     },

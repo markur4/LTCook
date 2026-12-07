@@ -1,6 +1,8 @@
 import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
 import { modeIdPattern } from '../paseo-plugin/shared/mode-selection.js';
+import { QuestionCommandSchemas } from './questions.js';
+import { ScopeCommandSchemas } from './scope.js';
 
 export const WorkStatusSchema = Type.Union([
   Type.Literal('pending'),
@@ -38,6 +40,21 @@ const CoverageSchema = Type.Array(
         ),
       ),
       detail: Type.String(),
+      evidence: Type.Optional(
+        Type.Union([
+          Type.Object(
+            {
+              kind: Type.Union([Type.Literal('repository'), Type.Literal('standing-policy')]),
+              reference: Type.String({ minLength: 1 }),
+            },
+            { additionalProperties: false },
+          ),
+          Type.Object(
+            { kind: Type.Literal('user-answer'), questionId: Type.String({ minLength: 1 }) },
+            { additionalProperties: false },
+          ),
+        ]),
+      ),
     },
     { additionalProperties: false },
   ),
@@ -256,6 +273,7 @@ export const RuntimeCommandSchema = Type.Union([
       type: Type.Literal('planning.continue'),
       ...planContext,
       expectedPresentationId: Type.Optional(MinimumString),
+      reviewFeedback: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),
       checkout: Type.Optional(PassCheckoutIntentSchema),
       validationPaths: Type.Optional(
         Type.Array(MinimumString, { maxItems: 100, uniqueItems: true }),
@@ -357,6 +375,8 @@ export const RuntimeCommandSchema = Type.Union([
     { type: Type.Literal('guidance.inspect'), nativeAgentId: Type.Optional(Type.String()) },
     { additionalProperties: false },
   ),
+  ...QuestionCommandSchemas,
+  ...ScopeCommandSchemas,
   Type.Object(
     {
       type: Type.Literal('guidance.loaded'),
@@ -587,6 +607,7 @@ const AgentNonTaskCommandSchema = Type.Exclude(
       Type.Literal('planning.approve'),
       Type.Literal('planning.reject'),
       Type.Literal('decision.answer'),
+      Type.Literal('question.answer'),
       Type.Literal('approval.create'),
       Type.Literal('pass.create'),
       Type.Literal('task.create'),
