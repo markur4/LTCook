@@ -6,7 +6,7 @@ import type { NativeAccess, SessionMode, SessionModeState } from '../workflow-ap
 
 const recordKind = 'session-mode';
 const recordId = 'mode';
-type ModeStore = Pick<CoordinationStore, 'record' | 'putRecord'>;
+type ModeStore = Pick<CoordinationStore, 'record' | 'commitSessionMode'>;
 
 export function readSessionMode(store: ModeStore, sessionId: string): SessionModeState {
   const state = store.record<SessionModeState>(sessionId, recordKind, recordId);
@@ -20,14 +20,15 @@ export function changeSessionMode(
   sessionId: string,
   mode: SessionMode,
   expectedRevision: number,
+  commitPreparation?: () => void,
 ): SessionModeState {
   const current = readSessionMode(store, sessionId);
   if (current.revision !== expectedRevision)
     throw new Error('Session Mode changed. Refresh the Session before retrying.');
   const id = canonicalModeId(mode);
-  if (id === current.mode) return current;
-  const next = { mode: id, revision: current.revision + 1 };
-  store.putRecord(sessionId, recordKind, { ...next, id: recordId });
+  const next = id === current.mode ? current : { mode: id, revision: current.revision + 1 };
+  if (commitPreparation || next !== current)
+    store.commitSessionMode(sessionId, next, commitPreparation);
   return next;
 }
 

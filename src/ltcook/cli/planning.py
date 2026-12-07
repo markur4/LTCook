@@ -184,6 +184,7 @@ def mode_action(
     revision: Annotated[int, typer.Option("--expected-revision", min=0)],
     plan: Annotated[str | None, typer.Option("--plan")] = None,
     presentation: Annotated[str | None, typer.Option("--presentation")] = None,
+    digest: Annotated[str | None, typer.Option("--expected-digest")] = None,
     goal: Annotated[str | None, typer.Option("--goal")] = None,
     version: Annotated[int | None, typer.Option("--expected-version", min=1)] = None,
 ) -> None:
@@ -199,10 +200,21 @@ def mode_action(
             action["presentationId"] = presentation
         elif presentation is not None:
             raise typer.BadParameter("--presentation is only used for present-plan.")
+        if name == "finish-design":
+            if digest is None:
+                raise typer.BadParameter(
+                    "Specify the working Design's SHA-256 --expected-digest."
+                )
+            action["expectedDigest"] = digest
+        elif digest is not None:
+            raise typer.BadParameter(
+                "--expected-digest is only used for finish-design."
+            )
     else:
         if (
             plan is not None
             or presentation is not None
+            or digest is not None
             or goal is None
             or version is None
         ):

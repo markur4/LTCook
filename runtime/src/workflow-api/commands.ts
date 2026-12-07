@@ -193,8 +193,16 @@ export const RuntimeCommandSchema = Type.Union([
       action: Type.Union([
         Type.Object(
           {
-            name: Type.Union([Type.Literal('continue-to-plan'), Type.Literal('finish-design')]),
+            name: Type.Literal('continue-to-plan'),
             ...planContext,
+          },
+          { additionalProperties: false },
+        ),
+        Type.Object(
+          {
+            name: Type.Literal('finish-design'),
+            ...planContext,
+            expectedDigest: PlanRevisionSchema,
           },
           { additionalProperties: false },
         ),

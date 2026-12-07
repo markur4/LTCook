@@ -1,5 +1,5 @@
 import type { ModePackage, ModeRegistry } from '../integrations/mode-loader.js';
-import { stockModes } from '../mode-api/index.js';
+import { noMode, stockModes } from '../mode-api/index.js';
 import type { RuntimeCommand, RuntimeEvent, Session, SessionMode } from '../workflow-api/index.js';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type { CommandContext, CommandRoutes } from './command-dispatch.js';
@@ -32,7 +32,7 @@ interface WorkflowCommandsDependencies {
     revision: number,
     verify?: () => void,
   ): Promise<unknown>;
-  modeLeaderIsIdle(session: Session): Promise<boolean>;
+  requireModeIdle(session: Session): Promise<void>;
   reconcileGoal(session: Session): Promise<void>;
   controlGoal(
     session: Session,
@@ -72,21 +72,9 @@ export function createWorkflowCommands(
     return [...new Set(actions)];
   }
 
-  async function runPlanning(context: CommandContext, command: RuntimeCommand) {
+  function runPlanning(context: CommandContext, command: RuntimeCommand) {
     const { session, actor, recordCommit } = context;
-    if (command.type !== 'planning.submit')
-      return planning.execute(session, actor, command, recordCommit);
-    const previous = planning.get(session.id, command.planId).presentationId;
-    const result = await planning.execute(session, actor, command, recordCommit);
-    const current = planning.get(session.id, command.planId);
-    if (current.stage === 'awaiting-approval' && current.presentationId !== previous)
-      deps.emit({
-        type: 'plan.presented',
-        sessionId: session.id,
-        planId: current.id,
-        revision: current.revision,
-      });
-    return result;
+    return planning.execute(session, actor, command, recordCommit);
   }
 
   function runGoalTransition(context: CommandContext, transition: () => Promise<unknown>) {
@@ -100,8 +88,12 @@ export function createWorkflowCommands(
     );
   }
 
-  async function runModeAction(context: CommandContext, command: LifecycleCommand) {
-    const { session, recordCommit } = context;
+  async function runModeAction(
+    context: CommandContext,
+    command: LifecycleCommand,
+    continuationId?: string,
+  ) {
+    const { session, actor, recordCommit } = context;
     const selected = readSessionMode(store, session.id);
     if (selected.revision !== command.expectedRevision)
       throw new CommandRejectedError(
@@ -118,8 +110,18 @@ export function createWorkflowCommands(
     if ('planId' in action) {
       if (selected.mode === stockModes.goal && activeGoal?.planId !== action.planId)
         throw new CommandRejectedError('state-conflict', 'Use the preparation linked to this Goal');
-      if (action.name === 'continue-to-plan')
-        return runPlanning(context, { type: 'planning.continue', planId: action.planId });
+      if (action.name === 'continue-to-plan') {
+        const plan = planning.get(session.id, action.planId);
+        if (plan.stage !== 'preparing' || !plan.preparationOnly)
+          throw new CommandRejectedError('state-conflict', 'Continue from an active Design draft');
+        return planning.execute(
+          session,
+          actor,
+          { type: 'planning.continue', planId: action.planId },
+          recordCommit,
+          continuationId,
+        );
+      }
       if (action.name === 'present-plan') {
         const plan = planning.get(session.id, action.planId);
         const presentation = planning.presented(session.id, plan.id);
@@ -130,21 +132,20 @@ export function createWorkflowCommands(
           );
         return presentation;
       }
-      const { presentation, created } = planning.finishDesign(session.id, action.planId);
+      const presentation = planning.finishDesign(session.id, action.planId, action.expectedDigest);
       recordCommit({ command: command.type, recordId: presentation.id });
-      if (created)
-        deps.emit({
-          type: 'design.finished',
-          sessionId: session.id,
-          planId: action.planId,
-          revision: presentation.revision,
-        });
-      return { id: presentation.id, planId: presentation.planId, revision: presentation.revision };
+      deps.emit({
+        type: 'design.finished',
+        sessionId: session.id,
+        planId: action.planId,
+        presentationId: presentation.id,
+        revision: presentation.revision,
+      });
+      return presentation;
     }
-    if (activeGoal?.id !== action.goalId)
-      throw new CommandRejectedError('state-conflict', 'Use the active Goal in this Session');
     if (action.name === 'complete-goal') {
-      if (activeGoal.version !== action.expectedVersion)
+      const goal = goals.latest(session.id);
+      if (goal?.id !== action.goalId || goal.version !== action.expectedVersion)
         throw new CommandRejectedError(
           'state-conflict',
           'Goal changed. Refresh the Session before retrying.',
@@ -152,6 +153,8 @@ export function createWorkflowCommands(
       await deps.reconcileGoal(session);
       return goals.project(session.id, action.goalId);
     }
+    if (activeGoal?.id !== action.goalId)
+      throw new CommandRejectedError('state-conflict', 'Use the active Goal in this Session');
     return runGoalTransition(context, () =>
       deps.controlGoal(
         session,
@@ -242,22 +245,30 @@ export function createWorkflowCommands(
             'Mode actions require authenticated user authority',
           );
         const { action } = command;
-        if (action.name === 'finish-design' || action.name === 'present-plan')
-          return runModeAction(context, command);
+        if (action.name === 'present-plan') return runModeAction(context, command);
+        if (action.name === 'finish-design') {
+          const prior = planning.finishedDesign(session.id, action.planId, action.expectedDigest);
+          return prior ?? runModeAction(context, command);
+        }
         const id = JSON.stringify([
           command.expectedRevision,
           action.name,
           'planId' in action ? action.planId : [action.goalId, action.expectedVersion],
         ]);
-        const stored = store.record<{ result: unknown }>(session.id, 'mode-action', id);
-        if (stored) {
-          recordCommit({ command: command.type, recordId: id });
-          return stored.result;
-        }
         const key = JSON.stringify([session.id, id]);
         const pending = pendingActions.get(key);
         if (pending) return pending;
-        const result = runModeAction(context, command).then((result) => {
+        const stored = store.record<{ result: unknown } | { planId: string }>(
+          session.id,
+          'mode-action',
+          id,
+        );
+        if (stored) recordCommit({ command: command.type, recordId: id });
+        if (stored && 'result' in stored) return stored.result;
+        const transition = stored
+          ? planning.resumeContinuation(session, stored.planId)
+          : runModeAction(context, command, id);
+        const result = transition.then((result) => {
           if (
             action.name !== 'complete-goal' ||
             goals.get(session.id, action.goalId).status === 'completed'
@@ -367,17 +378,28 @@ export function createWorkflowCommands(
       async run(context, command) {
         const { session, actor } = context;
         const before = readSessionMode(store, session.id);
-        if (
-          command.goal &&
-          actor.kind === 'user' &&
-          before.mode !== stockModes.goal &&
-          planning.get(session.id, command.planId).stage !== 'approved' &&
-          !(await deps.modeLeaderIsIdle(session))
-        )
-          throw new CommandRejectedError(
-            'state-conflict',
-            'Wait for the native Leader to reach an idle boundary before starting Goal',
-          );
+        const target = command.goal ? stockModes.goal : noMode;
+        if (actor.kind === 'user' && before.mode !== target) {
+          if (planning.get(session.id, command.planId).stage === 'awaiting-approval') {
+            const goal = goals.active(session.id);
+            if (
+              before.mode === stockModes.goal &&
+              target === noMode &&
+              goal?.approvedLink &&
+              ['pursuing', 'blocked', 'pausing'].includes(goal.status)
+            )
+              throw new CommandRejectedError(
+                'state-conflict',
+                'Pause the active Goal before approving a standalone Plan',
+              );
+            await deps.requireModeIdle(session);
+            if (readSessionMode(store, session.id).revision !== before.revision)
+              throw new CommandRejectedError(
+                'state-conflict',
+                'Session Mode changed. Refresh the Session before retrying approval.',
+              );
+          }
+        }
         try {
           return await runPlanning(context, command);
         } finally {

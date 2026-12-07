@@ -251,15 +251,18 @@ export class RuntimeController implements RuntimeControllerContract {
     this.planning = new PlanningWorkflow(this.store, {
       stateDirectory,
       documentTemplate: (kind) => this.modes.documentTemplate(kind),
-      finishStandaloneApproval: (session, plan) => {
+      finishStandaloneApproval: (session) => {
         const selected = readSessionMode(this.store, session.id);
-        const goal = this.goals.forPlan(session.id, plan.id);
-        if (
-          selected.mode === stockModes.plan ||
-          (selected.mode === stockModes.goal && goal?.status === 'preparing')
-        )
-          changeSessionMode(this.store, session.id, noMode, selected.revision);
+        changeSessionMode(this.store, session.id, noMode, selected.revision);
       },
+      planPresented: (sessionId, planId, presentation) =>
+        this.emit({
+          type: 'plan.presented',
+          sessionId,
+          planId,
+          presentationId: presentation.id,
+          revision: presentation.revision,
+        }),
       executionAllowed: (sessionId, passId) => this.executionAllowed(sessionId, passId),
       dispatch: (session, record, stage) => this.dispatchPlanning(session, record, stage),
       scheduleExecution: (session) => this.scheduler.schedule(session),
@@ -298,16 +301,22 @@ export class RuntimeController implements RuntimeControllerContract {
         if (!ready?.incarnation) throw new Error('The prepared checkout identity is unavailable');
         this.planning.adoptCheckout(session.id, record.id, checkout.path, ready.incarnation);
       },
-      selectPreparationMode: async (session, mode, verify) => {
+      selectPreparationMode: async (session, mode, verify, commitPreparation) => {
         const selected = readSessionMode(this.store, session.id);
         if (
           selected.mode === stockModes.goal &&
           this.goals.active(session.id)?.status === 'preparing'
         ) {
           verify?.();
-          return selected;
+          return changeSessionMode(
+            this.store,
+            session.id,
+            selected.mode,
+            selected.revision,
+            commitPreparation,
+          );
         }
-        return this.selectSessionMode(session, mode, selected.revision, verify);
+        return this.selectSessionMode(session, mode, selected.revision, verify, commitPreparation);
       },
       assertGoalAvailable: (session, goalId, planId) => {
         const goal = this.goals.get(session.id, goalId);
@@ -560,7 +569,7 @@ export class RuntimeController implements RuntimeControllerContract {
           initialized: (session) => this.initializedSessions.has(session.id),
           selectSessionMode: (session, mode, revision, verify) =>
             this.selectSessionMode(session, mode, revision, verify),
-          modeLeaderIsIdle: (session) => this.modeLeaderIsIdle(session),
+          requireModeIdle: (session) => this.requireModeIdle(session),
           reconcileGoal: (session) => this.reconcileGoal(session),
           controlGoal: (session, command, recordCommit) =>
             this.controlGoal(session, command, recordCommit),
@@ -2792,6 +2801,7 @@ Task to register: ${input.description}`,
     requestedMode: SessionMode,
     expectedRevision: number,
     verify?: () => void,
+    commitPreparation?: () => void,
   ) {
     const mode = canonicalModeId(requestedMode);
     const current = readSessionMode(this.store, session.id);
@@ -2825,31 +2835,37 @@ Task to register: ${input.description}`,
       this.emit({ type: 'workflow.goal.changed', sessionId: session.id });
       return current;
     }
-    if (current.mode !== mode && !(await this.modeLeaderIsIdle(session)))
-      throw new CommandRejectedError(
-        'state-conflict',
-        'Wait for the native Leader to reach an idle boundary before changing Mode',
-      );
-    const nativeAgentId = this.members.leaderBinding(session)?.nativeAgentId;
-    if (
-      current.mode !== mode &&
-      nativeAgentId &&
-      this.nativeAuthority.hasNativeWork(session.id, nativeAgentId)
-    )
-      throw new CommandRejectedError(
-        'state-conflict',
-        'Wait for managed native work to finish before changing Mode',
-      );
+    if (current.mode !== mode) await this.requireModeIdle(session);
     if (readSessionMode(this.store, session.id).revision !== expectedRevision)
       throw new CommandRejectedError(
         'state-conflict',
         'Session Mode changed. Refresh the Session before retrying.',
       );
     verify?.();
-    const selected = changeSessionMode(this.store, session.id, mode, expectedRevision);
+    const selected = changeSessionMode(
+      this.store,
+      session.id,
+      mode,
+      expectedRevision,
+      commitPreparation,
+    );
     if (selected.revision !== current.revision)
       this.emit({ type: 'workflow.mode.changed', sessionId: session.id });
     return selected;
+  }
+
+  private async requireModeIdle(session: Session): Promise<void> {
+    if (!(await this.modeLeaderIsIdle(session)))
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Wait for the native Leader to reach an idle boundary before changing Mode',
+      );
+    const nativeAgentId = this.members.leaderBinding(session)?.nativeAgentId;
+    if (nativeAgentId && this.nativeAuthority.hasNativeWork(session.id, nativeAgentId))
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Wait for managed native work to finish before changing Mode',
+      );
   }
 
   private assertExecutionCommandScope(
@@ -3410,7 +3426,7 @@ Task to register: ${input.description}`,
       this.store.listTasks(session.id).find((task) => task.requestId === requestId) ??
       this.store.createTask(session.id, {
         title: `${workType}: ${record.title}`,
-        description: `Read the registered Design at ${record.design.path}, or create the minimum necessary Design there if absent; ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. Repository inventory: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh when it is offered. Otherwise, use authorized native reads to inspect repository guidance.`,
+        description: `Read the registered Design at ${record.design.path}. Write the minimum necessary Design there if it is missing or still contains only its template. Then ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register user questions through decision.create. Submit planning.submit for this assignment. Repository inventory: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh when it is offered. Otherwise, use authorized native reads to inspect repository guidance.`,
         acceptance:
           'Team-authored Plan with all six coverage topics; required user decisions are persisted',
         workType: 'design',
@@ -3948,8 +3964,9 @@ Task to register: ${input.description}`,
     this.assertOpen();
     if (!this.initializedSessions.has(input.sessionId))
       throw new Error('Session native bindings have not been reconciled');
-    await this.planning.resolve(this.session(input.sessionId), input);
-    await this.scheduler.schedule(this.session(input.sessionId));
+    await this.planning.resolve(this.session(input.sessionId), input, (command) =>
+      this.execute(input.sessionId, { kind: 'user' }, command),
+    );
   }
   private session(sessionId: string): Session {
     const cached = this.sessions.get(sessionId);

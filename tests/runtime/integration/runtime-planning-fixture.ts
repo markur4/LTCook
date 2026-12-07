@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import team from '@ltcook/team-default-minimal';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
-import type { GoalRecord } from '../../../runtime/src/workflow-api/index.js';
+import type { GoalRecord, RuntimeEvent } from '../../../runtime/src/workflow-api/index.js';
 import {
   FakeAgents,
   LifecycleAgents,
@@ -23,6 +23,7 @@ export async function fixture(
   nativeAgents?: FakeAgents,
   goalBeforePreparation = false,
   withoutTeam = false,
+  onEvent?: (event: RuntimeEvent) => void,
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
   temporaryDirectories.push(directory);
@@ -68,6 +69,7 @@ export async function fixture(
     agents,
     memory,
     ried,
+    onEvent,
   });
   const sessionId = 'planning-session';
   if (withoutTeam) {

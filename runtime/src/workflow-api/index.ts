@@ -416,6 +416,7 @@ export interface RuntimeEvent {
   type: string;
   sessionId: string;
   planId?: string;
+  presentationId?: string;
   revision?: string;
   taskId?: string;
   assignmentId?: string;
