@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT_DECLARATIONS = ("package.json", "package-lock.json", ".node-version")
 STOCK_MODES = frozenset({"ltcook-design", "ltcook-plan", "ltcook-goal"})
+MODE_RESOURCE_EXCLUDED_PARTS = {"", ".", "..", ".cache", ".git", "node_modules"}
 REQUIRED_RUNTIME_ENTRIES = (
     "dist/main.js",
     "dist/paseo-idle-restart/register.mjs",
@@ -125,6 +126,9 @@ def _mode_resources(package: str, declaration: bytes) -> tuple[str, ...]:
     """List the package-owned resources that must survive staging and installation."""
     try:
         mode = json.loads(declaration)["ltcookMode"]
+        version = mode["apiVersion"]
+        if isinstance(version, bool) or version != 1:
+            raise ValueError(f"Unsupported Mode apiVersion {version!r}; expected 1")
         if mode["id"] != package:
             raise ValueError("Mode ID must match its directory")
         skills, templates = mode["skills"], mode["templates"]
@@ -134,12 +138,10 @@ def _mode_resources(package: str, declaration: bytes) -> tuple[str, ...]:
         for resource in resources:
             if (
                 not isinstance(resource, str)
-                or "\\" in resource
-                or any(part in ("", ".", "..") for part in resource.split("/"))
+                or any(ord(char) < 32 or char in "\\:" for char in resource)
+                or MODE_RESOURCE_EXCLUDED_PARTS.intersection(resource.split("/"))
             ):
-                raise ValueError(
-                    "Mode resources must use paths relative to their package"
-                )
+                raise ValueError(f"Invalid Mode resource path: {resource!r}")
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"Invalid Mode package {package}: {error}") from error
     return tuple(dict.fromkeys(("package.json", *resources)))

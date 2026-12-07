@@ -199,7 +199,6 @@ async function run(): Promise<void> {
     throw new Error('LTCook runtime ownership could not be established for startup.');
   }
   const teams = await TeamRegistry.load(appRoot);
-  const modes = ModeRegistry.load(appRoot);
   const team = workspaceRoot ? teams.resolve(teamSelection) : undefined;
   await fs.mkdir(deploymentRoot, { recursive: true, mode: 0o700 });
   const canonicalDeploymentRoot = await fs.realpath(deploymentRoot);
@@ -324,6 +323,7 @@ async function run(): Promise<void> {
     const deployedBuild = installedRuntime
       ? await verifyDeployedBuild(appRoot, fileURLToPath(import.meta.url), receipt.fingerprint)
       : undefined;
+    const modes = ModeRegistry.load(appRoot, deployedBuild?.files);
     const buildFingerprint = deployedBuild?.fingerprint;
     const entrypointDigest = buildFingerprint
       ? undefined

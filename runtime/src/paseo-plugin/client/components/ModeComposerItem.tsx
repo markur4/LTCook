@@ -185,7 +185,7 @@ function ModeControls({
                 ({ id, name }) =>
                   ({
                     kind: 'item',
-                    id,
+                    id: `mode:${id}`,
                     title: name,
                     disabled:
                       id === mode &&

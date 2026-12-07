@@ -28,7 +28,7 @@ export async function verifyDeployedBuild(
   appRoot: string,
   runningEntry: string,
   expected: unknown,
-): Promise<{ fingerprint: string; sourceRevision?: string }> {
+): Promise<{ fingerprint: string; sourceRevision?: string; files: ReadonlySet<string> }> {
   const root = await realpath(appRoot);
   if (path.resolve(runningEntry) !== assetPath(root, entrypoint))
     throw new Error('The runtime entrypoint belongs to a different deployment.');
@@ -61,5 +61,9 @@ export async function verifyDeployedBuild(
   const actual = digest.digest('hex');
   if (actual !== manifest.fingerprint || actual !== expected)
     throw new Error('The deployed runtime build does not match the installation receipt.');
-  return { fingerprint: actual, ...(sourceRevision === undefined ? {} : { sourceRevision }) };
+  return {
+    fingerprint: actual,
+    ...(sourceRevision === undefined ? {} : { sourceRevision }),
+    files: new Set(assets.map(([asset]) => asset)),
+  };
 }

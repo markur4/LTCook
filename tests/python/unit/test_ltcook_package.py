@@ -272,6 +272,31 @@ def test_bundle_preserves_declared_mode_resources(tmp_path: Path) -> None:
         archive_assets(root, tmp_path / "incomplete.zip")
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("apiVersion", 2, "Unsupported Mode apiVersion 2"),
+        ("guidance", ".cache/guidance.md", r"Invalid Mode resource path: '\.cache/"),
+    ],
+)
+def test_bundle_rejects_incompatible_mode_declarations(
+    tmp_path: Path, field: str, value: int | str, message: str
+) -> None:
+    from ltcook_dev.packaging.package_assets import archive_assets
+
+    root = _asset_source(tmp_path / "source")
+    package = _mode_package(root, "test-mode")
+    (package / ".cache").mkdir()
+    (package / ".cache/guidance.md").write_text("Fixture guidance", encoding="utf-8")
+    declaration = package / "package.json"
+    manifest = json.loads(declaration.read_text(encoding="utf-8"))
+    manifest["ltcookMode"][field] = value
+    declaration.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        archive_assets(root, tmp_path / "invalid.zip")
+
+
 def test_rebuild_replaces_owned_generated_output_with_current_assets(
     tmp_path: Path,
 ) -> None:

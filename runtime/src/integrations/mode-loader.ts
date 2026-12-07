@@ -13,6 +13,7 @@ import {
 import { isWithin } from '../path-containment.js';
 
 const declarationSchema = z.object({ ltcookMode: modeManifestSchema });
+const excludedPathParts = new Set(['', '.', '..', '.cache', '.git', 'node_modules']);
 
 export interface ModePackage {
   manifest: ModeManifest;
@@ -28,8 +29,8 @@ function resourceFile(
 ): string {
   const parts = relative.split('/');
   if (
-    relative.includes('\\') ||
-    parts.some((part) => !part || part === '.' || part === '..') ||
+    /[\\:\u0000-\u001f]/u.test(relative) ||
+    parts.some((part) => excludedPathParts.has(part)) ||
     path.isAbsolute(relative) ||
     (folder && (parts.length < 2 || parts[0] !== folder))
   )
@@ -46,6 +47,7 @@ export class ModeRegistry {
 
   static load(
     root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'),
+    installedFiles?: ReadonlySet<string>,
   ): ModeRegistry {
     const registry = new ModeRegistry();
     const modules = path.join(root, 'modules', 'modes');
@@ -53,11 +55,16 @@ export class ModeRegistry {
       a.name.localeCompare(b.name),
     )) {
       if (!entry.isDirectory()) continue;
+      const prefix = `modules/modes/${entry.name}/`;
+      if (installedFiles && !installedFiles.has(`${prefix}package.json`)) continue;
       try {
         const directory = realpathSync(path.join(modules, entry.name));
-        const declaration: unknown = JSON.parse(
-          readFileSync(resourceFile(directory, 'package.json'), 'utf8'),
-        );
+        const resource = (relative: string, folder?: 'skills' | 'templates'): string => {
+          if (installedFiles && !installedFiles.has(`${prefix}${relative}`))
+            throw new Error(`Mode resource is not part of the installed build: ${relative}`);
+          return resourceFile(directory, relative, folder);
+        };
+        const declaration: unknown = JSON.parse(readFileSync(resource('package.json'), 'utf8'));
         const { ltcookMode: manifest } = declarationSchema.parse(declaration);
         if (registry.packages.has(manifest.id))
           throw new Error(`Duplicate Mode ID: ${manifest.id}`);
@@ -65,17 +72,13 @@ export class ModeRegistry {
           throw new Error(`Reserved Mode ID: ${manifest.id}`);
         if (entry.name !== manifest.id)
           throw new Error(`Mode ID must match its directory: ${manifest.id}`);
-        const guidance = readFileSync(resourceFile(directory, manifest.guidance), 'utf8').trim();
+        const guidance = readFileSync(resource(manifest.guidance), 'utf8').trim();
         if (!guidance) throw new Error('Mode guidance is empty');
         registry.packages.set(manifest.id, {
           manifest,
           guidance,
-          skillPaths: manifest.skills.map((relative) =>
-            resourceFile(directory, relative, 'skills'),
-          ),
-          templatePaths: manifest.templates.map((relative) =>
-            resourceFile(directory, relative, 'templates'),
-          ),
+          skillPaths: manifest.skills.map((relative) => resource(relative, 'skills')),
+          templatePaths: manifest.templates.map((relative) => resource(relative, 'templates')),
         });
       } catch (error) {
         throw new Error(

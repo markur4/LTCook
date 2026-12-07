@@ -8,6 +8,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -15,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
@@ -574,6 +575,11 @@ describe('authoritative planning workflow', () => {
     const app = join(directory, 'app');
     const modules = join(app, 'modules', 'modes');
     cpSync(resolve(import.meta.dir, '../../../modules/modes'), modules, { recursive: true });
+    const installedFiles = new Set(
+      readdirSync(modules, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(app, join(entry.parentPath, entry.name)).replaceAll('\\', '/')),
+    );
     const custom = join(modules, 'test-mode');
     mkdirSync(custom);
     const manifest = {
@@ -600,7 +606,13 @@ describe('authoritative planning workflow', () => {
       agents,
     };
     const user = { kind: 'user' } as const;
-    const runtime = createRuntime({ ...options, modes: ModeRegistry.load(app) });
+    expect(ModeRegistry.load(app, installedFiles).get('test-mode')).toBeUndefined();
+    installedFiles.add('modules/modes/test-mode/package.json');
+    expect(() => ModeRegistry.load(app, installedFiles)).toThrow(
+      'Mode resource is not part of the installed build: guidance.md',
+    );
+    installedFiles.add('modules/modes/test-mode/guidance.md');
+    const runtime = createRuntime({ ...options, modes: ModeRegistry.load(app, installedFiles) });
     try {
       const opened = await runtime.openSession({
         id: sessionId,
