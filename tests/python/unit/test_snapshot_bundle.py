@@ -121,6 +121,8 @@ wheel, appdata = map(Path, sys.argv[1:])
 sys.path.insert(0, str(wheel))
 from apprc.definition.installation import InstallationPlacement, OperationContext
 from apprc.definition.paths import Layout
+from ltcook.config.pi_config import resolve_global_config
+from ltcook.config.sections.runtime import RuntimeSettings
 from ltcook_distr.payload.app_lifecycle import actions
 runtime = importlib.import_module('ltcook_distr.payload.app_lifecycle.prepare_runtime')
 ollama = importlib.import_module('ltcook_distr.payload.app_lifecycle.prepare_ollama')
@@ -154,6 +156,8 @@ context = OperationContext(
 )
 with patch.dict(os.environ, {'LTCOOK_BROWSER_ENABLED': 'false', 'LTCOOK_SERVICE_CONNECTION': 'direct'}):
     with (
+        patch.object(actions, '_installation_runtime_settings',
+                     lambda _, environment: resolve_global_config(environment=environment).build(RuntimeSettings)),
         patch.object(runtime, 'download', download_node),
         patch.object(runtime, 'run', install_dependencies),
         patch.object(runtime, 'prepare_colgrep', side_effect=runtime.SetupError('Offline fixture')),

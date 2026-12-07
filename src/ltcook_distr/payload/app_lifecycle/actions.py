@@ -12,6 +12,7 @@ import tempfile
 from collections.abc import Callable, Mapping
 from importlib import resources
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from apprc.definition.installation import OperationContext
 from apprc.definition.maintenance import (
@@ -33,6 +34,24 @@ from ltcook._runtime_lifecycle import (
 
 from ._common import SetupError, extract_archive, no_links, run
 
+if TYPE_CHECKING:
+    from ltcook.config.sections.runtime import RuntimeSettings
+
+
+def _installation_runtime_settings(
+    context: OperationContext, environment: dict[str, str]
+) -> RuntimeSettings:
+    """Resolve global settings at the placement authorized for this install."""
+    from apprc import ResolveOptions
+
+    from ltcook.config.app import APP_RC
+    from ltcook.config.sections.runtime import RuntimeSettings
+
+    # > Validate the pending operation and keep its captured paths for config resolution.
+    paths = APP_RC.maintain(environment=environment, context=context).app_paths
+    manager = APP_RC._manage_with_paths(ResolveOptions(), environment, paths)
+    return manager.inspect(include_workspace=False).resolved.build(RuntimeSettings)
+
 
 def initialize(context: OperationContext) -> None:
     """Provision the bundled runtime inside the SDK's pending installation.
@@ -41,8 +60,6 @@ def initialize(context: OperationContext) -> None:
     :return: None.
     """
     from ltcook.config.local_inference import resolve_local_inference
-    from ltcook.config.pi_config import resolve_global_config
-    from ltcook.config.sections.runtime import RuntimeSettings
 
     from .prepare_ollama import prepare_ollama
     from .prepare_runtime import prepare_runtime
@@ -54,7 +71,7 @@ def initialize(context: OperationContext) -> None:
     if context.placement.state_dir is not None:
         initialize_runtime_ownership(context)
     environment = dict(os.environ)
-    settings = resolve_global_config(environment=environment).build(RuntimeSettings)
+    settings = _installation_runtime_settings(context, environment)
     policy = resolve_local_inference(settings, environment)
     environment["LTCOOK_COLGREP_MODE"] = settings.colgrep_mode
     environment["LTCOOK_OLLAMA_ENDPOINT"] = settings.ollama_endpoint

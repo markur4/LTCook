@@ -85,6 +85,8 @@ def test_native_and_editable_uninstall_remove_selected_resources(
         PATH=f"{command_bin}{os.pathsep}{environment.get('PATH', '')}",
         LTCOOK_SERVICE_CONNECTION="direct",
         LTCOOK_BROWSER_ENABLED="false",
+        LTCOOK_LOCAL_INFERENCE="off",
+        LTCOOK_COLGREP_MODE="off",
     )
     installed = subprocess.run(
         [
