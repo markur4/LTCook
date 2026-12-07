@@ -200,7 +200,12 @@ def mode_action(
         elif presentation is not None:
             raise typer.BadParameter("--presentation is only used for present-plan.")
     else:
-        if plan is not None or presentation is not None or goal is None or version is None:
+        if (
+            plan is not None
+            or presentation is not None
+            or goal is None
+            or version is None
+        ):
             raise typer.BadParameter("Specify --goal and its --expected-version.")
         action.update(goalId=goal, expectedVersion=version)
     _command(
