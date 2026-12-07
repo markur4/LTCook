@@ -113,12 +113,18 @@ export interface PlanningDependencies {
     mode: 'design' | 'plan',
     verify?: () => void,
     commitPreparation?: () => void,
+    forceRevision?: boolean,
   ): Promise<unknown>;
   dispatch(
     session: Session,
     record: PlanningRecord,
     stage: 'prefill' | 'finalize',
   ): Promise<Assignment>;
+}
+
+interface ModePreparationChange {
+  verify(): void;
+  commit(planId: string): void;
 }
 /** Owns planning registration, document references, and presented revisions. */
 export class PlanningWorkflow {
@@ -495,6 +501,7 @@ export class PlanningWorkflow {
     command: RuntimeCommand,
     recordCommit?: (receipt: CommandReceipt) => void,
     continuationId?: string,
+    selection?: ModePreparationChange,
   ): Promise<unknown> {
     const sessionId = session.id;
     if (command.type === 'planning.start' || command.type === 'planning.design.start') {
@@ -542,29 +549,44 @@ export class PlanningWorkflow {
       const designBytes = designPath ? readDocumentBytes(path.resolve(designPath)) : undefined;
       if (designPath && !designBytes)
         throw new CommandRejectedError('invalid-request', 'Design document does not exist');
-      await this.dependencies.selectPreparationMode?.(session, prepareOnly ? 'design' : 'plan');
-      const design = this.registerDocument(
-        'design',
-        designBytes ??
-          this.dependencies.documentTemplate('design') ??
-          (prepareOnly ? Buffer.alloc(0) : undefined),
-      );
-      const plan = this.registerDocument('plan', this.dependencies.documentTemplate('plan'));
-      let record = this.save({
-        id: plan.id,
-        sessionId,
-        title: command.title,
-        design,
-        plan,
-        stage: command.checkout || prepareOnly ? 'preparing' : 'prefill',
-        coverage: [],
-        scopeRequired: true,
-        ...(command.checkout ? { preparationCheckout: command.checkout } : {}),
-        ...(prepareOnly ? { preparationOnly: true } : {}),
-        ...(command.validationPaths?.length ? { validationPaths: command.validationPaths } : {}),
-      });
+      let recorded: PlanningRecord | undefined;
+      const register = () => {
+        const design = this.registerDocument(
+          'design',
+          designBytes ??
+            this.dependencies.documentTemplate('design') ??
+            (prepareOnly ? Buffer.alloc(0) : undefined),
+        );
+        const plan = this.registerDocument('plan', this.dependencies.documentTemplate('plan'));
+        recorded = this.save({
+          id: plan.id,
+          sessionId,
+          title: command.title,
+          design,
+          plan,
+          stage: command.checkout || prepareOnly ? 'preparing' : 'prefill',
+          coverage: [],
+          scopeRequired: true,
+          ...(command.checkout ? { preparationCheckout: command.checkout } : {}),
+          ...(prepareOnly ? { preparationOnly: true } : {}),
+          ...(command.validationPaths?.length ? { validationPaths: command.validationPaths } : {}),
+        });
+        if (command.goalId) this.dependencies.linkGoal?.(session, command.goalId, recorded.id);
+        selection?.commit(recorded.id);
+      };
+      if (this.dependencies.selectPreparationMode)
+        await this.dependencies.selectPreparationMode(
+          session,
+          prepareOnly ? 'design' : 'plan',
+          selection?.verify,
+          selection && register,
+          selection !== undefined,
+        );
+      if (!selection || !this.dependencies.selectPreparationMode) register();
+      if (!recorded)
+        throw new CommandRejectedError('state-conflict', 'Wait for the Mode transition to settle');
+      let record: PlanningRecord = recorded;
       recordStoredCommand(recordCommit, command.type, record);
-      if (command.goalId) this.dependencies.linkGoal?.(session, command.goalId, record.id);
       if (record.stage === 'preparing') {
         record = await this.prepare(session, record);
         if (!prepareOnly) record = this.save({ ...record, stage: 'prefill' });
@@ -762,9 +784,20 @@ export class PlanningWorkflow {
               id: continuationId,
               planId: record.id,
             });
+          selection?.commit(record.id);
+        };
+        const verifySelection = () => {
+          verify();
+          selection?.verify();
         };
         if (this.dependencies.selectPreparationMode)
-          await this.dependencies.selectPreparationMode(session, 'plan', verify, commit);
+          await this.dependencies.selectPreparationMode(
+            session,
+            'plan',
+            verifySelection,
+            commit,
+            selection !== undefined,
+          );
         else commit();
         recordStoredCommand(recordCommit, command.type, authorized);
         return this.resumeContinuation(session, record.id);

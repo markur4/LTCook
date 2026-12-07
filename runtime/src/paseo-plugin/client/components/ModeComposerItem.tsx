@@ -131,7 +131,7 @@ function ModeControls({
   const mode = snapshot?.sessionMode.mode;
   const openWorking = useOpenWorkingFile(openFileAtRange, workspaceId);
   const opened = useRef<string | undefined>(undefined);
-  const modes = snapshot?.modeCatalog;
+  const modes = snapshot?.modeSelections;
   const selectedMode = modes?.find(({ id }) => id === mode);
   const label = selectedMode?.name ?? `${mode} (unavailable)`;
   const document = selectedMode && modeDocument(selectedMode.id);
@@ -181,35 +181,37 @@ function ModeControls({
           behavior: {
             kind: 'menu',
             items: [
-              ...modes.map(
-                ({ id, name }) =>
-                  ({
-                    kind: 'item',
-                    id: `mode-${id}`,
-                    title: name,
-                    disabled:
-                      id === mode &&
-                      ((mode !== stockModes.design && mode !== stockModes.plan) ||
-                        !!(snapshot?.workflow && snapshot.workflow.mode !== 'complete')),
-                    behavior: {
-                      kind: 'action',
-                      onPress: async () => {
-                        const active = current.current.snapshot;
-                        if (active?.leaderAgentId !== agentId) return;
-                        await current.current.send(
-                          id === stockModes.plan && active.canContinue && active.workflow
-                            ? { type: 'planning.continue', planId: active.workflow.planId }
-                            : {
-                                type: 'mode.set',
-                                mode: id,
-                                expectedRevision: active.sessionMode.revision,
-                              },
-                          withWorkingFilesSaved,
-                        );
-                      },
+              ...modes.flatMap(({ id, name, available, preparation }) => {
+                const choices = preparation?.length ? preparation : [undefined];
+                return choices.map((choice) => ({
+                  kind: 'item' as const,
+                  id: `mode-${id}${choice ? `-${choice.id}` : ''}`,
+                  title:
+                    choices.length > 1 && choice
+                      ? `${name} · ${choice.title} · ${choice.id.slice(0, 8)}`
+                      : name,
+                  disabled: !available,
+                  behavior: {
+                    kind: 'action' as const,
+                    onPress: async () => {
+                      if (
+                        current.current.snapshot?.leaderAgentId !== agentId ||
+                        modeRevision === undefined
+                      )
+                        return;
+                      await current.current.send(
+                        {
+                          type: 'mode.select',
+                          mode: id,
+                          expectedRevision: modeRevision,
+                          ...(choice && { planId: choice.id }),
+                        },
+                        withWorkingFilesSaved,
+                      );
                     },
-                  }) as const,
-              ),
+                  },
+                }));
+              }),
               ...(codex
                 ? [
                     {
@@ -265,7 +267,7 @@ function ModeControls({
   }, [agentId, canShowMode, client, workspaceId]);
   useEffect(() => {
     if (modeButton.current) modeRegistration.current?.update(modeButton.current);
-  }, [mode, modes, snapshot?.workflow, state.busy, state.stale]);
+  }, [mode, modeRevision, modes, state.busy, state.stale]);
   useEffect(() => {
     if (state.error) toast.error(state.error);
   }, [state.error, toast]);
@@ -299,39 +301,5 @@ function ModeControls({
     return () => pill.remove();
   }, [agentId, client, goalLabel, workspaceId]);
 
-  const continuePlanId =
-    mode === stockModes.design && snapshot?.canContinue ? snapshot.workflow?.planId : undefined;
-  useEffect(() => {
-    if (!continuePlanId || state.stale) return;
-    const pill = client.addComposerPill({
-      id: 'workflow-continue-plan',
-      workspaceId,
-      agentId,
-      button: {
-        title: 'Continue to Plan',
-        label: 'Continue to Plan',
-        icon: 'ArrowRight',
-        disabled: state.busy,
-        behavior: {
-          kind: 'action',
-          onPress: async () => {
-            await current.current.send(
-              { type: 'planning.continue', planId: continuePlanId },
-              withWorkingFilesSaved,
-            );
-          },
-        },
-      },
-    });
-    return () => pill.remove();
-  }, [
-    agentId,
-    client,
-    continuePlanId,
-    state.busy,
-    state.stale,
-    withWorkingFilesSaved,
-    workspaceId,
-  ]);
   return null;
 }

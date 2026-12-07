@@ -8,6 +8,7 @@ type StoredCommand =
   | 'goal.register'
   | 'goal.start'
   | 'mode.set'
+  | 'mode.select'
   | 'mode.action'
   | 'pass.abandon'
   | 'pass.create'

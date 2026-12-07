@@ -1,8 +1,15 @@
 import type { ModeGuidanceSource } from '../guidance-api/index.js';
 import type { ModeRegistry } from '../integrations/mode-loader.js';
-import { canonicalModeId, noMode, type ModeHarness } from '../mode-api/index.js';
+import { canonicalModeId, noMode, stockModes, type ModeHarness } from '../mode-api/index.js';
 import type { CoordinationStore } from '../storage/coordination.js';
-import type { NativeAccess, SessionMode, SessionModeState } from '../workflow-api/index.js';
+import type {
+  ModeSelectionOption,
+  NativeAccess,
+  PlanningRecord,
+  SessionMode,
+  SessionModeState,
+} from '../workflow-api/index.js';
+import type { GoalRecord } from './goal.js';
 
 const recordKind = 'session-mode';
 const recordId = 'mode';
@@ -21,15 +28,57 @@ export function changeSessionMode(
   mode: SessionMode,
   expectedRevision: number,
   commitPreparation?: () => void,
+  forceRevision = false,
 ): SessionModeState {
   const current = readSessionMode(store, sessionId);
   if (current.revision !== expectedRevision)
     throw new Error('Session Mode changed. Refresh the Session before retrying.');
   const id = canonicalModeId(mode);
-  const next = id === current.mode ? current : { mode: id, revision: current.revision + 1 };
+  const next =
+    id === current.mode && !forceRevision ? current : { mode: id, revision: current.revision + 1 };
   if (commitPreparation || next !== current)
     store.commitSessionMode(sessionId, next, commitPreparation);
   return next;
+}
+
+export function modeSelections(
+  modes: ModeRegistry,
+  available: (mode: SessionMode) => boolean,
+  plans: readonly PlanningRecord[],
+  activeGoal?: GoalRecord,
+): ModeSelectionOption[] {
+  return modes.catalog().map((entry) => {
+    const stockPreparation = entry.id === stockModes.design || entry.id === stockModes.plan;
+    const preparation = stockPreparation
+      ? plans.flatMap((plan) => {
+          if (
+            activeGoal?.status === 'preparing' &&
+            activeGoal.planId &&
+            plan.id !== activeGoal.planId
+          )
+            return [];
+          const design = plan.stage === 'preparing' && plan.preparationOnly === true;
+          if (
+            !design &&
+            (entry.id === stockModes.design ||
+              !['preparing', 'prefill', 'finalize', 'awaiting-approval', 'rejected'].includes(
+                plan.stage,
+              ))
+          )
+            return [];
+          return [{ id: plan.id, title: plan.title, continuesDesign: design }];
+        })
+      : undefined;
+    return {
+      ...entry,
+      available: entry.id === noMode || available(entry.id),
+      ...(preparation && { preparation }),
+    };
+  });
+}
+
+export function selectedPreparation(store: ModeStore, sessionId: string): string | undefined {
+  return store.record<{ planId: string }>(sessionId, 'mode-preparation', 'selected')?.planId;
 }
 
 export function sessionModeGuidance(

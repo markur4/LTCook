@@ -418,8 +418,13 @@ export interface SessionSnapshot {
   workflow?: NativeWorkflowSnapshot;
   sessionMode?: SessionModeState;
   modeCatalog?: ModeCatalogEntry[];
+  modeSelections?: ModeSelectionOption[];
   goal?: GoalRecord;
   subagentHandoffs?: SubagentHandoff[];
+}
+export interface ModeSelectionOption extends ModeCatalogEntry {
+  available: boolean;
+  preparation?: { id: string; title: string; continuesDesign: boolean }[];
 }
 export type RuntimeActor = { kind: 'user' } | { kind: 'agent'; nativeAgentId: string };
 export interface RuntimeEvent {

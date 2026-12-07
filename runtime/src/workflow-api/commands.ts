@@ -205,6 +205,15 @@ export const RuntimeCommandSchema = Type.Union([
   ),
   Type.Object(
     {
+      type: Type.Literal('mode.select'),
+      mode: SessionModeSchema,
+      expectedRevision: Type.Integer({ minimum: 0 }),
+      planId: Type.Optional(MinimumString),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
       type: Type.Literal('mode.action'),
       expectedRevision: Type.Integer({ minimum: 0 }),
       action: Type.Union([
@@ -596,6 +605,7 @@ const AgentNonTaskCommandSchema = Type.Exclude(
     type: Type.Union([
       Type.Literal('planning.start'),
       Type.Literal('mode.set'),
+      Type.Literal('mode.select'),
       Type.Literal('mode.action'),
       Type.Literal('goal.register'),
       Type.Literal('goal.start'),

@@ -194,6 +194,18 @@ export const WorkflowControlStateSchema = z.object({
   leaderAgentId: workflowId,
   sessionMode: z.object({ mode: SessionModeSchema, revision: controlVersion }),
   modeCatalog: z.array(z.object({ id: modeIdSchema, name: workflowId })),
+  modeSelections: z
+    .array(
+      z.object({
+        id: modeIdSchema,
+        name: workflowId,
+        available: z.boolean(),
+        preparation: z
+          .array(z.object({ id: workflowId, title: z.string(), continuesDesign: z.boolean() }))
+          .optional(),
+      }),
+    )
+    .optional(),
   nativeAccess: z
     .object({
       kind: z.enum(['read-only', 'checkout-write', 'full-access']),
@@ -271,6 +283,12 @@ export const WorkflowControlCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('mode.set'),
     mode: SessionModeSchema,
     expectedRevision: controlVersion,
+  }),
+  z.strictObject({
+    type: z.literal('mode.select'),
+    mode: SessionModeSchema,
+    expectedRevision: controlVersion,
+    planId: workflowId.optional(),
   }),
   z.strictObject({ type: z.literal('planning.design.start'), ...preparation }),
   z.strictObject({ type: z.literal('planning.start'), ...preparation }),

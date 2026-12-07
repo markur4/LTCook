@@ -32,7 +32,12 @@ import {
 } from './command-outcome.js';
 import { NativeWorkflowAuthority, workspacesOverlap } from './native-workflow-authority.js';
 import { safeDocument } from './planning-documents.js';
-import { changeSessionMode, readSessionMode } from './workflow-mode.js';
+import {
+  changeSessionMode,
+  modeSelections,
+  readSessionMode,
+  selectedPreparation,
+} from './workflow-mode.js';
 import { writeDocumentMarkdown } from './planning-documents.js';
 import { PassScheduler } from './pass-scheduler.js';
 import { projectSessionSnapshot } from './session-snapshot.js';
@@ -329,25 +334,36 @@ export class RuntimeController implements RuntimeControllerContract {
         if (!ready?.incarnation) throw new Error('The prepared checkout identity is unavailable');
         this.planning.adoptCheckout(session.id, record.id, checkout.path, ready.incarnation);
       },
-      selectPreparationMode: async (session, mode, verify, commitPreparation) => {
+      selectPreparationMode: async (session, mode, verify, commitPreparation, forceRevision) => {
         const selected = readSessionMode(this.store, session.id);
         const goal = selected.mode === stockModes.goal ? this.goals.active(session.id) : undefined;
         if (goal?.status === 'preparing') {
           verify?.();
-          return changeSessionMode(
+          const next = changeSessionMode(
             this.store,
             session.id,
             selected.mode,
             selected.revision,
             commitPreparation,
+            forceRevision,
           );
+          if (next.revision !== selected.revision)
+            this.emit({ type: 'workflow.mode.changed', sessionId: session.id });
+          return next;
         }
         if (goal?.approvedLink && ['pursuing', 'blocked', 'pausing'].includes(goal.status))
           throw new CommandRejectedError(
             'state-conflict',
             'Pause the active Goal before preparing another Plan',
           );
-        return this.selectSessionMode(session, mode, selected.revision, verify, commitPreparation);
+        return this.selectSessionMode(
+          session,
+          mode,
+          selected.revision,
+          verify,
+          commitPreparation,
+          forceRevision,
+        );
       },
       assertGoalAvailable: (session, goalId, planId) => {
         const goal = this.goals.get(session.id, goalId);
@@ -598,8 +614,8 @@ export class RuntimeController implements RuntimeControllerContract {
           planning: this.planning,
           initializeSession: (session) => this.initializeSession(session),
           initialized: (session) => this.initializedSessions.has(session.id),
-          selectSessionMode: (session, mode, revision, verify) =>
-            this.selectSessionMode(session, mode, revision, verify),
+          selectSessionMode: (session, mode, revision, verify, commit, forceRevision) =>
+            this.selectSessionMode(session, mode, revision, verify, commit, forceRevision),
           requireModeIdle: (session) => this.requireModeIdle(session),
           reconcileGoal: (session) => this.reconcileGoal(session),
           controlGoal: (session, command, recordCommit) =>
@@ -2415,6 +2431,12 @@ Task to register: ${input.description}`,
       ...snapshot,
       sessionMode: readSessionMode(this.store, sessionId),
       modeCatalog: this.modes.catalog(),
+      modeSelections: modeSelections(
+        this.modes,
+        (mode) => this.modePackage(snapshot.session, mode) !== undefined,
+        snapshot.planning,
+        this.goals.active(sessionId),
+      ),
       questions: this.questions.project(sessionId),
       goal: this.goals.latest(sessionId),
       ...(workflow ? { workflow } : {}),
@@ -2627,8 +2649,13 @@ Task to register: ${input.description}`,
           : [],
       );
     if (leaderId && leader?.state === 'bound') leaderAgentIds.push(leaderId);
+    const goal =
+      readSessionMode(this.store, sessionId).mode === stockModes.goal
+        ? this.goals.active(sessionId)
+        : undefined;
     return resolveWorkflow(snapshot, {
       checkouts: this.checkouts.records(sessionId),
+      selectedPlanId: goal?.planId ?? selectedPreparation(this.store, sessionId),
       leaderAgentIds,
       leaderWorkspace:
         leaderId && leader?.state === 'bound'
@@ -2703,6 +2730,7 @@ Task to register: ${input.description}`,
         command.type === 'planning.start' ||
         command.type === 'planning.design.start' ||
         command.type === 'mode.set' ||
+        command.type === 'mode.select' ||
         command.type === 'mode.action' ||
         (command.type.startsWith('goal.') && command.type !== 'goal.show') ||
         command.type === 'planning.approve') &&
@@ -2869,6 +2897,7 @@ Task to register: ${input.description}`,
     expectedRevision: number,
     verify?: () => void,
     commitPreparation?: () => void,
+    forceRevision?: boolean,
   ) {
     const mode = canonicalModeId(requestedMode);
     const current = readSessionMode(this.store, session.id);
@@ -2915,6 +2944,7 @@ Task to register: ${input.description}`,
       mode,
       expectedRevision,
       commitPreparation,
+      forceRevision,
     );
     if (selected.revision !== current.revision)
       this.emit({ type: 'workflow.mode.changed', sessionId: session.id });
