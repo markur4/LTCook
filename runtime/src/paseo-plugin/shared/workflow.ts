@@ -137,6 +137,24 @@ const WorkflowDecisionSchema = z.object({
   prompt: z.string().min(1),
 });
 export type WorkflowDecision = z.infer<typeof WorkflowDecisionSchema>;
+const QuestionAnswerSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('option'), optionId: workflowId }),
+  z.strictObject({ kind: z.literal('text'), text: z.string().trim().min(1).max(4000) }),
+]);
+const WorkflowQuestionSchema = z.object({
+  id: workflowId,
+  revision: z.number().int().positive(),
+  status: z.enum(['pending', 'answered', 'superseded']),
+  prompt: z.string().min(1),
+  evidence: z.string().min(1),
+  reason: z.string().min(1),
+  whyNow: z.string().min(1),
+  blocking: z.boolean(),
+  options: z.array(z.object({ id: workflowId, label: z.string(), consequence: z.string() })),
+  recommendation: z.string().optional(),
+  answer: QuestionAnswerSchema.optional(),
+});
+export type WorkflowQuestion = z.infer<typeof WorkflowQuestionSchema>;
 
 const WorkflowPassScopeSchema = z.array(
   z.object({
@@ -181,6 +199,7 @@ export const WorkflowControlStateSchema = z.object({
   presentationId: workflowId.optional(),
   blockingDecisions: z.array(WorkflowDecisionSchema).optional(),
   pendingDecisions: z.array(WorkflowDecisionSchema).optional(),
+  questions: z.array(WorkflowQuestionSchema).optional(),
   approval: z.enum(['none', 'pending', 'approved', 'rejected', 'revoked']).optional(),
   activePasses: z.array(z.object({ id: workflowId, title: z.string() })).optional(),
   goal: z
@@ -210,6 +229,11 @@ export type WorkflowControlState = z.infer<typeof WorkflowControlStateSchema>;
 export const WORKFLOW_CHAT_KIND = 'workflow-request';
 export const WORKFLOW_QUESTION_PREVIEW_LENGTH = 2_000;
 export const WorkflowChatSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('durable-question'),
+    questionId: workflowId,
+    promptPreview: z.string().max(WORKFLOW_QUESTION_PREVIEW_LENGTH),
+  }),
   z.object({
     kind: z.literal('question'),
     planId: workflowId,
@@ -248,6 +272,12 @@ export const WorkflowControlCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('planning.continue'),
     planId: workflowId,
     expectedPresentationId: workflowId.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('question.answer'),
+    questionId: workflowId,
+    expectedRevision: z.number().int().positive(),
+    answer: QuestionAnswerSchema,
   }),
   z.strictObject({
     type: z.literal('decision.answer'),

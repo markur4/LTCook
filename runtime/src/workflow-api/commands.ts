@@ -1,6 +1,7 @@
 import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
 import { modeIdPattern } from '../paseo-plugin/shared/mode-selection.js';
+import { QuestionCommandSchemas } from './questions.js';
 
 export const WorkStatusSchema = Type.Union([
   Type.Literal('pending'),
@@ -143,6 +144,7 @@ const PlanPassSpecSchema = Type.Object(
 export type PlanPassSpec = Static<typeof PlanPassSpecSchema>;
 /** The single command definition used by HTTP, native tools, and public types. */
 export const RuntimeCommandSchema = Type.Union([
+  ...QuestionCommandSchemas,
   Type.Object({ type: Type.Literal('mode.show') }, { additionalProperties: false }),
   Type.Object(
     { type: Type.Literal('goal.show'), goalId: Type.Optional(MinimumString) },
@@ -587,6 +589,7 @@ const AgentNonTaskCommandSchema = Type.Exclude(
       Type.Literal('planning.approve'),
       Type.Literal('planning.reject'),
       Type.Literal('decision.answer'),
+      Type.Literal('question.answer'),
       Type.Literal('approval.create'),
       Type.Literal('pass.create'),
       Type.Literal('task.create'),

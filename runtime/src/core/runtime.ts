@@ -38,6 +38,7 @@ import { PassScheduler } from './pass-scheduler.js';
 import { projectSessionSnapshot } from './session-snapshot.js';
 import { readWorkflowDocument, resolveWorkflow } from './workflow-documents.js';
 import { WorkflowDocumentEdits } from './workflow-document-edits.js';
+import { Questions } from './questions.js';
 import { taskGateBlockers } from './task-gates.js';
 import { GoalWorkflow, type GoalRecord } from './goal.js';
 import {
@@ -160,6 +161,7 @@ export class RuntimeController implements RuntimeControllerContract {
   private readonly nativeAuthority: NativeWorkflowAuthority;
   private closed = false;
   private readonly planning: PlanningWorkflow;
+  private readonly questions: Questions;
   private readonly goals: GoalWorkflow;
   private readonly riedService: RiedService | undefined;
   private readonly initializedSessions = new Set<string>();
@@ -186,6 +188,7 @@ export class RuntimeController implements RuntimeControllerContract {
     this.agents = options.agents;
     this.onEvent = options.onEvent ?? (() => undefined);
     this.store = new CoordinationStore(options.databasePath);
+    this.questions = new Questions(this.store);
     this.documentEdits = new WorkflowDocumentEdits(this.store);
     this.checkouts = new ManagedCheckout(this.store, {
       planning: () => this.planning,
@@ -263,6 +266,8 @@ export class RuntimeController implements RuntimeControllerContract {
           presentationId: presentation.id,
           revision: presentation.revision,
         }),
+      pendingQuestion: (sessionId, planId, kind) =>
+        this.questions.blocksPlan(sessionId, planId, kind),
       executionAllowed: (sessionId, passId) => this.executionAllowed(sessionId, passId),
       dispatch: (session, record, stage) => this.dispatchPlanning(session, record, stage),
       scheduleExecution: (session) => this.scheduler.schedule(session),
@@ -577,6 +582,7 @@ export class RuntimeController implements RuntimeControllerContract {
             this.goalDraftAllowed(session, agentId, document, mode),
           emit: (event) => this.emit(event),
         }),
+        ...this.questions.commands(),
         ...this.members.commands,
       },
       (effect, caller) => this.applyCommandEffect(effect, caller),
@@ -829,6 +835,30 @@ export class RuntimeController implements RuntimeControllerContract {
     if (!policy.managed || !input.admission) return policy;
     const binding = this.nativeAuthority.boundAgent(policy.sessionId, input.nativeAgentId);
     if (!binding || binding.workspaceRoot !== policy.workspaceRoot) return policy;
+    if (input.admission.action === 'acknowledge-questions') {
+      if (
+        this.nativeAuthority.isCurrentPrompt(
+          policy.sessionId,
+          input.nativeAgentId,
+          input.admission.id,
+        )
+      )
+        this.questions.acknowledgeAnswers(
+          policy.sessionId,
+          input.nativeAgentId,
+          input.admission.id,
+          input.admission.receipt,
+        );
+      return policy;
+    }
+    if (input.admission.action === 'admit' && input.admission.purpose === 'prompt') {
+      const questionAnswers = this.questions.offerAnswers(
+        policy.sessionId,
+        input.nativeAgentId,
+        input.admission.id,
+      );
+      if (questionAnswers) policy = { ...policy, questionAnswers };
+    }
     const session = this.session(policy.sessionId);
     if (
       !('passId' in binding) &&
@@ -2351,6 +2381,7 @@ Task to register: ${input.description}`,
       ...snapshot,
       sessionMode: readSessionMode(this.store, sessionId),
       modeCatalog: this.modes.catalog(),
+      questions: this.questions.list(sessionId),
       goal: this.goals.latest(sessionId),
       ...(workflow ? { workflow } : {}),
     };
@@ -2657,6 +2688,7 @@ Task to register: ${input.description}`,
       this.evaluationSessionId === sessionId &&
       (command.type.startsWith('planning.') ||
         command.type.startsWith('decision.') ||
+        command.type.startsWith('question.') ||
         command.type.startsWith('goal.'))
     )
       throw new Error('Interactive planning and user decisions are outside evaluation coverage');

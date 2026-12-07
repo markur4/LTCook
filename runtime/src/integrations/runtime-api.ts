@@ -510,6 +510,11 @@ export class RuntimeApi {
                     id: z.uuid(),
                     receipt: z.string().regex(/^[a-f0-9]{64}$/),
                   }),
+                  z.object({
+                    action: z.literal('acknowledge-questions'),
+                    id: z.uuid(),
+                    receipt: z.string().regex(/^[a-f0-9]{64}$/),
+                  }),
                 ])
                 .parse(parsed.admission)
             : undefined;

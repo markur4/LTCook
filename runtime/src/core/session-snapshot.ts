@@ -21,6 +21,7 @@ type SessionSnapshotStore = Pick<
   | 'listReviews'
   | 'listSteps'
   | 'listTasks'
+  | 'records'
 >;
 
 type SessionSnapshotInput = {

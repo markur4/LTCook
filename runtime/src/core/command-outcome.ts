@@ -18,6 +18,8 @@ type StoredCommand =
   | 'planning.reject'
   | 'planning.start'
   | 'planning.submit'
+  | 'question.ask'
+  | 'question.answer'
   | 'step.create'
   | 'step.update'
   | 'task.create'

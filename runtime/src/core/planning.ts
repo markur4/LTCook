@@ -25,6 +25,7 @@ import type {
 } from '../workflow-api/index.js';
 import type { GuidanceInspection } from '../guidance-api/index.js';
 import { CoordinationStore } from '../storage/coordination.js';
+import { legacyPlanDecisions } from './questions.js';
 import { worktreeIncarnation } from '../integrations/pass-worktree-preparation.js';
 import {
   beginDocumentMove,
@@ -78,6 +79,7 @@ export interface PlanningDependencies {
   documentTemplate(kind: 'design' | 'plan'): Buffer | undefined;
   finishStandaloneApproval?(session: Session): void;
   planPresented(sessionId: string, planId: string, presentation: PlanPresentation): void;
+  pendingQuestion(sessionId: string, planId: string, kind?: 'design' | 'plan'): boolean;
   scheduleExecution(session: Session, record: PlanningRecord): Promise<void>;
   prepareCheckout?(session: Session, record: PlanningRecord): Promise<void>;
   preparationLeader?(session: Session): string;
@@ -129,7 +131,7 @@ export class PlanningWorkflow {
     return this.store.records(sessionId, 'planning');
   }
   decisions(sessionId: string): Decision[] {
-    return this.store.records(sessionId, 'decision');
+    return legacyPlanDecisions(this.store, sessionId);
   }
   get(sessionId: string, planId: string): PlanningRecord {
     const record = this.list(sessionId).find((item) => item.id === planId);
@@ -674,6 +676,11 @@ export class PlanningWorkflow {
       }
       case 'planning.continue': {
         this.user(actor);
+        if (this.dependencies.pendingQuestion(sessionId, record.id, 'design'))
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Answer the blocking Design Questions before continuing',
+          );
         if (
           command.expectedPresentationId !== undefined &&
           command.expectedPresentationId !== record.presentationId
@@ -970,6 +977,8 @@ export class PlanningWorkflow {
           );
         if (decisions.some((item) => item.blocking && item.answer === undefined))
           throw new CommandRejectedError('state-conflict', 'Blocking decisions remain unanswered');
+        if (this.dependencies.pendingQuestion(sessionId, record.id))
+          throw new CommandRejectedError('state-conflict', 'Blocking Questions remain unanswered');
         const adoption = this.relocation(sessionId, `adopt:${record.id}`);
         if (adoption && record.documentCheckout)
           this.checkRelocationCheckout(adoption.checkout, adoption.incarnation);

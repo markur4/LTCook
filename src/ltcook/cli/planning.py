@@ -317,9 +317,42 @@ def show(
 
 
 @planning_cli.command("questions")
-def questions(session: Session, plan: Plan) -> None:
-    """Show decisions that remain pending or have recorded answers."""
-    _command(session, {"type": "planning.questions", "planId": plan})
+def questions(
+    session: Session, plan: Annotated[str | None, typer.Option("--plan")] = None
+) -> None:
+    """Show the Session's Questions or legacy decisions for a selected Plan."""
+    command = (
+        {"type": "planning.questions", "planId": plan}
+        if plan
+        else {"type": "question.list"}
+    )
+    _command(session, command)
+
+
+@planning_cli.command("answer-question")
+def answer_question(
+    session: Session,
+    question: Annotated[str, typer.Argument(help="Registered Question ID.")],
+    revision: Annotated[int, typer.Option("--expected-revision", min=1)],
+    option: Annotated[str | None, typer.Option("--option")] = None,
+    text: Annotated[str | None, typer.Option("--text")] = None,
+) -> None:
+    """Record an explicit selection or reply for the current Question revision."""
+    if (option is None) == (text is None):
+        raise typer.BadParameter("Choose one of --option and --text.")
+    _command(
+        session,
+        {
+            "type": "question.answer",
+            "questionId": question,
+            "expectedRevision": revision,
+            "answer": (
+                {"kind": "option", "optionId": option}
+                if option is not None
+                else {"kind": "text", "text": text}
+            ),
+        },
+    )
 
 
 @planning_cli.command("answer")

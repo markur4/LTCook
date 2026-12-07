@@ -458,6 +458,14 @@ export default function contribute(server: PluginServerContext) {
     agentId: string,
     state: WorkflowControlState,
   ) {
+    for (const question of state.questions ?? []) {
+      if (question.status !== 'pending') continue;
+      await appendWorkflowRequest(paseo, agentId, `question-${question.id}`, {
+        kind: 'durable-question',
+        questionId: question.id,
+        promptPreview: question.prompt.slice(0, WORKFLOW_QUESTION_PREVIEW_LENGTH),
+      });
+    }
     const planId = state.workflow?.planId;
     if (!planId) return;
     const approvalReady =
@@ -485,6 +493,15 @@ export default function contribute(server: PluginServerContext) {
         ? [planId, question?.id, question?.prompt]
         : [planId, presentationId];
     const id = `workflow-${createHash('sha256').update(JSON.stringify(key)).digest('hex')}`;
+    await appendWorkflowRequest(paseo, agentId, id, data);
+  }
+
+  async function appendWorkflowRequest(
+    paseo: PaseoApi,
+    agentId: string,
+    id: string,
+    data: WorkflowChatRequest,
+  ) {
     const emitted = chatRequests.get(agentId) ?? new Set<string>();
     chatRequests.set(agentId, emitted);
     if (emitted.has(id)) return;
