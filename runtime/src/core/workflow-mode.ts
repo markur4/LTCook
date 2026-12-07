@@ -13,7 +13,7 @@ import type { GoalRecord } from './goal.js';
 
 const recordKind = 'session-mode';
 const recordId = 'mode';
-type ModeStore = Pick<CoordinationStore, 'record' | 'commitSessionMode'>;
+type ModeStore = Pick<CoordinationStore, 'record' | 'putRecord' | 'commitSessionMode'>;
 
 export function readSessionMode(store: ModeStore, sessionId: string): SessionModeState {
   const state = store.record<SessionModeState>(sessionId, recordKind, recordId);
@@ -77,7 +77,9 @@ export function modeSelections(
       : undefined;
     return {
       ...entry,
-      available: entry.id === noMode || available(entry.id),
+      available:
+        entry.id === noMode ||
+        (available(entry.id) && !(activeGoal?.planId && preparation?.length === 0)),
       ...(preparation && { preparation }),
     };
   });
@@ -89,6 +91,20 @@ export function selectedPreparation(store: ModeStore, sessionId: string) {
     'mode-preparation',
     'selected',
   );
+}
+
+export function focusPreparation(
+  store: ModeStore,
+  sessionId: string,
+  documentMode: SessionMode,
+  planId?: string,
+): void {
+  store.putRecord(sessionId, 'mode-preparation', {
+    id: 'selected',
+    planId: planId ?? selectedPreparation(store, sessionId)?.planId,
+    documentMode,
+    modeRevision: readSessionMode(store, sessionId).revision,
+  });
 }
 
 export function sessionModeGuidance(

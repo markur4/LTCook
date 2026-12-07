@@ -49,35 +49,14 @@ function answerCommand(question: QuestionRecord, answer: QuestionAnswer): ReplyC
   };
 }
 
-function questionReply(
+function approvalReply(
   text: string,
-  questions: readonly QuestionRecord[],
-): ReplyCommand | ReplyResult {
-  const pending = questions.filter(({ status }) => status === 'pending');
-  const addressed = text.trim().match(/^answer\s+([^:\s]+)\s*:\s*([\s\S]+)$/i);
-  if (addressed) {
-    const [, id, value] = addressed;
-    const question = pending.find((question) => question.id === id);
-    if (!question)
-      return { kind: 'choose', message: 'Open the current Question and choose an answer.' };
-    const options = question.options.filter(
-      ({ id, label }) =>
-        normalized(id) === normalized(value) || normalized(label) === normalized(value),
-    );
-    if (options.length > 1)
-      return { kind: 'choose', message: 'Choose the exact option in the Question card.' };
-    return answerCommand(
-      question,
-      options[0]
-        ? { kind: 'option', optionId: options[0].id }
-        : { kind: 'text', text: value.trim() },
-    );
-  }
-
+  pending: readonly QuestionRecord[],
+): ReplyCommand | ReplyResult | undefined {
   const explicit = normalized(text).match(
-    /^(?:(?:i )?approve(?: (?:the |this )?(plan|goal))?|(?:start) (?:the |this )?(goal))$/,
+    /^(?:(?:i )?approve(?: (?:the |this )?(plan|goal))?|start (?:the |this )?(goal))$/,
   );
-  if (!explicit) return { kind: 'ordinary' };
+  if (!explicit) return;
   const target = explicit[1] ?? explicit[2];
   const choices = pending.flatMap((question) =>
     question.subject.kind === 'plan-approval'
@@ -95,6 +74,40 @@ function questionReply(
       ? 'More than one approval is available. Open the intended Question card or name the Plan or Goal.'
       : 'There is no current approval matching that reply. Open the current Question card.',
   };
+}
+
+function questionReply(
+  text: string,
+  questions: readonly QuestionRecord[],
+): ReplyCommand | ReplyResult {
+  const pending = questions.filter(({ status }) => status === 'pending');
+  const addressed = text.trim().match(/^answer\s+([^:\s]+)\s*:\s*([\s\S]+)$/i);
+  if (addressed) {
+    const [, id, value] = addressed;
+    const question = pending.find((question) => question.id === id);
+    if (!question)
+      return { kind: 'choose', message: 'Open the current Question and choose an answer.' };
+    const options = question.options.filter(
+      ({ id, label }) =>
+        normalized(id) === normalized(value) || normalized(label) === normalized(value),
+    );
+    if (options.length > 1)
+      return { kind: 'choose', message: 'Choose the exact option in the Question card.' };
+    if (options[0]) return answerCommand(question, { kind: 'option', optionId: options[0].id });
+    if (question.subject.kind !== 'plan-approval')
+      return answerCommand(question, { kind: 'text', text: value.trim() });
+    const approval = approvalReply(value, [question]);
+    if (approval) return approval;
+    const feedback = value.match(/^revise(?: plan)?\s*:\s*([\s\S]+)$/i)?.[1]?.trim();
+    return feedback
+      ? answerCommand(question, { kind: 'text', text: feedback })
+      : {
+          kind: 'choose',
+          message: 'Choose a listed action, or say “revise: …” to request changes.',
+        };
+  }
+
+  return approvalReply(text, pending) ?? { kind: 'ordinary' };
 }
 
 export function createWorkflowChat(

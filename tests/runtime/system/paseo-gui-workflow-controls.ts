@@ -688,8 +688,10 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     }),
   });
   assert.equal(command.status, 200);
-  const alternative = (await command.json()) as PlanningRecord;
-  assert(alternative.preparationOnly);
+  const alternative = runtime
+    .snapshot(inExistingWorkspace.id)
+    .planning.find(({ title }) => title === 'Alternative Design from CLI');
+  assert(alternative?.preparationOnly);
   await clickButton('LTCook Mode: LTCook-Design');
   await browser(
     'find',

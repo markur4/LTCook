@@ -1099,10 +1099,25 @@ describe('authoritative planning workflow', () => {
     const { id } = f.snapshot.session;
     const user = { kind: 'user' } as const;
     try {
+      await runtime.execute(id, user, {
+        type: 'mode.select',
+        mode: 'design',
+        expectedRevision: runtime.snapshot(id).sessionMode!.revision,
+        planId: f.plan.id,
+      });
       const alternative = (await runtime.execute(id, user, {
         type: 'planning.design.start',
         title: 'Alternative Design',
       })) as typeof f.plan;
+      expect(runtime.snapshot(id).modeDocument?.planId).toBe(alternative.id);
+      writeFileSync(alternative.design.path, Buffer.alloc(260 * 1024));
+      expect(runtime.snapshot(id).modeActions?.some(({ name }) => name === 'finish-design')).toBe(
+        false,
+      );
+      expect(
+        runtime.snapshot(id).modeSelections?.find(({ id }) => id === 'no-mode')?.available,
+      ).toBe(true);
+      writeFileSync(alternative.design.path, '# Alternative Design\n');
       const expectedRevision = runtime.snapshot(id).sessionMode!.revision;
       const select = { type: 'mode.select', mode: 'plan', expectedRevision } as const;
       expect(
@@ -1160,10 +1175,17 @@ describe('authoritative planning workflow', () => {
       await finishStages(f);
       await answerMandatory(f);
       const presentation = f.runtime.snapshot(id).planning[0]!.presentationId;
+      const questionId = f.runtime
+        .snapshot(id)
+        .questions?.find(
+          ({ subject }) =>
+            subject.kind === 'plan-approval' && subject.presentationId === presentation,
+        )?.id;
+      expect(questionId).toBeTruthy();
       const approve = {
         type: 'workflow.chat',
         requestId: 'exact-chat',
-        text: 'I approve this Plan',
+        text: `answer ${questionId}: approve plan`,
       } as const;
       const leaderId = f.runtime.snapshot(id).members.find(({ binding }) => binding?.nativeAgentId)
         ?.binding?.nativeAgentId;
@@ -1178,6 +1200,13 @@ describe('authoritative planning workflow', () => {
           text: 'I approve this Plan as a useful starting point for discussion',
         }),
       ).toEqual({ kind: 'ordinary' });
+      expect(
+        await f.runtime.execute(id, actor, {
+          ...approve,
+          requestId: 'ambiguous-addressed-answer',
+          text: `answer ${questionId}: yes`,
+        }),
+      ).toMatchObject({ kind: 'choose' });
       expect(f.runtime.snapshot(id).planning[0]?.stage).toBe('awaiting-approval');
       expect(await f.runtime.execute(id, actor, approve)).toEqual({ kind: 'applied' });
       expect(await f.runtime.execute(id, actor, approve)).toEqual({ kind: 'applied' });
@@ -1190,6 +1219,40 @@ describe('authoritative planning workflow', () => {
           ),
       ).toMatchObject({ answer: { kind: 'option', optionId: 'approve-plan' } });
       expect(f.runtime.snapshot(id).approvals).toHaveLength(1);
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
+  test('a preparing Goal can switch between its own Plan and Goal documents without creating more drafts', async () => {
+    const f = await fixture(team, false, false, false, false, 'direct', undefined, true);
+    const { id } = f.snapshot.session;
+    const user = { kind: 'user' } as const;
+    const select = (mode: string, planId?: string) =>
+      f.runtime.execute(id, user, {
+        type: 'mode.select',
+        mode,
+        planId,
+        expectedRevision: f.runtime.snapshot(id).sessionMode!.revision,
+      });
+    try {
+      expect(
+        f.runtime.snapshot(id).modeSelections?.find(({ id }) => id === 'ltcook-design'),
+      ).toMatchObject({
+        available: false,
+        preparation: [],
+      });
+      await expect(select('design')).rejects.toThrow('Mode is unavailable');
+      await select('goal');
+      expect(f.runtime.snapshot(id).modeDocument?.document).toBe('goal');
+      await select('plan', f.plan.id);
+      expect(f.runtime.snapshot(id).modeDocument?.document).toBe('plan');
+      await select('goal');
+      expect(f.runtime.snapshot(id).modeDocument?.document).toBe('goal');
+      await select('plan', f.plan.id);
+      expect(f.runtime.snapshot(id).modeDocument?.document).toBe('plan');
+      expect(f.runtime.snapshot(id).sessionMode?.mode).toBe('ltcook-goal');
+      expect(f.runtime.snapshot(id).planning.map(({ id }) => id)).toEqual([f.plan.id]);
     } finally {
       await f.runtime.close();
     }

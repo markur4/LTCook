@@ -339,6 +339,9 @@ export class RuntimeController implements RuntimeControllerContract {
         const selected = readSessionMode(this.store, session.id);
         const goal = selected.mode === stockModes.goal ? this.goals.active(session.id) : undefined;
         if (goal?.status === 'preparing') {
+          if (forceRevision) await this.requireModeIdle(session);
+          if (this.goals.active(session.id)?.version !== goal.version)
+            throw new CommandRejectedError('state-conflict', 'The preparing Goal changed');
           verify?.();
           const next = changeSessionMode(
             this.store,
@@ -3005,15 +3008,23 @@ Task to register: ${input.description}`,
           'state-conflict',
           'A different Mode change is waiting for Goal work to settle',
         );
-      if (active.status === 'pausing' && requested === mode) return current;
-      this.goals.transition(session.id, active.id, active.version, {
-        status: 'pausing',
-        requestedMode: mode,
-      });
-      this.emit({ type: 'workflow.goal.changed', sessionId: session.id });
+      const changed = active.status !== 'pausing' || requested !== mode;
+      const requestPause = () => {
+        verify?.();
+        if (changed)
+          this.goals.transition(session.id, active.id, active.version, {
+            status: 'pausing',
+            requestedMode: mode,
+          });
+        commitPreparation?.();
+      };
+      if (commitPreparation)
+        changeSessionMode(this.store, session.id, current.mode, current.revision, requestPause);
+      else requestPause();
+      if (changed) this.emit({ type: 'workflow.goal.changed', sessionId: session.id });
       return current;
     }
-    if (current.mode !== mode) await this.requireModeIdle(session);
+    if (current.mode !== mode || forceRevision) await this.requireModeIdle(session);
     if (readSessionMode(this.store, session.id).revision !== expectedRevision)
       throw new CommandRejectedError(
         'state-conflict',

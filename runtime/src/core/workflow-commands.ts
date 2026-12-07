@@ -11,7 +11,12 @@ import type { CoordinationStore } from '../storage/coordination.js';
 import type { CommandContext, CommandRoutes } from './command-dispatch.js';
 import type { GoalRecord, GoalWorkflow } from './goal.js';
 import type { PlanningWorkflow } from './planning.js';
-import { modeSelections, readSessionMode, selectedPreparation } from './workflow-mode.js';
+import {
+  focusPreparation,
+  modeSelections,
+  readSessionMode,
+  selectedPreparation,
+} from './workflow-mode.js';
 import { CommandRejectedError, recordStoredCommand } from './command-outcome.js';
 
 type WorkflowCommandKind = Extract<
@@ -119,7 +124,15 @@ export function createWorkflowCommands(
     ) {
       if (command.planId)
         throw new CommandRejectedError('state-conflict', 'Pause the Goal before choosing a draft');
-      return deps.selectSessionMode(session, mode, current.revision);
+      const requested = await deps.selectSessionMode(
+        session,
+        mode,
+        current.revision,
+        undefined,
+        () => store.putRecord(sessionId, 'mode-selection', { id, selection: current }),
+      );
+      recordCommit({ command: command.type, recordId: id });
+      return requested;
     }
 
     function choose() {
@@ -157,12 +170,7 @@ export function createWorkflowCommands(
       const selection = readSessionMode(store, sessionId);
       if (preparingGoal && planId && !goals.get(sessionId, preparingGoal.id).planId)
         goals.link(sessionId, preparingGoal.id, preparingGoal.version, planId);
-      store.putRecord(sessionId, 'mode-preparation', {
-        id: 'selected',
-        planId: planId ?? selectedPreparation(store, sessionId)?.planId,
-        documentMode: mode,
-        modeRevision: selection.revision,
-      });
+      focusPreparation(store, sessionId, mode, planId);
       store.putRecord(sessionId, 'mode-selection', {
         id,
         selection,
@@ -187,13 +195,16 @@ export function createWorkflowCommands(
         { verify, commit: (planId) => commit(planId, followUp) },
       );
     } else {
+      const focus = selectedPreparation(store, sessionId);
+      const visibleMode =
+        focus?.modeRevision === current.revision ? focus.documentMode : current.mode;
       await deps.selectSessionMode(
         session,
         preparingGoal && choice ? stockModes.goal : mode,
         current.revision,
         verify,
         () => commit(choice?.id),
-        Boolean(choice && choice.id !== selectedPreparation(store, sessionId)?.planId),
+        Boolean((choice && choice.id !== focus?.planId) || visibleMode !== mode),
       );
     }
     const committed = store.record<ModeSelectionReceipt>(sessionId, 'mode-selection', id);

@@ -28,6 +28,8 @@ import type {
 import type { GuidanceInspection } from '../guidance-api/index.js';
 import { CoordinationStore } from '../storage/coordination.js';
 import { legacyPlanDecisions } from './questions.js';
+import { focusPreparation, selectedPreparation } from './workflow-mode.js';
+import { stockModes } from '../mode-api/index.js';
 import { worktreeIncarnation } from '../integrations/pass-worktree-preparation.js';
 import {
   beginDocumentMove,
@@ -572,6 +574,12 @@ export class PlanningWorkflow {
           ...(command.validationPaths?.length ? { validationPaths: command.validationPaths } : {}),
         });
         if (command.goalId) this.dependencies.linkGoal?.(session, command.goalId, recorded.id);
+        focusPreparation(
+          this.store,
+          sessionId,
+          prepareOnly ? stockModes.design : stockModes.plan,
+          recorded.id,
+        );
         selection?.commit(recorded.id);
       };
       if (this.dependencies.selectPreparationMode)
@@ -579,10 +587,10 @@ export class PlanningWorkflow {
           session,
           prepareOnly ? 'design' : 'plan',
           selection?.verify,
-          selection && register,
-          selection !== undefined,
+          register,
+          true,
         );
-      if (!selection || !this.dependencies.selectPreparationMode) register();
+      else register();
       if (!recorded)
         throw new CommandRejectedError('state-conflict', 'Wait for the Mode transition to settle');
       let record: PlanningRecord = recorded;
@@ -722,6 +730,7 @@ export class PlanningWorkflow {
               'Plan preparation changed while checking the native Session',
             );
         };
+        const focusChanges = selectedPreparation(this.store, sessionId)?.planId !== record.id;
         if (record.stage !== 'preparing' && (command.checkout || command.validationPaths))
           throw new CommandRejectedError(
             'state-conflict',
@@ -739,10 +748,17 @@ export class PlanningWorkflow {
             : { kind: 'option', optionId: 'revise-plan' };
           const recordAnswer = () => this.dependencies.recordPlanChoice(sessionId, record, answer);
           if (this.dependencies.selectPreparationMode)
-            await this.dependencies.selectPreparationMode(session, 'plan', verify, () => {
-              this.save(next);
-              recordAnswer();
-            });
+            await this.dependencies.selectPreparationMode(
+              session,
+              'plan',
+              verify,
+              () => {
+                this.save(next);
+                recordAnswer();
+                focusPreparation(this.store, sessionId, stockModes.plan, next.id);
+              },
+              focusChanges,
+            );
           else this.store.commitPlanDecision(next, recordAnswer);
           recordStoredCommand(recordCommit, command.type, next);
           await this.advance(session, next);
@@ -779,6 +795,7 @@ export class PlanningWorkflow {
         };
         const commit = () => {
           this.save(authorized);
+          focusPreparation(this.store, sessionId, stockModes.plan, record.id);
           if (continuationId)
             this.store.putRecord(sessionId, 'mode-action', {
               id: continuationId,
@@ -796,7 +813,7 @@ export class PlanningWorkflow {
             'plan',
             verifySelection,
             commit,
-            selection !== undefined,
+            selection !== undefined || focusChanges,
           );
         else commit();
         recordStoredCommand(recordCommit, command.type, authorized);
@@ -1119,8 +1136,13 @@ export class PlanningWorkflow {
 
   workingDesignDigest(record: PlanningRecord): string | undefined {
     if (record.stage !== 'preparing' || !record.preparationOnly) return;
-    const bytes = this.authoredDesign(record);
-    return bytes && createHash('sha256').update(bytes).digest('hex');
+    try {
+      const bytes = this.authoredDesign(record);
+      return bytes && createHash('sha256').update(bytes).digest('hex');
+    } catch {
+      // An unavailable working file must not disable the Session's other controls.
+      return;
+    }
   }
 
   finishedDesign(sessionId: string, planId: string, revision: string) {
