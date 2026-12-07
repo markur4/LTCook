@@ -448,6 +448,11 @@ const provider = createServer(async (request, response) => {
       JSON.stringify(latestUser ?? null).includes(pauseProbe)
     ) {
       assert(!action, 'The pause probe must remain a read-only conversation');
+      const system = input.messages.find(
+        (message) => (message as { role?: string }).role === 'system',
+      );
+      assert.match(JSON.stringify(system), /LTCook Session Mode: ltcook-goal/);
+      assert.match(JSON.stringify(system), /Follow the authorized Goal and Plan/);
       heldTurn.held = true;
       await heldTurn.wait;
     }
@@ -877,13 +882,17 @@ try {
     await waitFor('read-only Leader turn reaches the provider', () => pauseTurn?.held === true);
     const mode = runtime.snapshot(sessionId).sessionMode;
     assert(mode?.mode === 'ltcook-goal');
-    await runtime.execute(sessionId, user, {
+    const leave = {
       type: 'mode.set',
       mode: 'chat',
       expectedRevision: mode.revision,
-    });
+    } as const;
+    const selection = await runtime.execute(sessionId, user, leave);
     assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'ltcook-goal');
-    assert.equal((await readGoal()).status, 'pausing');
+    const pausing = await readGoal();
+    assert.equal(pausing.status, 'pausing');
+    assert.deepEqual(await runtime.execute(sessionId, user, leave), selection);
+    assert.equal((await readGoal()).version, pausing.version);
   } finally {
     pauseTurn = undefined;
     settlePauseTurn();
@@ -919,12 +928,13 @@ try {
   assert.equal(paused.status, 'paused');
   assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'no-mode');
   assertSecondPassPending();
-  await runtime.execute(sessionId, user, {
-    type: 'goal.control',
-    goalId: goal.id,
-    expectedVersion: paused.version,
-    action: 'resume',
-  });
+  const resume = {
+    type: 'mode.action',
+    expectedRevision: runtime.snapshot(sessionId).sessionMode!.revision,
+    action: { name: 'resume-goal', goalId: goal.id, expectedVersion: paused.version },
+  } as const;
+  const resumed = await runtime.execute(sessionId, user, resume);
+  assert.deepEqual(await runtime.execute(sessionId, user, resume), resumed);
   assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'ltcook-goal');
   await backend.send(nativeIds.get('leader')!, 'FIXTURE_RETRY');
   await waitFor('first Pass completes reviewed integration and cleanup', () =>

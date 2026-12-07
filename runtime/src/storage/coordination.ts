@@ -19,6 +19,7 @@ import type {
   Report,
   Review,
   Session,
+  SessionModeState,
   Step,
   Task,
   UpdatePassInput,
@@ -202,6 +203,19 @@ export class CoordinationStore implements CoordinationApi {
       )
       .run(sessionId, kind, record.id, JSON.stringify(record));
     return record;
+  }
+
+  commitSessionMode(
+    sessionId: string,
+    mode: SessionModeState,
+    commitPreparation?: () => void,
+  ): void {
+    const select = () => {
+      this.putRecord(sessionId, 'session-mode', { ...mode, id: 'mode' });
+      commitPreparation?.();
+    };
+    if (commitPreparation) this.transaction(select);
+    else select();
   }
   private assertOpen(): void {
     if (this.closed) throw new Error('Coordination store is closed');

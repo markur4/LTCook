@@ -196,6 +196,7 @@ export class GoalWorkflow {
   constructor(
     private readonly store: CoordinationStore,
     documentsDirectory: string,
+    private readonly documentTemplate: () => Buffer | undefined,
   ) {
     this.documentsDirectory = path.resolve(documentsDirectory);
   }
@@ -270,7 +271,12 @@ export class GoalWorkflow {
     if (linked && this.forPlan(sessionId, linked.id))
       throw new Error('This Plan is already linked to a Goal in this Session');
     if (linked?.passSpecs) validatePassScope({ strategy, requiredEvidence }, linked.passSpecs);
-    const markdown = input.markdown ?? `# ${title}\n`;
+    const markdown =
+      input.markdown ??
+      this.documentTemplate()
+        ?.toString('utf8')
+        .replace('<Title>', () => title) ??
+      `# ${title}\n`;
     if (!markdown.trim()) throw new Error('Goal Markdown must be nonempty');
     const id = randomUUID();
     const documentId = randomUUID();

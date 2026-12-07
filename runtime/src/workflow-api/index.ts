@@ -6,6 +6,7 @@ export {
   AgentRuntimeCommandInputSchema,
   isRuntimeCommand,
 } from './commands.js';
+import type { ModeGuidanceSource } from '../guidance-api/index.js';
 import type { ModeCatalogEntry } from '../mode-api/index.js';
 import type { TeamDefinition, TeamMember } from '../team-api/index.js';
 import type { GoalRecord } from '../core/goal.js';
@@ -141,6 +142,7 @@ export type NativeWorkflowPolicy =
       accessKey: string;
       reason: string;
       guidance: string;
+      modeGuidance?: ModeGuidanceSource[];
       documentEdits?: { receipt: string; text: string };
     });
 
@@ -413,6 +415,9 @@ export type RuntimeActor = { kind: 'user' } | { kind: 'agent'; nativeAgentId: st
 export interface RuntimeEvent {
   type: string;
   sessionId: string;
+  planId?: string;
+  presentationId?: string;
+  revision?: string;
   taskId?: string;
   assignmentId?: string;
   memberKey?: string;

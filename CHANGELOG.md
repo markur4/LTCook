@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Managed Mode actions now settle Designs, continue into Planning and control
+  Goals through Core. New working documents use the packaged templates, and
+  the active Mode supplies guidance to admitted Pi and Codex turns.
+
 - Offer Inspect in managed Pi when the current checkout allows file reads and
   Inspect is enabled. [#248](https://github.com/markur4/LTCook/issues/248)
 

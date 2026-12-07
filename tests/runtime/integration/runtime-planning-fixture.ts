@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import team from '@ltcook/team-default-minimal';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
-import type { GoalRecord } from '../../../runtime/src/workflow-api/index.js';
+import type { GoalRecord, RuntimeEvent } from '../../../runtime/src/workflow-api/index.js';
 import {
   FakeAgents,
   LifecycleAgents,
@@ -23,6 +23,7 @@ export async function fixture(
   nativeAgents?: FakeAgents,
   goalBeforePreparation = false,
   withoutTeam = false,
+  onEvent?: (event: RuntimeEvent) => void,
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
   temporaryDirectories.push(directory);
@@ -68,6 +69,7 @@ export async function fixture(
     agents,
     memory,
     ried,
+    onEvent,
   });
   const sessionId = 'planning-session';
   if (withoutTeam) {
@@ -150,8 +152,12 @@ export async function finishStages(
     'checkout' | 'passSpecs'
   > = {},
 ) {
-  if (!statSync(f.plan.design.path, { throwIfNoEntry: false })?.size)
-    writeFileSync(f.plan.design.path, '# Design\n');
+  const designTemplate = readFileSync(
+    new URL('../../../modules/modes/ltcook-design/templates/DESIGN.md', import.meta.url),
+    'utf8',
+  );
+  const design = existsSync(f.plan.design.path) ? readFileSync(f.plan.design.path, 'utf8') : '';
+  if (!design || design === designTemplate) writeFileSync(f.plan.design.path, '# Design\n');
   writeFileSync(f.plan.plan.path, '# Plan\n');
   const first = f.runtime
     .snapshot(f.snapshot.session.id)
@@ -217,7 +223,10 @@ export function approval(f: Awaited<ReturnType<typeof fixture>>) {
   };
 }
 export async function answerMandatory(f: Awaited<ReturnType<typeof fixture>>) {
-  for (const decision of f.runtime.snapshot(f.snapshot.session.id).decisions)
+  const decisions = f.runtime
+    .snapshot(f.snapshot.session.id)
+    .decisions.filter(({ planId }) => planId === f.plan.id);
+  for (const decision of decisions)
     await f.runtime.execute(
       f.snapshot.session.id,
       { kind: 'user' },

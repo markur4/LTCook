@@ -23,6 +23,7 @@ import { Database } from 'bun:sqlite';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { ModeRegistry } from '../../../runtime/src/integrations/mode-loader.js';
 import { CoordinationStore } from '../../../runtime/src/storage/coordination.js';
+import type { RuntimeEvent } from '../../../runtime/src/workflow-api/index.js';
 import { PassScheduler } from '../../../runtime/src/core/pass-scheduler.js';
 import {
   readWorkflowDocument,
@@ -178,6 +179,13 @@ describe('authoritative planning workflow', () => {
       await answerMandatory(f);
       await finishStages(f);
       await runtime.execute(id, user, approval(f));
+      const approvedMode = runtime.snapshot(id).sessionMode!;
+      expect(approvedMode.mode).toBe('no-mode');
+      await runtime.execute(id, user, {
+        type: 'mode.set',
+        mode: 'ltcook-plan',
+        expectedRevision: approvedMode.revision,
+      });
       const selection = { document: 'plan' as const, planId: f.plan.id };
       const working = runtime.workingWorkflowDocument(id, selection);
       expect(working).toMatchObject({ file: f.plan.plan.path, document: 'plan' });
@@ -843,6 +851,29 @@ describe('authoritative planning workflow', () => {
       expect(stored).toMatchObject({
         presented: { id: consent.presentationId, markdown: '# Plan\n' },
       });
+      const open = {
+        type: 'mode.action',
+        expectedRevision: f.runtime.snapshot(id).sessionMode!.revision,
+        action: {
+          name: 'present-plan',
+          planId: f.plan.id,
+          presentationId: consent.presentationId!,
+        },
+      } as const;
+      await expect(f.runtime.execute(id, { kind: 'user' }, open)).resolves.toMatchObject({
+        id: consent.presentationId,
+        markdown: '# Plan\n',
+      });
+      await expect(
+        f.runtime.execute(
+          id,
+          { kind: 'user' },
+          {
+            ...open,
+            action: { ...open.action, presentationId: 'stale-presentation' },
+          },
+        ),
+      ).rejects.toThrow('presentation changed');
       await expect(
         f.runtime.execute(
           id,
@@ -883,11 +914,218 @@ describe('authoritative planning workflow', () => {
           presentationId: consent.presentationId,
         }),
       ).toThrow('not ready');
+      await f.runtime.execute(
+        id,
+        { kind: 'user' },
+        {
+          type: 'mode.set',
+          mode: 'design',
+          expectedRevision: f.runtime.snapshot(id).sessionMode!.revision,
+        },
+      );
+      const leader = f.agents.agents.get(leaderId)!;
+      f.agents.agents.set(leaderId, { ...leader, status: 'running' });
+      await expect(f.runtime.execute(id, { kind: 'user' }, currentConsent)).rejects.toThrow(
+        'idle boundary',
+      );
+      expect(f.runtime.snapshot(id).passes).toHaveLength(0);
+      f.agents.agents.set(leaderId, leader);
       const approved = await f.runtime.execute(id, { kind: 'user' }, currentConsent);
+      expect(f.runtime.snapshot(id).sessionMode?.mode).toBe('no-mode');
       writeFileSync(f.plan.plan.path, '# Later working edits\n');
       expect(await f.runtime.execute(id, { kind: 'user' }, currentConsent)).toEqual(approved);
       expect(f.runtime.snapshot(id).passes).toHaveLength(1);
     } finally {
+      await f.runtime.close();
+    }
+  });
+
+  test.each([false, true])(
+    'offers the linked preparation guidance during Goal admission (No Team: %s)',
+    async (withoutTeam) => {
+      const f = await fixture(
+        team,
+        false,
+        false,
+        true,
+        false,
+        'direct',
+        undefined,
+        true,
+        withoutTeam,
+      );
+      const { runtime, original } = f;
+      try {
+        const sessionId = f.snapshot.session.id;
+        const nativeAgentId = runtime
+          .snapshot(sessionId)
+          .members.find(({ binding }) => binding?.state === 'bound')?.binding?.nativeAgentId;
+        if (!nativeAgentId) throw new Error('Missing fixture owner');
+        const policy = runtime.nativeWorkflowPolicy({
+          nativeAgentId,
+          workspaceRoot: original,
+          operation: 'turn',
+        });
+        expect(policy).toMatchObject({
+          mode: 'ltcook-goal',
+          modeGuidance: [
+            { scope: 'mode', modeId: 'ltcook-goal', path: 'guidance.md', kind: 'rule' },
+            { scope: 'mode', modeId: 'ltcook-plan', path: 'guidance.md', kind: 'rule' },
+          ],
+          access: { kind: 'read-only' },
+        });
+        if (!policy.managed) throw new Error('Missing managed admission');
+        expect(policy.guidance).toContain('Prepare the registered Plan');
+        expect(policy.guidance).toContain('Follow the authorized Goal and Plan');
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  test('settles the authored Design once through its declared Mode action', async () => {
+    const f = await fixture(team, false, false, false, false, 'design');
+    let runtime = f.runtime;
+    const { plan } = f;
+    const sessionId = f.snapshot.session.id;
+    const user = { kind: 'user' } as const;
+    const before = runtime.snapshot(sessionId).sessionMode!;
+    const markdown = '# Mode lifecycle Design\n';
+    const expectedDigest = createHash('sha256').update(markdown).digest('hex');
+    const finish = {
+      type: 'mode.action',
+      expectedRevision: before.revision,
+      action: { name: 'finish-design', planId: plan.id, expectedDigest },
+    } as const;
+    try {
+      expect(readFileSync(plan.design.path, 'utf8')).toContain('## Design Decisions');
+      await expect(runtime.execute(sessionId, user, finish)).rejects.toThrow('Finish writing');
+      writeFileSync(plan.design.path, markdown);
+      const settled = await runtime.execute(sessionId, user, finish);
+      expect(settled).toMatchObject({
+        planId: plan.id,
+        revision: expectedDigest,
+      });
+      writeFileSync(plan.design.path, '# Later working Design draft\n');
+      expect(await runtime.execute(sessionId, user, finish)).toEqual(settled);
+      const continuePlan = {
+        ...finish,
+        action: { name: 'continue-to-plan', planId: plan.id },
+      } as const;
+      const continued = await runtime.execute(sessionId, user, continuePlan);
+      expect(runtime.snapshot(sessionId).sessionMode?.mode).toBe('ltcook-plan');
+      expect(runtime.snapshot(sessionId).planning[0]?.design.path).toBe(plan.design.path);
+      expect(readFileSync(plan.plan.path, 'utf8')).toContain('## Passes and timeline');
+      expect(await runtime.execute(sessionId, user, finish)).toEqual(settled);
+      await runtime.close();
+      runtime = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents: f.agents,
+      });
+      await runtime.openSession({ id: sessionId, workspaceRoot: f.original });
+      expect(await runtime.execute(sessionId, user, continuePlan)).toEqual(continued);
+      expect(runtime.snapshot(sessionId).planning).toHaveLength(1);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test('recovers the exact Mode continuation after preparation dispatch fails', async () => {
+    const selected = {
+      ...team,
+      selectAssignee() {
+        throw new Error('Fixture assignment dispatch failed');
+      },
+    };
+    const f = await fixture(selected, false, false, false, false, 'design');
+    let runtime = f.runtime;
+    const { id } = f.snapshot.session;
+    const command = {
+      type: 'mode.action',
+      expectedRevision: runtime.snapshot(id).sessionMode!.revision,
+      action: { name: 'continue-to-plan', planId: f.plan.id },
+    } as const;
+    const user = { kind: 'user' } as const;
+    try {
+      await expect(runtime.execute(id, user, command)).rejects.toThrow('The command was saved');
+      expect(runtime.snapshot(id).sessionMode?.mode).toBe('ltcook-plan');
+      expect(runtime.snapshot(id).planning[0]?.preparationOnly).toBe(false);
+      await runtime.close();
+      runtime = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents: f.agents,
+      });
+      await runtime.openSession({ id, workspaceRoot: f.original });
+      expect(await runtime.execute(id, user, command)).toMatchObject({
+        id: f.plan.id,
+        stage: 'prefill',
+      });
+      expect(runtime.snapshot(id).assignments).toHaveLength(1);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test('only final submission emits a presentation when prefill delivery is still settling', async () => {
+    const agents = new FakeAgents();
+    const started = new Gate();
+    const settle = new Gate();
+    const send = agents.send.bind(agents);
+    agents.send = async (id, message) => {
+      if (message.includes('Planning plan.finalize.')) {
+        started.resolve();
+        await settle.wait();
+      }
+      return send(id, message);
+    };
+    const events: RuntimeEvent[] = [];
+    const f = await fixture(
+      team,
+      false,
+      false,
+      false,
+      false,
+      'legacy',
+      agents,
+      false,
+      false,
+      (event) => events.push(event),
+    );
+    const { id } = f.snapshot.session;
+    const first = f.runtime.snapshot(id).assignments.find(({ id }) => id === f.plan.assignmentId)!;
+    writeFileSync(f.plan.plan.path, '# Exact presentation\n');
+    const prefill = f.runtime.execute(
+      id,
+      { kind: 'agent', nativeAgentId: first.nativeAgentId },
+      {
+        type: 'planning.submit',
+        planId: f.plan.id,
+        assignmentId: first.id,
+        summary: 'Prefilled',
+        evidence: 'Written working Plan',
+      },
+    );
+    try {
+      await Promise.race([
+        started.wait(),
+        prefill.then(() => {
+          throw new Error('Finalization dispatch did not reach the held delivery');
+        }),
+      ]);
+      await finishFinalStage(f, 'Resolved', {});
+      const { presentationId, revision } = f.runtime.snapshot(id).planning[0]!;
+      settle.resolve();
+      await prefill;
+      expect(events.filter(({ type }) => type === 'plan.presented')).toEqual([
+        { type: 'plan.presented', sessionId: id, planId: f.plan.id, presentationId, revision },
+      ]);
+    } finally {
+      settle.resolve();
+      await prefill.catch(() => undefined);
       await f.runtime.close();
     }
   });
@@ -2501,6 +2739,7 @@ describe('authoritative planning workflow', () => {
       {
         type: 'goal.register',
         title: 'Recovered Goal',
+        markdown: '# Recovered Goal\n',
         planId: f.plan.id,
       },
     );

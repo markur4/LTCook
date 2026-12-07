@@ -75,6 +75,9 @@ export function approvedPlanComplete(
 export interface PlanningDependencies {
   executionAllowed?(sessionId: string, passId: string): boolean;
   stateDirectory: string;
+  documentTemplate(kind: 'design' | 'plan'): Buffer | undefined;
+  finishStandaloneApproval?(session: Session): void;
+  planPresented(sessionId: string, planId: string, presentation: PlanPresentation): void;
   scheduleExecution(session: Session, record: PlanningRecord): Promise<void>;
   prepareCheckout?(session: Session, record: PlanningRecord): Promise<void>;
   preparationLeader?(session: Session): string;
@@ -103,6 +106,7 @@ export interface PlanningDependencies {
     session: Session,
     mode: 'design' | 'plan',
     verify?: () => void,
+    commitPreparation?: () => void,
   ): Promise<unknown>;
   dispatch(
     session: Session,
@@ -496,6 +500,7 @@ export class PlanningWorkflow {
     actor: RuntimeActor,
     command: RuntimeCommand,
     recordCommit?: (receipt: CommandReceipt) => void,
+    continuationId?: string,
   ): Promise<unknown> {
     const sessionId = session.id;
     if (command.type === 'planning.start' || command.type === 'planning.design.start') {
@@ -546,9 +551,11 @@ export class PlanningWorkflow {
       await this.dependencies.selectPreparationMode?.(session, prepareOnly ? 'design' : 'plan');
       const design = this.registerDocument(
         'design',
-        designBytes ?? (prepareOnly ? Buffer.alloc(0) : undefined),
+        designBytes ??
+          this.dependencies.documentTemplate('design') ??
+          (prepareOnly ? Buffer.alloc(0) : undefined),
       );
-      const plan = this.registerDocument('plan');
+      const plan = this.registerDocument('plan', this.dependencies.documentTemplate('plan'));
       let record = this.save({
         id: plan.id,
         sessionId,
@@ -721,14 +728,25 @@ export class PlanningWorkflow {
             'invalid-request',
             'Preparation validations require authorized repository-relative files',
           );
-        await this.dependencies.selectPreparationMode?.(session, 'plan', verify);
-        const authorized = this.save({ ...record, preparationCheckout: checkout, validationPaths });
+        const authorized = {
+          ...record,
+          preparationCheckout: checkout,
+          validationPaths,
+          ...(continuationId && { preparationOnly: false }),
+        };
+        const commit = () => {
+          this.save(authorized);
+          if (continuationId)
+            this.store.putRecord(sessionId, 'mode-action', {
+              id: continuationId,
+              planId: record.id,
+            });
+        };
+        if (this.dependencies.selectPreparationMode)
+          await this.dependencies.selectPreparationMode(session, 'plan', verify, commit);
+        else commit();
         recordStoredCommand(recordCommit, command.type, authorized);
-        const prepared = await this.prepare(session, authorized);
-        const next = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
-        this.registerMandatoryDecisions(next);
-        await this.advance(session, next);
-        return this.get(sessionId, next.id);
+        return this.resumeContinuation(session, record.id);
       }
       case 'planning.abandon': {
         this.user(actor);
@@ -818,12 +836,18 @@ export class PlanningWorkflow {
           );
         if (!['prefill', 'finalize'].includes(record.stage))
           throw new CommandRejectedError('state-conflict', 'Plan has no active stage');
-        if (!readDocumentBytes(record.design.path)?.length)
+        if (!this.authoredDesign(record))
           throw new CommandRejectedError(
             'state-conflict',
             'Assigned Team must write a nonempty Design before submitting the Plan',
           );
         const markdown = readPlanMarkdown(record);
+        if (markdown === this.dependencies.documentTemplate('plan')?.toString('utf8'))
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Write the Plan before submitting its template',
+          );
+        let finishedPresentation: PlanPresentation | undefined;
         if (record.stage === 'finalize') {
           const coverage = command.coverage ?? [];
           if (
@@ -845,6 +869,7 @@ export class PlanningWorkflow {
             id: randomUUID(),
           };
           this.store.putRecord(sessionId, 'plan-revision', presentation);
+          finishedPresentation = presentation;
           record.revision = presentation.revision;
           record.presentationId = presentation.id;
           record.checkout = record.passSpecs[0]?.repositories[0]?.checkout;
@@ -862,7 +887,9 @@ export class PlanningWorkflow {
         delete record.taskId;
         delete record.assignmentId;
         this.save(record);
-        if (record.stage === 'finalize') await this.advance(session, record);
+        if (finishedPresentation)
+          this.dependencies.planPresented(sessionId, record.id, finishedPresentation);
+        else await this.advance(session, record);
         return this.projected(this.get(sessionId, record.id));
       }
       case 'planning.approve':
@@ -968,7 +995,10 @@ export class PlanningWorkflow {
             'state-conflict',
             'This Plan has no verified Goal to start',
           );
-        const approved = this.store.approvePlan(record, startGoal);
+        const approved = this.store.approvePlan(
+          record,
+          startGoal ?? (() => this.dependencies.finishStandaloneApproval?.(session)),
+        );
         const receipt = {
           command: 'planning.approve',
           planId: approved.id,
@@ -984,6 +1014,57 @@ export class PlanningWorkflow {
         throw new CommandRejectedError('invalid-request', 'Unsupported planning command');
     }
   }
+  async resumeContinuation(session: Session, planId: string): Promise<PlanningRecord> {
+    let record = this.get(session.id, planId);
+    if (record.stage === 'preparing') {
+      const prepared = await this.prepare(session, record);
+      record = this.save({ ...prepared, stage: 'prefill', preparationOnly: false });
+      this.registerMandatoryDecisions(record);
+    }
+    if (record.stage === 'prefill') await this.advance(session, record);
+    return this.get(session.id, planId);
+  }
+
+  private authoredDesign(record: PlanningRecord): Buffer | undefined {
+    const bytes = readDocumentBytes(record.design.path);
+    const template = this.dependencies.documentTemplate('design');
+    if (!bytes?.toString('utf8').trim() || (template && bytes.equals(template))) return;
+    return bytes;
+  }
+
+  finishedDesign(sessionId: string, planId: string, revision: string) {
+    const { design } = this.get(sessionId, planId);
+    const id = `${design.id}:${revision}`;
+    if (this.store.record(sessionId, 'design-revision', id)) return { id, planId, revision };
+  }
+
+  finishDesign(sessionId: string, planId: string, expectedDigest: string) {
+    const record = this.get(sessionId, planId);
+    if (record.stage !== 'preparing' || !record.preparationOnly)
+      throw new CommandRejectedError('state-conflict', 'The Design is not in preparation');
+    const bytes = this.authoredDesign(record);
+    if (!bytes)
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Finish writing the Design before settling it',
+      );
+    const markdown = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (markdown.includes('\0')) throw new Error('Assigned Design must contain UTF-8 Markdown');
+    const revision = createHash('sha256').update(bytes).digest('hex');
+    if (revision !== expectedDigest)
+      throw new CommandRejectedError(
+        'state-conflict',
+        'The working Design changed. Refresh its digest before settling it.',
+      );
+    const id = `${record.design.id}:${revision}`;
+    const presentation = { id, planId, revision };
+    this.store.putRecord(sessionId, 'design-revision', {
+      ...presentation,
+      markdown,
+    });
+    return presentation;
+  }
+
   private answer(
     sessionId: string,
     planId: string,
@@ -1106,6 +1187,7 @@ export class PlanningWorkflow {
   async resolve(
     session: Session,
     input: { nativeAgentId: string; requestId: string; answer?: string; cancelled?: boolean },
+    apply: (command: RuntimeCommand) => Promise<unknown>,
   ): Promise<void> {
     const presentation = this.store
       .records<StoredDecisionPresentation>(session.id, 'presentation')
@@ -1127,14 +1209,18 @@ export class PlanningWorkflow {
         revision: presentation.revision,
         presentationId: presentation.presentationId,
       };
-      await this.execute(
-        session,
-        { kind: 'user' },
+      await apply(
         input.answer === 'yes'
           ? { type: 'planning.approve', ...scope }
           : { type: 'planning.reject', ...scope },
       );
-    } else this.answer(session.id, presentation.planId, presentation.decisionId, input.answer);
+    } else
+      await apply({
+        type: 'decision.answer',
+        planId: presentation.planId,
+        decisionId: presentation.decisionId,
+        answer: input.answer,
+      });
   }
   approvedPass(sessionId: string, passId: string): boolean {
     const record = this.list(sessionId).find(

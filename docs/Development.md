@@ -331,7 +331,9 @@ machine ID and a display name for the Paseo selector. `no-mode` and the legacy
 aliases `chat`, `design`, `plan` and `goal` are reserved.
 
 Declare the guidance file, skills under `skills/`, templates under `templates/`,
-and named workflow actions. Resource paths are relative to the package. Keep
+and named workflow actions. The optional `harnesses` field limits selection and
+activation to its listed managed harnesses. Resource paths are relative to the
+package. Keep
 them outside `.cache`, `.git` and `node_modules`. The build and runtime check
 each manifest and its declared resources. Bundle assembly stages those resources
 and the installed runtime discovers Modes from its verified build. The root
@@ -340,9 +342,17 @@ workspace glob includes new Mode packages. Refresh `bun.lock` and
 
 Core validates authenticated selection against the active catalog and Session
 revision. Use the existing Mode selector or `ltcook planning mode` to exercise a
-package through the normal entry point. Selection supplies the declared guidance
-to the native workflow. Lifecycle dispatch and activation of additional resources
-will follow in later passes.
+package through the normal entry point. A stock document template named
+`DESIGN.md`, `PLAN.md` or `GOAL.md` seeds its newly registered working document.
+Core supplies applicable guidance and skills with the admitted native turn. While
+a Goal is preparing, its registered Design or Plan contributes its own
+instructions. No Mode contributes no Mode resources.
+
+`mode.show` exposes the configured actions. `mode.action` validates the current
+Mode revision, the declared action, and the authenticated user. Core routes
+Design settlement, continuation and Goal control through their existing records.
+Plan presentation follows an assigned agent's valid final submission. A
+standalone execution approval returns the session to No Mode.
 
 ## Workspace tool guidance
 

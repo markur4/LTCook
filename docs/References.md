@@ -78,7 +78,8 @@ commands provide launch operations and diagnostics:
 | `ltcook auth logout PROVIDER` | Sign out the shared Codex account for OpenAI, or the shared Pi credential for another provider. |
 | `ltcook auth check [--provider PROVIDER] [--model MODEL] [--json] [--no-refresh]` | Report credential readiness without printing credentials. Exit statuses are 0 ready, 1 not ready, and 2 invalid. `--no-refresh` applies to Pi credential checks. |
 | `ltcook launch write-native-config --workspace ROOT` | Write the private Pi settings and model registration under `PI_CODING_AGENT_DIR`; the Paseo config is not written by this command. |
-| `ltcook planning mode --session SESSION [--set MODE --expected-revision REVISION]` | Show the current Mode, revision and catalog. Set a Mode by ID. The legacy `chat`, `design`, `plan` and `goal` selections remain valid. |
+| `ltcook planning mode --session SESSION [--set MODE --expected-revision REVISION]` | Show the current Mode, revision, catalog and declared actions. Set a Mode by ID. The legacy `chat`, `design`, `plan` and `goal` selections remain valid. |
+| `ltcook planning mode-action ACTION --session SESSION --expected-revision REVISION` | Run an action declared by the selected Mode. Design and Plan actions require `--plan`. Use `--expected-digest` to finish an exact working Design revision and `--presentation` to open a frozen Plan. Goal actions require `--goal` and `--expected-version`. |
 | `ltcook planning design --session SESSION --title TITLE` | Register a Design for Pass-Preparation. |
 | `ltcook planning open-codex --session SESSION --workspace ROOT` | Open an LTCook Session with a managed Codex Leader. |
 | `ltcook planning start --session SESSION --title TITLE [--design PATH]` | Start Planning directly or with a registered Design. |
@@ -470,7 +471,10 @@ Plan execution approval is a separate gate. A completed Pass remains final.
 
 `@ltcook/runtime/guidance-api`, authored in
 [`runtime/src/guidance-api`](../runtime/src/guidance-api), describes Rule/Skill
-resources and inspection. Sources use Core, Team, Project and User scopes. Rules
+resources and inspection. Sources use Core, Team, Mode, Project and User scopes.
+Core includes applicable Mode instructions in the admitted turn. Native policy
+lists their package and relative path. The Pi bridge records the resources it
+inserts in the prompt. Rules
 enter applicable standing context; skills use Pi's native parser and discovery.
 Descriptions are advertised; bodies and references remain on demand. Bundled
 functional skill names use the `ltcook-` prefix. Personal skill names and invocation settings come from User guidance.

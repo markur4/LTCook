@@ -285,7 +285,12 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       .assignments.find(({ id }) => id === prefilled.assignmentId);
     assert(prefillAssignment);
     const prefilledText = '# Prefilled fixture Plan\n';
-    await writeFile(prefilled.plan.path, prefilledText, { flag: 'wx' });
+    const planTemplate = await readFile(
+      new URL('../../../modules/modes/ltcook-plan/templates/PLAN.md', import.meta.url),
+      'utf8',
+    );
+    assert.equal(await readFile(prefilled.plan.path, 'utf8'), planTemplate);
+    await writeFile(prefilled.plan.path, prefilledText);
     const finalizing = (await runtime.execute(
       sessionId,
       { kind: 'agent', nativeAgentId: prefillAssignment.nativeAgentId },

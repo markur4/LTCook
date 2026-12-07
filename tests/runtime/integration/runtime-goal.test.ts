@@ -145,6 +145,80 @@ describe('Goal pursuit', () => {
     },
   );
 
+  test('standalone approval rechecks the Goal after waiting for native idleness', async () => {
+    const agents = new LifecycleAgents();
+    const f = await fixture(team, false, false, true, false, 'direct', agents, true);
+    const { id } = f.snapshot.session;
+    const user = { kind: 'user' } as const;
+    const idleCheck = new Gate();
+    const release = new Gate();
+    let standaloneApproval: Promise<unknown> | undefined;
+    try {
+      const standalone = (await f.runtime.execute(id, user, {
+        type: 'planning.start',
+        title: 'Separate Plan',
+      })) as typeof f.plan;
+      const separate = { ...f, plan: standalone };
+      await finishStages(separate);
+      await answerMandatory(separate);
+      await finishStages(f);
+      await answerMandatory(f);
+      const shown = (await f.runtime.execute(id, user, {
+        type: 'planning.show',
+        planId: f.plan.id,
+      })) as typeof f.plan;
+      const goal = f.runtime.snapshot(id).goal!;
+      await f.runtime.execute(id, user, {
+        ...approval(f),
+        goal: {
+          goalId: goal.id,
+          revision: shown.presented!.goal!.revision,
+          expectedVersion: goal.version,
+        },
+      });
+      await f.runtime.execute(id, user, {
+        type: 'goal.control',
+        action: 'pause',
+        goalId: goal.id,
+        expectedVersion: f.runtime.snapshot(id).goal!.version,
+      });
+      const paused = f.runtime.snapshot(id);
+      expect(paused.goal?.status).toBe('paused');
+      const inspect = agents.inspectLifecycle.bind(agents);
+      let held = false;
+      agents.inspectLifecycle = async (agentId) => {
+        if (!held) {
+          held = true;
+          idleCheck.resolve();
+          await release.wait();
+        }
+        return inspect(agentId);
+      };
+      standaloneApproval = f.runtime.execute(id, user, approval(separate));
+      await Promise.race([
+        idleCheck.wait(),
+        standaloneApproval.then(() => {
+          throw new Error('Standalone approval skipped the idle check');
+        }),
+      ]);
+      await f.runtime.execute(id, user, {
+        type: 'goal.control',
+        action: 'resume',
+        goalId: goal.id,
+        expectedVersion: paused.goal!.version,
+      });
+      expect(f.runtime.snapshot(id).sessionMode).toEqual(paused.sessionMode);
+      release.resolve();
+      await expect(standaloneApproval).rejects.toThrow('Pause the active Goal');
+      expect(f.runtime.snapshot(id).goal?.status).toBe('pursuing');
+      expect(f.runtime.snapshot(id).approvals).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await standaloneApproval?.catch(() => undefined);
+      await f.runtime.close();
+    }
+  });
+
   test('admits Goal edits only after pause and rejects Resume until an admitted save settles', async () => {
     const agents = new LifecycleAgents();
     const f = await fixture(team, false, false, true, false, 'direct', agents, true);

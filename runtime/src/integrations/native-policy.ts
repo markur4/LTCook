@@ -44,6 +44,16 @@ const nativeWorkflowPolicySchema = z.object({
   accessKey: z.string().min(1),
   reason: z.string().min(1),
   guidance: z.string().min(1),
+  modeGuidance: z
+    .array(
+      z.object({
+        scope: z.literal('mode'),
+        modeId: z.string().regex(modeIdPattern),
+        path: z.string().min(1),
+        kind: z.enum(['rule', 'skill']),
+      }),
+    )
+    .optional(),
   documentEdits: z
     .object({ receipt: z.string().regex(/^[a-f0-9]{64}$/), text: z.string() })
     .optional(),

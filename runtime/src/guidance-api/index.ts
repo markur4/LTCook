@@ -1,5 +1,13 @@
-export type GuidanceScope = 'core' | 'team' | 'project' | 'user';
+export type GuidanceScope = 'core' | 'team' | 'mode' | 'project' | 'user';
 export type GuidanceKind = 'rule' | 'skill';
+
+/** A package resource advertised for an admitted Mode turn. */
+export interface ModeGuidanceSource {
+  scope: 'mode';
+  modeId: string;
+  path: string;
+  kind: GuidanceKind;
+}
 export interface GuidanceResource {
   path: string;
   url: string;
