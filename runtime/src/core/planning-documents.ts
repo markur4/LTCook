@@ -105,11 +105,15 @@ export function planPresentation(
   markdown: string,
   passSpecs: PlanPassSpec[],
   goal?: PlanPresentation['goal'],
+  scope?: PlanPresentation['scope'],
 ): PlanPresentation {
-  const revision = createHash('sha256')
-    .update(JSON.stringify(goal ? [markdown, passSpecs, goal] : [markdown, passSpecs]))
-    .digest('hex');
-  return { revision, markdown, passSpecs, ...(goal && { goal }) };
+  const content = scope
+    ? [markdown, passSpecs, goal ?? null, scope]
+    : goal
+      ? [markdown, passSpecs, goal]
+      : [markdown, passSpecs];
+  const revision = createHash('sha256').update(JSON.stringify(content)).digest('hex');
+  return { revision, markdown, passSpecs, ...(goal && { goal }), ...(scope && { scope }) };
 }
 
 export function sameCheckout(left: PassCheckoutIntent, right: PassCheckoutIntent): boolean {

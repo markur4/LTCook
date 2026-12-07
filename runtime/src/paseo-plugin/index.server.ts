@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { formatPresentedPlan } from './shared/plan-markdown.js';
 import { TeamSelectionSchema, nativeTeamMetadataKey } from './shared/team-catalog';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -477,6 +478,12 @@ export default function contribute(server: PluginServerContext) {
     const question =
       state.blockingDecisions?.[0] ?? (approvalReady ? undefined : state.pendingDecisions?.[0]);
     const presentationId = state.presentationId;
+    const sharedApproval = state.questions?.some(
+      ({ subject }) =>
+        subject.kind === 'plan-approval' &&
+        subject.planId === planId &&
+        subject.presentationId === presentationId,
+    );
     const data: WorkflowChatRequest | undefined = question
       ? {
           kind: 'question',
@@ -484,7 +491,7 @@ export default function contribute(server: PluginServerContext) {
           decisionId: question.id,
           promptPreview: question.prompt.slice(0, WORKFLOW_QUESTION_PREVIEW_LENGTH),
         }
-      : presentationId && approvalReady
+      : presentationId && approvalReady && !sharedApproval
         ? { kind: 'approval', planId, presentationId }
         : undefined;
     if (!data) return;
@@ -1375,6 +1382,9 @@ export default function contribute(server: PluginServerContext) {
             markdown: z.string(),
             passSpecs: z.unknown(),
             goal: z.object({ id: z.string(), revision: z.string() }).optional(),
+            scope: z
+              .object({ revision: z.string(), questionId: z.string(), tree: z.string() })
+              .optional(),
           }),
         }),
       })
@@ -1390,7 +1400,7 @@ export default function contribute(server: PluginServerContext) {
       stage,
       presentationId,
       revision: presented.revision,
-      markdown: presented.markdown,
+      markdown: formatPresentedPlan(presented),
       passSpecs: presented.passSpecs,
       blockingDecisions: state.blockingDecisions,
       ...(goal?.presented && {

@@ -48,6 +48,10 @@ const reviewedHeads = new Map<string, string>();
 const integratedRevisions = new Map<string, string>();
 let lifecycleBackend: AgentBackend;
 const pauseProbe = 'FIXTURE_PAUSE_PROBE';
+const questionProbe = 'FIXTURE_QUESTION_PROBE';
+const questionFollowUp = 'FIXTURE_QUESTION_FOLLOW_UP';
+const questionAnswer = 'Verify both registered checkouts.';
+let independentQuestionWork = false;
 let pauseTurn: { wait: Promise<void>; held: boolean } | undefined;
 let owner: ChildProcess | undefined;
 let cachedSnapshot: SessionSnapshot;
@@ -121,6 +125,28 @@ async function script(
     .reverse()
     .find((entry) => (entry as { role?: string }).role === 'user');
   const text = JSON.stringify(latestUser ?? null);
+  if (memberKey === 'leader' && text.includes(questionProbe)) {
+    if (!snapshot.questions?.some(({ requestId }) => requestId === 'clockwork-question')) {
+      return command({
+        type: 'question.ask',
+        question: {
+          requestId: 'clockwork-question',
+          subject: { kind: 'session' },
+          prompt: 'Which registered checkouts should this fixture verify?',
+          evidence: 'The exact repositories are available in the workspace.',
+          whyNow: 'The answer will delimit the Goal.',
+          reason: 'The intended number of checkouts needs a user decision.',
+          blocking: false,
+          options: [],
+        },
+      });
+    }
+    if (!independentQuestionWork) {
+      independentQuestionWork = true;
+      return command({ type: 'mode.show' });
+    }
+    return;
+  }
   const assignment = [...snapshot.assignments]
     .reverse()
     .find(
@@ -442,6 +468,15 @@ const provider = createServer(async (request, response) => {
     const latestUser = input.messages.findLast(
       (message) => (message as { role?: string }).role === 'user',
     );
+    if (JSON.stringify(latestUser ?? null).includes(questionFollowUp)) {
+      const system = input.messages.find(
+        (message) => (message as { role?: string }).role === 'system',
+      );
+      assert(
+        JSON.stringify(system).includes(questionAnswer),
+        'Pi receives the confirmed shared answer',
+      );
+    }
     if (
       heldTurn &&
       input.model === 'leader' &&
@@ -700,6 +735,36 @@ try {
     return leader !== null && ['ready', 'idle'].includes(leader.status);
   });
   const user = { kind: 'user' } as const;
+  const nativeLeader = nativeIds.get('leader')!;
+  await backend.send(nativeLeader, questionProbe);
+  const clockworkQuestion = () =>
+    runtime
+      .snapshot(sessionId)
+      .questions?.find(({ requestId }) => requestId === 'clockwork-question');
+  await waitFor('the native Leader continues while the Question is pending', async () => {
+    const native = await backend.inspect(nativeLeader);
+    return (
+      independentQuestionWork &&
+      clockworkQuestion()?.status === 'pending' &&
+      native?.status === 'idle'
+    );
+  });
+  assert.equal(runtime.snapshot(sessionId).planning.length, 0);
+  const pendingQuestion = clockworkQuestion()!;
+  await runtime.execute(sessionId, user, {
+    type: 'question.answer',
+    questionId: pendingQuestion.id,
+    expectedRevision: pendingQuestion.revision,
+    answer: { kind: 'text', text: questionAnswer },
+  });
+  await backend.send(nativeLeader, questionFollowUp);
+  await waitFor('the native Leader acknowledges the confirmed answer', async () => {
+    const question = clockworkQuestion();
+    const native = await backend.inspect(nativeLeader);
+    return (
+      question?.status === 'answered' && Boolean(question.deliveredAt) && native?.status === 'idle'
+    );
+  });
   const goal = (await runtime.execute(sessionId, user, {
     type: 'goal.register',
     title: 'Verify two dependent Passes offline',

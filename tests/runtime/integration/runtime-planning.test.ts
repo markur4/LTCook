@@ -23,7 +23,7 @@ import { Database } from 'bun:sqlite';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { ModeRegistry } from '../../../runtime/src/integrations/mode-loader.js';
 import { CoordinationStore } from '../../../runtime/src/storage/coordination.js';
-import type { RuntimeEvent } from '../../../runtime/src/workflow-api/index.js';
+import type { Decision, RuntimeEvent } from '../../../runtime/src/workflow-api/index.js';
 import { PassScheduler } from '../../../runtime/src/core/pass-scheduler.js';
 import {
   readWorkflowDocument,
@@ -45,6 +45,20 @@ afterEach(() => {
   for (const directory of temporaryDirectories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
+
+async function askLegacyDecision(f: Awaited<ReturnType<typeof fixture>>, prompt: string) {
+  return f.runtime.execute(
+    f.snapshot.session.id,
+    { kind: 'user' },
+    {
+      type: 'decision.create',
+      planId: f.plan.id,
+      category: 'other',
+      prompt,
+      blocking: true,
+    },
+  ) as Promise<Decision>;
+}
 
 describe('authoritative planning workflow', () => {
   test('a compatible queued Team change settles before the next approved Pass handoff', async () => {
@@ -2299,7 +2313,8 @@ describe('authoritative planning workflow', () => {
           {
             type: 'decision.answer',
             planId: f.plan.id,
-            decisionId: f.runtime.snapshot(id).decisions[0]!.id,
+            decisionId: (await askLegacyDecision(f, 'Can this Plan change the existing command?'))
+              .id,
             answer: 'forged',
           },
         ),
@@ -2310,7 +2325,7 @@ describe('authoritative planning workflow', () => {
       await finishStages(f);
       expect(f.runtime.snapshot(id).assignments[1]!.nativeAgentId).toBe(main);
       await expect(f.runtime.execute(id, { kind: 'user' }, approval(f))).rejects.toThrow(
-        /mandatory/,
+        /Blocking decisions/,
       );
       await answerMandatory(f);
       await expect(
@@ -2375,7 +2390,7 @@ describe('authoritative planning workflow', () => {
     const id = f.snapshot.session.id;
     try {
       const agent = f.snapshot.members[0]!.binding!.nativeAgentId!;
-      const decision = f.runtime.snapshot(id).decisions[0]!;
+      const decision = await askLegacyDecision(f, 'Which target should remain compatible?');
       f.runtime.bindDecisionPresentation({
         sessionId: id,
         planId: f.plan.id,
@@ -2635,12 +2650,12 @@ describe('authoritative planning workflow', () => {
       }
     });
   }
-  test('specific mandatory questions replace unasked placeholders while genuine blockers remain', async () => {
+  test('genuine decision blockers remain without default category prompts', async () => {
     const f = await fixture();
     try {
       await finishStages(f);
       const id = f.snapshot.session.id;
-      const initial = f.runtime.snapshot(id).decisions;
+      expect(f.runtime.snapshot(id).decisions).toEqual([]);
       for (const category of ['intent', 'breaking-changes', 'verification'] as const) {
         const question = (await f.runtime.execute(
           id,
@@ -2653,7 +2668,6 @@ describe('authoritative planning workflow', () => {
             blocking: true,
           },
         )) as import('../../../runtime/src/workflow-api/index.js').Decision;
-        expect(question.id).toBe(initial.find((item) => item.category === category)!.id);
         expect(question.prompt).toContain('Specific');
         await f.runtime.execute(
           id,
@@ -2733,6 +2747,7 @@ describe('authoritative planning workflow', () => {
   });
   test('authenticated CLI recovers pending decisions at idle restart without native replay', async () => {
     const f = await fixture(team, true);
+    await askLegacyDecision(f, 'Should the work include the other repository?');
     await f.runtime.execute(
       f.snapshot.session.id,
       { kind: 'user' },
@@ -2815,7 +2830,7 @@ describe('authoritative planning workflow', () => {
       expect(questions.status).toBe(200);
       const decisions = ((await questions.json()) as { value: { id: string; answer?: string }[] })
         .value;
-      expect(decisions).toHaveLength(3);
+      expect(decisions).toHaveLength(1);
       expect(decisions[0]!.answer).toBeUndefined();
       expect(
         (

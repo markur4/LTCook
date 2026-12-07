@@ -1,11 +1,18 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
-import type { QuestionDraft, QuestionRecord } from '../../../runtime/src/workflow-api/index.js';
+import { CoordinationStore } from '../../../runtime/src/storage/coordination.js';
+import team from '@ltcook/team-default-minimal';
+import type {
+  PreparationScope,
+  QuestionDraft,
+  QuestionRecord,
+} from '../../../runtime/src/workflow-api/index.js';
 import { FakeAgents } from './runtime-fixtures.js';
+import { finishStages, fixture } from './runtime-planning-fixture.js';
 
 test('a managed owner asks before a Plan, resumes, and receives one confirmed answer', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'ltcook-questions-'));
@@ -113,5 +120,155 @@ test('a managed owner asks before a Plan, resumes, and receives one confirmed an
   } finally {
     await runtime.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('scope consent carries from Design into Plan and preserves only small estimate corrections', async () => {
+  const f = await fixture(team, false, false, false, false, 'design');
+  const id = f.snapshot.session.id;
+  const user = { kind: 'user' } as const;
+  try {
+    writeFileSync(f.plan.design.path, '# Scoped Design\n');
+    const designDigest = createHash('sha256')
+      .update(readFileSync(f.plan.design.path))
+      .digest('hex');
+    const propose = (added: number, estimateCorrection?: string) =>
+      f.runtime.execute(id, user, {
+        type: 'scope.propose',
+        planId: f.plan.id,
+        proposal: {
+          designDigest,
+          changes: [
+            {
+              path: 'src/feature.ts',
+              purpose: 'Handle scoped input.',
+              estimate: { kind: 'lines', added, removed: 2 },
+            },
+          ],
+          simplification: 'Reuse the existing command handler.',
+          estimateCorrection,
+        },
+      }) as Promise<PreparationScope>;
+    const first = await propose(20);
+    const question = f.runtime.snapshot(id).questions?.find(({ id }) => id === first.questionId);
+    expect(question?.attachment?.markdown).toContain('feature.ts  [+20 −2]');
+    expect(readFileSync(f.plan.design.path, 'utf8')).toBe('# Scoped Design\n');
+    expect(await propose(20)).toMatchObject({
+      questionId: first.questionId,
+      revision: first.revision,
+    });
+    await f.runtime.execute(id, user, {
+      type: 'question.answer',
+      questionId: first.questionId,
+      expectedRevision: question!.revision,
+      answer: { kind: 'option', optionId: 'agree' },
+    });
+    await f.runtime.execute(id, user, {
+      type: 'mode.action',
+      expectedRevision: f.runtime.snapshot(id).sessionMode!.revision,
+      action: { name: 'continue-to-plan', planId: f.plan.id },
+    });
+    const readScope = () => f.runtime.execute(id, user, { type: 'scope.show', planId: f.plan.id });
+    expect(await readScope()).toMatchObject({ accepted: true, revision: first.revision });
+    expect(await propose(22, 'The fixture adds two assertions.')).toMatchObject({
+      questionId: first.questionId,
+    });
+    const expanded = await propose(24, 'The new estimate includes more cases.');
+    expect(expanded.questionId).not.toBe(first.questionId);
+    expect(await readScope()).toMatchObject({ accepted: false, revision: expanded.revision });
+    expect(f.runtime.snapshot(id).passes).toHaveLength(0);
+  } finally {
+    await f.runtime.close();
+    rmSync(f.directory, { recursive: true, force: true });
+  }
+});
+
+test('the frozen Plan Question requires explicit consent and records one execution approval', async () => {
+  const f = await fixture(team, false, false, false, false, 'direct');
+  const id = f.snapshot.session.id;
+  const user = { kind: 'user' } as const;
+  try {
+    await finishStages(f);
+    const shown = f.runtime.snapshot(id);
+    expect(shown.decisions).toEqual([]);
+    expect(shown.passes).toEqual([]);
+    const question = shown.questions?.find(
+      ({ subject }) => subject.kind === 'plan-approval' && subject.planId === f.plan.id,
+    )!;
+    expect(question.subject).toMatchObject({
+      presentationId: shown.planning[0]?.presentationId,
+      revision: shown.planning[0]?.revision,
+    });
+    const consent = {
+      type: 'question.answer',
+      questionId: question.id,
+      expectedRevision: question.revision,
+      answer: { kind: 'option', optionId: 'approve-plan' },
+    } as const;
+    await expect(f.runtime.execute(id, user, { ...consent, expectedRevision: 10 })).rejects.toThrow(
+      'changed',
+    );
+    const confirmed = await f.runtime.execute(id, user, consent);
+    expect(confirmed).toMatchObject({ status: 'answered', answer: consent.answer });
+    expect(await f.runtime.execute(id, user, consent)).toEqual(confirmed);
+    expect(f.runtime.snapshot(id).approvals).toHaveLength(1);
+    expect(f.runtime.snapshot(id).passes).toHaveLength(1);
+    expect(f.runtime.snapshot(id).sessionMode?.mode).toBe('no-mode');
+  } finally {
+    await f.runtime.close();
+    rmSync(f.directory, { recursive: true, force: true });
+  }
+});
+
+test('a legacy verification placeholder stops blocking without gaining an answer', async () => {
+  const f = await fixture();
+  const id = f.snapshot.session.id;
+  const user = { kind: 'user' } as const;
+  let runtime = f.runtime;
+  const placeholder = {
+    id: 'legacy-verification',
+    sessionId: id,
+    planId: f.plan.id,
+    category: 'verification',
+    prompt: 'What validation and potentially lengthy verification is authorized?',
+    blocking: true,
+  };
+  try {
+    await runtime.close();
+    const store = new CoordinationStore(f.databasePath);
+    try {
+      store.putRecord(id, 'decision', placeholder);
+      store.putRecord(id, 'decision', {
+        ...placeholder,
+        id: 'legacy-answered',
+        answer: 'Use the existing test suite.',
+      });
+    } finally {
+      store.close();
+    }
+    runtime = createRuntime({
+      databasePath: f.databasePath,
+      stateDirectory: f.stateDirectory,
+      team,
+      agents: f.agents,
+    });
+    await runtime.openSession({ id, workspaceRoot: f.original });
+    const decisions = await runtime.execute(id, user, {
+      type: 'planning.questions',
+      planId: f.plan.id,
+    });
+    expect(decisions).toEqual([
+      { ...placeholder, id: 'legacy-answered', answer: 'Use the existing test suite.' },
+    ]);
+    await runtime.close();
+    const reopened = new CoordinationStore(f.databasePath);
+    try {
+      expect(reopened.record(id, 'decision', placeholder.id)).toEqual(placeholder);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    await runtime.close();
+    rmSync(f.directory, { recursive: true, force: true });
   }
 });

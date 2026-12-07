@@ -14,6 +14,8 @@ import type {
   RuntimeCommand,
 } from '../../../runtime/src/workflow-api/index.js';
 import { FakeAgents } from '../integration/runtime-fixtures.js';
+import { acceptFixtureScope } from '../integration/runtime-planning-fixture.js';
+export const codexQuestionAnswer = 'Use the fixture workspace for this check.';
 
 type PaseoHost = Awaited<ReturnType<typeof startPaseoHost>>;
 type Runtime = ReturnType<typeof createRuntime>;
@@ -24,7 +26,15 @@ export type ManagedCodexToolInput =
   | {
       command: Extract<
         RuntimeCommand,
-        { type: 'mode.show' | 'planning.show' | 'planning.submit' | 'goal.show' }
+        {
+          type:
+            | 'mode.show'
+            | 'planning.show'
+            | 'planning.submit'
+            | 'goal.show'
+            | 'question.ask'
+            | 'question.list';
+        }
       >;
     }
   | {
@@ -217,6 +227,54 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
     assert.equal(await readFile(design.design.path, 'utf8'), designText);
     await exercise(
       agent,
+      'codex_managed_question_open',
+      {
+        command: {
+          type: 'question.ask',
+          question: {
+            requestId: 'native-codex-workspace',
+            subject: { kind: 'design', planId: design.id },
+            prompt: 'Which workspace should be checked?',
+            evidence: 'A verified working Design and native checkout are available.',
+            reason: 'The fixture needs an explicit target.',
+            whyNow: 'This selects the scope for later drafting.',
+            blocking: true,
+            options: [
+              {
+                id: 'workspace',
+                label: 'Fixture workspace',
+                consequence: 'Use the registered workspace.',
+              },
+            ],
+          },
+        },
+      },
+      (content) => assert.match(content, /"status"\s*:\s*"pending"/),
+      false,
+    );
+    const nativeQuestion = runtime
+      .snapshot(sessionId)
+      .questions?.find(({ requestId }) => requestId === 'native-codex-workspace');
+    assert(nativeQuestion);
+    await runtime.execute(
+      sessionId,
+      { kind: 'user' },
+      {
+        type: 'question.answer',
+        questionId: nativeQuestion.id,
+        expectedRevision: nativeQuestion.revision,
+        answer: { kind: 'text', text: codexQuestionAnswer },
+      },
+    );
+    await exercise(
+      agent,
+      'codex_managed_question_answer',
+      { command: { type: 'question.list' } },
+      (content) => assert(content.includes(codexQuestionAnswer)),
+      false,
+    );
+    await exercise(
+      agent,
       'codex_managed_write_outside_grant',
       {
         nativeTool: 'ltcook_workflow_document_write',
@@ -280,6 +338,7 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       type: 'planning.continue',
       planId: design.id,
     })) as PlanningRecord;
+    await acceptFixtureScope(runtime, sessionId, prefilled);
     const prefillAssignment = runtime
       .snapshot(sessionId)
       .assignments.find(({ id }) => id === prefilled.assignmentId);
@@ -357,6 +416,10 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
             topic,
             disposition: 'Resolved' as const,
             detail: 'Fixture evidence',
+            evidence: {
+              kind: 'standing-policy' as const,
+              reference: 'Native fixture coverage policy',
+            },
           })),
         },
       },

@@ -10,6 +10,33 @@ export const QuestionSubjectSchema = Type.Union([
   Type.Object({ kind: Type.Literal('design'), planId: id }, strict),
   Type.Object({ kind: Type.Literal('plan'), planId: id }, strict),
   Type.Object({ kind: Type.Literal('task'), taskId: id }, strict),
+  Type.Object(
+    {
+      kind: Type.Literal('scope'),
+      planId: id,
+      revision: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+    },
+    strict,
+  ),
+  Type.Object(
+    {
+      kind: Type.Literal('plan-approval'),
+      planId: id,
+      presentationId: id,
+      revision: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+      goal: Type.Optional(
+        Type.Object(
+          {
+            goalId: id,
+            revision: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+            expectedVersion: Type.Integer({ minimum: 1 }),
+          },
+          strict,
+        ),
+      ),
+    },
+    strict,
+  ),
 ]);
 
 export const QuestionDraftSchema = Type.Object(
@@ -55,6 +82,7 @@ export type QuestionRecord = QuestionDraft & {
   proposer: RuntimeActor;
   revision: number;
   createdAt: string;
+  attachment?: { markdown: string };
 } & (
     | { status: 'pending' | 'superseded' }
     | {

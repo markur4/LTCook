@@ -16,6 +16,7 @@ import {
   type PassWorktreeRecord,
 } from '../integrations/pass-worktree-preparation.js';
 import { preparedDocument, readPlanMarkdown, safeDocument } from './planning-documents.js';
+import { formatPresentedPlan } from '../paseo-plugin/shared/plan-markdown.js';
 import { workflowAnchorCheckout } from './workflow-documents.js';
 import { taskGateBlockers } from './task-gates.js';
 import { redactDiagnosticText } from '../diagnostics/telemetry.js';
@@ -698,7 +699,7 @@ export class ManagedDelivery {
       if (!presented) return undefined;
       if (input.path && path.resolve(binding.worktree, input.path) !== plan.plan.path)
         throw new Error('Use the registered Plan document');
-      markdown = presented.markdown;
+      markdown = formatPresentedPlan(presented);
       revision = presented.revision;
     } else if (document === 'design') {
       if (binding.worktreeRetired) return undefined;

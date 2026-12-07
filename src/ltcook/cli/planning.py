@@ -286,6 +286,10 @@ def show(
         ):
             raise typer.BadParameter("The runtime returned an invalid Plan revision.")
         presentation_id = presented.get("id")
+        agreed_scope = presented.get("scope")
+        tree = agreed_scope.get("tree") if isinstance(agreed_scope, dict) else None
+        if isinstance(tree, str) and tree not in markdown:
+            markdown = f"{markdown}\n\n{tree}"
         reference = (
             f"Presentation: {presentation_id}\n"
             if isinstance(presentation_id, str)
@@ -321,7 +325,7 @@ def questions(
     session: Session, plan: Annotated[str | None, typer.Option("--plan")] = None
 ) -> None:
     """Show the Session's Questions or legacy decisions for a selected Plan."""
-    command = (
+    command: dict[str, object] = (
         {"type": "planning.questions", "planId": plan}
         if plan
         else {"type": "question.list"}
@@ -353,6 +357,12 @@ def answer_question(
             ),
         },
     )
+
+
+@planning_cli.command("scope")
+def scope(session: Session, plan: Plan) -> None:
+    """Show the expected file changes and the confirmed scope state."""
+    _command(session, {"type": "scope.show", "planId": plan})
 
 
 @planning_cli.command("answer")

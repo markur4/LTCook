@@ -143,6 +143,11 @@ const QuestionAnswerSchema = z.discriminatedUnion('kind', [
 ]);
 const WorkflowQuestionSchema = z.object({
   id: workflowId,
+  subject: z.object({
+    kind: z.enum(['session', 'design', 'plan', 'task', 'scope', 'plan-approval']),
+    planId: workflowId.optional(),
+    presentationId: workflowId.optional(),
+  }),
   revision: z.number().int().positive(),
   status: z.enum(['pending', 'answered', 'superseded']),
   prompt: z.string().min(1),
@@ -152,6 +157,7 @@ const WorkflowQuestionSchema = z.object({
   blocking: z.boolean(),
   options: z.array(z.object({ id: workflowId, label: z.string(), consequence: z.string() })),
   recommendation: z.string().optional(),
+  attachment: z.object({ markdown: z.string() }).optional(),
   answer: QuestionAnswerSchema.optional(),
 });
 export type WorkflowQuestion = z.infer<typeof WorkflowQuestionSchema>;

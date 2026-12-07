@@ -1,11 +1,19 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import team from '@ltcook/team-default-minimal';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { RiedService } from '../../../runtime/src/repository/discovery.js';
-import type { GoalRecord, RuntimeEvent } from '../../../runtime/src/workflow-api/index.js';
+import type {
+  GoalRecord,
+  PlanningRecord,
+  PreparationScope,
+  QuestionRecord,
+  RuntimeController,
+  RuntimeEvent,
+} from '../../../runtime/src/workflow-api/index.js';
 import {
   FakeAgents,
   LifecycleAgents,
@@ -141,6 +149,39 @@ export async function fixture(
     goal,
   };
 }
+export async function acceptFixtureScope(
+  runtime: RuntimeController,
+  sessionId: string,
+  plan: PlanningRecord,
+) {
+  if (!plan.scopeRequired) return;
+  const user = { kind: 'user' } as const;
+  const current = (await runtime.execute(sessionId, user, {
+    type: 'scope.show',
+    planId: plan.id,
+  })) as (PreparationScope & { accepted: boolean }) | undefined;
+  if (current?.accepted) return current;
+  const scoped = (await runtime.execute(sessionId, user, {
+    type: 'scope.propose',
+    planId: plan.id,
+    proposal: {
+      designDigest: createHash('sha256').update(readFileSync(plan.design.path)).digest('hex'),
+      changes: [],
+      simplification: 'The fixture needs no source edits during preparation.',
+    },
+  })) as PreparationScope;
+  const question = runtime
+    .snapshot(sessionId)
+    .questions?.find(({ id }) => id === scoped.questionId) as QuestionRecord;
+  await runtime.execute(sessionId, user, {
+    type: 'question.answer',
+    questionId: question.id,
+    expectedRevision: question.revision,
+    answer: { kind: 'option', optionId: 'agree' },
+  });
+  return scoped;
+}
+
 export async function finishStages(
   f: Awaited<ReturnType<typeof fixture>>,
   coverageDisposition: 'Resolved' | 'Unresolved' = 'Resolved',
@@ -158,6 +199,7 @@ export async function finishStages(
   );
   const design = existsSync(f.plan.design.path) ? readFileSync(f.plan.design.path, 'utf8') : '';
   if (!design || design === designTemplate) writeFileSync(f.plan.design.path, '# Design\n');
+  await acceptFixtureScope(f.runtime, f.snapshot.session.id, f.plan);
   writeFileSync(f.plan.plan.path, '# Plan\n');
   const first = f.runtime
     .snapshot(f.snapshot.session.id)
@@ -206,6 +248,10 @@ export async function finishFinalStage(
           topic: topic as import('../../../runtime/src/workflow-api/index.js').PlanTopic,
           disposition: coverageDisposition,
           detail: 'Investigated',
+          evidence: {
+            kind: 'standing-policy' as const,
+            reference: 'Planning fixture acceptance policy',
+          },
         }),
       ),
     },

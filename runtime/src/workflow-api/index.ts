@@ -17,6 +17,7 @@ export type {
   QuestionRecord,
   QuestionSubject,
 } from './questions.js';
+export type { PreparationScope, ScopeChange, ScopeProposal } from './scope.js';
 export type { GoalRecord } from '../core/goal.js';
 export type { TeamDefinition, TeamMember, TeamPackage, ModelAlias } from '../team-api/index.js';
 /** Public, versioned contract shared by native hosts and interchangeable teams. */
@@ -605,6 +606,7 @@ export interface PlanningRecord {
   checkout?: PassCheckoutIntent;
   preparationCheckout?: PassCheckoutIntent;
   preparationOnly?: boolean;
+  scopeRequired?: true;
   preparationBlocker?: string;
   planningAttempt?: number;
   validationPaths?: string[];
@@ -621,6 +623,8 @@ export interface PlanPresentation {
   markdown: string;
   passSpecs: PlanPassSpec[];
   goal?: { id: string; revision: string };
+  scope?: { revision: string; questionId: string; tree: string };
+  proposerNativeId?: string;
 }
 export interface Decision {
   id: string;

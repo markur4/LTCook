@@ -5,6 +5,7 @@ import type {
   RuntimeController,
 } from '../workflow-api/index.js';
 import type { PaseoHost } from './paseo.js';
+import { formatPresentedPlan } from '../paseo-plugin/shared/plan-markdown.js';
 
 type DaemonEvent = Parameters<Parameters<ReturnType<typeof createHostClient>['subscribe']>[0]>[0];
 export type PlanningDialogEvent = Extract<
@@ -23,7 +24,7 @@ export function formatPlanForApproval(plan: NonNullable<PlanningRecord['presente
     `Plan revision: ${plan.revision}`,
     ...(plan.id ? [`Presentation: ${plan.id}`] : []),
     `Pass scope:\n${JSON.stringify(plan.passSpecs, null, 2)}`,
-    plan.markdown,
+    formatPresentedPlan(plan),
   ].join('\n\n');
 }
 

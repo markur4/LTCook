@@ -8,6 +8,7 @@ import type { startPaseoHost } from '../../../runtime/src/integrations/paseo.js'
 import type {
   AgentBackend,
   PlanningRecord,
+  PreparationScope,
   RuntimeController,
 } from '../../../runtime/src/workflow-api/index.js';
 
@@ -194,7 +195,37 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     return plan?.stage === 'prefill' && !!plan.assignmentId;
   });
   let plan = runtime.snapshot(leaderId).planning[0]!;
-  await writeFile(plan.design.path, '# Verify the Native Modes Design\n');
+  const designMarkdown = '# Verify the Native Modes Design\n';
+  await writeFile(plan.design.path, designMarkdown);
+  const expectedScope = (await runtime.execute(leaderId, owner, {
+    type: 'scope.propose',
+    planId: plan.id,
+    proposal: {
+      designDigest: createHash('sha256').update(designMarkdown).digest('hex'),
+      simplification: 'Use the existing verification path.',
+      changes: [],
+    },
+  })) as PreparationScope;
+  const scopeCard = `[data-testid="ltcook-question-${expectedScope.questionId}"]`;
+  await browser('wait', scopeCard);
+  await browser('wait', '--text', 'No file changes are proposed.');
+  await browser('click', `${scopeCard} [aria-label="Agree to draft"]`);
+  await waitForState(
+    'explicit browser scope agreement',
+    () =>
+      runtime
+        .snapshot(leaderId)
+        .questions?.some(
+          ({ id, status }) => id === expectedScope.questionId && status === 'answered',
+        ) === true,
+  );
+  await runtime.execute(leaderId, owner, {
+    type: 'decision.create',
+    planId: plan.id,
+    category: 'intent',
+    blocking: true,
+    prompt: 'Should this Goal verify the existing workspace?',
+  });
   await writeFile(plan.plan.path, '# Verify this exact Native Modes Plan\n');
   const submit = async (record: PlanningRecord, finalize: boolean) => {
     const assignment = runtime
@@ -219,6 +250,10 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
             topic,
             disposition: 'Resolved' as const,
             detail: 'Verified in the deterministic fixture',
+            evidence: {
+              kind: 'standing-policy' as const,
+              reference: 'Native fixture coverage policy',
+            },
           })),
         }),
       },

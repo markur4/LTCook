@@ -392,8 +392,12 @@ export class GoalWorkflow {
     if (
       !presentation ||
       presentation.revision !== link.revision ||
-      planPresentation(presentation.markdown, presentation.passSpecs, presentation.goal)
-        .revision !== link.revision
+      planPresentation(
+        presentation.markdown,
+        presentation.passSpecs,
+        presentation.goal,
+        presentation.scope,
+      ).revision !== link.revision
     )
       throw new Error('The exact immutable Plan presentation is unavailable');
     return presentation;

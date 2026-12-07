@@ -20,6 +20,7 @@ type StoredCommand =
   | 'planning.submit'
   | 'question.ask'
   | 'question.answer'
+  | 'scope.propose'
   | 'step.create'
   | 'step.update'
   | 'task.create'

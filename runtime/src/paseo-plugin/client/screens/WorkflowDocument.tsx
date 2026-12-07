@@ -256,6 +256,7 @@ function SharedQuestion({
 }) {
   const control = useRpc(workflowControlRpc);
   const [confirmed, setConfirmed] = useState<WorkflowQuestion>();
+  const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   useSubscription(workflowStateSubscription, { agentId }, (event) => {
@@ -288,11 +289,29 @@ function SharedQuestion({
     }
   }
   const answer = question?.answer;
+  const approval =
+    question?.subject.kind === 'plan-approval' &&
+    question.subject.planId &&
+    question.subject.presentationId
+      ? { planId: question.subject.planId, presentationId: question.subject.presentationId }
+      : undefined;
   return (
-    <View style={{ gap: 6 }} testID={`ltcook-question-${questionId}`}>
+    <View
+      style={{ gap: 6 }}
+      testID={
+        approval ? `ltcook-approval-${approval.presentationId}` : `ltcook-question-${questionId}`
+      }
+    >
       <Label theme={theme} heading>
         {question?.prompt ?? preview}
       </Label>
+      {question?.attachment && <Markdown>{question.attachment.markdown}</Markdown>}
+      {approval &&
+        (review ? (
+          <WorkflowReview agentId={agentId} {...approval} theme={theme} />
+        ) : (
+          <Action theme={theme} title="Review Plan" onPress={() => setReview(true)} />
+        ))}
       {question && (
         <>
           <Label theme={theme}>{question.whyNow}</Label>
@@ -306,26 +325,27 @@ function SharedQuestion({
       )}
       {question?.status === 'pending' && (
         <>
-          {question.options.map((option, index) => (
-            <View key={option.id} style={{ gap: 4 }}>
-              <Action
-                theme={theme}
-                title={
-                  index === 0 && question.recommendation
-                    ? `${option.label} (Recommended)`
-                    : option.label
-                }
-                disabled={busy}
-                onPress={() => void respond({ kind: 'option', optionId: option.id })}
-              />
-              <Label theme={theme} muted>
-                {option.consequence}
-              </Label>
-              {index === 0 && question.recommendation && (
-                <Label theme={theme}>{question.recommendation}</Label>
-              )}
-            </View>
-          ))}
+          {!approval &&
+            question.options.map((option, index) => (
+              <View key={option.id} style={{ gap: 4 }}>
+                <Action
+                  theme={theme}
+                  title={
+                    index === 0 && question.recommendation
+                      ? `${option.label} (Recommended)`
+                      : option.label
+                  }
+                  disabled={busy}
+                  onPress={() => void respond({ kind: 'option', optionId: option.id })}
+                />
+                <Label theme={theme} muted>
+                  {option.consequence}
+                </Label>
+                {index === 0 && question.recommendation && (
+                  <Label theme={theme}>{question.recommendation}</Label>
+                )}
+              </View>
+            ))}
           <QuestionAnswerInput
             theme={theme}
             label="Question"

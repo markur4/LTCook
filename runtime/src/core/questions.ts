@@ -2,9 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type {
   Decision,
+  PlanPresentation,
+  PlanningRecord,
   QuestionAnswer,
   QuestionDraft,
   QuestionRecord,
+  QuestionSubject,
+  PreparationScope,
   RuntimeActor,
   RuntimeCommand,
 } from '../workflow-api/index.js';
@@ -12,6 +16,7 @@ import type { CommandRoutes } from './command-dispatch.js';
 import { CommandRejectedError, recordStoredCommand } from './command-outcome.js';
 
 type QuestionCommand = Extract<RuntimeCommand['type'], `question.${string}`>;
+type PlanConsent = Extract<QuestionSubject, { kind: 'plan-approval' }>;
 type QuestionOffer = {
   id: string;
   turnId: string;
@@ -50,6 +55,87 @@ export class Questions {
     return this.store
       .records<QuestionRecord | Decision>(sessionId, 'decision')
       .filter((record): record is QuestionRecord => 'subject' in record);
+  }
+
+  get(sessionId: string, id: string): QuestionRecord | undefined {
+    const record = this.store.record<QuestionRecord | Decision>(sessionId, 'decision', id);
+    if (record && 'subject' in record) return record;
+  }
+
+  supersede(sessionId: string, id: string): void {
+    const question = this.get(sessionId, id);
+    if (question?.status === 'pending')
+      this.store.putRecord<QuestionRecord>(sessionId, 'decision', {
+        ...question,
+        status: 'superseded',
+        revision: question.revision + 1,
+      });
+  }
+
+  openPlanConsent(
+    sessionId: string,
+    planId: string,
+    presentation: PlanPresentation,
+    goal?: PlanConsent['goal'],
+  ): void {
+    if (!presentation.id) return;
+    if (
+      this.list(sessionId).some(
+        ({ subject }) =>
+          subject.kind === 'plan-approval' && subject.presentationId === presentation.id,
+      )
+    )
+      return;
+    const proposer: RuntimeActor = presentation.proposerNativeId
+      ? { kind: 'agent', nativeAgentId: presentation.proposerNativeId }
+      : { kind: 'user' };
+    const { id: presentationId, revision } = presentation;
+    this.ask(sessionId, proposer, {
+      requestId: `approval-${presentationId}`,
+      subject: { kind: 'plan-approval', planId, presentationId, revision, ...(goal && { goal }) },
+      prompt: 'What should happen with this Plan revision?',
+      evidence: `The frozen Plan revision is ${revision.slice(0, 12)}.`,
+      reason: 'Execution requires the authenticated user to approve the exact Plan.',
+      whyNow: 'Review the frozen Plan, Pass scope, and any linked Goal before deciding.',
+      blocking: false,
+      options: [
+        {
+          id: 'approve-plan',
+          label: 'Approve & implement',
+          consequence: 'Authorize all included Passes and return to No Mode.',
+        },
+        ...(goal
+          ? [
+              {
+                id: 'approve-goal',
+                label: 'Approve & start Goal',
+                consequence: 'Bind the Plan and Goal revisions and start pursuit.',
+              },
+            ]
+          : []),
+        {
+          id: 'revise-plan',
+          label: 'Revise Plan',
+          consequence: 'Return the Plan to drafting for a new presentation.',
+        },
+        {
+          id: 'reject-plan',
+          label: 'Reject Plan',
+          consequence: 'Close this presentation without authorizing execution.',
+        },
+      ],
+    });
+  }
+
+  recordPlanChoice(sessionId: string, plan: PlanningRecord, answer: QuestionAnswer): void {
+    const question = this.list(sessionId).find(
+      ({ subject }) =>
+        subject.kind === 'plan-approval' &&
+        subject.planId === plan.id &&
+        subject.presentationId === plan.presentationId &&
+        subject.revision === plan.revision,
+    );
+    if (question?.status === 'pending') this.storeAnswer(sessionId, question, answer);
   }
 
   blocksPlan(sessionId: string, planId: string, kind?: 'design' | 'plan'): boolean {
@@ -120,7 +206,12 @@ export class Questions {
     }
   }
 
-  ask(sessionId: string, proposer: RuntimeActor, draft: QuestionDraft): QuestionRecord {
+  ask(
+    sessionId: string,
+    proposer: RuntimeActor,
+    draft: QuestionDraft,
+    attachment?: QuestionRecord['attachment'],
+  ): QuestionRecord {
     const { subject, options, recommendation, requestId } = draft;
     const entries = [draft.prompt, draft.evidence, draft.reason, draft.whyNow, requestId];
     if (
@@ -145,7 +236,7 @@ export class Questions {
       whyNow: draft.whyNow,
       blocking: draft.blocking,
       options: options.map(({ id, label, consequence }) => ({ id, label, consequence })),
-      ...(recommendation !== undefined && { recommendation }),
+      recommendation,
     };
     const prior = this.list(sessionId).find(
       (question) =>
@@ -180,19 +271,20 @@ export class Questions {
       id: randomUUID(),
       sessionId,
       proposer,
+      ...(attachment && { attachment }),
       revision: 1,
       status: 'pending',
       createdAt: new Date().toISOString(),
     });
   }
 
-  answer(
+  private validateAnswer(
     sessionId: string,
     questionId: string,
     revision: number,
     input: QuestionAnswer,
-  ): QuestionRecord {
-    const question = this.list(sessionId).find(({ id }) => id === questionId);
+  ) {
+    const question = this.get(sessionId, questionId);
     if (!question)
       throw new CommandRejectedError('state-conflict', 'Question is unavailable in this Session');
     const answer = input.kind === 'text' ? { ...input, text: input.text.trim() } : input;
@@ -201,13 +293,25 @@ export class Questions {
       question.revision === revision + 1 &&
       JSON.stringify(question.answer) === JSON.stringify(answer)
     )
-      return question;
+      return { question, answer, retry: true };
     if (question.status !== 'pending' || question.revision !== revision)
       throw new CommandRejectedError(
         'state-conflict',
         'Question changed. Refresh it before answering.',
       );
     this.assertSubject(sessionId, question.subject);
+    if (question.subject.kind === 'scope') {
+      const current = this.store.record<PreparationScope>(
+        sessionId,
+        'preparation-scope',
+        question.subject.planId,
+      );
+      if (current?.revision !== question.subject.revision || current.questionId !== question.id)
+        throw new CommandRejectedError(
+          'state-conflict',
+          'The proposed scope changed. Open the current Question.',
+        );
+    }
     if (
       answer.kind === 'text'
         ? !answer.text
@@ -217,14 +321,50 @@ export class Questions {
         'invalid-request',
         'Give an explicit answer or choose a listed option',
       );
+    return { question, answer, retry: false };
+  }
+
+  private storeAnswer(
+    sessionId: string,
+    question: QuestionRecord,
+    answer: QuestionAnswer,
+  ): QuestionRecord {
     return this.store.putRecord<QuestionRecord>(sessionId, 'decision', {
       ...question,
       status: 'answered',
-      revision: revision + 1,
+      revision: question.revision + 1,
       answer,
       answeredAt: new Date().toISOString(),
       answeredBy: 'user',
     });
+  }
+
+  private planCommand(subject: PlanConsent, answer: QuestionAnswer): RuntimeCommand {
+    const { planId, presentationId, revision, goal } = subject;
+    const target = { planId, presentationId, revision };
+    if (answer.kind === 'text') {
+      return {
+        type: 'planning.continue',
+        planId,
+        expectedPresentationId: presentationId,
+        reviewFeedback: answer.text,
+      };
+    }
+    switch (answer.optionId) {
+      case 'approve-plan':
+        return { type: 'planning.approve', ...target };
+      case 'approve-goal':
+        if (goal) return { type: 'planning.approve', ...target, goal };
+        break;
+      case 'revise-plan':
+        return { type: 'planning.continue', planId, expectedPresentationId: presentationId };
+      case 'reject-plan':
+        return { type: 'planning.reject', ...target };
+    }
+    throw new CommandRejectedError(
+      'invalid-request',
+      'Choose an action offered by this Plan presentation',
+    );
   }
 
   private assertSubject(sessionId: string, subject: QuestionDraft['subject']): void {
@@ -233,43 +373,65 @@ export class Questions {
       const task = this.store.getTask(sessionId, subject.taskId);
       if (!['completed', 'cancelled'].includes(task.status)) return;
     } else {
-      const plan = this.store.record<{ stage: string }>(sessionId, 'planning', subject.planId);
+      const plan = this.store.record<PlanningRecord>(sessionId, 'planning', subject.planId);
+      if (subject.kind === 'plan-approval') {
+        if (
+          plan?.stage === 'awaiting-approval' &&
+          plan.presentationId === subject.presentationId &&
+          plan.revision === subject.revision
+        )
+          return;
+        throw new CommandRejectedError(
+          'state-conflict',
+          'This Plan presentation is no longer open for a decision',
+        );
+      }
       if (plan && !['approved', 'abandoned'].includes(plan.stage)) return;
     }
     throw new CommandRejectedError('state-conflict', 'The Question subject is no longer active');
   }
 
-  commands(): CommandRoutes<QuestionCommand> {
+  commands(
+    apply: (sessionId: string, command: RuntimeCommand) => Promise<unknown>,
+  ): CommandRoutes<QuestionCommand> {
     return {
       'question.ask': {
         effects: ['planning'],
-        run: ({ session, actor, identity, leader, recordCommit }, { question }) => {
-          if (
-            actor.kind === 'agent' &&
-            !leader &&
-            question.blocking &&
-            question.subject.kind !== 'task'
-          )
+        run: ({ session, actor, leader, recordCommit }, { question }) => {
+          const { subject, blocking } = question;
+          if (subject.kind === 'scope')
             throw new CommandRejectedError(
-              'forbidden',
-              'Only the Session owner can block preparation',
+              'invalid-request',
+              'Propose preparation scope with scope.propose',
             );
-          if (actor.kind === 'agent' && !leader && question.subject.kind === 'task') {
-            const { taskId } = question.subject;
-            if (
-              !identity ||
-              !this.store
-                .listAssignments(session.id)
-                .some(
-                  (assignment) =>
-                    assignment.taskId === taskId &&
-                    assignment.nativeAgentId === actor.nativeAgentId &&
-                    ['sending', 'sent'].includes(assignment.status),
-                )
-            )
+          if (subject.kind === 'plan-approval')
+            throw new CommandRejectedError(
+              'invalid-request',
+              'Plan approval requires a confirmed presentation',
+            );
+          if (actor.kind === 'agent' && !leader && (subject.kind === 'task' || blocking)) {
+            const plan =
+              subject.kind === 'design' || subject.kind === 'plan'
+                ? this.store.record<{ assignmentId?: string }>(
+                    session.id,
+                    'planning',
+                    subject.planId,
+                  )
+                : undefined;
+            const assigned = this.store
+              .listAssignments(session.id)
+              .some(
+                (assignment) =>
+                  (subject.kind === 'task'
+                    ? assignment.taskId === subject.taskId
+                    : assignment.id === plan?.assignmentId) &&
+                  assignment.nativeAgentId === actor.nativeAgentId &&
+                  ['sending', 'sent'].includes(assignment.status),
+              );
+            if (!assigned)
               throw new CommandRejectedError(
                 'forbidden',
-                'A Task Question requires its assigned agent',
+                'A blocking Question requires the Session owner or current assignee',
               );
           }
           return recordStoredCommand(
@@ -292,16 +454,30 @@ export class Questions {
       },
       'question.answer': {
         effects: ['planning', 'schedule'],
-        run: ({ session, actor, recordCommit }, command) => {
+        run: async ({ session, actor, recordCommit }, command) => {
           if (actor.kind !== 'user')
             throw new CommandRejectedError(
               'forbidden',
               'Question answers require authenticated user authority',
             );
+          const { question, answer, retry } = this.validateAnswer(
+            session.id,
+            command.questionId,
+            command.expectedRevision,
+            command.answer,
+          );
+          if (retry) return recordStoredCommand(recordCommit, command.type, question);
+          if (question.subject.kind === 'plan-approval') {
+            await apply(session.id, this.planCommand(question.subject, answer));
+            const confirmed = this.get(session.id, question.id);
+            if (confirmed?.status !== 'answered')
+              throw new Error('The Plan decision was not recorded');
+            return recordStoredCommand(recordCommit, command.type, confirmed);
+          }
           return recordStoredCommand(
             recordCommit,
             command.type,
-            this.answer(session.id, command.questionId, command.expectedRevision, command.answer),
+            this.storeAnswer(session.id, question, answer),
           );
         },
       },
