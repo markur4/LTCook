@@ -15,6 +15,10 @@
     "actions": [
       "continue-to-plan",
       "finish-design"
+    ],
+    "harnesses": [
+      "pi",
+      "codex"
     ]
   }
 }

@@ -16,6 +16,10 @@
       "pause-goal",
       "resume-goal",
       "complete-goal"
+    ],
+    "harnesses": [
+      "pi",
+      "codex"
     ]
   }
 }

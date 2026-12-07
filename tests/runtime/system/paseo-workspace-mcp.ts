@@ -393,13 +393,22 @@ const provider = createServer(async (request, response) => {
         `${marker} needs the agent's existing instructions.`,
       );
     }
-    if (codex)
+    if (codex) {
       assert(
         instructions.includes(
           `LTCook Session Mode: ${canonicalModeId(expectedCodexMode ?? 'chat')}.`,
         ),
         marker,
       );
+      if (expectedCodexMode && expectedCodexMode !== 'chat') {
+        const modeGuidance = {
+          design: 'Develop the registered Design',
+          plan: 'Prepare the registered Plan',
+          goal: 'Follow the authorized Goal and Plan',
+        };
+        assert(instructions.includes(modeGuidance[expectedCodexMode]), marker);
+      }
+    }
     if (marker === 'call_codex_fresh')
       assert.doesNotMatch(instructions, /\[Default(?: Minimal)? · rules\//);
     if (codex && marker.startsWith('call_codex_team_')) {

@@ -75,6 +75,8 @@ export function approvedPlanComplete(
 export interface PlanningDependencies {
   executionAllowed?(sessionId: string, passId: string): boolean;
   stateDirectory: string;
+  documentTemplate(kind: 'design' | 'plan'): Buffer | undefined;
+  finishStandaloneApproval?(session: Session, plan: PlanningRecord): void;
   scheduleExecution(session: Session, record: PlanningRecord): Promise<void>;
   prepareCheckout?(session: Session, record: PlanningRecord): Promise<void>;
   preparationLeader?(session: Session): string;
@@ -546,9 +548,11 @@ export class PlanningWorkflow {
       await this.dependencies.selectPreparationMode?.(session, prepareOnly ? 'design' : 'plan');
       const design = this.registerDocument(
         'design',
-        designBytes ?? (prepareOnly ? Buffer.alloc(0) : undefined),
+        designBytes ??
+          this.dependencies.documentTemplate('design') ??
+          (prepareOnly ? Buffer.alloc(0) : undefined),
       );
-      const plan = this.registerDocument('plan');
+      const plan = this.registerDocument('plan', this.dependencies.documentTemplate('plan'));
       let record = this.save({
         id: plan.id,
         sessionId,
@@ -818,12 +822,17 @@ export class PlanningWorkflow {
           );
         if (!['prefill', 'finalize'].includes(record.stage))
           throw new CommandRejectedError('state-conflict', 'Plan has no active stage');
-        if (!readDocumentBytes(record.design.path)?.length)
+        if (!this.authoredDesign(record))
           throw new CommandRejectedError(
             'state-conflict',
             'Assigned Team must write a nonempty Design before submitting the Plan',
           );
         const markdown = readPlanMarkdown(record);
+        if (markdown === this.dependencies.documentTemplate('plan')?.toString('utf8'))
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Write the Plan before submitting its template',
+          );
         if (record.stage === 'finalize') {
           const coverage = command.coverage ?? [];
           if (
@@ -968,7 +977,10 @@ export class PlanningWorkflow {
             'state-conflict',
             'This Plan has no verified Goal to start',
           );
-        const approved = this.store.approvePlan(record, startGoal);
+        const approved = this.store.approvePlan(
+          record,
+          startGoal ?? (() => this.dependencies.finishStandaloneApproval?.(session, record)),
+        );
         const receipt = {
           command: 'planning.approve',
           planId: approved.id,
@@ -984,6 +996,41 @@ export class PlanningWorkflow {
         throw new CommandRejectedError('invalid-request', 'Unsupported planning command');
     }
   }
+  private authoredDesign(record: PlanningRecord): Buffer | undefined {
+    const bytes = readDocumentBytes(record.design.path);
+    const template = this.dependencies.documentTemplate('design');
+    if (!bytes?.toString('utf8').trim() || (template && bytes.equals(template))) return;
+    return bytes;
+  }
+
+  finishDesign(sessionId: string, planId: string) {
+    const record = this.get(sessionId, planId);
+    if (record.stage !== 'preparing' || !record.preparationOnly)
+      throw new CommandRejectedError('state-conflict', 'The Design is not in preparation');
+    const bytes = this.authoredDesign(record);
+    if (!bytes)
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Finish writing the Design before settling it',
+      );
+    const markdown = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (markdown.includes('\0')) throw new Error('Assigned Design must contain UTF-8 Markdown');
+    const revision = createHash('sha256').update(bytes).digest('hex');
+    const id = `${record.design.id}:${revision}`;
+    const previous = this.store.record<{ id: string; planId: string; revision: string }>(
+      sessionId,
+      'design-revision',
+      id,
+    );
+    if (previous) return { presentation: previous, created: false };
+    const presentation = { id, planId, revision };
+    this.store.putRecord(sessionId, 'design-revision', {
+      ...presentation,
+      markdown,
+    });
+    return { presentation, created: true };
+  }
+
   private answer(
     sessionId: string,
     planId: string,

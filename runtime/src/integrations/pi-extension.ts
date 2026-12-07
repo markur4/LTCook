@@ -553,12 +553,21 @@ export default async function activate(
   if (!member) throw new Error('Native agent identity is not a member of the selected team');
   const publishGuidance = async (waitUntilReady = false) => {
     if (!inspection) throw new Error('Managed native guidance inspection is unavailable.');
+    const observed = inspection();
+    const modeResources = (turnPolicy?.modeGuidance ?? []).map(({ modeId, path, scope, kind }) => ({
+      name: `${modeId}/${path}`,
+      path,
+      scope,
+      kind,
+      applicable: true,
+      loaded: true,
+    }));
     const response = await rpc(
       '/v1/command',
       {
         command: {
           type: 'guidance.loaded',
-          inspection: inspection(),
+          inspection: { ...observed, resources: [...observed.resources, ...modeResources] },
           ...(waitUntilReady ? { waitUntilReady: true } : {}),
         },
       },
@@ -630,6 +639,7 @@ export default async function activate(
         turnWork = work;
         turnPolicy = admitted;
         let inspectGuidance: string | undefined;
+        let guidanceChanged = Boolean(admitted.modeGuidance?.length);
         if (inspectTool) {
           const offer = await inspectRequest(admitted).then(
             (response) => response.ok,
@@ -644,9 +654,10 @@ export default async function activate(
           );
           if (resource && resource.loaded !== Boolean(inspectGuidance)) {
             resource.loaded = resource.applicable = Boolean(inspectGuidance);
-            await publishGuidance().catch(() => undefined);
+            guidanceChanged = true;
           }
         }
+        if (guidanceChanged) await publishGuidance().catch(() => undefined);
         return {
           systemPrompt: [
             appendNativeModeGuidance(event.systemPrompt, admitted),

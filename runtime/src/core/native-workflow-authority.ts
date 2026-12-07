@@ -25,6 +25,7 @@ import { readSessionMode, sessionModeGuidance } from './workflow-mode.js';
 
 interface NativeWorkflowDependencies {
   modes: ModeRegistry;
+  preparationMode(sessionId: string, selected: string): string | undefined;
   stateDirectory?: string;
   evaluationSessionId?: string;
   session(sessionId: string): Session;
@@ -269,7 +270,13 @@ export class NativeWorkflowAuthority {
           ? JSON.stringify([access.kind, access.assignmentId, access.attempt])
           : access.kind,
       reason,
-      guidance: sessionModeGuidance(this.dependencies.modes, sessionMode.mode, access.kind),
+      ...sessionModeGuidance(
+        this.dependencies.modes,
+        sessionMode.mode,
+        access.kind,
+        this.managedCodexAgent(input.nativeAgentId, workspaceRoot) ? 'codex' : 'pi',
+        this.dependencies.preparationMode(sessionId, sessionMode.mode),
+      ),
     });
     if (!binding) {
       if (input.operation !== 'create' || launch?.workspaceRoot !== workspaceRoot)

@@ -1,5 +1,6 @@
+import type { ModeGuidanceSource } from '../guidance-api/index.js';
 import type { ModeRegistry } from '../integrations/mode-loader.js';
-import { canonicalModeId, noMode } from '../mode-api/index.js';
+import { canonicalModeId, noMode, type ModeHarness } from '../mode-api/index.js';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type { NativeAccess, SessionMode, SessionModeState } from '../workflow-api/index.js';
 
@@ -34,17 +35,32 @@ export function sessionModeGuidance(
   modes: ModeRegistry,
   mode: SessionMode,
   access: NativeAccess['kind'],
-): string {
+  harness: ModeHarness,
+  preparationMode?: SessionMode,
+): { guidance: string; modeGuidance: ModeGuidanceSource[] } {
   const grant =
     access === 'checkout-write'
       ? 'You have an active approved checkout-bound assignment. Work within it.'
       : access === 'full-access'
         ? 'Ordinary development can use the host account environment. Workflow operations still require their own authorization.'
         : 'Native access is bounded. Use only the available investigation and preparation tools.';
-  const guidance =
-    mode === noMode
-      ? ''
-      : (modes.get(mode)?.guidance ??
-        'The selected Mode is unavailable. The user can select No Mode.');
-  return [`LTCook Session Mode: ${mode}.`, guidance, grant].filter(Boolean).join(' ');
+  const text = [`LTCook Session Mode: ${mode}.`, grant];
+  const modeGuidance: ModeGuidanceSource[] = [];
+  const selected = modes.get(mode, harness);
+  if (!selected && mode !== noMode)
+    text.push('The selected Mode is unavailable. The user can select No Mode.');
+  for (const active of [
+    selected,
+    preparationMode ? modes.get(preparationMode, harness) : undefined,
+  ]) {
+    if (!active) continue;
+    const { id: modeId, name, guidance } = active.manifest;
+    modeGuidance.push({ scope: 'mode', modeId, path: guidance, kind: 'rule' });
+    text.push(`## ${name}\n\n${active.guidance}`);
+    for (const skill of active.skills) {
+      modeGuidance.push({ scope: 'mode', modeId, path: skill.path, kind: 'skill' });
+      text.push(`### ${skill.path}\n\n${skill.text}`);
+    }
+  }
+  return { guidance: text.join('\n\n'), modeGuidance };
 }

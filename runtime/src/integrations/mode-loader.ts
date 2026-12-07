@@ -8,6 +8,7 @@ import {
   noMode,
   stockModes,
   type ModeCatalogEntry,
+  type ModeHarness,
   type ModeManifest,
 } from '../mode-api/index.js';
 import { isWithin } from '../path-containment.js';
@@ -18,8 +19,8 @@ const excludedPathParts = new Set(['', '.', '..', '.cache', '.git', 'node_module
 export interface ModePackage {
   manifest: ModeManifest;
   guidance: string;
-  skillPaths: readonly string[];
-  templatePaths: readonly string[];
+  skills: readonly { path: string; text: string }[];
+  templates: readonly { filename: string; bytes: Buffer }[];
 }
 
 function resourceFile(
@@ -77,8 +78,14 @@ export class ModeRegistry {
         registry.packages.set(manifest.id, {
           manifest,
           guidance,
-          skillPaths: manifest.skills.map((relative) => resource(relative, 'skills')),
-          templatePaths: manifest.templates.map((relative) => resource(relative, 'templates')),
+          skills: manifest.skills.map((relative) => ({
+            path: relative,
+            text: readFileSync(resource(relative, 'skills'), 'utf8'),
+          })),
+          templates: manifest.templates.map((relative) => ({
+            filename: path.basename(relative),
+            bytes: readFileSync(resource(relative, 'templates')),
+          })),
         });
       } catch (error) {
         throw new Error(
@@ -93,8 +100,16 @@ export class ModeRegistry {
     return registry;
   }
 
-  get(id: string): ModePackage | undefined {
-    return this.packages.get(id);
+  get(id: string, harness?: ModeHarness): ModePackage | undefined {
+    const mode = this.packages.get(id);
+    if (harness && mode?.manifest.harnesses && !mode.manifest.harnesses.includes(harness)) return;
+    return mode;
+  }
+
+  documentTemplate(kind: keyof typeof stockModes): Buffer | undefined {
+    const mode = this.get(stockModes[kind]);
+    const filename = `${kind.toUpperCase()}.md`;
+    return mode?.templates.find((template) => template.filename === filename)?.bytes;
   }
 
   catalog(): ModeCatalogEntry[] {

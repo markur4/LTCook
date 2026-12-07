@@ -536,7 +536,11 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('wait', working);
   await browser('wait', '--text', 'DESIGN.md');
   const codexDesign = runtime.snapshot(managed.session.id).planning[0]!;
-  assert.equal(await readFile(codexDesign.design.path, 'utf8'), '');
+  const designTemplate = await readFile(
+    new URL('../../../modules/modes/ltcook-design/templates/DESIGN.md', import.meta.url),
+    'utf8',
+  );
+  assert.equal(await readFile(codexDesign.design.path, 'utf8'), designTemplate);
 
   setStage('managed-codex-document-delivery');
   const codexGoal = (await runtime.execute(managed.session.id, user, {
@@ -627,7 +631,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('wait', '--text', 'DESIGN.md');
   const draft = runtime.snapshot(inExistingWorkspace.id).planning[0]!;
   assert(draft.preparationOnly);
-  assert.equal(await readFile(draft.design.path, 'utf8'), '');
+  assert.equal(await readFile(draft.design.path, 'utf8'), designTemplate);
   await clickButton('Continue to Plan');
   await waitForState(
     'the same preparation entering Plan',

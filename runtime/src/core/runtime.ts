@@ -200,6 +200,7 @@ export class RuntimeController implements RuntimeControllerContract {
     });
     this.nativeAuthority = new NativeWorkflowAuthority(this.store, {
       modes: this.modes,
+      preparationMode: (id, selected) => this.goalPreparationMode(id, selected),
       stateDirectory: options.stateDirectory,
       evaluationSessionId: this.evaluationSessionId,
       session: (id) => this.session(id),
@@ -244,9 +245,21 @@ export class RuntimeController implements RuntimeControllerContract {
       options.stateDirectory ??
       process.env.LTCOOK_RUNTIME_STATE_DIR ??
       path.join(path.dirname(options.databasePath), 'runtime');
-    this.goals = new GoalWorkflow(this.store, path.join(stateDirectory, 'documents'));
+    this.goals = new GoalWorkflow(this.store, path.join(stateDirectory, 'documents'), () =>
+      this.modes.documentTemplate('goal'),
+    );
     this.planning = new PlanningWorkflow(this.store, {
       stateDirectory,
+      documentTemplate: (kind) => this.modes.documentTemplate(kind),
+      finishStandaloneApproval: (session, plan) => {
+        const selected = readSessionMode(this.store, session.id);
+        const goal = this.goals.forPlan(session.id, plan.id);
+        if (
+          selected.mode === stockModes.plan ||
+          (selected.mode === stockModes.goal && goal?.status === 'preparing')
+        )
+          changeSessionMode(this.store, session.id, noMode, selected.revision);
+      },
       executionAllowed: (sessionId, passId) => this.executionAllowed(sessionId, passId),
       dispatch: (session, record, stage) => this.dispatchPlanning(session, record, stage),
       scheduleExecution: (session) => this.scheduler.schedule(session),
@@ -538,6 +551,8 @@ export class RuntimeController implements RuntimeControllerContract {
         }),
         ...createWorkflowCommands({
           modes: this.modes,
+          modePackage: (session, mode) => this.modePackage(session, mode),
+          preparationMode: (id, selected) => this.goalPreparationMode(id, selected),
           store: this.store,
           goals: this.goals,
           planning: this.planning,
@@ -546,6 +561,7 @@ export class RuntimeController implements RuntimeControllerContract {
           selectSessionMode: (session, mode, revision, verify) =>
             this.selectSessionMode(session, mode, revision, verify),
           modeLeaderIsIdle: (session) => this.modeLeaderIsIdle(session),
+          reconcileGoal: (session) => this.reconcileGoal(session),
           controlGoal: (session, command, recordCommit) =>
             this.controlGoal(session, command, recordCommit),
           goalDraftAllowed: (session, agentId, document, mode) =>
@@ -814,9 +830,7 @@ export class RuntimeController implements RuntimeControllerContract {
       'passId' in binding
         ? document === 'tasks' &&
           path.dirname(file) === path.join(binding.workspaceRoot, 'agents/draft-pr')
-        : document === modeDocument(policy.mode) ||
-          (document === 'tasks' &&
-            [stockModes.goal, stockModes.plan].some((id) => id === policy.mode)),
+        : this.modeOwnsDocument(policy.sessionId, policy.mode, document),
     );
     if (input.admission.action === 'acknowledge-documents') {
       if (
@@ -2412,13 +2426,7 @@ Task to register: ${input.description}`,
     if (!this.initializedSessions.has(session.id))
       return 'Reconnect to the managed Session to edit this file.';
     const current = readSessionMode(this.store, session.id).mode;
-    if (
-      modeDocument(current) !== document.document &&
-      !(
-        document.document === 'tasks' &&
-        (current === stockModes.plan || current === stockModes.goal)
-      )
-    )
+    if (!this.modeOwnsDocument(session.id, current, document.document))
       return 'Select the Mode that owns this working document to edit it.';
     const snapshot = this.snapshot(session.id).workflow;
     if (snapshot?.mode === 'complete') return 'The workflow for this document has finished.';
@@ -2621,6 +2629,7 @@ Task to register: ${input.description}`,
         command.type === 'planning.start' ||
         command.type === 'planning.design.start' ||
         command.type === 'mode.set' ||
+        command.type === 'mode.action' ||
         (command.type.startsWith('goal.') && command.type !== 'goal.show') ||
         command.type === 'planning.approve') &&
       !this.initializedSessions.has(sessionId)
@@ -2747,6 +2756,37 @@ Task to register: ${input.description}`,
     return true;
   }
 
+  private goalPreparationMode(sessionId: string, selected: SessionMode) {
+    if (selected !== stockModes.goal) return;
+    const goal = this.goals.active(sessionId);
+    if (goal?.status !== 'preparing' || !goal.planId) return;
+    const plan = this.planning.list(sessionId).find(({ id }) => id === goal.planId);
+    if (!plan || plan.stage === 'abandoned' || plan.stage === 'approved') return;
+    return plan.preparationOnly ? stockModes.design : stockModes.plan;
+  }
+
+  private modeOwnsDocument(
+    sessionId: string,
+    mode: SessionMode,
+    document: WorkingWorkflowDocument['document'],
+  ): boolean {
+    return (
+      modeDocument(mode) === document ||
+      (document === 'tasks' && (mode === stockModes.plan || mode === stockModes.goal)) ||
+      (mode === stockModes.goal &&
+        modeDocument(this.goalPreparationMode(sessionId, mode) ?? noMode) === document)
+    );
+  }
+
+  private modePackage(session: Session, mode: SessionMode) {
+    const leader = this.members.leaderBinding(session);
+    const harness =
+      leader?.nativeAgentId && this.managedCodexAgent(leader.nativeAgentId, leader.workspaceRoot)
+        ? 'codex'
+        : 'pi';
+    return this.modes.get(mode, harness);
+  }
+
   private async selectSessionMode(
     session: Session,
     requestedMode: SessionMode,
@@ -2760,8 +2800,11 @@ Task to register: ${input.description}`,
         'state-conflict',
         'Session Mode changed. Refresh the Session before retrying.',
       );
-    if (mode !== noMode && !this.modes.get(mode))
-      throw new CommandRejectedError('invalid-request', `Mode is unavailable: ${mode}`);
+    if (mode !== noMode && !this.modePackage(session, mode))
+      throw new CommandRejectedError(
+        'invalid-request',
+        `Mode is unavailable in this Session: ${mode}`,
+      );
     const active = this.goals.active(session.id);
     if (
       current.mode === stockModes.goal &&
@@ -2774,6 +2817,7 @@ Task to register: ${input.description}`,
           'state-conflict',
           'A different Mode change is waiting for Goal work to settle',
         );
+      if (active.status === 'pausing' && active.requestedMode) return current;
       this.goals.transition(session.id, active.id, active.version, {
         status: 'pausing',
         requestedMode: mode,

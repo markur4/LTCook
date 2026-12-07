@@ -188,6 +188,33 @@ export const RuntimeCommandSchema = Type.Union([
   ),
   Type.Object(
     {
+      type: Type.Literal('mode.action'),
+      expectedRevision: Type.Integer({ minimum: 0 }),
+      action: Type.Union([
+        Type.Object(
+          {
+            name: Type.Union([Type.Literal('continue-to-plan'), Type.Literal('finish-design')]),
+            ...planContext,
+          },
+          { additionalProperties: false },
+        ),
+        Type.Object(
+          {
+            name: Type.Union([
+              Type.Literal('pause-goal'),
+              Type.Literal('resume-goal'),
+              Type.Literal('complete-goal'),
+            ]),
+            ...goalContext,
+          },
+          { additionalProperties: false },
+        ),
+      ]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
       type: Type.Literal('planning.design.start'),
       title: Type.String({ minLength: 1 }),
       goalId: Type.Optional(MinimumString),
@@ -326,7 +353,9 @@ export const RuntimeCommandSchema = Type.Union([
                 name: Type.String(),
                 path: Type.String(),
                 scope: Type.Union(
-                  (['core', 'team', 'project', 'user'] as const).map((v) => Type.Literal(v)),
+                  (['core', 'team', 'mode', 'project', 'user'] as const).map((v) =>
+                    Type.Literal(v),
+                  ),
                 ),
                 kind: Type.Union([Type.Literal('rule'), Type.Literal('skill')]),
                 applicable: Type.Boolean(),
@@ -531,6 +560,7 @@ const AgentNonTaskCommandSchema = Type.Exclude(
     type: Type.Union([
       Type.Literal('planning.start'),
       Type.Literal('mode.set'),
+      Type.Literal('mode.action'),
       Type.Literal('goal.register'),
       Type.Literal('goal.start'),
       Type.Literal('goal.control'),
