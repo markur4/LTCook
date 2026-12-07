@@ -79,7 +79,7 @@ commands provide launch operations and diagnostics:
 | `ltcook auth check [--provider PROVIDER] [--model MODEL] [--json] [--no-refresh]` | Report credential readiness without printing credentials. Exit statuses are 0 ready, 1 not ready, and 2 invalid. `--no-refresh` applies to Pi credential checks. |
 | `ltcook launch write-native-config --workspace ROOT` | Write the private Pi settings and model registration under `PI_CODING_AGENT_DIR`; the Paseo config is not written by this command. |
 | `ltcook planning mode --session SESSION [--set MODE --expected-revision REVISION]` | Show the current Mode, revision, catalog and declared actions. Set a Mode by ID. The legacy `chat`, `design`, `plan` and `goal` selections remain valid. |
-| `ltcook planning mode-action ACTION --session SESSION --expected-revision REVISION` | Run an action declared by the selected Mode. Design actions require `--plan`. Goal actions require `--goal` and `--expected-version`. |
+| `ltcook planning mode-action ACTION --session SESSION --expected-revision REVISION` | Run an action declared by the selected Mode. Design and Plan actions require `--plan`. Opening the frozen Plan also requires `--presentation`. Goal actions require `--goal` and `--expected-version`. |
 | `ltcook planning design --session SESSION --title TITLE` | Register a Design for Pass-Preparation. |
 | `ltcook planning open-codex --session SESSION --workspace ROOT` | Open an LTCook Session with a managed Codex Leader. |
 | `ltcook planning start --session SESSION --title TITLE [--design PATH]` | Start Planning directly or with a registered Design. |

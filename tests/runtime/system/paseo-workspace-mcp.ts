@@ -1259,7 +1259,7 @@ async function exerciseManagedDeliver(
     });
     try {
       if (provider === 'codex') {
-        expectedCodexMode = 'plan';
+        expectedCodexMode = 'chat';
         await exercise(
           agent,
           'codex_managed_pass_write',

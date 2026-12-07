@@ -850,6 +850,29 @@ describe('authoritative planning workflow', () => {
       expect(stored).toMatchObject({
         presented: { id: consent.presentationId, markdown: '# Plan\n' },
       });
+      const open = {
+        type: 'mode.action',
+        expectedRevision: f.runtime.snapshot(id).sessionMode!.revision,
+        action: {
+          name: 'present-plan',
+          planId: f.plan.id,
+          presentationId: consent.presentationId!,
+        },
+      } as const;
+      await expect(f.runtime.execute(id, { kind: 'user' }, open)).resolves.toMatchObject({
+        id: consent.presentationId,
+        markdown: '# Plan\n',
+      });
+      await expect(
+        f.runtime.execute(
+          id,
+          { kind: 'user' },
+          {
+            ...open,
+            action: { ...open.action, presentationId: 'stale-presentation' },
+          },
+        ),
+      ).rejects.toThrow('presentation changed');
       await expect(
         f.runtime.execute(
           id,

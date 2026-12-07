@@ -176,23 +176,31 @@ def mode_action(
     name: Literal[
         "finish-design",
         "continue-to-plan",
+        "present-plan",
         "pause-goal",
         "resume-goal",
         "complete-goal",
     ],
     revision: Annotated[int, typer.Option("--expected-revision", min=0)],
     plan: Annotated[str | None, typer.Option("--plan")] = None,
+    presentation: Annotated[str | None, typer.Option("--presentation")] = None,
     goal: Annotated[str | None, typer.Option("--goal")] = None,
     version: Annotated[int | None, typer.Option("--expected-version", min=1)] = None,
 ) -> None:
     """Run an action offered by the confirmed Session Mode."""
     action: dict[str, object] = {"name": name}
-    if name in {"finish-design", "continue-to-plan"}:
+    if name in {"finish-design", "continue-to-plan", "present-plan"}:
         if plan is None or goal is not None or version is not None:
-            raise typer.BadParameter("Specify the registered Design's --plan ID.")
+            raise typer.BadParameter("Specify the registered --plan ID.")
         action["planId"] = plan
+        if name == "present-plan":
+            if presentation is None:
+                raise typer.BadParameter("Specify the frozen --presentation ID.")
+            action["presentationId"] = presentation
+        elif presentation is not None:
+            raise typer.BadParameter("--presentation is only used for present-plan.")
     else:
-        if plan is not None or goal is None or version is None:
+        if plan is not None or presentation is not None or goal is None or version is None:
             raise typer.BadParameter("Specify --goal and its --expected-version.")
         action.update(goalId=goal, expectedVersion=version)
     _command(

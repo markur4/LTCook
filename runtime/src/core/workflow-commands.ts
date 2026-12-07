@@ -120,6 +120,16 @@ export function createWorkflowCommands(
         throw new CommandRejectedError('state-conflict', 'Use the preparation linked to this Goal');
       if (action.name === 'continue-to-plan')
         return runPlanning(context, { type: 'planning.continue', planId: action.planId });
+      if (action.name === 'present-plan') {
+        const plan = planning.get(session.id, action.planId);
+        const presentation = planning.presented(session.id, plan.id);
+        if (plan.stage !== 'awaiting-approval' || presentation?.id !== action.presentationId)
+          throw new CommandRejectedError(
+            'state-conflict',
+            'The Plan presentation changed. Refresh the workflow before opening it.',
+          );
+        return presentation;
+      }
       const { presentation, created } = planning.finishDesign(session.id, action.planId);
       recordCommit({ command: command.type, recordId: presentation.id });
       if (created)
@@ -232,7 +242,8 @@ export function createWorkflowCommands(
             'Mode actions require authenticated user authority',
           );
         const { action } = command;
-        if (action.name === 'finish-design') return runModeAction(context, command);
+        if (action.name === 'finish-design' || action.name === 'present-plan')
+          return runModeAction(context, command);
         const id = JSON.stringify([
           command.expectedRevision,
           action.name,

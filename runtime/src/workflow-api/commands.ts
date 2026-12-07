@@ -200,6 +200,14 @@ export const RuntimeCommandSchema = Type.Union([
         ),
         Type.Object(
           {
+            name: Type.Literal('present-plan'),
+            ...planContext,
+            presentationId: MinimumString,
+          },
+          { additionalProperties: false },
+        ),
+        Type.Object(
+          {
             name: Type.Union([
               Type.Literal('pause-goal'),
               Type.Literal('resume-goal'),
