@@ -9,6 +9,7 @@ type StoredCommand =
   | 'goal.start'
   | 'mode.set'
   | 'mode.select'
+  | 'workflow.chat'
   | 'mode.action'
   | 'pass.abandon'
   | 'pass.create'

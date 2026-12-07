@@ -66,7 +66,13 @@ export function modeSelections(
               ))
           )
             return [];
-          return [{ id: plan.id, title: plan.title, continuesDesign: design }];
+          return [
+            {
+              id: plan.id,
+              title: plan.title,
+              continuesDesign: design && entry.id === stockModes.plan,
+            },
+          ];
         })
       : undefined;
     return {
@@ -77,8 +83,12 @@ export function modeSelections(
   });
 }
 
-export function selectedPreparation(store: ModeStore, sessionId: string): string | undefined {
-  return store.record<{ planId: string }>(sessionId, 'mode-preparation', 'selected')?.planId;
+export function selectedPreparation(store: ModeStore, sessionId: string) {
+  return store.record<{ planId?: string; documentMode?: SessionMode; modeRevision?: number }>(
+    sessionId,
+    'mode-preparation',
+    'selected',
+  );
 }
 
 export function sessionModeGuidance(

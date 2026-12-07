@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { modeDocument, stockModes } from '../../shared/mode-selection.js';
 import { View } from 'react-native';
 import {
   useAgent,
@@ -20,7 +19,20 @@ import {
   type WorkflowControlState,
 } from '../../shared/workflow';
 import { TASKS_PANEL_ID } from '../explorer-panels';
-import { useOpenWorkingFile, type WorkingFileNavigation } from '../screens/WorkflowDocument';
+import {
+  openWorkflowDocument,
+  useOpenWorkingFile,
+  type WorkingFileNavigation,
+} from '../screens/WorkflowDocument';
+
+const actionLabels = {
+  'continue-to-plan': 'Continue to Plan',
+  'finish-design': 'Finish Design',
+  'present-plan': 'Open presented Plan',
+  'pause-goal': 'Pause Goal',
+  'resume-goal': 'Resume Goal',
+  'complete-goal': 'Check Goal completion',
+} as const;
 
 export const workflowGoalLabels = {
   preparing: 'Preparing Goal',
@@ -115,6 +127,7 @@ function BoundModeComposer(props: ModeComposerProps & { agentId: string }) {
 
 function ModeControls({
   agentId,
+  host,
   workspaceId,
   client,
   openFileAtRange,
@@ -132,11 +145,12 @@ function ModeControls({
   const openWorking = useOpenWorkingFile(openFileAtRange, workspaceId);
   const opened = useRef<string | undefined>(undefined);
   const modes = snapshot?.modeSelections;
+  const actions = snapshot?.modeActions;
   const selectedMode = modes?.find(({ id }) => id === mode);
-  const label = selectedMode?.name ?? `${mode} (unavailable)`;
-  const document = selectedMode && modeDocument(selectedMode.id);
-  const goalId = mode === stockModes.goal ? snapshot?.goal?.id : undefined;
-  const planId = mode === stockModes.goal ? snapshot?.goal?.planId : snapshot?.workflow?.planId;
+  const label = selectedMode?.available
+    ? selectedMode.name
+    : `${selectedMode?.name ?? mode} (unavailable)`;
+  const { document, goalId, planId } = snapshot?.modeDocument ?? {};
   const sessionId = snapshot?.sessionId;
   const modeRevision = snapshot?.sessionMode.revision;
   const documentLink = document ? snapshot?.workflow?.documents[document]?.kind : undefined;
@@ -189,7 +203,9 @@ function ModeControls({
                   title:
                     choices.length > 1 && choice
                       ? `${name} · ${choice.title} · ${choice.id.slice(0, 8)}`
-                      : name,
+                      : choice?.continuesDesign
+                        ? actionLabels['continue-to-plan']
+                        : name,
                   disabled: !available,
                   behavior: {
                     kind: 'action' as const,
@@ -212,6 +228,53 @@ function ModeControls({
                   },
                 }));
               }),
+              ...(actions ?? []).map((action) => ({
+                kind: 'item' as const,
+                id: action.name,
+                title: actionLabels[action.name],
+                behavior: {
+                  kind: 'action' as const,
+                  onPress: async () => {
+                    if (modeRevision === undefined || !sessionId) return;
+                    const confirmed = await current.current.send(
+                      { type: 'mode.action', expectedRevision: modeRevision, action },
+                      withWorkingFilesSaved,
+                    );
+                    if (confirmed && action.name === 'present-plan')
+                      openWorkflowDocument(client, host.id, workspaceId, {
+                        sessionId,
+                        leaderAgentId: agentId,
+                        planId: action.planId,
+                        document: 'plan',
+                      });
+                  },
+                },
+              })),
+              ...(document && sessionId
+                ? [
+                    {
+                      kind: 'item',
+                      id: 'open-working-document',
+                      title: `Open ${document.toUpperCase()}.md`,
+                      behavior: {
+                        kind: 'action',
+                        onPress: async () => {
+                          const active = current.current.snapshot;
+                          if (active?.leaderAgentId !== agentId || !active.modeDocument) return;
+                          const opened = await openWorking({
+                            sessionId: active.sessionId,
+                            leaderAgentId: agentId,
+                            ...active.modeDocument,
+                          });
+                          if (!opened)
+                            toast.error(
+                              'The working document is unavailable. Try again when ready.',
+                            );
+                        },
+                      },
+                    } as const,
+                  ]
+                : []),
               ...(codex
                 ? [
                     {
@@ -267,7 +330,18 @@ function ModeControls({
   }, [agentId, canShowMode, client, workspaceId]);
   useEffect(() => {
     if (modeButton.current) modeRegistration.current?.update(modeButton.current);
-  }, [mode, modeRevision, modes, state.busy, state.stale]);
+  }, [
+    actions,
+    document,
+    mode,
+    modeRevision,
+    modes,
+    openWorking,
+    sessionId,
+    state.busy,
+    state.stale,
+    toast,
+  ]);
   useEffect(() => {
     if (state.error) toast.error(state.error);
   }, [state.error, toast]);

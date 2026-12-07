@@ -27,7 +27,7 @@ interface WorkflowCommandsDependencies {
   store: CoordinationStore;
   modes: ModeRegistry;
   modePackage(session: Session, mode: SessionMode): ModePackage | undefined;
-  preparationMode(sessionId: string, selected: SessionMode): SessionMode | undefined;
+  modeActionNames(session: Session, selected: SessionMode): readonly string[];
   goals: GoalWorkflow;
   planning: PlanningWorkflow;
   initializeSession(session: Session): Promise<void>;
@@ -75,7 +75,9 @@ export function createWorkflowCommands(
       deps.modes,
       (mode) => deps.modePackage(session, mode) !== undefined,
       planning.list(session.id),
-      goals.active(session.id),
+      readSessionMode(store, session.id).mode === stockModes.goal
+        ? goals.active(session.id)
+        : undefined,
     );
   }
 
@@ -139,6 +141,10 @@ export function createWorkflowCommands(
       return options[0];
     }
     const choice = choose();
+    const preparingGoal =
+      current.mode === stockModes.goal && goal?.status === 'preparing' && option.preparation
+        ? goal
+        : undefined;
     const verify = () => {
       // The Mode write itself checks the revision before this callback.
       if (choose()?.id !== choice?.id)
@@ -148,10 +154,18 @@ export function createWorkflowCommands(
         throw new CommandRejectedError('state-conflict', 'The active Goal changed');
     };
     const commit = (planId?: string, advance?: boolean) => {
-      if (planId) store.putRecord(sessionId, 'mode-preparation', { id: 'selected', planId });
+      const selection = readSessionMode(store, sessionId);
+      if (preparingGoal && planId && !goals.get(sessionId, preparingGoal.id).planId)
+        goals.link(sessionId, preparingGoal.id, preparingGoal.version, planId);
+      store.putRecord(sessionId, 'mode-preparation', {
+        id: 'selected',
+        planId: planId ?? selectedPreparation(store, sessionId)?.planId,
+        documentMode: mode,
+        modeRevision: selection.revision,
+      });
       store.putRecord(sessionId, 'mode-selection', {
         id,
-        selection: readSessionMode(store, sessionId),
+        selection,
         planId,
         advance,
       });
@@ -165,8 +179,8 @@ export function createWorkflowCommands(
           ? { type: 'planning.continue', planId: choice.id }
           : {
               type: followUp ? 'planning.start' : 'planning.design.start',
-              title: option.name,
-              ...(goal?.status === 'preparing' && !goal.planId && { goalId: goal.id }),
+              title: followUp ? 'Plan' : 'Design',
+              ...(preparingGoal && !preparingGoal.planId && { goalId: preparingGoal.id }),
             },
         () => recordCommit({ command: command.type, recordId: id }),
         undefined,
@@ -175,33 +189,16 @@ export function createWorkflowCommands(
     } else {
       await deps.selectSessionMode(
         session,
-        mode,
+        preparingGoal && choice ? stockModes.goal : mode,
         current.revision,
         verify,
         () => commit(choice?.id),
-        Boolean(choice && choice.id !== selectedPreparation(store, sessionId)),
+        Boolean(choice && choice.id !== selectedPreparation(store, sessionId)?.planId),
       );
     }
     const committed = store.record<ModeSelectionReceipt>(sessionId, 'mode-selection', id);
     if (committed) recordCommit({ command: command.type, recordId: id });
     return committed?.selection ?? readSessionMode(store, sessionId);
-  }
-
-  function modeActions(session: Session, mode: SessionMode) {
-    const preparation = deps.preparationMode(session.id, mode);
-    const actions = [
-      ...(deps.modePackage(session, mode)?.manifest.actions ?? []),
-      ...(preparation ? (deps.modePackage(session, preparation)?.manifest.actions ?? []) : []),
-    ];
-    const goal = goals.active(session.id);
-    if (
-      mode !== stockModes.goal &&
-      goal?.approvedLink &&
-      (goal.status === 'paused' || goal.status === 'blocked') &&
-      deps.modePackage(session, stockModes.goal)?.manifest.actions.includes('resume-goal')
-    )
-      actions.push('resume-goal');
-    return [...new Set(actions)];
   }
 
   function runPlanning(context: CommandContext, command: RuntimeCommand) {
@@ -233,7 +230,7 @@ export function createWorkflowCommands(
         'Refresh the Session before retrying the Mode action',
       );
     const { action } = command;
-    if (!modeActions(session, selected.mode).includes(action.name))
+    if (!deps.modeActionNames(session, selected.mode).includes(action.name))
       throw new CommandRejectedError(
         'state-conflict',
         'The selected Mode does not offer this action',
@@ -348,7 +345,7 @@ export function createWorkflowCommands(
           ...selected,
           catalog: deps.modes.catalog(),
           selections: selections(session),
-          actions: modeActions(session, selected.mode),
+          actions: deps.modeActionNames(session, selected.mode),
         };
       },
     },

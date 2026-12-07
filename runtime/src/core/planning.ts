@@ -1117,6 +1117,12 @@ export class PlanningWorkflow {
     return bytes;
   }
 
+  workingDesignDigest(record: PlanningRecord): string | undefined {
+    if (record.stage !== 'preparing' || !record.preparationOnly) return;
+    const bytes = this.authoredDesign(record);
+    return bytes && createHash('sha256').update(bytes).digest('hex');
+  }
+
   finishedDesign(sessionId: string, planId: string, revision: string) {
     const { design } = this.get(sessionId, planId);
     const id = `${design.id}:${revision}`;

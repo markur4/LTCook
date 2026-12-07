@@ -188,6 +188,23 @@ const WorkflowPassScopeSchema = z.array(
 );
 
 const modeIdSchema = z.string().regex(modeIdPattern);
+const modeGoalTarget = { goalId: workflowId, expectedVersion: controlVersion };
+const modeActionSchema = z.discriminatedUnion('name', [
+  z.strictObject({ name: z.literal('continue-to-plan'), planId: workflowId }),
+  z.strictObject({
+    name: z.literal('finish-design'),
+    planId: workflowId,
+    expectedDigest: workflowRevision,
+  }),
+  z.strictObject({
+    name: z.literal('present-plan'),
+    planId: workflowId,
+    presentationId: workflowId,
+  }),
+  z.strictObject({ name: z.literal('pause-goal'), ...modeGoalTarget }),
+  z.strictObject({ name: z.literal('resume-goal'), ...modeGoalTarget }),
+  z.strictObject({ name: z.literal('complete-goal'), ...modeGoalTarget }),
+]);
 export const SessionModeSchema = modeIdSchema.transform(canonicalModeId);
 export const WorkflowControlStateSchema = z.object({
   sessionId: workflowId,
@@ -206,6 +223,14 @@ export const WorkflowControlStateSchema = z.object({
       }),
     )
     .optional(),
+  modeDocument: z
+    .object({
+      document: z.enum(['design', 'plan', 'goal']),
+      planId: workflowId.optional(),
+      goalId: workflowId.optional(),
+    })
+    .optional(),
+  modeActions: z.array(modeActionSchema).optional(),
   nativeAccess: z
     .object({
       kind: z.enum(['read-only', 'checkout-write', 'full-access']),
@@ -290,6 +315,11 @@ export const WorkflowControlCommandSchema = z.discriminatedUnion('type', [
     expectedRevision: controlVersion,
     planId: workflowId.optional(),
   }),
+  z.strictObject({
+    type: z.literal('mode.action'),
+    expectedRevision: controlVersion,
+    action: modeActionSchema,
+  }),
   z.strictObject({ type: z.literal('planning.design.start'), ...preparation }),
   z.strictObject({ type: z.literal('planning.start'), ...preparation }),
   z.strictObject({
@@ -347,6 +377,21 @@ export const workflowControlRpc = defineRpc({
   name: 'ltcook.session.workflow-control',
   input: focused.extend({ command: WorkflowControlCommandSchema.optional() }),
   output: WorkflowControlStateSchema,
+});
+
+export const WorkflowChatReplySchema = z.strictObject({
+  requestId: z.string().min(1).max(200),
+  text: z.string().min(1).max(4000),
+});
+export const WorkflowChatResultSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('ordinary') }),
+  z.object({ kind: z.literal('applied') }),
+  z.object({ kind: z.literal('choose'), message: z.string() }),
+]);
+export const workflowChatRpc = defineRpc({
+  name: 'ltcook.session.workflow-chat',
+  input: focused.extend({ reply: WorkflowChatReplySchema }),
+  output: WorkflowChatResultSchema,
 });
 
 const WorkflowGoalEvidenceSchema = z.object({

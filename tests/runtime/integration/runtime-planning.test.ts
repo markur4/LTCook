@@ -1093,6 +1093,108 @@ describe('authoritative planning workflow', () => {
     }
   });
 
+  test('an explicit Mode selection keeps one preparation across concurrent requests and restart', async () => {
+    const f = await fixture(team, false, false, false, false, 'design');
+    let runtime = f.runtime;
+    const { id } = f.snapshot.session;
+    const user = { kind: 'user' } as const;
+    try {
+      const alternative = (await runtime.execute(id, user, {
+        type: 'planning.design.start',
+        title: 'Alternative Design',
+      })) as typeof f.plan;
+      const expectedRevision = runtime.snapshot(id).sessionMode!.revision;
+      const select = { type: 'mode.select', mode: 'plan', expectedRevision } as const;
+      expect(
+        runtime.snapshot(id).modeSelections?.find(({ id }) => id === 'ltcook-plan'),
+      ).toMatchObject({
+        preparation: [
+          { id: f.plan.id, title: f.plan.title },
+          { id: alternative.id, title: alternative.title },
+        ],
+      });
+      await expect(runtime.execute(id, user, select)).rejects.toThrow('Choose which registered');
+      expect(runtime.snapshot(id).sessionMode?.revision).toBe(expectedRevision);
+      expect(
+        await runtime.execute(id, user, {
+          type: 'workflow.chat',
+          requestId: 'ambiguous-mode',
+          text: "Let's plan this",
+        }),
+      ).toMatchObject({ kind: 'choose' });
+      const chosen = { ...select, planId: alternative.id };
+      const [first, retry] = await Promise.all([
+        runtime.execute(id, user, chosen),
+        runtime.execute(id, user, chosen),
+      ]);
+      expect(retry).toEqual(first);
+      expect(runtime.snapshot(id).modeDocument).toEqual({
+        planId: alternative.id,
+        document: 'plan',
+        goalId: undefined,
+      });
+      await runtime.close();
+      runtime = createRuntime({
+        databasePath: f.databasePath,
+        stateDirectory: f.stateDirectory,
+        team,
+        agents: f.agents,
+      });
+      await runtime.openSession({ id, workspaceRoot: f.original });
+      expect(await runtime.execute(id, user, chosen)).toEqual(first);
+      expect(runtime.snapshot(id).workflow?.planId).toBe(alternative.id);
+      expect(runtime.snapshot(id).planning).toHaveLength(2);
+      expect(
+        runtime.snapshot(id).planning.find(({ id }) => id === f.plan.id)?.preparationOnly,
+      ).toBe(true);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test('only authenticated explicit chat can answer a frozen Question and retries keep the result', async () => {
+    const f = await fixture();
+    const { id } = f.snapshot.session;
+    const actor = { kind: 'user' } as const;
+    try {
+      await finishStages(f);
+      await answerMandatory(f);
+      const presentation = f.runtime.snapshot(id).planning[0]!.presentationId;
+      const approve = {
+        type: 'workflow.chat',
+        requestId: 'exact-chat',
+        text: 'I approve this Plan',
+      } as const;
+      const leaderId = f.runtime.snapshot(id).members.find(({ binding }) => binding?.nativeAgentId)
+        ?.binding?.nativeAgentId;
+      expect(leaderId).toBeTruthy();
+      await expect(
+        f.runtime.execute(id, { kind: 'agent', nativeAgentId: leaderId! }, approve),
+      ).rejects.toThrow('authenticated user');
+      expect(
+        await f.runtime.execute(id, actor, {
+          ...approve,
+          requestId: 'ordinary-chat',
+          text: 'I approve this Plan as a useful starting point for discussion',
+        }),
+      ).toEqual({ kind: 'ordinary' });
+      expect(f.runtime.snapshot(id).planning[0]?.stage).toBe('awaiting-approval');
+      expect(await f.runtime.execute(id, actor, approve)).toEqual({ kind: 'applied' });
+      expect(await f.runtime.execute(id, actor, approve)).toEqual({ kind: 'applied' });
+      expect(
+        f.runtime
+          .snapshot(id)
+          .questions?.find(
+            ({ subject }) =>
+              subject.kind === 'plan-approval' && subject.presentationId === presentation,
+          ),
+      ).toMatchObject({ answer: { kind: 'option', optionId: 'approve-plan' } });
+      expect(f.runtime.snapshot(id).approvals).toHaveLength(1);
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
   test('only final submission emits a presentation when prefill delivery is still settling', async () => {
     const agents = new FakeAgents();
     const started = new Gate();

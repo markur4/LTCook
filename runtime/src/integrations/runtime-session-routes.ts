@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { z } from 'zod';
 import {
+  WorkflowChatReplySchema,
   WorkflowControlCommandSchema,
   WorkflowControlStateSchema,
 } from '../paseo-plugin/shared/workflow.js';
@@ -656,6 +657,8 @@ function readWorkflowState(
     sessionMode: snapshot.sessionMode,
     modeCatalog: snapshot.modeCatalog,
     modeSelections: snapshot.modeSelections,
+    modeDocument: snapshot.modeDocument,
+    modeActions: snapshot.modeActions,
     ...(access?.managed && {
       nativeAccess: { kind: access.access.kind, reason: access.reason },
     }),
@@ -732,7 +735,10 @@ export async function handleWorkflowState(
   services: WorkflowRouteServices,
 ) {
   const scope = worktreeRequest
-    .extend({ command: WorkflowControlCommandSchema.optional() })
+    .extend({
+      command: WorkflowControlCommandSchema.optional(),
+      reply: WorkflowChatReplySchema.optional(),
+    })
     .parse(parsed);
   const runtime = services.runtime();
   const read = () => readWorkflowState(services.runtime(), scope);
@@ -741,8 +747,10 @@ export async function handleWorkflowState(
     response.writeHead(404).end('{}');
     return;
   }
-  const { command } = scope;
-  if (command && runtime) {
+  const { command, reply } = scope;
+  if (command && reply)
+    throw new SessionRouteError(400, 'Send one workflow command or chat reply.');
+  if ((command || reply) && runtime) {
     if (scope.observe)
       throw new SessionRouteError(400, 'Workflow observation cannot carry a command.');
     const { session } = runtime.snapshot(snapshot.sessionId);
@@ -755,6 +763,16 @@ export async function handleWorkflowState(
     snapshot = read();
     if (runtime !== services.runtime() || snapshot?.sessionId !== session.id)
       throw new SessionRouteError(409, 'The active LTCook Session binding changed.');
+    if (reply) {
+      const result = await runtime.execute(
+        snapshot.sessionId,
+        { kind: 'user' },
+        { type: 'workflow.chat', ...reply },
+      );
+      response.writeHead(200).end(JSON.stringify(result));
+      return;
+    }
+    if (!command) return;
     if (
       command.type !== 'mode.select' &&
       'planId' in command &&
