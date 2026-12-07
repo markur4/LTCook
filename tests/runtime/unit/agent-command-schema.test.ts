@@ -166,10 +166,21 @@ test('Ollama coordination schema preserves commands and execution Pass requireme
   for (const command of cases)
     expect(projectedValidator.check({ command })).toBe(originalValidator.check({ command }));
   for (const branch of AgentRuntimeCommandInputSchema.properties.command.anyOf) {
+    const type = branch.properties.type.const;
     const command = (
-      branch.properties.type.const === 'pass.worktree.release'
-        ? { type: 'pass.worktree.release', passId: 'pass', integratedRevision: 'a'.repeat(40) }
-        : Value.Create(branch)
+      type === 'pass.worktree.release'
+        ? { type, passId: 'pass', integratedRevision: 'a'.repeat(40) }
+        : type === 'scope.propose'
+          ? {
+              type,
+              planId: 'plan',
+              proposal: {
+                designDigest: 'a'.repeat(64),
+                changes: [],
+                simplification: 'Reuse existing tools.',
+              },
+            }
+          : Value.Create(branch)
     ) as Record<string, unknown>;
     if (command.type === 'task.create') command.passId = 'pass';
     expect(originalValidator.check({ command })).toBe(true);
@@ -198,6 +209,9 @@ test('Ollama coordination schema preserves commands and execution Pass requireme
   );
   expect(commandTypes).toContain('planning.show');
   expect(commandTypes).toContain('mode.show');
+  expect(commandTypes).toContain('question.ask');
+  expect(commandTypes).toContain('scope.propose');
+  expect(commandTypes).not.toContain('question.answer');
   const payload = {
     tools: [
       { type: 'function', function: { name: 'ltcook_team', parameters: original } },

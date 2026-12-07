@@ -60,6 +60,9 @@ async function askLegacyDecision(f: Awaited<ReturnType<typeof fixture>>, prompt:
   ) as Promise<Decision>;
 }
 
+const reviewedFixturePlan =
+  '# Plan\n\n**Expected file changes**\n\nNo file changes are proposed.\n';
+
 describe('authoritative planning workflow', () => {
   test('a compatible queued Team change settles before the next approved Pass handoff', async () => {
     const agents = new LifecycleAgents();
@@ -204,7 +207,10 @@ describe('authoritative planning workflow', () => {
       const working = runtime.workingWorkflowDocument(id, selection);
       expect(working).toMatchObject({ file: f.plan.plan.path, document: 'plan' });
       const file = working!.file;
-      expect(runtime.workflowDocument(id, selection)).toEqual({ kind: 'local', markdown: exact });
+      expect(runtime.workflowDocument(id, selection)).toEqual({
+        kind: 'local',
+        markdown: reviewedFixturePlan,
+      });
       const leaderId = runtime.snapshot(id).members.find(({ member }) => member.key === 'leader')!
         .binding!.nativeAgentId!;
       expect(await runtime.userWorkflowFile({ action: 'status', file })).toMatchObject({
@@ -367,7 +373,10 @@ describe('authoritative planning workflow', () => {
           expectedDigest: digest(committedBeforeCrash),
         }),
       ).toMatchObject({ kind: 'tracked', pending: 0, diff: '', external: false });
-      expect(runtime.workflowDocument(id, selection)).toEqual({ kind: 'local', markdown: exact });
+      expect(runtime.workflowDocument(id, selection)).toEqual({
+        kind: 'local',
+        markdown: reviewedFixturePlan,
+      });
     } finally {
       await runtime.close();
     }
@@ -1315,7 +1324,7 @@ describe('authoritative planning workflow', () => {
         const readPlan = { action: 'publish-document', document: 'plan' } as const;
         const signal = AbortSignal.timeout(1000);
         expect(f.runtime.delivery.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
-          markdown: '# Plan\n',
+          markdown: reviewedFixturePlan,
           revision: approved.revision,
           requirePrivateRepository: true,
         });
