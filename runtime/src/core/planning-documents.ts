@@ -101,6 +101,11 @@ export function readPlanMarkdown(record: PlanningRecord): string {
   return markdown;
 }
 
+export function documentDigest(file: string): string | undefined {
+  const bytes = readDocumentBytes(file);
+  if (bytes) return createHash('sha256').update(bytes).digest('hex');
+}
+
 export function planPresentation(
   markdown: string,
   passSpecs: PlanPassSpec[],

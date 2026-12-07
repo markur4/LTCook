@@ -2412,7 +2412,7 @@ Task to register: ${input.description}`,
       ...snapshot,
       sessionMode: readSessionMode(this.store, sessionId),
       modeCatalog: this.modes.catalog(),
-      questions: this.questions.list(sessionId),
+      questions: this.questions.project(sessionId),
       goal: this.goals.latest(sessionId),
       ...(workflow ? { workflow } : {}),
     };
@@ -3501,11 +3501,14 @@ Task to register: ${input.description}`,
     const scopeContext = record.scopeRequired
       ? ' Propose the expected changes with scope.propose against the working Design digest. Continue independent investigation while the scope Question is pending. After agreement, include the confirmed change tree near the Plan outcome and scope.'
       : '';
+    const reviewFeedback = record.reviewFeedback
+      ? ` Confirmed user feedback for this revision: ${JSON.stringify(record.reviewFeedback)}.`
+      : '';
     const task =
       this.store.listTasks(session.id).find((task) => task.requestId === requestId) ??
       this.store.createTask(session.id, {
         title: `${workType}: ${record.title}`,
-        description: `Read the registered Design at ${record.design.path}. Write the minimum necessary Design there if it is missing or still contains only its template.${scopeContext} Then ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register material user Questions through question.ask. Submit planning.submit for this assignment. Repository inventory: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh when it is offered. Otherwise, use authorized native reads to inspect repository guidance.`,
+        description: `Read the registered Design at ${record.design.path}. Write the minimum necessary Design there if it is missing or still contains only its template.${scopeContext} Then ${stage === 'prefill' ? 'write the proposed Plan' : 'investigate gaps and finalize the same Plan'} at ${record.plan.path}.${goalContext}${reviewFeedback} Consult the required planning skill and preserve Modes requirements. Include document metadata createdAt ${record.plan.createdAt} and timezone ${record.plan.timezone}. Register material user Questions through question.ask. Submit planning.submit for this assignment. Repository inventory: ${JSON.stringify(riedSummary)}. Use ltcook_ried for sections or refresh when it is offered. Otherwise, use authorized native reads to inspect repository guidance.`,
         acceptance:
           'Team-authored Plan with all six coverage topics; required user decisions are persisted',
         workType: 'design',

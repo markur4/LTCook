@@ -23,6 +23,7 @@ import type {
   RuntimeCommand,
   SessionSnapshot,
 } from '../../../runtime/src/workflow-api/index.js';
+import { acceptFixtureScope } from '../integration/runtime-fixtures.js';
 
 const root = path.resolve(import.meta.dir, '../../..');
 const directory = process.argv[2];
@@ -828,6 +829,7 @@ try {
     { kind: 'user' },
     { type: 'planning.start', designPath, title: 'Offline system acceptance', goalId: goal.id },
   )) as PlanningRecord;
+  await acceptFixtureScope(runtime, sessionId, plan);
   await writeFile(
     plan.plan.path,
     '# Plan\nRepair and verify the first checkout, then verify the dependent checkout.\n',
@@ -857,6 +859,10 @@ try {
                 topic,
                 disposition: 'Resolved' as const,
                 detail: 'Explicit fixture scope',
+                evidence: {
+                  kind: 'standing-policy' as const,
+                  reference: 'Clockwork acceptance policy',
+                },
               })) as NonNullable<Extract<RuntimeCommand, { type: 'planning.submit' }>['coverage']>,
             }
           : {}),

@@ -11,7 +11,7 @@ import type {
   QuestionDraft,
   QuestionRecord,
 } from '../../../runtime/src/workflow-api/index.js';
-import { FakeAgents } from './runtime-fixtures.js';
+import { FakeAgents, Gate } from './runtime-fixtures.js';
 import { finishStages, fixture } from './runtime-planning-fixture.js';
 
 test('a managed owner asks before a Plan, resumes, and receives one confirmed answer', async () => {
@@ -129,9 +129,7 @@ test('scope consent carries from Design into Plan and preserves only small estim
   const user = { kind: 'user' } as const;
   try {
     writeFileSync(f.plan.design.path, '# Scoped Design\n');
-    const designDigest = createHash('sha256')
-      .update(readFileSync(f.plan.design.path))
-      .digest('hex');
+    let designDigest = createHash('sha256').update(readFileSync(f.plan.design.path)).digest('hex');
     const propose = (added: number, estimateCorrection?: string) =>
       f.runtime.execute(id, user, {
         type: 'scope.propose',
@@ -157,12 +155,17 @@ test('scope consent carries from Design into Plan and preserves only small estim
       questionId: first.questionId,
       revision: first.revision,
     });
-    await f.runtime.execute(id, user, {
+    const agreement = {
       type: 'question.answer',
       questionId: first.questionId,
       expectedRevision: question!.revision,
       answer: { kind: 'option', optionId: 'agree' },
-    });
+    } as const;
+    writeFileSync(f.plan.design.path, '# Edited Design\n');
+    await expect(f.runtime.execute(id, user, agreement)).rejects.toThrow('scope changed');
+    designDigest = createHash('sha256').update(readFileSync(f.plan.design.path)).digest('hex');
+    expect(await propose(20)).toMatchObject({ questionId: first.questionId });
+    await f.runtime.execute(id, user, agreement);
     await f.runtime.execute(id, user, {
       type: 'mode.action',
       expectedRevision: f.runtime.snapshot(id).sessionMode!.revision,
@@ -178,6 +181,61 @@ test('scope consent carries from Design into Plan and preserves only small estim
     expect(await readScope()).toMatchObject({ accepted: false, revision: expanded.revision });
     expect(f.runtime.snapshot(id).passes).toHaveLength(0);
   } finally {
+    await f.runtime.close();
+    rmSync(f.directory, { recursive: true, force: true });
+  }
+});
+
+test('a concurrent Plan rejection cannot be overwritten by an earlier waiting revision', async () => {
+  const f = await fixture();
+  const id = f.snapshot.session.id;
+  const user = { kind: 'user' } as const;
+  const ready = new Gate();
+  const release = new Gate();
+  let revising: Promise<unknown> | undefined;
+  try {
+    await finishStages(f);
+    await f.runtime.execute(id, user, {
+      type: 'mode.set',
+      mode: 'design',
+      expectedRevision: f.runtime.snapshot(id).sessionMode!.revision,
+    });
+    const question = f.runtime
+      .snapshot(id)
+      .questions?.find(({ subject }) => subject.kind === 'plan-approval')!;
+    const inspect = f.agents.inspect.bind(f.agents);
+    let held = false;
+    f.agents.inspect = async (agent) => {
+      if (!held) {
+        held = true;
+        ready.resolve();
+        await release.wait();
+      }
+      return inspect(agent);
+    };
+    const answer = (optionId: string) =>
+      f.runtime.execute(id, user, {
+        type: 'question.answer',
+        questionId: question.id,
+        expectedRevision: question.revision,
+        answer: { kind: 'option', optionId },
+      });
+    revising = answer('revise-plan');
+    await Promise.race([
+      ready.wait(),
+      revising.then(() => {
+        throw new Error('Review skipped the native idle check');
+      }),
+    ]);
+    const rejected = await answer('reject-plan');
+    release.resolve();
+    await expect(revising).rejects.toThrow('changed');
+    expect(f.runtime.snapshot(id).planning[0]?.stage).toBe('rejected');
+    expect(await answer('reject-plan')).toEqual(rejected);
+    expect(f.runtime.snapshot(id).approvals).toHaveLength(0);
+  } finally {
+    release.resolve();
+    await revising?.catch(() => undefined);
     await f.runtime.close();
     rmSync(f.directory, { recursive: true, force: true });
   }

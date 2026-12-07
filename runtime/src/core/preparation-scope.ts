@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type {
   PlanningRecord,
@@ -10,8 +11,9 @@ import type {
 } from '../workflow-api/index.js';
 import type { CommandRoutes } from './command-dispatch.js';
 import { CommandRejectedError, recordStoredCommand } from './command-outcome.js';
-import { readDocumentBytes } from './planning-documents.js';
+import { documentDigest, readDocumentBytes } from './planning-documents.js';
 import type { Questions } from './questions.js';
+import { canonicalWorkspace } from './workspace.js';
 
 type ScopeCommand = Extract<RuntimeCommand['type'], `scope.${string}`>;
 const scopePrompt =
@@ -137,13 +139,19 @@ export class PreparationScopes {
   accepted(sessionId: string, planId: string): PreparationScope | undefined {
     const proposal = this.current(sessionId, planId);
     if (!proposal) return;
-    const question = this.questions.get(sessionId, proposal.questionId);
-    if (
+    const plan = this.plan(sessionId, planId);
+    if (plan.stage !== 'approved' && documentDigest(plan.design.path) !== proposal.designDigest)
+      return;
+    if (this.hasAgreement(sessionId, proposal.questionId)) return proposal;
+  }
+
+  private hasAgreement(sessionId: string, questionId: string): boolean {
+    const question = this.questions.get(sessionId, questionId);
+    return (
       question?.status === 'answered' &&
       question.answer.kind === 'option' &&
       question.answer.optionId === 'agree'
-    )
-      return proposal;
+    );
   }
 
   private plan(sessionId: string, planId: string): PlanningRecord {
@@ -158,6 +166,7 @@ export class PreparationScopes {
 
   private propose(
     sessionId: string,
+    workspace: string,
     plan: PlanningRecord,
     actor: RuntimeActor,
     draft: ScopeProposal,
@@ -178,6 +187,27 @@ export class PreparationScopes {
         'state-conflict',
         'Write the minimum Design before proposing its scope',
       );
+    const repositories = (
+      draft.repositories ?? [{ name: path.basename(workspace), root: workspace }]
+    )
+      .map(({ name, root }) => ({ name, root }))
+      .sort((left, right) => left.name.localeCompare(right.name, 'en'));
+    const names = new Set(repositories.map(({ name }) => name));
+    if (
+      names.size !== repositories.length ||
+      new Set(repositories.map(({ root }) => root)).size !== repositories.length ||
+      repositories.some(
+        ({ name, root }) =>
+          !isRelativePath(name) ||
+          name.includes('/') ||
+          !path.isAbsolute(root) ||
+          canonicalWorkspace(root) !== root,
+      )
+    )
+      throw new CommandRejectedError(
+        'invalid-request',
+        'Give the scope distinct names and canonical repository roots',
+      );
     const changes = draft.changes.map<ScopeChange>(
       ({ repository, path, purpose, generated, estimate }) => ({
         ...(repository && { repository }),
@@ -197,7 +227,7 @@ export class PreparationScopes {
       !draft.simplification.trim() ||
       changes.some(
         ({ repository, path, purpose, estimate }) =>
-          (repository !== undefined && (!isRelativePath(repository) || repository.includes('/'))) ||
+          (repository !== undefined ? !names.has(repository) : repositories.length > 1) ||
           !isRelativePath(path) ||
           !purpose ||
           /\p{Cc}/u.test(purpose) ||
@@ -211,17 +241,20 @@ export class PreparationScopes {
         'Use unique repository-relative file paths and describe each expected change',
       );
 
-    const tree = treeMarkdown(changes);
+    const tree = draft.repositories
+      ? `${treeMarkdown(changes)}\n\nRepositories in scope: ${repositories.map(({ name }) => name).join(', ')}.`
+      : treeMarkdown(changes);
     const previous = this.current(sessionId, plan.id);
     const contextUnchanged =
       previous &&
+      JSON.stringify(previous.repositories) === JSON.stringify(repositories) &&
       previous.simplification === draft.simplification &&
       previous.uncertainty === draft.uncertainty;
     const reusable =
       contextUnchanged &&
       (JSON.stringify(previous.changes) === JSON.stringify(changes) ||
         (draft.estimateCorrection?.trim() &&
-          this.accepted(sessionId, plan.id) &&
+          this.hasAgreement(sessionId, previous.questionId) &&
           smallEstimateCorrection(previous.estimateBasis, changes)));
     if (previous && reusable)
       return this.store.putRecord<PreparationScope>(sessionId, 'preparation-scope', {
@@ -229,6 +262,7 @@ export class PreparationScopes {
         ...draft,
         changes,
         tree,
+        repositories,
       });
 
     const revision = createHash('sha256')
@@ -237,50 +271,54 @@ export class PreparationScopes {
           plan.id,
           previous?.revision,
           changes,
+          repositories,
           draft.simplification,
           draft.uncertainty,
         ]),
       )
       .digest('hex');
-    const question = this.questions.ask(
-      sessionId,
-      actor,
-      {
-        requestId: `scope-${revision}`,
-        subject: { kind: 'scope', planId: plan.id, revision },
-        prompt: scopePrompt,
-        evidence: draft.simplification,
-        reason:
-          draft.uncertainty ?? 'The user confirms the expected scope before full Plan drafting.',
-        whyNow:
-          'Agreement covers Plan drafting. Execution requires approval of the presented Plan.',
-        blocking: true,
-        options: [
-          {
-            id: 'agree',
-            label: 'Agree to draft',
-            consequence: 'Draft the Plan for this proposed scope.',
-          },
-          {
-            id: 'request-changes',
-            label: 'Request changes',
-            consequence: 'Discuss what to change before drafting.',
-          },
-        ],
-      },
-      { markdown: tree },
-    );
-    const current = this.store.putRecord<PreparationScope>(sessionId, 'preparation-scope', {
-      ...draft,
-      changes,
-      tree,
-      id: plan.id,
-      revision,
-      questionId: question.id,
-      estimateBasis: changes,
+    return this.store.commitScopeProposal(() => {
+      const question = this.questions.ask(
+        sessionId,
+        actor,
+        {
+          requestId: `scope-${revision}`,
+          subject: { kind: 'scope', planId: plan.id, revision },
+          prompt: scopePrompt,
+          evidence: draft.simplification,
+          reason:
+            draft.uncertainty ?? 'The user confirms the expected scope before full Plan drafting.',
+          whyNow:
+            'Agreement covers Plan drafting. Execution requires approval of the presented Plan.',
+          blocking: true,
+          options: [
+            {
+              id: 'agree',
+              label: 'Agree to draft',
+              consequence: 'Draft the Plan for this proposed scope.',
+            },
+            {
+              id: 'request-changes',
+              label: 'Request changes',
+              consequence: 'Discuss what to change before drafting.',
+            },
+          ],
+        },
+        { markdown: tree },
+      );
+      const current = this.store.putRecord<PreparationScope>(sessionId, 'preparation-scope', {
+        ...draft,
+        changes,
+        tree,
+        id: plan.id,
+        revision,
+        questionId: question.id,
+        estimateBasis: changes,
+        repositories,
+      });
+      if (previous) this.questions.supersede(sessionId, previous.questionId);
+      return current;
     });
-    if (previous) this.questions.supersede(sessionId, previous.questionId);
-    return current;
   }
 
   commands(): CommandRoutes<ScopeCommand> {
@@ -311,7 +349,7 @@ export class PreparationScopes {
           return recordStoredCommand(
             recordCommit,
             'scope.propose',
-            this.propose(session.id, plan, actor, proposal),
+            this.propose(session.id, session.workspaceRoot, plan, actor, proposal),
           );
         },
       },

@@ -1324,7 +1324,7 @@ describe('authoritative planning workflow', () => {
         const readPlan = { action: 'publish-document', document: 'plan' } as const;
         const signal = AbortSignal.timeout(1000);
         expect(f.runtime.delivery.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
-          markdown: reviewedFixturePlan,
+          markdown: `${reviewedFixturePlan}\nRepositories in scope: fixture-1, fixture-2.\n`,
           revision: approved.revision,
           requirePrivateRepository: true,
         });
@@ -1540,7 +1540,7 @@ describe('authoritative planning workflow', () => {
       writeFileSync(approved.plan.path, '# Different working Plan\n');
       expect(
         f.runtime.workflowDocument(id, { planId: f.plan.id, passId: first, document: 'plan' }),
-      ).toEqual({ kind: 'local', markdown: '# Plan\n' });
+      ).toEqual({ kind: 'local', markdown: reviewedFixturePlan });
       writeFileSync(approved.plan.path, '# Plan\n');
       writeFileSync(join(checkout.path, 'agents/draft-pr/TODO.md'), '# Selected Tasks\n');
       const tasksScopeId = f.runtime.snapshot(id).workflow?.tasksScopeId;

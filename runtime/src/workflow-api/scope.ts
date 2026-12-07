@@ -33,6 +33,15 @@ const ScopeChangeSchema = Type.Object(
 export const ScopeProposalSchema = Type.Object(
   {
     designDigest: digest,
+    repositories: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { name: relativePath, root: Type.String({ minLength: 1, maxLength: 4096 }) },
+          strict,
+        ),
+        { minItems: 1, maxItems: 16 },
+      ),
+    ),
     changes: Type.Array(ScopeChangeSchema, { maxItems: 160 }),
     simplification: description,
     uncertainty: Type.Optional(description),
@@ -67,4 +76,5 @@ export type PreparationScope = ScopeProposal & {
   questionId: string;
   tree: string;
   estimateBasis: ScopeChange[];
+  repositories: NonNullable<ScopeProposal['repositories']>;
 };

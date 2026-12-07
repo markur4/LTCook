@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import defaultTeam from '@ltcook/team-default';
 import { join } from 'node:path';
 import type {
@@ -6,6 +8,10 @@ import type {
   NativeAgent,
   NativeLifecycleObservation,
   NativeTurnObservation,
+  PlanningRecord,
+  PreparationScope,
+  QuestionRecord,
+  RuntimeController,
 } from '../../../runtime/src/workflow-api/index.js';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { ConversationRecords } from '../../../runtime/src/session-memory/conversation.js';
@@ -152,6 +158,49 @@ export function planApproval(
   };
 }
 
+export async function acceptFixtureScope(
+  runtime: Pick<RuntimeController, 'snapshot' | 'execute'>,
+  sessionId: string,
+  plan: PlanningRecord,
+  roots: string[] = [],
+) {
+  if (!plan.scopeRequired) return;
+  const user = { kind: 'user' } as const;
+  const current = (await runtime.execute(sessionId, user, {
+    type: 'scope.show',
+    planId: plan.id,
+  })) as (PreparationScope & { accepted: boolean }) | undefined;
+  const distinctRoots = [...new Set(roots)];
+  if (
+    current?.accepted &&
+    distinctRoots.every((root) => current.repositories.some((repo) => repo.root === root))
+  )
+    return current;
+  const workspace = runtime.snapshot(sessionId).session.workspaceRoot;
+  const scoped = (await runtime.execute(sessionId, user, {
+    type: 'scope.propose',
+    planId: plan.id,
+    proposal: {
+      designDigest: createHash('sha256').update(readFileSync(plan.design.path)).digest('hex'),
+      ...(distinctRoots.some((root) => root !== workspace) && {
+        repositories: distinctRoots.map((root, index) => ({ name: `fixture-${index + 1}`, root })),
+      }),
+      changes: [],
+      simplification: 'The fixture needs no source edits during preparation.',
+    },
+  })) as PreparationScope;
+  const question = runtime
+    .snapshot(sessionId)
+    .questions?.find(({ id }) => id === scoped.questionId) as QuestionRecord;
+  await runtime.execute(sessionId, user, {
+    type: 'question.answer',
+    questionId: question.id,
+    expectedRevision: question.revision,
+    answer: { kind: 'option', optionId: 'agree' },
+  });
+  return scoped;
+}
+
 export async function approveExecutionFixture(
   runtime: ReturnType<typeof createRuntime>,
   sessionId: string,
@@ -168,6 +217,7 @@ export async function approveExecutionFixture(
     { kind: 'user' },
     { type: 'planning.start', designPath, title },
   )) as import('../../../runtime/src/workflow-api/index.js').PlanningRecord;
+  await acceptFixtureScope(runtime, sessionId, plan);
   writeFileSync(plan.plan.path, '# Plan');
   for (let stage = 0; stage < 2; stage++) {
     const record = runtime.snapshot(sessionId).planning.find((p) => p.id === plan.id)!;
@@ -192,6 +242,10 @@ export async function approveExecutionFixture(
                 topic,
                 disposition: 'Resolved' as const,
                 detail: 'Fixture requirements established',
+                evidence: {
+                  kind: 'standing-policy' as const,
+                  reference: 'Execution fixture acceptance policy',
+                },
               })),
             }
           : {}),

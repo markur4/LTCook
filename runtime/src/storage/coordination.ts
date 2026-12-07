@@ -4,6 +4,7 @@ import process from 'node:process';
 import type {
   Approval,
   PlanPresentation,
+  PreparationScope,
   PlanningRecord,
   Assignment,
   CoordinationApi,
@@ -216,6 +217,18 @@ export class CoordinationStore implements CoordinationApi {
     };
     if (commitPreparation) this.transaction(select);
     else select();
+  }
+
+  commitPlanDecision(plan: PlanningRecord, recordAnswer: () => void): PlanningRecord {
+    return this.transaction(() => {
+      const saved = this.putRecord(plan.sessionId, 'planning', plan);
+      recordAnswer();
+      return saved;
+    });
+  }
+
+  commitScopeProposal(propose: () => PreparationScope): PreparationScope {
+    return this.transaction(propose);
   }
   private assertOpen(): void {
     if (this.closed) throw new Error('Coordination store is closed');

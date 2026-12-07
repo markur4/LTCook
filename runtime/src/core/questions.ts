@@ -14,6 +14,7 @@ import type {
 } from '../workflow-api/index.js';
 import type { CommandRoutes } from './command-dispatch.js';
 import { CommandRejectedError, recordStoredCommand } from './command-outcome.js';
+import { documentDigest } from './planning-documents.js';
 
 type QuestionCommand = Extract<RuntimeCommand['type'], `question.${string}`>;
 type PlanConsent = Extract<QuestionSubject, { kind: 'plan-approval' }>;
@@ -55,6 +56,14 @@ export class Questions {
     return this.store
       .records<QuestionRecord | Decision>(sessionId, 'decision')
       .filter((record): record is QuestionRecord => 'subject' in record);
+  }
+
+  project(sessionId: string): QuestionRecord[] {
+    return this.list(sessionId).map((question) =>
+      question.status === 'pending' && !this.currentSubject(sessionId, question.subject)
+        ? { ...question, status: 'superseded', revision: question.revision + 1 }
+        : question,
+    );
   }
 
   get(sessionId: string, id: string): QuestionRecord | undefined {
@@ -306,7 +315,17 @@ export class Questions {
         'preparation-scope',
         question.subject.planId,
       );
-      if (current?.revision !== question.subject.revision || current.questionId !== question.id)
+      const plan = this.store.record<PlanningRecord>(
+        sessionId,
+        'planning',
+        question.subject.planId,
+      );
+      if (
+        current?.revision !== question.subject.revision ||
+        current.questionId !== question.id ||
+        !plan ||
+        documentDigest(plan.design.path) !== current.designDigest
+      )
         throw new CommandRejectedError(
           'state-conflict',
           'The proposed scope changed. Open the current Question.',
@@ -367,28 +386,25 @@ export class Questions {
     );
   }
 
-  private assertSubject(sessionId: string, subject: QuestionDraft['subject']): void {
-    if (subject.kind === 'session') return;
+  private currentSubject(sessionId: string, subject: QuestionDraft['subject']): boolean {
+    if (subject.kind === 'session') return true;
     if (subject.kind === 'task') {
-      const task = this.store.getTask(sessionId, subject.taskId);
-      if (!['completed', 'cancelled'].includes(task.status)) return;
-    } else {
-      const plan = this.store.record<PlanningRecord>(sessionId, 'planning', subject.planId);
-      if (subject.kind === 'plan-approval') {
-        if (
-          plan?.stage === 'awaiting-approval' &&
-          plan.presentationId === subject.presentationId &&
-          plan.revision === subject.revision
-        )
-          return;
-        throw new CommandRejectedError(
-          'state-conflict',
-          'This Plan presentation is no longer open for a decision',
-        );
-      }
-      if (plan && !['approved', 'abandoned'].includes(plan.stage)) return;
+      const task = this.store.listTasks(sessionId).find(({ id }) => id === subject.taskId);
+      return task !== undefined && !['completed', 'cancelled'].includes(task.status);
     }
-    throw new CommandRejectedError('state-conflict', 'The Question subject is no longer active');
+    const plan = this.store.record<PlanningRecord>(sessionId, 'planning', subject.planId);
+    if (subject.kind === 'plan-approval')
+      return (
+        plan?.stage === 'awaiting-approval' &&
+        plan.presentationId === subject.presentationId &&
+        plan.revision === subject.revision
+      );
+    return plan !== undefined && !['approved', 'abandoned'].includes(plan.stage);
+  }
+
+  private assertSubject(sessionId: string, subject: QuestionDraft['subject']): void {
+    if (!this.currentSubject(sessionId, subject))
+      throw new CommandRejectedError('state-conflict', 'The Question subject is no longer active');
   }
 
   commands(
@@ -444,7 +460,7 @@ export class Questions {
       'question.list': {
         effects: [],
         run: ({ session, actor, leader }) =>
-          this.list(session.id).filter(
+          this.project(session.id).filter(
             (question) =>
               actor.kind === 'user' ||
               leader ||
@@ -470,8 +486,14 @@ export class Questions {
           if (question.subject.kind === 'plan-approval') {
             await apply(session.id, this.planCommand(question.subject, answer));
             const confirmed = this.get(session.id, question.id);
-            if (confirmed?.status !== 'answered')
-              throw new Error('The Plan decision was not recorded');
+            if (
+              confirmed?.status !== 'answered' ||
+              JSON.stringify(confirmed.answer) !== JSON.stringify(answer)
+            )
+              throw new CommandRejectedError(
+                'state-conflict',
+                'A different Plan decision was recorded',
+              );
             return recordStoredCommand(recordCommit, command.type, confirmed);
           }
           return recordStoredCommand(

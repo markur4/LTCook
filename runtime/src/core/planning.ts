@@ -471,6 +471,19 @@ export class PlanningWorkflow {
           'Final Plan checkout conflicts with its first Pass scope',
         );
     }
+    const agreed = this.dependencies.acceptedScope(session.id, record.id);
+    if (
+      agreed &&
+      passSpecs.some(({ repositories }) =>
+        repositories.some(
+          ({ root }) => !agreed.repositories.some((repository) => repository.root === root),
+        ),
+      )
+    )
+      throw new CommandRejectedError(
+        'state-conflict',
+        'Confirm the expanded repository scope before presenting the Plan',
+      );
     return passSpecs.map((spec) => ({
       ...spec,
       reviewRequirement: this.dependencies.reviewRequirement(session, spec.reviewRequirement),
@@ -545,7 +558,7 @@ export class PlanningWorkflow {
         plan,
         stage: command.checkout || prepareOnly ? 'preparing' : 'prefill',
         coverage: [],
-        ...(!designPath && { scopeRequired: true as const }),
+        scopeRequired: true,
         ...(command.checkout ? { preparationCheckout: command.checkout } : {}),
         ...(prepareOnly ? { preparationOnly: true } : {}),
         ...(command.validationPaths?.length ? { validationPaths: command.validationPaths } : {}),
@@ -693,19 +706,22 @@ export class PlanningWorkflow {
             'Checkout authorization belongs to preparation',
           );
         if (record.stage === 'rejected' || record.stage === 'awaiting-approval') {
-          await this.dependencies.selectPreparationMode?.(session, 'plan', verify);
-          const next = this.save({
+          const next: PlanningRecord = {
             ...record,
             stage: 'finalize',
             planningAttempt: (record.planningAttempt ?? 1) + 1,
-          });
-          this.dependencies.recordPlanChoice(
-            sessionId,
-            record,
-            feedback
-              ? { kind: 'text', text: feedback }
-              : { kind: 'option', optionId: 'revise-plan' },
-          );
+            reviewFeedback: feedback,
+          };
+          const answer: QuestionAnswer = feedback
+            ? { kind: 'text', text: feedback }
+            : { kind: 'option', optionId: 'revise-plan' };
+          const recordAnswer = () => this.dependencies.recordPlanChoice(sessionId, record, answer);
+          if (this.dependencies.selectPreparationMode)
+            await this.dependencies.selectPreparationMode(session, 'plan', verify, () => {
+              this.save(next);
+              recordAnswer();
+            });
+          else this.store.commitPlanDecision(next, recordAnswer);
           recordStoredCommand(recordCommit, command.type, next);
           await this.advance(session, next);
           return this.get(sessionId, next.id);
@@ -922,11 +938,12 @@ export class PlanningWorkflow {
               'state-conflict',
               'Only a Plan awaiting approval can be rejected',
             );
-          const rejected = this.save({ ...record, stage: 'rejected' });
-          this.dependencies.recordPlanChoice(sessionId, record, {
-            kind: 'option',
-            optionId: 'reject-plan',
-          });
+          const rejected = this.store.commitPlanDecision({ ...record, stage: 'rejected' }, () =>
+            this.dependencies.recordPlanChoice(sessionId, record, {
+              kind: 'option',
+              optionId: 'reject-plan',
+            }),
+          );
           return this.projected(recordStoredCommand(recordCommit, command.type, rejected));
         }
         if (!record.revision || !presentation)

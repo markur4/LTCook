@@ -609,6 +609,7 @@ export interface PlanningRecord {
   scopeRequired?: true;
   preparationBlocker?: string;
   planningAttempt?: number;
+  reviewFeedback?: string;
   validationPaths?: string[];
   documentCheckout?: string;
   revision?: string;

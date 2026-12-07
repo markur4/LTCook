@@ -13,8 +13,7 @@ import type {
   PlanningRecord,
   RuntimeCommand,
 } from '../../../runtime/src/workflow-api/index.js';
-import { FakeAgents } from '../integration/runtime-fixtures.js';
-import { acceptFixtureScope } from '../integration/runtime-planning-fixture.js';
+import { acceptFixtureScope, FakeAgents } from '../integration/runtime-fixtures.js';
 export const codexQuestionAnswer = 'Use the fixture workspace for this check.';
 
 type PaseoHost = Awaited<ReturnType<typeof startPaseoHost>>;
