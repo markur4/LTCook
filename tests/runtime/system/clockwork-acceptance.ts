@@ -876,7 +876,7 @@ try {
     await backend.send(leaderId, pauseProbe);
     await waitFor('read-only Leader turn reaches the provider', () => pauseTurn?.held === true);
     const mode = runtime.snapshot(sessionId).sessionMode;
-    assert(mode?.mode === 'goal');
+    assert(mode?.mode === 'ltcook-goal');
     await runtime.execute(sessionId, user, {
       type: 'mode.set',
       mode: 'chat',
@@ -889,7 +889,7 @@ try {
     settlePauseTurn();
   }
   await waitFor(
-    'Goal paused and Chat selected at native quiescence',
+    'Goal paused and No Mode selected at native quiescence',
     async () =>
       runtime.snapshot(sessionId).sessionMode?.mode === 'no-mode' &&
       (await readGoal()).status === 'paused',
