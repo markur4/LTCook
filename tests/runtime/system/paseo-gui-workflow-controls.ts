@@ -90,7 +90,9 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     const { sessionMode, modeCatalog } = runtime.snapshot(leaderId);
     const currentLabel = modeCatalog?.find(({ id }) => id === sessionMode?.mode)?.name;
     assert(currentLabel, 'The fixture has a confirmed Session Mode');
-    await clickButton(`LTCook Mode: ${currentLabel}`);
+    const title = `LTCook Mode: ${currentLabel}`;
+    await browser('wait', `[aria-label=${JSON.stringify(title)}]`);
+    await clickButton(title);
     await browser('find', 'role', 'menuitem', 'click', '--name', label, '--exact');
     await waitForState(label, () => runtime.snapshot(leaderId).sessionMode?.mode === mode);
   };
