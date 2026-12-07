@@ -14,7 +14,7 @@ from ._common import SetupError, no_links
 
 BUILD_MANIFEST = ".ltcook-build.json"
 _DECLARATIONS = {"package.json", "package-lock.json", ".node-version"}
-_PAYLOAD_DIRECTORIES = {"runtime", "teams", "containers"}
+_PAYLOAD_DIRECTORIES = ("runtime", "teams", "containers", "modules/modes")
 _EXCLUDED = {"node_modules", ".git", ".cache"}
 
 
@@ -27,8 +27,10 @@ def _production_file(path: PurePosixPath) -> bool:
     return bool(path.parts) and (
         path.as_posix() in _DECLARATIONS
         or (
-            path.parts[0] in _PAYLOAD_DIRECTORIES
-            and not _EXCLUDED.intersection(path.parts)
+            not _EXCLUDED.intersection(path.parts)
+            and any(
+                path.is_relative_to(directory) for directory in _PAYLOAD_DIRECTORIES
+            )
         )
     )
 

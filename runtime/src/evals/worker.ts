@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { RiedService } from '../repository/discovery.js';
 import { createRuntime } from '../core/runtime.js';
+import { ModeRegistry } from '../integrations/mode-loader.js';
 import { RuntimeApi, agentBearer } from '../integrations/runtime-api.js';
 import { SessionActivation } from '../integrations/session-activation.js';
 import { createPaseoAgentBackend, startPaseoHost } from '../integrations/paseo.js';
@@ -735,6 +736,7 @@ export async function executeEvaluationJob(job: EvaluationJob) {
     runtime = createRuntime({
       databasePath: path.join(state, 'coordination.sqlite'),
       stateDirectory: state,
+      modes: ModeRegistry.load(job.appRoot),
       team,
       agents,
       memory,

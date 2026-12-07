@@ -4,6 +4,7 @@ import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises'
 import path from 'node:path';
 import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
+import { canonicalModeId, modeIdPattern } from '../paseo-plugin/shared/mode-selection.js';
 import { isWithin } from '../path-containment.js';
 import { isolatedLinuxSandboxArgs, linuxBubblewrap } from '../services/bugfix-verification.js';
 import type { NativeWorkflowPolicy } from '../workflow-api/index.js';
@@ -26,7 +27,7 @@ export function agentEnvironment(source: Record<string, string>): Record<string,
 const nativeWorkflowPolicySchema = z.object({
   managed: z.literal(true),
   sessionId: z.string().min(1),
-  mode: z.enum(['chat', 'design', 'plan', 'goal']),
+  mode: z.string().regex(modeIdPattern).transform(canonicalModeId),
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   workspaceRoot: z.string(),
   workspaceIdentity: z.string().min(1),

@@ -13,6 +13,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Maintainer environment](#maintainer-environment)
   - [Repository routing](#repository-routing)
     - [Paseo service navigation](#paseo-service-navigation)
+  - [Mode packages](#mode-packages)
   - [Workspace tool guidance](#workspace-tool-guidance)
     - [Tool-registration policy](#tool-registration-policy)
   - [Shared personal skill discovery](#shared-personal-skill-discovery)
@@ -320,6 +321,28 @@ Put workspace-specific trackers under **Activity → Workspace Services**.
 They inherit the active Paseo workspace and its authorized context. Service
 panels must not add workspace selectors. The Instruction Audit tracker uses
 this workspace context for its reports, controls, and source navigation.
+
+## Mode packages
+
+Add a direct directory under `modules/modes/`. Its `package.json` declares an
+`ltcookMode` manifest that follows the `ModeManifest` type exported by
+`@ltcook/runtime/mode-api`. The directory and manifest ID match. Choose a stable
+machine ID and a display name for the Paseo selector. `no-mode` and the legacy
+aliases `chat`, `design`, `plan` and `goal` are reserved.
+
+Declare the guidance file, skills under `skills/`, templates under `templates/`,
+and named workflow actions. Resource paths are relative to the package. Keep
+them outside `.cache`, `.git` and `node_modules`. The build and runtime check
+each manifest and its declared resources. Bundle assembly stages those resources
+and the installed runtime discovers Modes from its verified build. The root
+workspace glob includes new Mode packages. Refresh `bun.lock` and
+`package-lock.json` when adding or removing a package.
+
+Core validates authenticated selection against the active catalog and Session
+revision. Use the existing Mode selector or `ltcook planning mode` to exercise a
+package through the normal entry point. Selection supplies the declared guidance
+to the native workflow. Lifecycle dispatch and activation of additional resources
+will follow in later passes.
 
 ## Workspace tool guidance
 
@@ -1238,9 +1261,9 @@ for the measured results and coverage gaps.
 
 `src/ltcook_dev/packaging/package_assets.py` builds the canonical
 `src/ltcook_distr/bundle.zip` from validated production outputs. It contains the
-compiled runtime and all three public entry points, Core rules/skills/references,
-Pi/Paseo plugins, the patched Paseo web UI, built teams/resources, container assets, production
-manifests/lock and Node selection, but no development dependencies.
+compiled runtime, public API entry points, Core rules/skills/references,
+Pi/Paseo plugins, the patched Paseo web UI, built Teams, Mode packages and their
+resources, container assets, production manifests and lock, and Node selection.
 `BuildPy` validates and copies that archive; initialization extracts it into
 private staging while preparing the deployment.
 

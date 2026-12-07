@@ -13,6 +13,18 @@
         "typescript": "7.0.2",
       },
     },
+    "modules/modes/ltcook-design": {
+      "name": "@ltcook/mode-design",
+      "version": "0.1.0",
+    },
+    "modules/modes/ltcook-goal": {
+      "name": "@ltcook/mode-goal",
+      "version": "0.1.0",
+    },
+    "modules/modes/ltcook-plan": {
+      "name": "@ltcook/mode-plan",
+      "version": "0.1.0",
+    },
     "runtime": {
       "name": "@ltcook/runtime",
       "version": "0.1.0",
@@ -371,6 +383,12 @@
     "@libsql/win32-x64-msvc": ["@libsql/win32-x64-msvc@0.5.29", "", { "os": "win32", "cpu": "x64" }, "sha512-4/0CvEdhi6+KjMxMaVbFM2n2Z44escBRoEYpR+gZg64DdetzGnYm8mcNLcoySaDJZNaBd6wz5DNdgRmcI4hXcg=="],
 
     "@ltcook/inspection-contracts": ["@ltcook/inspection-contracts@workspace:runtime/src/inspection-contracts"],
+
+    "@ltcook/mode-design": ["@ltcook/mode-design@workspace:modules/modes/ltcook-design"],
+
+    "@ltcook/mode-goal": ["@ltcook/mode-goal@workspace:modules/modes/ltcook-goal"],
+
+    "@ltcook/mode-plan": ["@ltcook/mode-plan@workspace:modules/modes/ltcook-plan"],
 
     "@ltcook/model-contracts": ["@ltcook/model-contracts@workspace:runtime/src/models/contracts"],
 

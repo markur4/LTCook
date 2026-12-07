@@ -43,6 +43,7 @@ def _committed_project(root: Path) -> str:
                 "__pycache__", "*.pyc", "bundle", "bundle.zip", "artifacts", "_support"
             ),
         )
+    shutil.copytree(ROOT / "modules/modes", root / "modules/modes")
     declarations = {
         "package.json": '{"name":"snapshot-fixture","private":true}',
         "package-lock.json": '{"name":"snapshot-fixture","lockfileVersion":3}',
@@ -51,6 +52,23 @@ def _committed_project(root: Path) -> str:
         "containers/compose.yaml": "services: {}\n",
         "paseo-patches/build-check.js": "// snapshot update notice\n",
     }
+    declarations["modules/modes/test-mode/package.json"] = json.dumps(
+        {
+            "name": "@ltcook/test-mode",
+            "ltcookMode": {
+                "apiVersion": 1,
+                "id": "test-mode",
+                "name": "Test Mode",
+                "guidance": "guidance.md",
+                "skills": [],
+                "templates": [],
+                "actions": [],
+            },
+        }
+    )
+    declarations["modules/modes/test-mode/guidance.md"] = (
+        "Use the installed Test Mode guidance.\n"
+    )
     for team in ("default", "default-minimal"):
         declarations[f"teams/{team}/package.json"] = '{"name":"' + team + '"}'
         declarations[f"teams/{team}/resources/rules.md"] = f"{team} rules\n"
@@ -103,6 +121,8 @@ wheel, appdata = map(Path, sys.argv[1:])
 sys.path.insert(0, str(wheel))
 from apprc.definition.installation import InstallationPlacement, OperationContext
 from apprc.definition.paths import Layout
+from ltcook.config.pi_config import resolve_global_config
+from ltcook.config.sections.runtime import RuntimeSettings
 from ltcook_distr.payload.app_lifecycle import actions
 runtime = importlib.import_module('ltcook_distr.payload.app_lifecycle.prepare_runtime')
 ollama = importlib.import_module('ltcook_distr.payload.app_lifecycle.prepare_ollama')
@@ -136,6 +156,8 @@ context = OperationContext(
 )
 with patch.dict(os.environ, {'LTCOOK_BROWSER_ENABLED': 'false', 'LTCOOK_SERVICE_CONNECTION': 'direct'}):
     with (
+        patch.object(actions, '_installation_runtime_settings',
+                     lambda _, environment: resolve_global_config(environment=environment).build(RuntimeSettings)),
         patch.object(runtime, 'download', download_node),
         patch.object(runtime, 'run', install_dependencies),
         patch.object(runtime, 'prepare_colgrep', side_effect=runtime.SetupError('Offline fixture')),
@@ -147,11 +169,8 @@ with patch.dict(os.environ, {'LTCOOK_BROWSER_ENABLED': 'false', 'LTCOOK_SERVICE_
 """
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux native payload contract.")
-def test_finished_snapshot_wheel_initializes_compiled_assets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Exercise the final SDK snapshot rather than the pre-cleanup export tree.
+def _initialize_snapshot_wheel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Build and install an offline snapshot wheel and check the deployed payload.
 
     :param tmp_path: Isolated repository, package build, and deployment workspace.
     :param monkeypatch: Replace Bun calls with the prepared offline fixture.
@@ -173,9 +192,12 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
         "runtime/dist/tools/web-mcp.js": "// snapshot web MCP bridge\n",
         "runtime/dist/tools/pi-web-access.LICENSE": "MIT fixture\n",
         "runtime/dist/team-api/index.js": "export const teamApiVersion = 2;\n",
+        "runtime/dist/mode-api/index.js": "export const mode = true;\n",
         "runtime/dist/guidance-api/index.js": "export const guidance = true;\n",
         "runtime/dist/workflow-api/index.js": "export const workflow = true;\n",
         "runtime/src/team-api/index.ts": "export interface TeamPackage {}\n",
+        "runtime/src/mode-api/index.ts": "export interface ModeManifest {}\n",
+        "runtime/src/paseo-plugin/shared/mode-selection.ts": "export {};\n",
         "runtime/src/guidance-api/index.ts": "export interface GuidanceResource {}\n",
         "runtime/src/workflow-api/index.ts": "export interface PlanningRecord {}\n",
         "runtime/src/workflow-api/commands.ts": "export type RuntimeCommand = never;\n",
@@ -298,8 +320,44 @@ def test_finished_snapshot_wheel_initializes_compiled_assets(
             assert f'name="ltcook-web-build" content="{build}"' in deployed
         else:
             assert deployed == content
+    for name in ("design", "plan", "goal"):
+        package = Path("modules/modes") / f"ltcook-{name}"
+        template = package / "templates" / f"{name.upper()}.md"
+        assert (deployment / "app" / template).read_bytes() == (
+            ROOT / template
+        ).read_bytes()
     runtime = json.loads((deployment / "runtime.json").read_text(encoding="utf-8"))
     services = json.loads((deployment / "services.json").read_text(encoding="utf-8"))
     assert runtime["node_version"] == "26.13.1"
     assert runtime["browser_available"] is False
     assert services["connection"] == "direct"
+
+    return deployment
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux native payload contract.")
+def test_finished_snapshot_wheel_initializes_compiled_assets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the final SDK snapshot rather than the pre-cleanup export tree."""
+    _initialize_snapshot_wheel(tmp_path, monkeypatch)
+
+
+@pytest.mark.system
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux native payload contract.")
+def test_installed_mode_is_selectable_through_the_runtime_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise a contributed package from the clean deployed app through Core."""
+    bun = shutil.which(os.environ.get("BUN", "bun"))
+    assert bun, "Run the locked repository setup before checking an installed Mode"
+    deployment = _initialize_snapshot_wheel(tmp_path, monkeypatch)
+    selected = subprocess.run(
+        [bun, "tests/runtime/system/installed-mode-catalog.ts", str(deployment)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert selected.returncode == 0, selected.stdout + selected.stderr

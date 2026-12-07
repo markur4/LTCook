@@ -1,5 +1,6 @@
 import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
+import { modeIdPattern } from '../paseo-plugin/shared/mode-selection.js';
 
 export const WorkStatusSchema = Type.Union([
   Type.Literal('pending'),
@@ -63,12 +64,7 @@ const VerificationEntrySchema = Type.Object(
   },
   { additionalProperties: false },
 );
-export const SessionModeSchema = Type.Union([
-  Type.Literal('chat'),
-  Type.Literal('design'),
-  Type.Literal('plan'),
-  Type.Literal('goal'),
-]);
+export const SessionModeSchema = Type.String({ pattern: modeIdPattern.source });
 export type SessionMode = Static<typeof SessionModeSchema>;
 
 const planContext = { planId: Type.String({ minLength: 1 }) };

@@ -383,6 +383,12 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- **Breaking:** 💥 Managed Mode state now reports the IDs `no-mode`,
+  `ltcook-design`, `ltcook-plan`, and `ltcook-goal`. Update scripts that read
+  the Mode from a response. Existing saved sessions and CLI selection arguments
+  using `chat`, `design`, `plan`, or `goal` are accepted. Paseo lists installed
+  Modes from the repository-owned catalog. [PR #265](https://github.com/markur4/LTCook/pull/265)
+
 - Prepare local LLM weights on first use. Setup and repair no longer pull
   Bonsai or build the derived 65,536-token eval model.
 

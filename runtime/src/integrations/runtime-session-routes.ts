@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { stockModes } from '../mode-api/index.js';
 import { z } from 'zod';
 import {
   WorkflowControlCommandSchema,
@@ -632,6 +633,7 @@ function readWorkflowState(
   const leader = snapshot.members.find(({ member }) => member.key === snapshot.ownerKey)?.binding;
   if (
     !snapshot.sessionMode ||
+    !snapshot.modeCatalog ||
     leader?.state !== 'bound' ||
     leader.nativeAgentId !== input.nativeAgentId ||
     leader.workspaceRoot !== canonicalWorkspace(input.workspaceRoot)
@@ -653,6 +655,7 @@ function readWorkflowState(
     sessionId,
     leaderAgentId: input.nativeAgentId,
     sessionMode: snapshot.sessionMode,
+    modeCatalog: snapshot.modeCatalog,
     ...(access?.managed && {
       nativeAccess: { kind: access.access.kind, reason: access.reason },
     }),
@@ -776,7 +779,7 @@ export async function handleWorkflowState(
     if (
       command.type === 'mode.set' &&
       command.expectedRevision === snapshot.sessionMode.revision &&
-      (command.mode === 'design' || command.mode === 'plan') &&
+      (command.mode === stockModes.design || command.mode === stockModes.plan) &&
       (!snapshot.workflow || snapshot.workflow.mode === 'complete') &&
       (!snapshot.goal ||
         snapshot.goal.status === 'preparing' ||
@@ -798,8 +801,8 @@ export async function handleWorkflowState(
             'The active preparation changed. Open the current document.',
           );
         await runtime.execute(sessionId, actor, {
-          type: command.mode === 'design' ? 'planning.design.start' : 'planning.start',
-          title: command.mode === 'design' ? 'Design' : 'Plan',
+          type: command.mode === stockModes.design ? 'planning.design.start' : 'planning.start',
+          title: command.mode === stockModes.design ? 'Design' : 'Plan',
           ...(selected.goal?.status === 'preparing' &&
             !selected.goal.planId && { goalId: selected.goal.id }),
         });

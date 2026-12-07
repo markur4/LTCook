@@ -825,7 +825,7 @@ try {
   })) as PlanningRecord;
   assert(approved.passIds?.length === 2);
   assert.equal((await readGoal()).approvedRevision, presented.goal.revision);
-  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'goal');
+  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'ltcook-goal');
   const [firstPass, secondPass] = approved.passIds;
   assert(firstPass && secondPass);
   passCheckouts.set(firstPass, passSpecs[0]!.repositories[0]!.checkout);
@@ -876,22 +876,22 @@ try {
     await backend.send(leaderId, pauseProbe);
     await waitFor('read-only Leader turn reaches the provider', () => pauseTurn?.held === true);
     const mode = runtime.snapshot(sessionId).sessionMode;
-    assert(mode?.mode === 'goal');
+    assert(mode?.mode === 'ltcook-goal');
     await runtime.execute(sessionId, user, {
       type: 'mode.set',
       mode: 'chat',
       expectedRevision: mode.revision,
     });
-    assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'goal');
+    assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'ltcook-goal');
     assert.equal((await readGoal()).status, 'pausing');
   } finally {
     pauseTurn = undefined;
     settlePauseTurn();
   }
   await waitFor(
-    'Goal paused and Chat selected at native quiescence',
+    'Goal paused and No Mode selected at native quiescence',
     async () =>
-      runtime.snapshot(sessionId).sessionMode?.mode === 'chat' &&
+      runtime.snapshot(sessionId).sessionMode?.mode === 'no-mode' &&
       (await readGoal()).status === 'paused',
   );
   assertSecondPassPending();
@@ -917,7 +917,7 @@ try {
   );
   const paused = await readGoal();
   assert.equal(paused.status, 'paused');
-  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'chat');
+  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'no-mode');
   assertSecondPassPending();
   await runtime.execute(sessionId, user, {
     type: 'goal.control',
@@ -925,7 +925,7 @@ try {
     expectedVersion: paused.version,
     action: 'resume',
   });
-  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'goal');
+  assert.equal(runtime.snapshot(sessionId).sessionMode?.mode, 'ltcook-goal');
   await backend.send(nativeIds.get('leader')!, 'FIXTURE_RETRY');
   await waitFor('first Pass completes reviewed integration and cleanup', () =>
     runtime

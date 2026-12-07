@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { SessionSnapshot } from './workflow-api/index.js';
+import { ModeRegistry } from './integrations/mode-loader.js';
 import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
@@ -322,6 +323,7 @@ async function run(): Promise<void> {
     const deployedBuild = installedRuntime
       ? await verifyDeployedBuild(appRoot, fileURLToPath(import.meta.url), receipt.fingerprint)
       : undefined;
+    const modes = ModeRegistry.load(appRoot, deployedBuild?.files);
     const buildFingerprint = deployedBuild?.fingerprint;
     const entrypointDigest = buildFingerprint
       ? undefined
@@ -630,6 +632,7 @@ async function run(): Promise<void> {
       ried,
       ...(team ? { team } : {}),
       teams,
+      modes,
       agents: backend,
       memory,
       invokeDelivery: (input, context) => deliver.invoke(input, context) as Promise<DeliverResult>,

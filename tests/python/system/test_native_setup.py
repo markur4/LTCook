@@ -85,6 +85,8 @@ def test_native_and_editable_uninstall_remove_selected_resources(
         PATH=f"{command_bin}{os.pathsep}{environment.get('PATH', '')}",
         LTCOOK_SERVICE_CONNECTION="direct",
         LTCOOK_BROWSER_ENABLED="false",
+        LTCOOK_LOCAL_INFERENCE="off",
+        LTCOOK_COLGREP_MODE="off",
     )
     installed = subprocess.run(
         [
@@ -158,6 +160,17 @@ def test_native_and_editable_uninstall_remove_selected_resources(
     assert kind == "pidfd" and isinstance(descriptor, int)
     try:
         assert not select.select([descriptor], [], [], 0)[0]
+        assert record.placement.appdata_dir is not None
+        modes = record.placement.appdata_dir / "deployment/app/modules/modes"
+        for name in ("design", "plan", "goal"):
+            package = modes / f"ltcook-{name}"
+            assert (package / "templates" / f"{name.upper()}.md").read_bytes() == (
+                ROOT
+                / "modules/modes"
+                / package.name
+                / "templates"
+                / f"{name.upper()}.md"
+            ).read_bytes()
         removed = subprocess.run(
             ["ltcook", "app", "uninstall", "--yes"],
             cwd=tmp_path,

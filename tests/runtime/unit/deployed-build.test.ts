@@ -28,6 +28,7 @@ test('verifies actual deployed assets and rejects a receipt left by a different 
     await writeFile(path.join(root, 'runtime/dist/source-revision'), `${'a'.repeat(40)}\n`);
     await expect(verifyDeployedBuild(root, path.join(root, entry), fingerprint)).resolves.toEqual({
       fingerprint,
+      files: new Set([entry, browser]),
     });
     await expect(verifyDeployedBuild(root, path.join(root, entry), '0'.repeat(64))).rejects.toThrow(
       'does not match the installation receipt',
@@ -67,6 +68,7 @@ test('returns source provenance only from the verified deployment asset', async 
     await expect(verifyDeployedBuild(root, entryPath, fingerprint)).resolves.toEqual({
       fingerprint,
       sourceRevision,
+      files: new Set([entry, provenance]),
     });
     await writeFile(provenancePath, `${'b'.repeat(40)}\n`);
     await expect(verifyDeployedBuild(root, entryPath, fingerprint)).rejects.toThrow(

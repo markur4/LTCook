@@ -1,0 +1,20 @@
+{
+  "name": "@ltcook/mode-design",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "ltcookMode": {
+    "apiVersion": 1,
+    "id": "ltcook-design",
+    "name": "LTCook-Design",
+    "guidance": "guidance.md",
+    "skills": [],
+    "templates": [
+      "templates/DESIGN.md"
+    ],
+    "actions": [
+      "continue-to-plan",
+      "finish-design"
+    ]
+  }
+}

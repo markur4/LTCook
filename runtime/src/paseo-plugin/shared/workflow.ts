@@ -1,5 +1,6 @@
 import { defineRpc, defineSubscription } from '@getpaseo/plugin';
 import { z } from 'zod';
+import { canonicalModeId, modeIdPattern } from './mode-selection.js';
 
 const pullRequestUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/;
 const commentUrl =
@@ -162,11 +163,13 @@ const WorkflowPassScopeSchema = z.array(
   }),
 );
 
-export const SessionModeSchema = z.enum(['chat', 'design', 'plan', 'goal']);
+const modeIdSchema = z.string().regex(modeIdPattern);
+export const SessionModeSchema = modeIdSchema.transform(canonicalModeId);
 export const WorkflowControlStateSchema = z.object({
   sessionId: workflowId,
   leaderAgentId: workflowId,
   sessionMode: z.object({ mode: SessionModeSchema, revision: controlVersion }),
+  modeCatalog: z.array(z.object({ id: modeIdSchema, name: workflowId })),
   nativeAccess: z
     .object({
       kind: z.enum(['read-only', 'checkout-write', 'full-access']),

@@ -590,9 +590,7 @@ def test_service_secrets_preserve_shell_values(tmp_path: Path) -> None:
 def test_initialize_uses_pending_appdata_and_keeps_extracted_bundle_alive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    import zipfile
-    from types import SimpleNamespace
-
+    from ltcook.config.app import APP_RC
     from ltcook_distr.payload.app_lifecycle import actions
 
     archive = tmp_path / "bundle.zip"
@@ -602,15 +600,54 @@ def test_initialize_uses_pending_appdata_and_keeps_extracted_bundle_alive(
     appdata.mkdir()
     owner = appdata / ".apprc-owner.json"
     owner.write_text("pending-owner", encoding="utf-8")
-    context = SimpleNamespace(
-        placement=SimpleNamespace(appdata_dir=appdata, state_dir=None)
+    config = tmp_path / "install-config"
+    config.mkdir()
+    user_dotenv = APP_RC.schema.user_dotenv_filename
+    assert user_dotenv is not None
+    (config / user_dotenv).write_text("LTCOOK_COLGREP_MODE=off\n", encoding="utf-8")
+    placement = InstallationPlacement(
+        layout=Layout(),
+        config_dir=config,
+        appdata_dir=appdata,
+        cache_dir=tmp_path / "cache",
+        state_dir=tmp_path / "state",
+        capabilities=frozenset({"config", "appdata", "cache", "state"}),
     )
+    identity = InstallationIdentity("ltcook", "ltcook", "ltcook", None, ("ltcook",))
+    context = OperationContext(tmp_path / "installation", uuid4(), uuid4(), placement)
+    record = InstallationRecord(
+        schema_version=3,
+        identity=identity,
+        command_name="ltcook",
+        generation_id=context.generation_id,
+        support_version="fixture",
+        placement=placement,
+        status="provisional",
+        operation=InstallationOperation(
+            operation_id=context.operation_id,
+            kind="install",
+            phase="running",
+            intended=InstallationTarget(
+                identity,
+                placement,
+                RuntimeSlot(
+                    uuid4(),
+                    ProjectSnapshot("1" * 64, "2" * 64, "3" * 40),
+                    RuntimeSelection("3.13"),
+                ),
+            ),
+            placement=placement,
+        ),
+    )
+    with installation_lock(context.directory):
+        write_record(context.directory, record, expected_revision=None)
     observed: dict[str, Path] = {}
 
     monkeypatch.setattr(actions.resources, "files", lambda _package: tmp_path)
 
     def prepare_runtime(bundle: Path, root: Path, *, environment: dict[str, str]):
         assert (bundle / "package.json").is_file()
+        assert environment["LTCOOK_COLGREP_MODE"] == "off"
         observed["bundle"] = bundle
         observed["appdata"] = root
 
@@ -628,6 +665,7 @@ def test_initialize_uses_pending_appdata_and_keeps_extracted_bundle_alive(
     )
 
     monkeypatch.setenv("LTCOOK_LOCAL_INFERENCE", mode)
+    monkeypatch.delenv("LTCOOK_COLGREP_MODE", raising=False)
     actions.initialize(context)
 
     assert observed["appdata"] == appdata

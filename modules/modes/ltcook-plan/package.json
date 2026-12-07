@@ -1,0 +1,19 @@
+{
+  "name": "@ltcook/mode-plan",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "ltcookMode": {
+    "apiVersion": 1,
+    "id": "ltcook-plan",
+    "name": "LTCook-Plan",
+    "guidance": "guidance.md",
+    "skills": [],
+    "templates": [
+      "templates/PLAN.md"
+    ],
+    "actions": [
+      "present-plan"
+    ]
+  }
+}

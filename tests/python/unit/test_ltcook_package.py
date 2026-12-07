@@ -13,6 +13,28 @@ from pathlib import Path
 import pytest
 
 
+def _mode_package(root: Path, mode: str) -> Path:
+    package = root / "modules/modes" / mode
+    package.mkdir(parents=True)
+    (package / "skills").mkdir()
+    (package / "skills/SKILL.md").write_text(f"{mode} skill", encoding="utf-8")
+    (package / "guidance.md").write_text(f"{mode} guidance", encoding="utf-8")
+    declaration = {
+        "name": f"@ltcook/{mode}",
+        "ltcookMode": {
+            "apiVersion": 1,
+            "id": mode,
+            "name": mode,
+            "guidance": "guidance.md",
+            "skills": ["skills/SKILL.md"],
+            "templates": [],
+            "actions": [],
+        },
+    }
+    (package / "package.json").write_text(json.dumps(declaration), encoding="utf-8")
+    return package
+
+
 def _asset_source(root: Path) -> Path:
     root.mkdir(parents=True)
     for name in ("package.json", "package-lock.json", ".node-version"):
@@ -47,13 +69,16 @@ def _asset_source(root: Path) -> Path:
         asset = root / "runtime" / entry
         asset.parent.mkdir(parents=True, exist_ok=True)
         asset.write_text("evaluation asset", encoding="utf-8")
-    for boundary in ("team-api", "guidance-api", "workflow-api"):
+    for boundary in ("team-api", "mode-api", "guidance-api", "workflow-api"):
         path = root / "runtime/dist" / boundary / "index.js"
         path.parent.mkdir()
         path.write_text("export {};", encoding="utf-8")
         source = root / "runtime/src" / boundary / "index.ts"
         source.parent.mkdir(parents=True)
         source.write_text("export {};", encoding="utf-8")
+    mode_selection = root / "runtime/src/paseo-plugin/shared/mode-selection.ts"
+    mode_selection.parent.mkdir(parents=True)
+    mode_selection.write_text("export {};", encoding="utf-8")
     (root / "runtime/src/workflow-api/commands.ts").write_text(
         "export {};", encoding="utf-8"
     )
@@ -102,6 +127,7 @@ def _asset_source(root: Path) -> Path:
         "shared/catalog.ts",
         "shared/instruction-audit.ts",
         "shared/team-catalog.ts",
+        "shared/mode-selection.ts",
         "shared/panel-snapshot.ts",
         "shared/panel-details.ts",
         "shared/view-model.ts",
@@ -131,6 +157,8 @@ def _asset_source(root: Path) -> Path:
         )
         (root / f"teams/{team}/dist/index.js").write_text(team, encoding="utf-8")
         (root / f"teams/{team}/resources/rules.md").write_text(team, encoding="utf-8")
+    for mode in ("ltcook-design", "ltcook-plan", "ltcook-goal"):
+        _mode_package(root, mode)
     (root / "containers/templates").mkdir(parents=True)
     (root / "containers/compose.yaml").write_text("services: {}", encoding="utf-8")
     (root / "containers/templates/settings.yml").write_text(
@@ -222,6 +250,51 @@ def test_bundle_includes_all_local_team_workspaces(tmp_path: Path) -> None:
     shutil.rmtree(extra / "dist")
     with pytest.raises(FileNotFoundError, match="Required production assets"):
         archive_assets(root, tmp_path / "incomplete.zip")
+
+
+def test_bundle_preserves_declared_mode_resources(tmp_path: Path) -> None:
+    from ltcook_dev.packaging.package_assets import archive_assets, validate_bundle
+
+    root = _asset_source(tmp_path / "source")
+    mode = _mode_package(root, "test-mode")
+    (mode / "scratch.md").write_text("local scratch", encoding="utf-8")
+    archive = archive_assets(root, tmp_path / "bundle.zip")
+    names = validate_bundle(archive)
+    assert "modules/modes/test-mode/skills/SKILL.md" in names
+    assert "modules/modes/test-mode/scratch.md" not in names
+    with zipfile.ZipFile(archive) as bundled:
+        assert (
+            bundled.read("modules/modes/test-mode/skills/SKILL.md")
+            == b"test-mode skill"
+        )
+    (mode / "skills/SKILL.md").unlink()
+    with pytest.raises(FileNotFoundError, match="test-mode/skills/SKILL.md"):
+        archive_assets(root, tmp_path / "incomplete.zip")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("apiVersion", 2, "Unsupported Mode apiVersion 2"),
+        ("guidance", ".cache/guidance.md", r"Invalid Mode resource path: '\.cache/"),
+    ],
+)
+def test_bundle_rejects_incompatible_mode_declarations(
+    tmp_path: Path, field: str, value: int | str, message: str
+) -> None:
+    from ltcook_dev.packaging.package_assets import archive_assets
+
+    root = _asset_source(tmp_path / "source")
+    package = _mode_package(root, "test-mode")
+    (package / ".cache").mkdir()
+    (package / ".cache/guidance.md").write_text("Fixture guidance", encoding="utf-8")
+    declaration = package / "package.json"
+    manifest = json.loads(declaration.read_text(encoding="utf-8"))
+    manifest["ltcookMode"][field] = value
+    declaration.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        archive_assets(root, tmp_path / "invalid.zip")
 
 
 def test_rebuild_replaces_owned_generated_output_with_current_assets(

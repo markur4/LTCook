@@ -1,3 +1,4 @@
+import { canonicalModeId } from '../../../runtime/src/mode-api/index.js';
 import { ProjectTrustStore } from '@earendil-works/pi-coding-agent';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -313,7 +314,7 @@ const provider = createServer(async (request, response) => {
         input.messages.filter(({ role }: { role: string }) => role === 'system'),
       );
       assert.match(instructions, /Native Pi No Team project guidance/);
-      assert.match(instructions, /LTCook Session Mode: chat/);
+      assert.match(instructions, /LTCook Session Mode: no-mode/);
       assert(
         input.tools?.some(
           ({ function: tool }: { function?: { name: string } }) => tool?.name === 'ltcook_team',
@@ -393,7 +394,12 @@ const provider = createServer(async (request, response) => {
       );
     }
     if (codex)
-      assert(instructions.includes(`LTCook Session Mode: ${expectedCodexMode ?? 'chat'}.`), marker);
+      assert(
+        instructions.includes(
+          `LTCook Session Mode: ${canonicalModeId(expectedCodexMode ?? 'chat')}.`,
+        ),
+        marker,
+      );
     if (marker === 'call_codex_fresh')
       assert.doesNotMatch(instructions, /\[Default(?: Minimal)? · rules\//);
     if (codex && marker.startsWith('call_codex_team_')) {

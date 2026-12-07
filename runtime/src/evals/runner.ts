@@ -245,7 +245,7 @@ async function runSandboxedTask(
     '/etc/ssl',
   ])
     if (existsSync(file)) args.push('--ro-bind', file, file);
-  for (const directory of ['runtime', 'teams', 'node_modules']) {
+  for (const directory of ['runtime', 'teams', 'modules/modes', 'node_modules']) {
     const source = path.join(job.appRoot, directory);
     if (existsSync(source)) args.push('--ro-bind', source, source);
   }
