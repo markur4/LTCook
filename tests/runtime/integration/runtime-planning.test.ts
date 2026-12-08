@@ -1474,6 +1474,17 @@ describe('authoritative planning workflow', () => {
           type: 'planning.show',
           planId: plan.id,
         })) as typeof f.plan;
+        const event = {
+          type: 'plan.presented',
+          id: shown.presentationId!,
+          planId: shown.id,
+          revision: shown.revision!,
+        } as const;
+        expect(f.runtime.workflowFollowUpSource(id, event)?.binding).toMatchObject({
+          scopeId: preparing.scopeId,
+          worktreeIncarnation: preparing.worktreeIncarnation,
+          phase: 'preparation',
+        });
         const approved = (await f.runtime.execute(id, user, {
           ...approval(f),
           ...(goal && {
@@ -1500,6 +1511,11 @@ describe('authoritative planning workflow', () => {
           markdown: `${reviewedFixturePlan}\nRepositories in scope: fixture-1, fixture-2.\n`,
           revision: approved.revision,
           requirePrivateRepository: true,
+        });
+        expect(f.runtime.workflowFollowUpSource(id, event)?.binding).toMatchObject({
+          scopeId: preparing.scopeId,
+          worktreeIncarnation: preparing.worktreeIncarnation,
+          phase: 'execution',
         });
         expect(
           f.runtime.delivery.deliverPublicationDocument(secondary, readPlan, signal),

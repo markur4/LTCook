@@ -235,12 +235,19 @@ test('a feature request reconciles a lost response by its stable issue marker ac
   const id = 'a'.repeat(64);
   const body = `<!-- ltcook-feature-request:${id} -->\n\n# Frozen Design\n`;
   const request = { id, title: 'Add managed workflow', markdown: '# Frozen Design\n' };
-  const observed = ok(
-    JSON.stringify([[{ number: 8, body, pull_request: {} }], [{ number: 9, body }]]),
-  );
+  const observed = ok('[]\n[9]\n[]\n');
+  let payload: string | undefined;
+  let sent: unknown;
   const { service, calls, mutations } = backend([
-    ['issues?state=all', ok('[[]]')],
-    ['issues --method POST', new Error('lost response')],
+    ['issues?state=all', ok('[]\n')],
+    [
+      'issues --method POST',
+      async ({ args }) => {
+        payload = args[args.indexOf('--input') + 1];
+        if (payload) sent = JSON.parse(await readFile(payload, 'utf8'));
+        throw new Error('lost response');
+      },
+    ],
     ['issues?state=all', observed],
     ['issues?state=all', observed],
   ]);
@@ -248,8 +255,34 @@ test('a feature request reconciles a lost response by its stable issue marker ac
   expect(await service.featureRequest(scope, request)).toEqual(receipt);
   expect(await service.featureRequest(scope, request)).toEqual(receipt);
   expect(calls[0]?.args).toContain('--paginate');
-  expect(calls[1]?.args).toContain(`body=${body}`);
+  expect(calls[0]?.args.at(-1)).toContain(id);
+  expect(calls[1]?.args).toContain('--input');
+  expect(calls[1]?.args.join(' ')).not.toContain('Frozen Design');
+  expect(sent).toEqual({ title: request.title, body });
+  await expect(readFile(payload!, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   expect(mutations).toEqual(['publish']);
+});
+
+test('workflow draft creation preserves an existing title and rejects a ready pull request', async () => {
+  const request = { title: 'Desired title', operationId: 'draft-1', preserveDraft: true };
+  const existing = backend([
+    ['ls-remote', at(head)],
+    ['pr list', ok(JSON.stringify([draft]))],
+  ]);
+  expect(await existing.service.pr(scope, head, request)).toMatchObject({
+    status: 'success',
+    pullRequest: draft.number,
+  });
+  expect(existing.mutations).toEqual([]);
+  const ready = backend([
+    ['ls-remote', at(head)],
+    ['pr list', ok(JSON.stringify([{ ...draft, isDraft: false }]))],
+  ]);
+  expect(await ready.service.pr(scope, head, request)).toMatchObject({
+    status: 'blocked',
+    code: 'REMOTE_PR_CHANGED',
+  });
+  expect(ready.mutations).toEqual([]);
 });
 
 test('reuses managed comment evidence without rewriting an existing PR body', async () => {

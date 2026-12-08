@@ -51,6 +51,7 @@ interface PullRequestRequest {
   body?: string;
   comment?: string;
   operationId: string;
+  preserveDraft?: boolean;
 }
 
 export type DeliverRemoteMutation = 'push' | 'pr' | 'fetch' | 'integrate' | 'cleanup' | 'publish';
@@ -249,6 +250,36 @@ export function createDeliverRemote(options: RemoteOptions) {
     `repos/${repositoryName(scope)}${endpoint ? `/${endpoint}` : ''}`,
   ];
 
+  async function projectedPages(scope: DeliverRemoteScope, endpoint: string, filter: string) {
+    const reply = await invoke(
+      scope,
+      'gh',
+      [...repoApi(scope, endpoint), '--paginate', '--jq', `(${filter}) | tojson`],
+      scope.env,
+      2 * 1024 * 1024,
+    );
+    if (reply.code !== 0) throw new Error('GitHub pagination failed.');
+    return reply.stdout
+      .trim()
+      .split('\n')
+      .flatMap((page) => {
+        const rows: unknown = JSON.parse(page);
+        if (!Array.isArray(rows)) throw new Error('GitHub returned an incomplete page.');
+        return rows;
+      });
+  }
+
+  async function withPublicationPayload<T>(data: unknown, send: (file: string) => Promise<T>) {
+    const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-deliver-'));
+    try {
+      const payload = path.join(directory, 'publication.json');
+      await writeFile(payload, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
+      return await send(payload);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
   async function remoteRef(scope: DeliverRemoteScope, branch: string) {
     const expected = ref(branch);
     const reply = await invoke(scope, 'git', [
@@ -348,40 +379,34 @@ export function createDeliverRemote(options: RemoteOptions) {
       return blocked('REMOTE_ISSUE_INVALID_REQUEST');
     const marker = `<!-- ltcook-feature-request:${request.id} -->`;
     const observe = async () => {
-      const item = z.object({
-        number: z.number().int().positive(),
-        body: z.string().nullable(),
-        pull_request: z.unknown().optional(),
-      });
-      const pages = z
-        .array(z.array(item))
+      const matches = z
+        .array(z.number().int().positive())
         .parse(
-          await json(scope, [
-            ...repoApi(scope, 'issues?state=all&per_page=100'),
-            '--paginate',
-            '--slurp',
-          ]),
+          await projectedPages(
+            scope,
+            'issues?state=all&per_page=100',
+            `[.[] | select(.pull_request == null and ((.body // "") | split("\\n") | map(rtrimstr("\\r")) | index(${JSON.stringify(marker)}))) | .number]`,
+          ),
         );
-      const matches = pages
-        .flat()
-        .filter(({ body, pull_request }) => !pull_request && body?.split(/\r?\n/).includes(marker));
       if (matches.length > 1) throw new Error('The publication marker identifies several issues.');
       return matches[0]
-        ? `https://github.com/${repositoryName(scope)}/issues/${matches[0].number}`
+        ? `https://github.com/${repositoryName(scope)}/issues/${matches[0]}`
         : undefined;
     };
     const existing = await observe().catch(() => null);
     if (existing === null) return unknown('REMOTE_ISSUE_LOOKUP_UNAVAILABLE');
     if (existing) return { status: 'success', url: existing };
-    await mutate(scope, 'publish', 'gh', [
-      ...repoApi(scope, 'issues'),
-      '--method',
-      'POST',
-      '-f',
-      `title=${request.title}`,
-      '-f',
-      `body=${marker}\n\n${request.markdown}`,
-    ]);
+    await withPublicationPayload(
+      { title: request.title, body: `${marker}\n\n${request.markdown}` },
+      (file) =>
+        mutate(scope, 'publish', 'gh', [
+          ...repoApi(scope, 'issues'),
+          '--method',
+          'POST',
+          '--input',
+          file,
+        ]),
+    );
     const url = await observe().catch(() => undefined);
     return url ? { status: 'success', url } : unknown('REMOTE_ISSUE_CREATION_UNCONFIRMED');
   }
@@ -439,8 +464,11 @@ export function createDeliverRemote(options: RemoteOptions) {
       if (operationId !== undefined && !/^[\w-]{1,120}$/.test(operationId))
         return blocked('REMOTE_PR_INVALID_REQUEST');
       const pr = await readPullRequest(scope);
-      if (!pr || pr.headRefOid !== head || pr.state !== 'OPEN')
-        return blocked('REMOTE_PR_NOT_OBSERVED');
+      if (!pr)
+        return (await verifyHead(scope, head)) === head
+          ? blocked('REMOTE_PR_ABSENT_AT_CONFIRMED_HEAD')
+          : blocked('REMOTE_PR_HEAD_UNCONFIRMED');
+      if (pr.headRefOid !== head || pr.state !== 'OPEN') return blocked('REMOTE_PR_NOT_OBSERVED');
       const result = describe(pr);
       if (
         operationId &&
@@ -537,7 +565,7 @@ export function createDeliverRemote(options: RemoteOptions) {
     head: string,
     request: PullRequestRequest,
   ): Promise<DeliverRemoteResult> {
-    const { title, body, comment, operationId } = request;
+    const { title, body, comment, operationId, preserveDraft } = request;
     if (
       !/^[\w-]{1,120}$/.test(operationId) ||
       (title !== undefined && (!title.trim() || title.length > 256 || /[\r\n\0]/.test(title))) ||
@@ -577,9 +605,13 @@ export function createDeliverRemote(options: RemoteOptions) {
       if (!existing) return unknown('REMOTE_PR_CREATION_UNCONFIRMED');
     }
     const result = describe(existing);
-    if (existing.headRefOid !== head || existing.state !== 'OPEN')
+    if (
+      existing.headRefOid !== head ||
+      existing.state !== 'OPEN' ||
+      (preserveDraft && !existing.isDraft)
+    )
       return { ...result, ...blocked('REMOTE_PR_CHANGED') };
-    const needsTitleChange = title !== undefined && title !== existing.title;
+    const needsTitleChange = !preserveDraft && title !== undefined && title !== existing.title;
     const managedComment = needsTitleChange
       ? `Requested pull request title: ${title}${comment ? `\n\n${comment}` : ''}`
       : comment;
@@ -680,30 +712,7 @@ export function createDeliverRemote(options: RemoteOptions) {
             await options.acknowledgePublication?.(scope, state);
           },
           read: (endpoint) => json(scope, repoApi(scope, endpoint)),
-          async pages(endpoint, filter) {
-            // > Keep unrelated comments out of the transport output budget.
-            const reply = await invoke(
-              scope,
-              'gh',
-              [
-                ...repoApi(scope, `${endpoint}?per_page=100`),
-                '--paginate',
-                '--jq',
-                `(${filter}) | tojson`,
-              ],
-              scope.env,
-              2 * 1024 * 1024,
-            );
-            if (reply.code !== 0) throw new Error('GitHub pagination failed.');
-            return reply.stdout
-              .trim()
-              .split('\n')
-              .flatMap((page) => {
-                const rows: unknown = JSON.parse(page);
-                if (!Array.isArray(rows)) throw new Error('GitHub returned an incomplete page.');
-                return rows;
-              });
-          },
+          pages: (endpoint, filter) => projectedPages(scope, `${endpoint}?per_page=100`, filter),
           async write(endpoint, method, data, state) {
             const args = [...repoApi(scope, endpoint), '--method', method];
             const send = async (input: string[]) => {
@@ -712,14 +721,7 @@ export function createDeliverRemote(options: RemoteOptions) {
               if (reply?.code === 0 && reply.stdout) return JSON.parse(reply.stdout) as unknown;
             };
             if (!data) return send(args);
-            const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-deliver-'));
-            try {
-              const payload = path.join(directory, 'publication.json');
-              await writeFile(payload, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
-              return await send([...args, '--input', payload]);
-            } finally {
-              await rm(directory, { recursive: true, force: true });
-            }
+            return withPublicationPayload(data, (file) => send([...args, '--input', file]));
           },
           pullRequest: () => readPullRequest(scope),
         },

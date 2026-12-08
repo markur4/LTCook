@@ -39,7 +39,12 @@ interface WorkflowPublicationDependencies {
     binding: Pick<DeliverBinding, 'sessionId' | 'passId' | 'scopeId'>,
   ): readonly DeliverRecord[];
   profileOwnsPlanPublication(binding: DeliverBinding): boolean;
-  designIssue(sessionId: string, planId: string, repository: string): string | undefined;
+  designIssue(
+    sessionId: string,
+    planId: string,
+    repository: string,
+    targetBranch: string,
+  ): string | undefined;
   writeDeliveryTasks(binding: DeliverBinding): void;
   emit(event: RuntimeEvent): void;
 }
@@ -252,7 +257,12 @@ export class WorkflowPublication {
         title,
         state,
         siblings,
-        this.dependencies.designIssue(sessionId, plan.id, binding.remoteRepository),
+        this.dependencies.designIssue(
+          sessionId,
+          plan.id,
+          binding.remoteRepository,
+          binding.targetBranch,
+        ),
       ),
     });
     if (
@@ -276,7 +286,12 @@ export class WorkflowPublication {
           anchorPublication,
           [...known, state.url],
           primary?.remoteRepository &&
-            this.dependencies.designIssue(sessionId, plan.id, primary.remoteRepository),
+            this.dependencies.designIssue(
+              sessionId,
+              plan.id,
+              primary.remoteRepository,
+              primary.intent.targetBranch,
+            ),
         ),
         deliveryScopeId: anchorScope,
       });

@@ -27,6 +27,7 @@ export interface WorkflowPublicationTarget {
   branch: string;
   visibility: 'private' | 'public';
   scopeId: string;
+  checkoutIncarnation?: string;
   source: string;
 }
 export interface WorkflowFollowUpSource {
@@ -82,6 +83,7 @@ function destination({ repository, targetBranch, branch }: WorkflowPublicationTa
 
 export class WorkflowFollowUps {
   private readonly processing = new Map<string, boolean>();
+  private readonly publishingPlans = new Map<string, string>();
   private readonly shutdown = new AbortController();
   constructor(
     private readonly store: CoordinationStore,
@@ -99,12 +101,22 @@ export class WorkflowFollowUps {
     return this.store.records(sessionId, publicationRecords);
   }
 
-  designIssue(sessionId: string, planId: string, repository: string): string | undefined {
+  isPublishingPlan(sessionId: string, planId: string): boolean {
+    return this.publishingPlans.get(sessionId) === planId;
+  }
+
+  designIssue(
+    sessionId: string,
+    planId: string,
+    repository: string,
+    targetBranch: string,
+  ): string | undefined {
     return this.project(sessionId).findLast(
       (item) =>
         item.event.type === 'design.finished' &&
         item.event.planId === planId &&
         item.target?.repository.toLowerCase() === repository.toLowerCase() &&
+        item.target.targetBranch === targetBranch &&
         item.status === 'published',
     )?.url;
   }
@@ -218,6 +230,13 @@ export class WorkflowFollowUps {
         event.type === 'design.finished'
           ? 'Publish the completed Design as a feature-request issue'
           : 'Publish the complete presented Plan to a draft pull request';
+      const [sourceKind, sourceRevision] = target.source.split(':');
+      const consequence =
+        event.type === 'design.finished'
+          ? 'Create a feature-request issue containing the frozen Design.'
+          : sourceKind === 'design'
+            ? `Commit the eligible Design snapshot if needed, push it to the work branch, and publish the frozen Plan on its draft pull request. Design snapshot \`${sourceRevision}\`.`
+            : `Push the scoped work branch at \`${sourceRevision ?? target.source}\` and publish the frozen Plan on its draft pull request.`;
       if (!previous) this.save(sessionId, record);
       const question = questionId
         ? this.questions.get(sessionId, questionId)
@@ -233,7 +252,7 @@ export class WorkflowFollowUps {
               whyNow: 'The workflow event is confirmed and the destination has been verified.',
               blocking: false,
               options: [
-                { id: 'publish', label: 'Publish', consequence: action },
+                { id: 'publish', label: 'Publish', consequence },
                 {
                   id: 'decline-publication',
                   label: 'Keep local',
@@ -254,14 +273,21 @@ export class WorkflowFollowUps {
       }
     }
     signal.throwIfAborted();
+    this.publishingPlans.set(sessionId, event.planId);
     this.save(sessionId, { ...record, questionId, status: 'publishing' });
-    const priorIssueUrl = this.designIssue(sessionId, event.planId, target.repository);
+    const priorIssueUrl = this.designIssue(
+      sessionId,
+      event.planId,
+      target.repository,
+      target.targetBranch,
+    );
     const result = await this.ports
       .publish(sessionId, { ...record, questionId }, priorIssueUrl, signal)
       .catch(() => ({
         kind: 'uncertain' as const,
         reason: 'The remote effect could not be confirmed.',
-      }));
+      }))
+      .finally(() => this.publishingPlans.delete(sessionId));
     if (this.shutdown.signal.aborted) return;
     this.save(
       sessionId,

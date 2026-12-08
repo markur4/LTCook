@@ -122,7 +122,14 @@ export class ManagedDelivery {
         (action !== 'abandon' && !deliverRetiredActions.has(action) && !scopedPreparation)
       )
         throw new Error('Selecting a delivery scope requires coordinator publication authority.');
-      const binding = this.selectedDelivery(session, nativeAgentId, action, selection, mutation);
+      const binding = this.selectedDelivery(
+        session,
+        nativeAgentId,
+        action,
+        selection,
+        mutation,
+        scopedPreparation,
+      );
       if (scopedPreparation && (action === 'commit' || action === 'push') && mutation) {
         if (!mutation.paths?.length || mutation.paths.some((file) => !followUpPaths.has(file)))
           throw new Error('Publication may use only the confirmed repository paths.');
@@ -372,12 +379,15 @@ export class ManagedDelivery {
     action: DeliverAction,
     selection: string,
     mutation?: DeliverMutation,
+    followUp = false,
   ): DeliverBinding {
     const records = this.checkouts
       .records(session.id)
       .filter((record) => (record.deliveryScopeId ?? record.id) === selection);
     const checkout = records.find((record) => !record.id.startsWith('preparation:')) ?? records[0];
     if (!checkout?.passId) throw new Error('Unknown registered delivery scope.');
+    if (followUp && checkout.state !== 'ready')
+      throw new Error('The publication checkout is unavailable.');
     const plan = checkout.id.startsWith('preparation:')
       ? this.planning
           .list(session.id)
@@ -408,6 +418,7 @@ export class ManagedDelivery {
         !preparation &&
         !recoveringPreparation &&
         !delivered &&
+        !(followUp && plan.stage === 'approved') &&
         !this.activePublicationScope(session.id, checkout))
     )
       throw new Error('The publication scope is not active or retained.');
@@ -534,11 +545,16 @@ export class ManagedDelivery {
     return [...new Set(records.map((record) => record.deliveryScopeId ?? record.id))];
   }
 
-  pendingOperationForScopes(sessionId: string, scopeIds: ReadonlySet<string>) {
+  pendingOperationForScopes(
+    sessionId: string,
+    scopeIds: ReadonlySet<string>,
+    includeUserFollowUps = true,
+  ) {
     return this.store
       .records<DeliverRecord>(sessionId, deliverRecords)
       .find(
         (record) =>
+          (includeUserFollowUps || !record.followUpId) &&
           scopeIds.has(record.scopeId ?? record.passId) &&
           (record.outcome.status === 'pending' || record.outcome.status === 'unknown'),
       );

@@ -592,8 +592,8 @@ export class RuntimeController implements RuntimeControllerContract {
             branch,
           }),
         ),
-      designIssue: (sessionId, planId, repository) =>
-        this.followUps?.designIssue(sessionId, planId, repository),
+      designIssue: (sessionId, planId, repository, targetBranch) =>
+        this.followUps?.designIssue(sessionId, planId, repository, targetBranch),
       writeDeliveryTasks: (binding) => this.delivery.writeDeliveryTasks(binding),
       emit: (event) => this.emit(event),
     });
@@ -2135,7 +2135,8 @@ Task to register: ${input.description}`,
         .filter(({ passId }) => passId && plan.passIds?.includes(passId))
         .map((checkout) => checkout.deliveryScopeId ?? checkout.id),
     ]);
-    return this.delivery.pendingOperationForScopes(goal.sessionId, scopeIds);
+    // User publication has its own receipt and resumes under its own approval.
+    return this.delivery.pendingOperationForScopes(goal.sessionId, scopeIds, false);
   }
 
   private async controlGoal(
@@ -2240,11 +2241,16 @@ Task to register: ${input.description}`,
           this.emit({ type: 'workflow.goal.changed', sessionId: session.id });
         return;
       }
-      if ((await this.goalIsIdle(goal, plan)) && (await this.modeLeaderIsIdle(session))) {
+      if (
+        !this.followUps?.isPublishingPlan(session.id, plan.id) &&
+        (await this.goalIsIdle(goal, plan)) &&
+        (await this.modeLeaderIsIdle(session))
+      ) {
         const current = this.goals.active(session.id);
         if (
           current?.id !== goal.id ||
           current.version !== goal.version ||
+          this.followUps?.isPublishingPlan(session.id, plan.id) ||
           this.outstandingGoalDelivery(goal, plan)
         )
           return;
@@ -4320,6 +4326,11 @@ Task to register: ${input.description}`,
   private emit(event: RuntimeEvent): void {
     this.onEvent(event);
     if (
+      event.type === 'workflow.follow-up.changed' &&
+      this.goals.active(event.sessionId)?.status === 'pausing'
+    )
+      this.scheduler.wake(this.session(event.sessionId));
+    if (
       [
         'plan.presented',
         'design.finished',
@@ -4383,14 +4394,38 @@ Task to register: ${input.description}`,
     const session = this.session(sessionId);
     const agentId = this.members.leaderBinding(session)?.nativeAgentId;
     const records = this.checkouts.records(sessionId);
-    const checkout = records.find(
-      ({ id, state }) => id === this.checkouts.preparationCheckoutId(plan.id) && state === 'ready',
+    const preparation = records.find(
+      ({ id }) => id === this.checkouts.preparationCheckoutId(plan.id),
     );
-    const scopeId = checkout?.deliveryScopeId ?? checkout?.id;
+    const scopeId = preparation?.deliveryScopeId ?? preparation?.id;
+    const checkout =
+      preparation?.state === 'ready'
+        ? preparation
+        : records.find(
+            (record) =>
+              plan.stage === 'approved' &&
+              record.state === 'ready' &&
+              record.deliveryScopeId === scopeId &&
+              record.incarnation === preparation?.incarnation &&
+              record.intent.path === preparation?.intent.path &&
+              Boolean(
+                record.passId &&
+                this.checkouts.executionPlan(sessionId, record.passId)?.id === plan.id,
+              ),
+          );
     let binding: DeliverBinding | undefined;
-    if (agentId && scopeId) {
+    if (agentId && scopeId && checkout?.incarnation) {
       try {
-        binding = this.delivery.deliverBinding(sessionId, agentId, 'status', undefined, scopeId);
+        const selected = this.delivery.deliverBinding(
+          sessionId,
+          agentId,
+          'status',
+          undefined,
+          scopeId,
+          new Set(),
+        );
+        if (selected.worktreeIncarnation === checkout.incarnation && selected.planId === plan.id)
+          binding = selected;
       } catch {
         // A retained but unavailable preparation cannot authorize a remote write.
       }
@@ -4445,7 +4480,11 @@ Task to register: ${input.description}`,
   ) {
     const source = this.verifyWorkflowFollowUpPublication(sessionId, record);
     const { binding, paths } = source;
-    if (!binding?.scopeId || binding.scopeId !== record.target?.scopeId)
+    if (
+      !binding?.scopeId ||
+      binding.scopeId !== record.target?.scopeId ||
+      binding.worktreeIncarnation !== record.target?.checkoutIncarnation
+    )
       throw new Error('The publication checkout is unavailable.');
     return {
       ...this.delivery.deliverBinding(
