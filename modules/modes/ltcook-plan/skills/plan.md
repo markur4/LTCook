@@ -104,8 +104,10 @@ and completion criteria. Manage a Task within its existing Pass and checkout.
 
 If the proposed scope changes materially before presentation, update the tree
 and resolve the changed scope. Explain minor estimate adjustments with the
-Plan. Present the complete revision for approval of the included Passes. In a
-managed session, present a fresh revision if the contents, scope or binding
+Plan. Use line estimates only to communicate expected scope. Judge completed
+work against the agreed outcomes and acceptance criteria. Present the complete
+revision for approval of the included Passes. In a managed session, present a
+fresh revision if the contents, scope or binding
 change before approval. Preserve the approved revision, track delivery in the
 active checklist, and use the accepted scope to advance eligible work.
 
