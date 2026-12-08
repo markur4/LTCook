@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,12 +6,18 @@ import path from 'node:path';
 import { expect, test } from 'bun:test';
 import defaultTeam from '@ltcook/team-default-minimal';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
-import type { WorkflowFollowUpPorts } from '../../../runtime/src/core/workflow-follow-ups.js';
+import type {
+  WorkflowFollowUpPorts,
+  WorkflowFollowUpSource,
+} from '../../../runtime/src/core/workflow-follow-ups.js';
 import {
   hasStandingWorkflowGrant,
   loadUserWorkflowProfile,
   type UserWorkflowProfile,
 } from '../../../runtime/src/integrations/user-workflow-profile.js';
+import { createUserWorkflowPublication } from '../../../runtime/src/integrations/workflow-follow-up-delivery.js';
+import { createDeliverRemote } from '../../../runtime/src/operations/deliver-remote.js';
+import type { DeliverBinding } from '../../../runtime/src/operations/deliver-service.js';
 import type { PlanningRecord } from '../../../runtime/src/workflow-api/index.js';
 import { FakeAgents } from './runtime-fixtures.js';
 import {
@@ -34,6 +41,150 @@ const subscription = {
   repository: target.repository,
   targetBranch: target.targetBranch,
 } as const;
+
+test('Plan publication only admits scoped history above a confirmed GitHub target base', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'ltcook-publication-history-'));
+  const git = (...args: string[]) =>
+    execFileSync('git', args, {
+      cwd: directory,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  const commit = (title: string) =>
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--no-gpg-sign',
+      '-m',
+      title,
+    );
+  try {
+    git('init', '-b', 'main');
+    git('remote', 'add', 'origin', 'https://github.com/owner/repo.git');
+    writeFileSync(path.join(directory, 'old.ts'), 'export const value = 1;\n');
+    git('add', 'old.ts');
+    commit('Public starting revision');
+    const publicBase = git('rev-parse', 'HEAD');
+    let remoteTarget = publicBase;
+    git('switch', '-c', target.branch);
+    const workingPlan = 'agents/draft-pr/PLAN.md';
+    mkdirSync(path.join(directory, 'agents/draft-pr'), { recursive: true });
+    writeFileSync(path.join(directory, workingPlan), '# Working Plan stays local\n');
+    git('add', workingPlan);
+    commit('Local starting revision');
+    const localBase = git('rev-parse', 'HEAD');
+    git('mv', 'old.ts', 'new.ts');
+    commit('Move the planned file');
+    const binding: DeliverBinding = {
+      sessionId,
+      agentId: 'owner',
+      passId: 'preparation',
+      taskId: 'prepare',
+      scopeId: 'review',
+      planId: 'plan',
+      repositoryIdentity: 'fixture',
+      remoteRepository: target.repository,
+      gitDirectory: git('rev-parse', '--absolute-git-dir'),
+      repositoryRoot: directory,
+      worktree: directory,
+      worktreeIncarnation: 'worktree',
+      baseRevision: localBase,
+      branch: target.branch,
+      targetBranch: target.targetBranch,
+    };
+    const source: WorkflowFollowUpSource = {
+      title: 'Prepared change',
+      markdown: '# Presented Plan\n',
+      roots: [directory],
+      binding,
+      paths: new Set(['old.ts', 'new.ts', workingPlan]),
+    };
+    const event = {
+      type: 'plan.presented',
+      id: 'presentation',
+      planId: 'plan',
+      revision: 'plan-1',
+    } as const;
+    let pushes = 0;
+    const publisher = createUserWorkflowPublication(
+      { guidance: [], subscriptions: [{ ...subscription, event: event.type }], standingGrants: [] },
+      () => ({
+        workflowFollowUpSource: () => source,
+        verifyWorkflowFollowUpPublication: () => source,
+        bindFollowUpDelivery: () => binding,
+        delivery: { assertPublishableMarkdown() {}, deliverJournal: () => [] },
+      }),
+      {
+        async invokeFollowUp(input, context, authorize) {
+          expect(input.action).toBe('push');
+          remoteTarget = '0'.repeat(40);
+          await authorize(context, 'push', binding, {
+            step: 'push',
+            head: git('rev-parse', 'HEAD'),
+          });
+          pushes++;
+          return { status: 'success' };
+        },
+      },
+      directory,
+      () =>
+        createDeliverRemote({
+          beforeMutation() {
+            throw new Error('The publication fixture cannot mutate GitHub.');
+          },
+          async run({ args }) {
+            const output = (stdout: string, code = 0) => ({ code, stdout, stderr: '' });
+            if (args.includes('repos/owner/repo')) return output('{"private":true}');
+            if (args.includes('list')) return output('[]');
+            if (args.includes('ls-remote')) {
+              const ref = args.at(-1);
+              return ref === 'refs/heads/main'
+                ? output(`${remoteTarget}\t${ref}\n`)
+                : output('', 2);
+            }
+            throw new Error('Unexpected mocked remote command.');
+          },
+        }),
+    );
+    const signal = AbortSignal.timeout(10_000);
+    const targets = () => publisher.targets(sessionId, event, signal);
+    expect(await targets()).toEqual({
+      reason: 'Confirm the work branch starting revision on the GitHub target branch.',
+    });
+
+    binding.baseRevision = publicBase;
+    expect(await targets()).toEqual({
+      reason: 'No verified work-branch diff or eligible Design snapshot is available.',
+    });
+
+    binding.branch = 'review/clean-move';
+    git('switch', '-c', binding.branch, 'main');
+    git('mv', 'old.ts', 'new.ts');
+    commit('Move the planned file on the public base');
+    const allowed = await targets();
+    expect(allowed).toMatchObject([{ source: `git:${git('rev-parse', 'HEAD')}` }]);
+    if (!Array.isArray(allowed) || !allowed[0]) throw new Error('Expected a verified destination');
+    await expect(
+      publisher.publish(
+        sessionId,
+        {
+          id: 'approved-publication',
+          event,
+          status: 'publishing',
+          target: allowed[0],
+        },
+        undefined,
+        signal,
+      ),
+    ).rejects.toThrow('Confirm the work branch starting revision');
+    expect(pushes).toBe(0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 async function eventually(fn: () => boolean) {
   const end = Date.now() + 2000;

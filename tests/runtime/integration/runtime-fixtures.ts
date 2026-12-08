@@ -163,6 +163,7 @@ export async function acceptFixtureScope(
   sessionId: string,
   plan: PlanningRecord,
   roots: string[] = [],
+  changes: PreparationScope['changes'] = [],
 ) {
   if (!plan.scopeRequired) return;
   const user = { kind: 'user' } as const;
@@ -185,8 +186,10 @@ export async function acceptFixtureScope(
       ...(distinctRoots.some((root) => root !== workspace) && {
         repositories: distinctRoots.map((root, index) => ({ name: `fixture-${index + 1}`, root })),
       }),
-      changes: [],
-      simplification: 'The fixture needs no source edits during preparation.',
+      changes,
+      simplification: changes.length
+        ? 'The fixture needs only the requested scope changes.'
+        : 'The fixture needs no source edits during preparation.',
     },
   })) as PreparationScope;
   const question = runtime

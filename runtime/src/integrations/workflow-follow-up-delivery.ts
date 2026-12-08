@@ -21,9 +21,11 @@ import {
 import { subscribedToWorkflowEvent, type UserWorkflowProfile } from './user-workflow-profile.js';
 import { createDeliverTransport } from './deliver-transport.js';
 
-const designFile = 'agents/draft-pr/DESIGN.md';
+const preparationDirectory = 'agents/draft-pr';
+const designFile = `${preparationDirectory}/DESIGN.md`;
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const unavailableDiff = 'No verified work-branch diff or eligible Design snapshot is available.';
+const unavailableBase = 'Confirm the work branch starting revision on the GitHub target branch.';
 const localGit = createDeliverGit(runDeliverCommand);
 
 async function git(cwd: string, args: string[], signal: AbortSignal) {
@@ -91,7 +93,15 @@ async function branchSource(
       revision,
     ),
   ]);
-  if (changes.code || history.some((file) => !source.paths.has(file))) return;
+  if (
+    changes.code ||
+    history.some(
+      (file) =>
+        !source.paths.has(file) ||
+        (file.startsWith(`${preparationDirectory}/`) && file !== designFile),
+    )
+  )
+    return;
   const files = changes.stdout.split('\0').filter(Boolean);
   if (!files.length) return;
   let finalDesign: string | undefined;
@@ -202,14 +212,38 @@ async function sourceBranch(root: string, source: WorkflowFollowUpSource, signal
   return result.code === 0 ? result.stdout.trim() : undefined;
 }
 
+async function targetContainsBase(
+  binding: DeliverBinding,
+  targetHead: string | undefined,
+  signal: AbortSignal,
+) {
+  if (!targetHead || !oid.test(targetHead) || !oid.test(binding.baseRevision)) return false;
+  const result = await git(
+    binding.worktree,
+    ['merge-base', '--is-ancestor', binding.baseRevision, targetHead],
+    signal,
+  );
+  return result.code === 0;
+}
+
+type PublicationRuntime = Pick<
+  RuntimeController,
+  'workflowFollowUpSource' | 'verifyWorkflowFollowUpPublication' | 'bindFollowUpDelivery'
+> & {
+  delivery: Pick<RuntimeController['delivery'], 'assertPublishableMarkdown' | 'deliverJournal'>;
+};
+
 export function createUserWorkflowPublication(
   profile: UserWorkflowProfile,
-  runtime: () => RuntimeController,
-  deliver: ReturnType<typeof managedDeliverTool>,
+  runtime: () => PublicationRuntime,
+  deliver: Pick<ReturnType<typeof managedDeliverTool>, 'invokeFollowUp'>,
   stateDirectory: string,
+  openRemote = remote,
 ): Pick<WorkflowFollowUpPorts, 'targets' | 'publish'> {
+  const githubAt = (scope: DeliverRemoteScope, prepare?: () => void | Promise<void>) =>
+    openRemote(scope, stateDirectory, prepare);
   const visibility = async (definition: DeliverRemoteScope) => {
-    const result = await remote(definition, stateDirectory).repositoryVisibility(definition);
+    const result = await githubAt(definition).repositoryVisibility(definition);
     return result === undefined ? undefined : result ? ('private' as const) : ('public' as const);
   };
   const matches = (
@@ -248,7 +282,14 @@ export function createUserWorkflowPublication(
           runtime().delivery.assertPublishableMarkdown(binding, markdown),
         ).catch(() => undefined);
         if (!candidate) return { reason: unavailableDiff };
-        const audience = await visibility(scope);
+        const [audience, targetHead] = await Promise.all([
+          visibility(scope),
+          githubAt(scope)
+            .remoteRef(scope, scope.targetBranch)
+            .catch(() => undefined),
+        ]);
+        if (!(await targetContainsBase(binding, targetHead, signal)))
+          return { reason: unavailableBase };
         return audience
           ? [
               {
@@ -328,7 +369,7 @@ export function createUserWorkflowPublication(
           target.targetBranch,
           signal,
         );
-        const github = remote(scope, stateDirectory, async () => {
+        const github = githubAt(scope, async () => {
           const current = checkSource();
           if (
             (await sourceBranch(root, current, signal)) !== target.branch ||
@@ -389,7 +430,7 @@ export function createUserWorkflowPublication(
       if (!work || work.source !== target.source)
         return { kind: 'blocked', reason: unavailableDiff };
       let expectedHead = work.head;
-      const github = remote(scope, stateDirectory);
+      const github = githubAt(scope);
       const journal = owner.delivery.deliverJournal(binding);
       const known = await github.status(scope);
       if (known.status !== 'success')
@@ -397,6 +438,8 @@ export function createUserWorkflowPublication(
           kind: 'uncertain',
           reason: known.code ?? 'GitHub could not confirm the branch status.',
         };
+      if (!(await targetContainsBase(binding, known.remoteTarget, signal)))
+        return { kind: 'blocked', reason: unavailableBase };
       let expectedDraft = known.pullRequest;
       if (
         (expectedDraft && (known.pullRequestState !== 'OPEN' || !known.draft)) ||
@@ -457,6 +500,15 @@ export function createUserWorkflowPublication(
                 (mutation.head && mutation.head !== expectedHead)
               )
                 throw new Error('The exact work-branch source changed.');
+              if (
+                action === 'push' &&
+                !(await targetContainsBase(
+                  current,
+                  await github.remoteRef(scope, scope.targetBranch),
+                  signal,
+                ))
+              )
+                throw new Error(unavailableBase);
               if (action !== 'commit') {
                 const draft = await requireDraft(action === 'pr' ? expectedHead : undefined);
                 expectedDraft ??= draft?.number;

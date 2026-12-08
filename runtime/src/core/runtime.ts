@@ -4440,7 +4440,9 @@ Task to register: ${input.description}`,
           ({ repository }) =>
             repository === selected?.name || (!repository && scope.repositories.length === 1),
         )
-        .map(({ path }) => path),
+        .flatMap(({ path, estimate }) =>
+          estimate.kind === 'move' ? [path, estimate.destination] : [path],
+        ),
     );
     paths.add('agents/draft-pr/DESIGN.md');
     let markdown: string;

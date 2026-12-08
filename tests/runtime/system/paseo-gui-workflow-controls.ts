@@ -279,12 +279,11 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   for (const decision of pending) {
     const label = labels[decision.category];
     const input = `[data-testid="ltcook-workflow-question"] [aria-label="Answer · ${label}"]`;
+    const submit = `[data-testid="ltcook-workflow-question"] [aria-label="Submit answer · ${label}"]`;
     await browser('wait', input);
     await browser('fill', input, `Explicit browser answer for ${label}`);
-    await browser(
-      'click',
-      `[data-testid="ltcook-workflow-question"] [aria-label="Submit answer · ${label}"]`,
-    );
+    await browser('scrollintoview', submit);
+    await browser('click', submit);
     await waitForState(`recorded ${label}`, () =>
       runtime
         .snapshot(leaderId)

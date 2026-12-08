@@ -389,6 +389,18 @@ const provider = createServer(async (request, response) => {
         ({ role }: { role?: string }) => role === 'system' || role === 'developer',
       ),
     ]);
+    const currentWorkflowInstructions = codex
+      ? JSON.stringify(
+          messages.findLast(({ role, content }: { role?: string; content?: unknown }) => {
+            const text = JSON.stringify(content) ?? '';
+            return (
+              role === 'developer' &&
+              text.includes('<collaboration_mode>') &&
+              text.includes('LTCook Session Mode:')
+            );
+          }) ?? null,
+        )
+      : instructions;
     if (!managedPi) {
       assert(
         instructions.includes(agentPrompt),
@@ -397,7 +409,7 @@ const provider = createServer(async (request, response) => {
     }
     if (codex) {
       assert(
-        instructions.includes(
+        currentWorkflowInstructions.includes(
           `LTCook Session Mode: ${canonicalModeId(expectedCodexMode ?? 'chat')}.`,
         ),
         marker,
@@ -408,7 +420,7 @@ const provider = createServer(async (request, response) => {
           plan: 'Prepare the registered Plan',
           goal: 'Follow the authorized Goal and Plan',
         };
-        assert(instructions.includes(modeGuidance[expectedCodexMode]), marker);
+        assert(currentWorkflowInstructions.includes(modeGuidance[expectedCodexMode]), marker);
       }
       if (marker === 'call_codex_managed_question_answer')
         assert(
@@ -425,14 +437,14 @@ const provider = createServer(async (request, response) => {
         'call_codex_design_after_resume',
       ].includes(marker)
     ) {
-      assert.match(instructions, /User workflow guidance · design/);
-      assert.match(instructions, /User Design fixture guidance/);
+      assert.match(currentWorkflowInstructions, /User workflow guidance · design/);
+      assert.match(currentWorkflowInstructions, /User Design fixture guidance/);
     }
     if (
       marker === 'call_managed_pi_native_write' ||
       marker === 'call_codex_host_mcp_after_returning_to_chat'
     )
-      assert.doesNotMatch(instructions, /User Design fixture guidance/);
+      assert.doesNotMatch(currentWorkflowInstructions, /User Design fixture guidance/);
     if (codex && marker.startsWith('call_codex_team_')) {
       const selectedRule = marker.endsWith('_default')
         ? 'Default · rules/delegation.md'
