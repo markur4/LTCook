@@ -162,6 +162,10 @@ export type PlanPassSpec = Static<typeof PlanPassSpecSchema>;
 export const RuntimeCommandSchema = Type.Union([
   Type.Object({ type: Type.Literal('mode.show') }, { additionalProperties: false }),
   Type.Object(
+    { type: Type.Literal('workflow.follow-up.retry'), followUpId: MinimumString },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     {
       type: Type.Literal('workflow.chat'),
       requestId: Type.String({ minLength: 1, maxLength: 200 }),
@@ -613,6 +617,7 @@ const AgentNonTaskCommandSchema = Type.Exclude(
     type: Type.Union([
       Type.Literal('planning.start'),
       Type.Literal('mode.set'),
+      Type.Literal('workflow.follow-up.retry'),
       Type.Literal('mode.select'),
       Type.Literal('workflow.chat'),
       Type.Literal('mode.action'),

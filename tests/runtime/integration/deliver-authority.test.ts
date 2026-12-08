@@ -275,13 +275,12 @@ test('Deliver exposes scoped preparation and leaves local work available after o
   }
 });
 
-test('settling a registered Design creates its draft without granting integration', async () => {
+test('continuing a settled Design registers local delivery without publishing or granting integration', async () => {
   const fixture = await mkdtemp(path.join(await realpath(tmpdir()), 'ltcook-draft-publication-'));
   const original = path.join(fixture, 'original');
   const checkout = path.join(fixture, 'checkout');
   const sessionId = 'deliver-draft';
   const calls: DeliverInput[] = [];
-  let published = false;
   const runtime = createRuntime({
     databasePath: ':memory:',
     stateDirectory: path.join(fixture, 'runtime'),
@@ -289,12 +288,6 @@ test('settling a registered Design creates its draft without granting integratio
     team,
     async invokeDelivery(input) {
       calls.push(input);
-      if (input.action === 'pr') {
-        published = true;
-        return { status: 'success', pullRequest: 17 };
-      }
-      if (input.action === 'status' && published)
-        return { status: 'success', remote: { status: 'success', pullRequest: 17 } };
       return { status: 'success' };
     },
   });
@@ -349,23 +342,13 @@ test('settling a registered Design creates its draft without granting integratio
         },
       },
     );
-    for (
-      let count = 0;
-      count < 60 && !calls.some(({ action }) => action === 'set-lifecycle');
-      count++
-    )
-      await Bun.sleep(20);
-    expect(calls.map(({ action }) => action).filter((action) => action !== 'status')).toEqual([
-      'commit',
-      'push',
-      'pr',
-      'publish-document',
-      'set-lifecycle',
-    ]);
+    expect(calls).toEqual([]);
     const binding = runtime.delivery.deliverBinding(sessionId, leader, 'status');
-    expect(calls.find(({ action }) => action === 'publish-document')?.deliveryScopeId).toBe(
-      binding.scopeId,
-    );
+    expect(binding).toMatchObject({
+      worktree: checkout,
+      phase: 'preparation',
+      branch: 'draft-fixture',
+    });
     expect(() =>
       runtime.delivery.deliverBinding(sessionId, leader, 'pr', {
         step: 'pr-content',

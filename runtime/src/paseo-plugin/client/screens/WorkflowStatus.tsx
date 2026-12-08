@@ -182,6 +182,11 @@ function ObservedWorkflowStatus({
   const blockers = [
     ...new Set([...(workflow?.blockers ?? []), ...(goal?.blocker ? [goal.blocker] : [])]),
   ];
+  const publications = new Map(
+    state?.workflowFollowUps
+      ?.filter(({ planId }) => planId === workflow?.planId)
+      .map((result) => [JSON.stringify([result.event, result.repository]), result]),
+  );
 
   return (
     <View testID={surface ? `ltcook-${surface}-workflow` : 'ltcook-workflow'}>
@@ -222,6 +227,43 @@ function ObservedWorkflowStatus({
             {blocker}
           </Text>
         ))}
+        {[...publications.values()].map(({ id, event, status, url, detail }) => {
+          const label = event === 'design.finished' ? 'Design issue' : 'Plan draft';
+          if (url)
+            return (
+              <Action key={id} theme={theme} title={label} onPress={() => openLink(url, label)} />
+            );
+          const caption = {
+            pending: 'Awaiting publication decision',
+            declined: 'Kept local',
+            publishing: 'Publishing',
+            published: 'Published',
+            blocked: 'Publication unavailable',
+            uncertain: 'Publication unconfirmed',
+          }[status];
+          return (
+            <View key={id} style={{ gap: 4 }}>
+              <Label theme={theme} muted>
+                {label} · {caption}
+              </Label>
+              {detail && (
+                <Label theme={theme} muted>
+                  {detail}
+                </Label>
+              )}
+              {['blocked', 'uncertain'].includes(status) && (
+                <Action
+                  theme={theme}
+                  title="Retry publication"
+                  disabled={unavailable}
+                  onPress={() =>
+                    void observed.send({ type: 'workflow.follow-up.retry', followUpId: id })
+                  }
+                />
+              )}
+            </View>
+          );
+        })}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {documentKinds.map((document) => {
             const reference = workflow?.documents[document];

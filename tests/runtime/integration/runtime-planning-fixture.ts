@@ -25,6 +25,10 @@ export async function fixture(
   goalBeforePreparation = false,
   withoutTeam = false,
   onEvent?: (event: RuntimeEvent) => void,
+  userWorkflow?: Pick<
+    Parameters<typeof createRuntime>[0],
+    'userWorkflowProfile' | 'userWorkflowPublication'
+  >,
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'ltcook-planning-'));
   temporaryDirectories.push(directory);
@@ -71,6 +75,7 @@ export async function fixture(
     memory,
     ried,
     onEvent,
+    ...userWorkflow,
   });
   const sessionId = 'planning-session';
   if (withoutTeam) {

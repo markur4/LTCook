@@ -230,6 +230,10 @@ export class CoordinationStore implements CoordinationApi {
   commitScopeProposal(propose: () => PreparationScope): PreparationScope {
     return this.transaction(propose);
   }
+
+  commitWorkflowPresentation<T>(save: () => T): T {
+    return this.transaction(save);
+  }
   private assertOpen(): void {
     if (this.closed) throw new Error('Coordination store is closed');
   }

@@ -32,6 +32,7 @@ their own settings and integrations.
 | Activity | Supported | Supported |
 | Team selection at creation | Supported · Installed Teams or No Team | Limited · No Team and Teams with supported Leader guidance, including Default and Default Minimal. Teams that assign Team-owned skills to the Codex Leader are unavailable. |
 | Team changes within a conversation | Supported · Activity applies compatible changes when native work settles. | Unsupported · Stock Codex retains earlier developer instructions in its native thread. |
+| [User workflow profiles](How-To-User-Guides.md#configure-mode-guidance-and-github-follow-ups) | Limited · Qualified for Linux managed turns. The profile supplies stage guidance, and Core guards each configured GitHub follow-up. | Limited · Qualified for Linux managed turns and resume. The current turn receives its stage guidance, and Core uses the same publication controls. |
 | Agent Evals Current Setup | Limited · Requires a Team | Limited · Requires a Team |
 | [Catalog](How-To-User-Guides.md#browse-catalog-in-paseo) | Supported · Shows observed registration and active tools with evidence limits. | Limited · Shows matching scoped adapter offers. Native model exposure remains unknown. |
 | [Instruction Audit](How-To-User-Guides.md#audit-written-instructions-in-paseo) | Supported | Supported |

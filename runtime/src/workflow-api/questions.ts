@@ -10,6 +10,7 @@ export const QuestionSubjectSchema = Type.Union([
   Type.Object({ kind: Type.Literal('design'), planId: id }, strict),
   Type.Object({ kind: Type.Literal('plan'), planId: id }, strict),
   Type.Object({ kind: Type.Literal('task'), taskId: id }, strict),
+  Type.Object({ kind: Type.Literal('workflow-publication'), planId: id, followUpId: id }, strict),
   Type.Object(
     {
       kind: Type.Literal('scope'),

@@ -6,7 +6,7 @@ export {
   AgentRuntimeCommandInputSchema,
   isRuntimeCommand,
 } from './commands.js';
-import type { ModeGuidanceSource } from '../guidance-api/index.js';
+import type { ModeGuidanceSource, UserWorkflowGuidanceSource } from '../guidance-api/index.js';
 import type { ModeCatalogEntry } from '../mode-api/index.js';
 import type { TeamDefinition, TeamMember } from '../team-api/index.js';
 import type { GoalRecord } from '../core/goal.js';
@@ -151,6 +151,7 @@ export type NativeWorkflowPolicy =
       reason: string;
       guidance: string;
       modeGuidance?: ModeGuidanceSource[];
+      userWorkflowGuidance?: UserWorkflowGuidanceSource[];
       documentEdits?: { receipt: string; text: string };
       questionAnswers?: { receipt: string; text: string };
     });
@@ -415,6 +416,16 @@ export interface SessionSnapshot {
   planning: PlanningRecord[];
   decisions: Decision[];
   questions?: QuestionRecord[];
+  workflowFollowUps?: {
+    id: string;
+    event: 'design.finished' | 'plan.presented';
+    planId: string;
+    revision: string;
+    repository?: string;
+    status: 'pending' | 'declined' | 'publishing' | 'published' | 'blocked' | 'uncertain';
+    detail?: string;
+    url?: string;
+  }[];
   workflow?: NativeWorkflowSnapshot;
   sessionMode?: SessionModeState;
   modeCatalog?: ModeCatalogEntry[];

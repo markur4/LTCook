@@ -44,6 +44,7 @@ export interface DeliverBinding {
   passRevision?: number;
   worktreeIncarnation?: string;
   worktreeRetired?: boolean;
+  followUpId?: string;
 }
 
 export type DeliverMutation = {
@@ -109,6 +110,7 @@ export interface DeliverRecord {
   agentId: string;
   passRevision?: number;
   repositoryIdentity: string;
+  followUpId?: string;
   worktree: string;
   worktreeIncarnation?: string;
   branch: string;
@@ -221,6 +223,7 @@ function sameBinding(left: DeliverBinding, right: DeliverBinding) {
     left.gitDirectory === right.gitDirectory &&
     left.worktreeIncarnation === right.worktreeIncarnation &&
     left.worktreeRetired === right.worktreeRetired &&
+    left.followUpId === right.followUpId &&
     left.allowUnsigned === right.allowUnsigned
   );
 }
@@ -297,6 +300,10 @@ function uncertain(code: string): DeliverResult {
   return { status: 'unknown', code };
 }
 
+function superseded(): DeliverResult {
+  return { status: 'failure', code: 'SUPERSEDED_FOLLOW_UP_RECONCILED' };
+}
+
 function localCommit(
   result: Awaited<ReturnType<ReturnType<typeof createDeliverGit>['commit']>>,
 ): DeliverResult {
@@ -335,15 +342,14 @@ export function createDeliverService(options: DeliverServiceOptions) {
   const locked = new Set<string>();
   const git = createDeliverGit(options.run);
 
-  return async (input: DeliverInput, context: ToolContext): Promise<DeliverResult> => {
+  return async (
+    input: DeliverInput,
+    context: ToolContext,
+    authorize = options.authorize,
+    reconcileSupersededFollowUp = false,
+  ): Promise<DeliverResult> => {
     const { action } = input;
-    const binding = await options.authorize(
-      context,
-      action,
-      undefined,
-      undefined,
-      input.deliveryScopeId,
-    );
+    const binding = await authorize(context, action, undefined, undefined, input.deliveryScopeId);
     const signal = context.signal;
     signal.throwIfAborted();
 
@@ -438,7 +444,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
 
     async function authorizeMutation(actionName: DeliverAction, mutation: DeliverMutation) {
       signal.throwIfAborted();
-      const current = await options.authorize(
+      const current = await authorize(
         context,
         actionName,
         binding,
@@ -472,6 +478,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
         agentId: binding.agentId,
         passRevision: binding.passRevision,
         repositoryIdentity: binding.repositoryIdentity,
+        ...(binding.followUpId && { followUpId: binding.followUpId }),
         worktree: binding.worktree,
         worktreeIncarnation: binding.worktreeIncarnation,
         branch: binding.branch,
@@ -543,7 +550,9 @@ export function createDeliverService(options: DeliverServiceOptions) {
           )
             throw new Error('The authorized remote changed before delivery.');
           const mutation =
-            step === 'push' && binding.phase === 'preparation' && intent.head
+            step === 'push' &&
+            (binding.phase === 'preparation' || binding.followUpId) &&
+            intent.head
               ? {
                   step,
                   head: intent.head,
@@ -649,14 +658,29 @@ export function createDeliverService(options: DeliverServiceOptions) {
             ...(record.action === 'commit' && committed),
             next: 'push',
           };
+        if (reconcileSupersededFollowUp && observed === (await git.status(local)).head)
+          return superseded();
       }
       if (record.action === 'pr' && remote && intent.head) {
         const result = await observeRemote.observePr(
           remote,
           intent.head,
           intent.comment ? record.id : undefined,
-          intent.titleDigest,
+          record.followUpId ? undefined : intent.titleDigest,
         );
+        if (record.followUpId && result.code === 'REMOTE_PR_ABSENT_AT_CONFIRMED_HEAD')
+          return { status: 'failure', code: 'PR_RETRY_ALLOWED', next: 'pr' };
+        if (reconcileSupersededFollowUp && result.status === 'blocked') {
+          const currentHead = (await git.status(local)).head;
+          if (currentHead !== intent.head) {
+            const current = await observeRemote.observePr(remote, currentHead);
+            if (
+              (current.status === 'success' && current.draft) ||
+              current.code === 'REMOTE_PR_ABSENT_AT_CONFIRMED_HEAD'
+            )
+              return superseded();
+          }
+        }
         return result.status === 'success' || result.code === 'REMOTE_PR_TITLE_CHANGE_REQUIRES_USER'
           ? { ...result }
           : uncertain('PR_UNCONFIRMED');
@@ -755,6 +779,26 @@ export function createDeliverService(options: DeliverServiceOptions) {
           ? existing.find(({ id }) => id === input.operationId)
           : existing.filter(needsRecovery).at(-1);
         if (!record) return blocked('DELIVERY_OPERATION_NOT_FOUND');
+        if (
+          record.followUpId &&
+          (!binding.followUpId ||
+            (record.followUpId !== binding.followUpId && !reconcileSupersededFollowUp))
+        )
+          return blocked('USER_WORKFLOW_RECOVERY_REQUIRES_USER_CONSENT');
+        if (
+          reconcileSupersededFollowUp &&
+          (!record.followUpId ||
+            record.followUpId === binding.followUpId ||
+            ![
+              'commit',
+              'push',
+              'pr',
+              'publish-document',
+              'publish-index',
+              'set-lifecycle',
+            ].includes(record.action))
+        )
+          return blocked('DELIVERY_RECOVERY_SCOPE_CHANGED');
         abandoned = record.action === 'abandon';
         if (record.action === 'cleanup' || abandoned) {
           const pending = existing.find(
@@ -766,6 +810,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
           if (pending) return { ...blocked('DELIVERY_RECOVERY_REQUIRED'), operationId: pending.id };
         }
         if (
+          !reconcileSupersededFollowUp &&
           record.checkpoint.step === 'publication-pending' &&
           record.checkpoint.publicationRequest &&
           needsRecovery(record)
@@ -774,8 +819,17 @@ export function createDeliverService(options: DeliverServiceOptions) {
           active = record;
           return publish(record.checkpoint.publicationRequest);
         }
-        const result = await recover(record);
-        if (result.code === 'REMOTE_PUBLICATION_PENDING' && record.checkpoint.publicationRequest) {
+        let result = await recover(record);
+        const observedMissing =
+          result.code === 'REMOTE_PUBLICATION_PENDING' ||
+          (record.checkpoint.step === 'publication-pending' && !record.checkpoint.remote);
+        if (reconcileSupersededFollowUp && record.checkpoint.publicationRequest && observedMissing)
+          result = { ...result, ...superseded() };
+        if (
+          !reconcileSupersededFollowUp &&
+          result.code === 'REMOTE_PUBLICATION_PENDING' &&
+          record.checkpoint.publicationRequest
+        ) {
           id = record.id;
           active = record;
           return publish(
@@ -944,6 +998,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
           comment: Boolean(body),
         }).pr(remote, current.head, {
           operationId: id,
+          ...(binding.followUpId && { preserveDraft: true }),
           ...(input.title !== undefined && { title: input.title }),
           ...(body !== undefined && { comment: body }),
         });

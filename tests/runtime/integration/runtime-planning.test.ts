@@ -32,7 +32,13 @@ import {
 } from '../../../runtime/src/core/workflow-documents.js';
 import { worktreeIncarnation } from '../../../runtime/src/integrations/pass-worktree-preparation.js';
 import team from '@ltcook/team-default-minimal';
-import { Gate, FakeAgents, LifecycleAgents, temporaryDirectories } from './runtime-fixtures.js';
+import {
+  acceptFixtureScope,
+  Gate,
+  FakeAgents,
+  LifecycleAgents,
+  temporaryDirectories,
+} from './runtime-fixtures.js';
 import {
   answerMandatory,
   approval,
@@ -1455,6 +1461,22 @@ describe('authoritative planning workflow', () => {
           type: 'planning.continue',
           planId: f.plan.id,
         })) as typeof f.plan;
+        writeFileSync(plan.design.path, '# Design\n');
+        const scope = await acceptFixtureScope(
+          f.runtime,
+          id,
+          plan,
+          [siblingRoot, f.original],
+          [
+            {
+              repository: 'fixture-2',
+              path: 'old.ts',
+              purpose: 'Move the source file',
+              estimate: { kind: 'move', destination: 'new.ts' },
+            },
+          ],
+        );
+        if (!scope) throw new Error('Expected the accepted preparation scope');
         await finishStages({ ...f, plan }, 'Resolved', {
           passSpecs: [
             {
@@ -1474,6 +1496,20 @@ describe('authoritative planning workflow', () => {
           type: 'planning.show',
           planId: plan.id,
         })) as typeof f.plan;
+        const event = {
+          type: 'plan.presented',
+          id: shown.presentationId!,
+          planId: shown.id,
+          revision: shown.revision!,
+        } as const;
+        expect(f.runtime.workflowFollowUpSource(id, event)?.binding).toMatchObject({
+          scopeId: preparing.scopeId,
+          worktreeIncarnation: preparing.worktreeIncarnation,
+          phase: 'preparation',
+        });
+        expect(f.runtime.workflowFollowUpSource(id, event)?.paths).toEqual(
+          new Set(['old.ts', 'new.ts', 'agents/draft-pr/DESIGN.md']),
+        );
         const approved = (await f.runtime.execute(id, user, {
           ...approval(f),
           ...(goal && {
@@ -1497,9 +1533,14 @@ describe('authoritative planning workflow', () => {
         const readPlan = { action: 'publish-document', document: 'plan' } as const;
         const signal = AbortSignal.timeout(1000);
         expect(f.runtime.delivery.deliverPublicationDocument(anchor, readPlan, signal)).toEqual({
-          markdown: `${reviewedFixturePlan}\nRepositories in scope: fixture-1, fixture-2.\n`,
+          markdown: `# Plan\n\n${scope.tree}\n`,
           revision: approved.revision,
           requirePrivateRepository: true,
+        });
+        expect(f.runtime.workflowFollowUpSource(id, event)?.binding).toMatchObject({
+          scopeId: preparing.scopeId,
+          worktreeIncarnation: preparing.worktreeIncarnation,
+          phase: 'execution',
         });
         expect(
           f.runtime.delivery.deliverPublicationDocument(secondary, readPlan, signal),

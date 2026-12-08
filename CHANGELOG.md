@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Add an optional User workflow profile for stage-specific guidance and
+  consent to publish a completed Design or a presented Plan on GitHub.
+  [Configure the profile](docs/How-To-User-Guides.md#configure-mode-guidance-and-github-follow-ups)
+
 - Keep shared Questions and exact Plan consent across reconnects in managed Pi
   and Codex. Paseo shows researched decisions and the expected file changes
   before full Plan drafting.

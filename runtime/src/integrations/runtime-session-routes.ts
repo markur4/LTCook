@@ -669,6 +669,7 @@ function readWorkflowState(
       ({ planId, answer }) => planId === plan?.id && answer === undefined,
     ),
     questions: snapshot.questions,
+    workflowFollowUps: snapshot.workflowFollowUps,
     canRevise: plan?.stage === 'awaiting-approval' || plan?.stage === 'rejected',
     presentationId: plan?.presentationId,
     canContinue: plan?.stage === 'preparing' && plan.preparationOnly === true,

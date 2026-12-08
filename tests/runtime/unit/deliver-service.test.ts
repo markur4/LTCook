@@ -73,6 +73,150 @@ function localStatus(args: string[]) {
   throw new Error('Unexpected mocked Git command.');
 }
 
+test('workflow draft creation retries only after an exact no-draft observation', async () => {
+  const workflow = { ...binding, followUpId: 'approved-publication' };
+  const url = 'https://github.com/owner/repo/pull/12';
+  let attempts = 0;
+  let remoteHead = head;
+  let draft: object | undefined;
+  const { deliver, journal } = fixture({
+    authorize: () => workflow,
+    remote: () => remote,
+    async run({ command, args }) {
+      if (args.includes('ls-remote'))
+        return commandResult(`${remoteHead}\trefs/heads/${binding.branch}\n`);
+      if (command === 'git') return localStatus(args);
+      if (args.includes('list')) return commandResult(JSON.stringify(draft ? [draft] : []));
+      if (args.includes('POST')) {
+        attempts++;
+        if (attempts === 1) throw new Error('Request did not arrive');
+        draft = {
+          number: 12,
+          title: 'Prepared change',
+          url,
+          state: 'OPEN',
+          headRefOid: head,
+          headRefName: binding.branch,
+          baseRefName: binding.targetBranch,
+          isDraft: true,
+          isCrossRepository: false,
+          mergeCommit: null,
+        };
+        throw new Error('Creation response was lost');
+      }
+      throw new Error('Unexpected mocked GitHub command.');
+    },
+  });
+  const request = { action: 'pr', title: 'Prepared change' } as const;
+  const first = await deliver(request, context);
+  expect(first).toMatchObject({ status: 'unknown', code: 'REMOTE_PR_CREATION_UNCONFIRMED' });
+  const recover = { action: 'recover', operationId: first.operationId! } as const;
+  expect(await deliver(recover, context, () => binding)).toMatchObject({
+    status: 'blocked',
+    code: 'USER_WORKFLOW_RECOVERY_REQUIRES_USER_CONSENT',
+  });
+  remoteHead = 'b'.repeat(40);
+  expect(await deliver(recover, context)).toMatchObject({ status: 'unknown' });
+  expect(attempts).toBe(1);
+  remoteHead = head;
+  expect(await deliver(recover, context)).toMatchObject({
+    status: 'failure',
+    code: 'PR_RETRY_ALLOWED',
+  });
+  expect(journal.get(first.operationId!)?.outcome.status).toBe('failure');
+  expect(await deliver(request, context)).toMatchObject({ status: 'success', url });
+  expect(await deliver(request, context)).toMatchObject({ status: 'success', url });
+  expect(attempts).toBe(2);
+});
+
+test('re-presenting a Plan observes an interrupted prior publication without sending its missing part', async () => {
+  const older = { ...binding, followUpId: 'older-grant' };
+  const newer = { ...binding, followUpId: 'newer-grant' };
+  let approved = older;
+  const url = 'https://github.com/owner/repo/pull/7';
+  const actor = { id: 82 };
+  const comments: { id: number; html_url: string; body: string; user: typeof actor }[] = [];
+  let writes = 0;
+  let offline = false;
+  const { deliver, journal } = fixture({
+    authorize: () => approved,
+    remote: () => remote,
+    async publicationDocument() {
+      return approved === older
+        ? { markdown: '# Older approved Plan\n' + 'x'.repeat(13_000), revision: 'plan-old' }
+        : { markdown: '# Newly approved Plan', revision: 'plan-new' };
+    },
+    async run({ args }) {
+      if (args.includes('user')) return commandResult(JSON.stringify(actor));
+      if (args.includes('list'))
+        return commandResult(
+          JSON.stringify([
+            {
+              number: 7,
+              title: 'Prepared change',
+              url,
+              state: 'OPEN',
+              headRefOid: head,
+              headRefName: binding.branch,
+              baseRefName: binding.targetBranch,
+              isDraft: true,
+              isCrossRepository: false,
+              mergeCommit: null,
+            },
+          ]),
+        );
+      if (offline) throw new Error('Lost readback');
+      if (args.includes('--paginate')) {
+        const filter = args[args.indexOf('--jq') + 1]!;
+        const prefix = /startswith\("([^"]+)"\)/.exec(filter)?.[1];
+        return commandResult(
+          JSON.stringify(comments.filter(({ body }) => body.startsWith(prefix!))),
+        );
+      }
+      if (args.includes('POST')) {
+        writes++;
+        if (writes === 2) {
+          offline = true;
+          throw new Error('Lost incomplete publication');
+        }
+        const { body } = JSON.parse(await readFile(args[args.indexOf('--input') + 1]!, 'utf8'));
+        const id = 80 + comments.length;
+        const comment = { id, html_url: `${url}#issuecomment-${id}`, body, user: actor };
+        comments.push(comment);
+        return commandResult(JSON.stringify(comment));
+      }
+      const observed = comments.find(({ id }) =>
+        args.includes(`repos/owner/repo/issues/comments/${id}`),
+      );
+      if (observed) return commandResult(JSON.stringify(observed));
+      throw new Error('Unexpected mocked GitHub command.');
+    },
+  });
+  const publish = { action: 'publish-document', document: 'plan' } as const;
+  const interrupted = await deliver(publish, context);
+  expect(interrupted.status).toBe('unknown');
+  expect(comments).toHaveLength(1);
+  approved = newer;
+  const recover = { action: 'recover', operationId: interrupted.operationId! } as const;
+  expect(await deliver(recover, context)).toMatchObject({
+    status: 'blocked',
+    code: 'USER_WORKFLOW_RECOVERY_REQUIRES_USER_CONSENT',
+  });
+  expect(await deliver(recover, context, undefined, true)).toMatchObject({ status: 'unknown' });
+  expect(writes).toBe(2);
+  offline = false;
+  expect(await deliver(recover, context, undefined, true)).toMatchObject({
+    status: 'failure',
+    code: 'SUPERSEDED_FOLLOW_UP_RECONCILED',
+  });
+  expect(journal.get(interrupted.operationId!)?.outcome.status).toBe('failure');
+  expect(writes).toBe(2);
+  expect(await deliver(publish, context)).toMatchObject({ status: 'success' });
+  expect(comments).toHaveLength(2);
+  expect(comments[1]?.body).toContain('# Newly approved Plan');
+  expect(writes).toBe(3);
+});
+
 test('rechecks the complete binding before preparing and preserves untrusted UI selection', async () => {
   let preparations = 0;
   const { deliver, journal } = fixture({

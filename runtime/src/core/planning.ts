@@ -28,6 +28,7 @@ import type {
 import type { GuidanceInspection } from '../guidance-api/index.js';
 import { CoordinationStore } from '../storage/coordination.js';
 import { legacyPlanDecisions } from './questions.js';
+import type { ConfirmedWorkflowEvent } from './workflow-follow-ups.js';
 import { focusPreparation, readSessionMode, selectedPreparation } from './workflow-mode.js';
 import { stockModes } from '../mode-api/index.js';
 import { worktreeIncarnation } from '../integrations/pass-worktree-preparation.js';
@@ -82,6 +83,7 @@ export interface PlanningDependencies {
   documentTemplate(kind: 'design' | 'plan'): Buffer | undefined;
   finishStandaloneApproval?(session: Session): void;
   planPresented(sessionId: string, planId: string, presentation: PlanPresentation): void;
+  confirmWorkflowEvent?(sessionId: string, event: ConfirmedWorkflowEvent): void;
   recordPlanChoice(sessionId: string, plan: PlanningRecord, answer: QuestionAnswer): void;
   pendingQuestion(sessionId: string, planId: string, kind?: 'design' | 'plan'): boolean;
   hasAnsweredQuestion(sessionId: string, planId: string, questionId: string): boolean;
@@ -955,7 +957,16 @@ export class PlanningWorkflow {
         record.stage = record.stage === 'prefill' ? 'finalize' : 'awaiting-approval';
         delete record.taskId;
         delete record.assignmentId;
-        this.save(record);
+        this.store.commitWorkflowPresentation(() => {
+          this.save(record);
+          if (finishedPresentation)
+            this.dependencies.confirmWorkflowEvent?.(sessionId, {
+              id: finishedPresentation.id!,
+              type: 'plan.presented',
+              planId: record.id,
+              revision: finishedPresentation.revision,
+            });
+        });
         if (finishedPresentation)
           this.dependencies.planPresented(sessionId, record.id, finishedPresentation);
         else await this.advance(session, record);
@@ -1175,9 +1186,12 @@ export class PlanningWorkflow {
       );
     const id = `${record.design.id}:${revision}`;
     const presentation = { id, planId, revision };
-    this.store.putRecord(sessionId, 'design-revision', {
-      ...presentation,
-      markdown,
+    this.store.commitWorkflowPresentation(() => {
+      this.store.putRecord(sessionId, 'design-revision', { ...presentation, markdown });
+      this.dependencies.confirmWorkflowEvent?.(sessionId, {
+        ...presentation,
+        type: 'design.finished',
+      });
     });
     return presentation;
   }
