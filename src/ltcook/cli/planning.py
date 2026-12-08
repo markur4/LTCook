@@ -157,17 +157,26 @@ def mode(
         ),
     ] = None,
     revision: Annotated[int | None, typer.Option("--expected-revision", min=0)] = None,
+    plan: Annotated[
+        str | None, typer.Option("--plan", help="Choose a registered draft.")
+    ] = None,
 ) -> None:
     """Show or change the authenticated Session Mode."""
     if selected is None:
+        if plan is not None:
+            raise typer.BadParameter("--plan requires --set.")
         _command(session, {"type": "mode.show"})
         return
     if revision is None:
         raise typer.BadParameter("--expected-revision is required when changing Mode.")
-    _command(
-        session,
-        {"type": "mode.set", "mode": selected.lower(), "expectedRevision": revision},
-    )
+    command: dict[str, object] = {
+        "type": "mode.select",
+        "mode": selected.lower(),
+        "expectedRevision": revision,
+    }
+    if plan is not None:
+        command["planId"] = plan
+    _command(session, command)
 
 
 @planning_cli.command("mode-action")

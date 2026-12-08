@@ -670,12 +670,13 @@ describe('Goal pursuit', () => {
         preparing.scopeId,
       );
       expect(binding.scopeId).toBe(preparing.scopeId);
-      await f.runtime.execute(id, user, {
-        type: 'goal.control',
-        goalId: goal.id,
-        action: 'pause',
-        expectedVersion: f.runtime.snapshot(id).goal!.version,
-      });
+      const leaveGoal = {
+        type: 'mode.select',
+        mode: 'no-mode',
+        expectedRevision: f.runtime.snapshot(id).sessionMode.revision,
+      } as const;
+      const pendingMode = await f.runtime.execute(id, user, leaveGoal);
+      expect(pendingMode).toEqual({ mode: 'ltcook-goal', revision: leaveGoal.expectedRevision });
       expect(f.runtime.snapshot(id).goal).toMatchObject({
         status: 'pausing',
         blocker: expect.stringContaining(deliveryRecord.id),
@@ -722,6 +723,8 @@ describe('Goal pursuit', () => {
         expectedRevision: f.runtime.snapshot(id).sessionMode.revision,
       });
       expect(f.runtime.snapshot(id).goal?.status).toBe('paused');
+      expect(f.runtime.snapshot(id).sessionMode.mode).toBe('no-mode');
+      expect(await f.runtime.execute(id, user, leaveGoal)).toEqual(pendingMode);
       writeFileSync(goalPath, '# Changed after consent\n');
       f.runtime.delivery.retireDeliverDocuments(binding);
       f.runtime.delivery.retireDeliverDocuments(binding);
@@ -754,6 +757,8 @@ describe('Goal pursuit', () => {
       });
       try {
         await recovered.openSession({ id, workspaceRoot: f.original });
+        expect(await recovered.execute(id, user, leaveGoal)).toEqual(pendingMode);
+        expect(recovered.snapshot(id).sessionMode?.mode).toBe('no-mode');
         expect(recovered.workflowDocument(id, selection)).toEqual({
           kind: 'local',
           markdown: immutable.markdown,

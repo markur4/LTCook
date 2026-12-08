@@ -303,6 +303,9 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       await unrelated.close();
     }
 
+    const designMode = runtime.snapshot(sessionId).sessionMode!;
+    assert.equal(designMode.mode, 'ltcook-design');
+    const planRevision = designMode.revision + 1;
     assert.deepEqual(
       await runtime.execute(
         sessionId,
@@ -310,10 +313,10 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
         {
           type: 'mode.set',
           mode: 'plan',
-          expectedRevision: 1,
+          expectedRevision: designMode.revision,
         },
       ),
-      { mode: 'ltcook-plan', revision: 2 },
+      { mode: 'ltcook-plan', revision: planRevision },
     );
     await agent.reload();
     const resumed = (await permissions())?.observed;
@@ -328,7 +331,7 @@ export async function exerciseManagedCodex(active: PaseoHost, context: ManagedCo
       { command: { type: 'mode.show' } },
       (content) => {
         assert.match(content, /"mode"\s*:\s*"ltcook-plan"/);
-        assert.match(content, /"revision"\s*:\s*2/);
+        assert.match(content, new RegExp(`"revision"\\s*:\\s*${planRevision}\\b`));
       },
       false,
     );

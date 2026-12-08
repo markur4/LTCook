@@ -30,6 +30,7 @@ type WorkflowReadPorts = {
   checkouts: PassWorktreeRecord[];
   leaderAgentIds?: readonly string[];
   leaderWorkspace?: string;
+  selectedPlanId?: string;
   preparationId(planId: string): string;
   presented(planId: string): PlanPresentation | undefined;
   passAccepted(passId: string): boolean;
@@ -221,9 +222,10 @@ export function resolveWorkflow(source: WorkflowSource, ports: WorkflowReadPorts
     );
   };
   const current = source.planning.filter((plan) => !planAbandoned(plan) && !planComplete(plan));
-  // A Session can retain several Plans. An ambiguous active selection cannot authorize a read.
-  if (current.length > 1) return;
-  const plan = current[0] ?? source.planning.at(-1);
+  const selected = current.find(({ id }) => id === ports.selectedPlanId);
+  // An explicit choice can select among live records. Never guess when several remain.
+  if (!selected && current.length > 1) return;
+  const plan = selected ?? current[0] ?? source.planning.at(-1);
   if (!plan) return;
 
   const passIds = planPassIds(plan);

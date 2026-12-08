@@ -166,6 +166,14 @@ export const RuntimeCommandSchema = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
+    {
+      type: Type.Literal('workflow.chat'),
+      requestId: Type.String({ minLength: 1, maxLength: 200 }),
+      text: Type.String({ minLength: 1, maxLength: 4000 }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     { type: Type.Literal('goal.show'), goalId: Type.Optional(MinimumString) },
     { additionalProperties: false },
   ),
@@ -204,6 +212,15 @@ export const RuntimeCommandSchema = Type.Union([
       type: Type.Literal('mode.set'),
       mode: SessionModeSchema,
       expectedRevision: Type.Integer({ minimum: 0 }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal('mode.select'),
+      mode: SessionModeSchema,
+      expectedRevision: Type.Integer({ minimum: 0 }),
+      planId: Type.Optional(MinimumString),
     },
     { additionalProperties: false },
   ),
@@ -601,6 +618,8 @@ const AgentNonTaskCommandSchema = Type.Exclude(
       Type.Literal('planning.start'),
       Type.Literal('mode.set'),
       Type.Literal('workflow.follow-up.retry'),
+      Type.Literal('mode.select'),
+      Type.Literal('workflow.chat'),
       Type.Literal('mode.action'),
       Type.Literal('goal.register'),
       Type.Literal('goal.start'),

@@ -441,6 +441,54 @@ def test_planning_requires_explicit_context(monkeypatch, arguments, expected):
     assert expected in result.output
 
 
+def test_planning_mode_selects_an_exact_draft_through_user_authority(monkeypatch):
+    module = importlib.import_module("ltcook.cli.planning")
+    monkeypatch.setattr(rc.cli.CliRuntime, "prepare", _skip_runtime_prepare)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        module,
+        "resolve_launch",
+        lambda _: SimpleNamespace(environment={"owner": "configured"}),
+    )
+    seen = []
+
+    def send(environment, session, command):
+        seen.append((environment, session, command))
+        return {"mode": "ltcook-plan", "revision": 8}
+
+    monkeypatch.setattr(module, "send_runtime_command", send)
+    result = RUNNER.invoke(
+        app,
+        [
+            "planning",
+            "mode",
+            "--session",
+            "session-one",
+            "--set",
+            "plan",
+            "--expected-revision",
+            "7",
+            "--plan",
+            "registered-plan",
+        ],
+        color=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == [
+        (
+            {"owner": "configured"},
+            "session-one",
+            {
+                "type": "mode.select",
+                "mode": "plan",
+                "expectedRevision": 7,
+                "planId": "registered-plan",
+            },
+        )
+    ]
+
+
 def test_planning_answer_uses_authenticated_user_command(monkeypatch):
     module = importlib.import_module("ltcook.cli.planning")
     monkeypatch.setattr(rc.cli.CliRuntime, "prepare", _skip_runtime_prepare)

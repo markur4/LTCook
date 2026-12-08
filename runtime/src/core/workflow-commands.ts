@@ -1,11 +1,22 @@
 import type { ModePackage, ModeRegistry } from '../integrations/mode-loader.js';
-import { noMode, stockModes } from '../mode-api/index.js';
-import type { RuntimeCommand, RuntimeEvent, Session, SessionMode } from '../workflow-api/index.js';
+import { canonicalModeId, noMode, stockModes } from '../mode-api/index.js';
+import type {
+  RuntimeCommand,
+  RuntimeEvent,
+  Session,
+  SessionMode,
+  SessionModeState,
+} from '../workflow-api/index.js';
 import type { CoordinationStore } from '../storage/coordination.js';
 import type { CommandContext, CommandRoutes } from './command-dispatch.js';
 import type { GoalRecord, GoalWorkflow } from './goal.js';
 import type { PlanningWorkflow } from './planning.js';
-import { readSessionMode } from './workflow-mode.js';
+import {
+  focusPreparation,
+  modeSelections,
+  readSessionMode,
+  selectedPreparation,
+} from './workflow-mode.js';
 import { CommandRejectedError, recordStoredCommand } from './command-outcome.js';
 
 type WorkflowCommandKind = Extract<
@@ -21,7 +32,7 @@ interface WorkflowCommandsDependencies {
   store: CoordinationStore;
   modes: ModeRegistry;
   modePackage(session: Session, mode: SessionMode): ModePackage | undefined;
-  preparationMode(sessionId: string, selected: SessionMode): SessionMode | undefined;
+  modeActionNames(session: Session, selected: SessionMode): readonly string[];
   goals: GoalWorkflow;
   planning: PlanningWorkflow;
   initializeSession(session: Session): Promise<void>;
@@ -31,7 +42,9 @@ interface WorkflowCommandsDependencies {
     mode: SessionMode,
     revision: number,
     verify?: () => void,
-  ): Promise<unknown>;
+    commit?: () => void,
+    forceRevision?: boolean,
+  ): Promise<SessionModeState>;
   requireModeIdle(session: Session): Promise<void>;
   reconcileGoal(session: Session): Promise<void>;
   controlGoal(
@@ -53,23 +66,150 @@ export function createWorkflowCommands(
 ): CommandRoutes<WorkflowCommandKind> {
   const { store, goals, planning } = deps;
   type LifecycleCommand = Extract<RuntimeCommand, { type: 'mode.action' }>;
+  type SelectMode = Extract<RuntimeCommand, { type: 'mode.select' }>;
+  type ModeSelectionReceipt = {
+    selection: SessionModeState;
+    planId?: string;
+    advance?: boolean;
+  };
   const pendingActions = new Map<string, Promise<unknown>>();
+  const pendingSelections = new Map<string, { id: string; result: Promise<unknown> }>();
 
-  function modeActions(session: Session, mode: SessionMode) {
-    const preparation = deps.preparationMode(session.id, mode);
-    const actions = [
-      ...(deps.modePackage(session, mode)?.manifest.actions ?? []),
-      ...(preparation ? (deps.modePackage(session, preparation)?.manifest.actions ?? []) : []),
-    ];
-    const goal = goals.active(session.id);
+  function selections(session: Session) {
+    return modeSelections(
+      deps.modes,
+      (mode) => deps.modePackage(session, mode) !== undefined,
+      planning.list(session.id),
+      readSessionMode(store, session.id).mode === stockModes.goal
+        ? goals.active(session.id)
+        : undefined,
+    );
+  }
+
+  async function selectMode(context: CommandContext, command: SelectMode, id: string) {
+    const { session, actor, recordCommit } = context;
+    const sessionId = session.id;
+    const receipt = store.record<ModeSelectionReceipt>(sessionId, 'mode-selection', id);
+    if (receipt) {
+      recordCommit({ command: command.type, recordId: id });
+      if (receipt.advance && receipt.planId)
+        await planning.resumeContinuation(session, receipt.planId);
+      return receipt.selection;
+    }
+
+    const mode = canonicalModeId(command.mode);
+    function checkSelected() {
+      const current = readSessionMode(store, sessionId);
+      if (current.revision !== command.expectedRevision)
+        throw new CommandRejectedError(
+          'state-conflict',
+          'Session Mode changed. Refresh the Session before retrying.',
+        );
+      return current;
+    }
+    const current = checkSelected();
+    const option = selections(session).find(({ id }) => id === mode);
+    if (!option?.available)
+      throw new CommandRejectedError(
+        'invalid-request',
+        `Mode is unavailable in this Session: ${mode}`,
+      );
+
+    const goal = goals.active(sessionId);
     if (
-      mode !== stockModes.goal &&
+      current.mode === stockModes.goal &&
       goal?.approvedLink &&
-      (goal.status === 'paused' || goal.status === 'blocked') &&
-      deps.modePackage(session, stockModes.goal)?.manifest.actions.includes('resume-goal')
-    )
-      actions.push('resume-goal');
-    return [...new Set(actions)];
+      mode !== stockModes.goal &&
+      ['pursuing', 'blocked', 'pausing'].includes(goal.status)
+    ) {
+      if (command.planId)
+        throw new CommandRejectedError('state-conflict', 'Pause the Goal before choosing a draft');
+      const requested = await deps.selectSessionMode(
+        session,
+        mode,
+        current.revision,
+        undefined,
+        () => store.putRecord(sessionId, 'mode-selection', { id, selection: current }),
+      );
+      recordCommit({ command: command.type, recordId: id });
+      return requested;
+    }
+
+    function choose() {
+      const options = selections(session).find(({ id }) => id === mode)?.preparation ?? [];
+      if (command.planId) {
+        const choice = options.find(({ id }) => id === command.planId);
+        if (!choice)
+          throw new CommandRejectedError(
+            'state-conflict',
+            'Choose a current preparation in this Session',
+          );
+        return choice;
+      }
+      if (options.length > 1)
+        throw new CommandRejectedError(
+          'state-conflict',
+          'Choose which registered preparation to open',
+        );
+      return options[0];
+    }
+    const choice = choose();
+    const preparingGoal =
+      current.mode === stockModes.goal && goal?.status === 'preparing' && option.preparation
+        ? goal
+        : undefined;
+    const verify = () => {
+      // The Mode write itself checks the revision before this callback.
+      if (choose()?.id !== choice?.id)
+        throw new CommandRejectedError('state-conflict', 'The available preparations changed');
+      const active = goals.active(sessionId);
+      if (active?.id !== goal?.id || active?.version !== goal?.version)
+        throw new CommandRejectedError('state-conflict', 'The active Goal changed');
+    };
+    const commit = (planId?: string, advance?: boolean) => {
+      const selection = readSessionMode(store, sessionId);
+      if (preparingGoal && planId && !goals.get(sessionId, preparingGoal.id).planId)
+        goals.link(sessionId, preparingGoal.id, preparingGoal.version, planId);
+      focusPreparation(store, sessionId, mode, planId);
+      store.putRecord(sessionId, 'mode-selection', {
+        id,
+        selection,
+        planId,
+        advance,
+      });
+    };
+    if (option.preparation && (!choice || (mode === stockModes.plan && choice.continuesDesign))) {
+      const followUp = mode === stockModes.plan;
+      await planning.execute(
+        session,
+        actor,
+        choice
+          ? { type: 'planning.continue', planId: choice.id }
+          : {
+              type: followUp ? 'planning.start' : 'planning.design.start',
+              title: followUp ? 'Plan' : 'Design',
+              ...(preparingGoal && !preparingGoal.planId && { goalId: preparingGoal.id }),
+            },
+        () => recordCommit({ command: command.type, recordId: id }),
+        undefined,
+        { verify, commit: (planId) => commit(planId, followUp) },
+      );
+    } else {
+      const focus = selectedPreparation(store, sessionId);
+      const visibleMode =
+        focus?.modeRevision === current.revision ? focus.documentMode : current.mode;
+      await deps.selectSessionMode(
+        session,
+        preparingGoal && choice ? stockModes.goal : mode,
+        current.revision,
+        verify,
+        () => commit(choice?.id),
+        Boolean((choice && choice.id !== focus?.planId) || visibleMode !== mode),
+      );
+    }
+    const committed = store.record<ModeSelectionReceipt>(sessionId, 'mode-selection', id);
+    if (committed) recordCommit({ command: command.type, recordId: id });
+    return committed?.selection ?? readSessionMode(store, sessionId);
   }
 
   function runPlanning(context: CommandContext, command: RuntimeCommand) {
@@ -101,7 +241,7 @@ export function createWorkflowCommands(
         'Refresh the Session before retrying the Mode action',
       );
     const { action } = command;
-    if (!modeActions(session, selected.mode).includes(action.name))
+    if (!deps.modeActionNames(session, selected.mode).includes(action.name))
       throw new CommandRejectedError(
         'state-conflict',
         'The selected Mode does not offer this action',
@@ -215,7 +355,8 @@ export function createWorkflowCommands(
         return {
           ...selected,
           catalog: deps.modes.catalog(),
-          actions: modeActions(session, selected.mode),
+          selections: selections(session),
+          actions: deps.modeActionNames(session, selected.mode),
         };
       },
     },
@@ -233,6 +374,33 @@ export function createWorkflowCommands(
         );
         recordCommit({ command: command.type, recordId: session.id });
         return result;
+      },
+    },
+    'mode.select': {
+      effects: ['planning', 'schedule'],
+      async run(context, command) {
+        if (context.actor.kind !== 'user')
+          throw new CommandRejectedError(
+            'forbidden',
+            'Mode transitions require authenticated user authority',
+          );
+        const { id: sessionId } = context.session;
+        const id = JSON.stringify([
+          command.expectedRevision,
+          canonicalModeId(command.mode),
+          command.planId,
+        ]);
+        const pending = pendingSelections.get(sessionId);
+        if (pending?.id === id) return pending.result;
+        if (pending)
+          throw new CommandRejectedError('state-conflict', 'Wait for the current Mode selection');
+        const result = selectMode(context, command, id);
+        pendingSelections.set(sessionId, { id, result });
+        try {
+          return await result;
+        } finally {
+          pendingSelections.delete(sessionId);
+        }
       },
     },
     'mode.action': {

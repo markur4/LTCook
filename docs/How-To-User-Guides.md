@@ -1072,11 +1072,12 @@ follows the LTCook runtime lifecycle.
 
 ## Plan work and answer decisions
 
-Open an explicit LTCook Session first. Managed Sessions start in Chat. Use
+Open an explicit LTCook Session first. Managed Sessions start in No Mode. Use
 `ltcook planning mode --session SESSION` to see the current Mode and its revision.
 Change it with `--set chat|design|plan|goal --expected-revision REVISION` using the
-revision you just read. Selecting a Mode sets the working context. Core requires
-separate preparation grants or approved Pass assignments for changes.
+revision you just read. If several drafts are listed, pass the desired
+`--plan PLAN_ID`. The same registered draft opens when you return to Paseo.
+Core requires separate preparation grants or approved Pass assignments for changes.
 
 ```shell
 ltcook planning design --session SESSION --title example
@@ -1125,15 +1126,20 @@ unavailable, the creation error explains the prerequisite. The CLI remains
 available for approval when chat controls are unavailable.
 
 Use the **LTCook Mode** selector above the chat input. Select **LTCook-Design**
-to open an editable `DESIGN.md` beside the chat, then use **Continue to Plan**
-to carry that Design and checkout forward. Select **No Mode** for ordinary
+to open an editable `DESIGN.md` beside the chat, then choose **Continue to Plan**
+from the same menu to carry that Design and checkout forward. If several drafts
+are available, choose the named draft. Select **No Mode** for ordinary
 development. **Tasks** shows progress, blockers, and working-document links.
 
 Answer workflow questions where they appear in chat. Open **Review Plan** in
 the conversation to see the exact Plan and Pass scope before choosing
-**Approve Plan** or **Approve & Start Goal**. An ordinary chat message such as
-“approved” is conversation text. The approval action records the exact
-revision and, when selected, starts the linked Goal.
+**Approve Plan** or **Approve & Start Goal**. In the managed Paseo browser
+composer, “Let's plan this” selects Plan, “I approve this Plan” approves the
+sole matching Plan, and “I approve this Goal” also starts its linked Goal.
+When several actions match, Paseo asks you to choose the intended Question.
+Use `answer QUESTION_ID: VALUE` with a listed choice or an answer to a text
+Question. For revision feedback on a presented Plan, use
+`answer QUESTION_ID: revise: CHANGES`. Review the frozen Plan before approval.
 
 Use **Pause Goal** and **Resume Goal** in Tasks or Activity. Paseo shows the
 pause while admitted native work or delivery settles. The bundled web app
