@@ -12,7 +12,7 @@ records.
 ## Agent workflow
 
 - Use the fixed [Pass and Task definitions](docs/Explanations.md#domain-terminology) in all LTCook instructions, skills, plans, and reports. Keep acceptance and requirements for reporting Done in the workflow.
-- Follow the installed Modes guide at `~/.agents/skills/modes/planning/guide.md` and the adjacent `application.md`. Mode selects a working context. Core records Phase, Goal and Task state, and execution authorization separately.
+- Use LTCook's [Design, Plan, and Goal guidance](docs/Development.md#stock-mode-guidance) for the applicable work. Mode selects a working context. Core records Phase, Goal and Task state, and execution authorization separately.
 - Keep the working Goal at `agents/draft-pr/GOAL.md`, the exact approved multi-Pass scope in `PLAN.md`, and operational progress in `TODO.md`. Advance eligible Passes under that approval and preserve each Pass’s required acceptance and cleanup evidence.
 - Follow the shared agent-workflow skill. Use one branch, worktree, and draft PR from Pass-Preparation through integration. Checkout-bound Tasks share that checkout. Keep blocked work available and perform eligible cleanup from a stable location outside the checkout.
 - Follow the [Pi-first harness support policy](docs/Development.md#harness-support-policy) for product features. Develop and test instructions and skills in Codex, with Codex in Paseo as the integration target. Settle the policy in guidance first. Defer new Pi runtime enforcement until the guidance is settled and the behavior still needs enforcement. See [prototype workflow](docs/Development.md#prototype-workflow).

@@ -69,6 +69,9 @@ def _asset_source(root: Path) -> Path:
         asset = root / "runtime" / entry
         asset.parent.mkdir(parents=True, exist_ok=True)
         asset.write_text("evaluation asset", encoding="utf-8")
+    scope = root / "runtime/resources/modes/scope.md"
+    scope.parent.mkdir()
+    scope.write_text("# Scope checklist", encoding="utf-8")
     for boundary in ("team-api", "mode-api", "guidance-api", "workflow-api"):
         path = root / "runtime/dist" / boundary / "index.js"
         path.parent.mkdir()
@@ -383,6 +386,7 @@ def test_stage_assets_refuses_linked_bundle_and_staging_paths(tmp_path: Path) ->
         "dist/repository/inspect/worker.js",
         "resources/evals/manifest.json",
         "resources/evals/verify.cjs",
+        "resources/modes/scope.md",
     ],
 )
 def test_bundle_rejects_missing_runtime_assets(tmp_path: Path, entry: str) -> None:

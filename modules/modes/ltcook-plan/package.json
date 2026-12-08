@@ -8,7 +8,9 @@
     "id": "ltcook-plan",
     "name": "LTCook-Plan",
     "guidance": "guidance.md",
-    "skills": [],
+    "skills": [
+      "skills/plan.md"
+    ],
     "templates": [
       "templates/PLAN.md"
     ],

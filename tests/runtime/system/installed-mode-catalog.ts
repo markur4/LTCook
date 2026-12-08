@@ -61,8 +61,15 @@ try {
     return body;
   };
   const command = (command: object) => post('/v1/command', { sessionId, command });
+  const nativePolicy = () =>
+    post('/v1/workflow/native-policy', {
+      nativeAgentId: sessionId,
+      workspaceRoot,
+      operation: 'turn',
+    });
   const initial = await command({ type: 'mode.show' });
   assert.equal(initial.value.mode, 'no-mode');
+  assert.deepEqual((await nativePolicy()).modeGuidance, []);
   assert(
     initial.value.catalog.some(
       (mode: { id: string; name: string }) => mode.id === 'test-mode' && mode.name === 'Test Mode',
@@ -74,14 +81,23 @@ try {
     expectedRevision: initial.value.revision,
   });
   assert.deepEqual(selected.value, { mode: 'test-mode', revision: initial.value.revision + 1 });
-  const policy = await post('/v1/workflow/native-policy', {
-    nativeAgentId: sessionId,
-    workspaceRoot,
-    operation: 'turn',
-  });
+  const policy = await nativePolicy();
   assert.equal(policy.mode, 'test-mode');
   assert.equal(policy.access.kind, 'read-only');
   assert.match(policy.guidance, /Use the installed Test Mode guidance\./);
+  assert.doesNotMatch(policy.guidance, /^# Agree on expected changes$/m);
+
+  await command({
+    type: 'mode.set',
+    mode: 'ltcook-plan',
+    expectedRevision: selected.value.revision,
+  });
+  const planPolicy = await nativePolicy();
+  const scopePath = 'runtime/resources/modes/scope.md';
+  const scope = await readFile(path.join(app, scopePath), 'utf8');
+  assert(verified.files.has(scopePath));
+  assert.match(planPolicy.guidance, /# Plan method/);
+  assert.equal(planPolicy.guidance.split(scope).length, 2);
 } finally {
   await api.close();
   await runtime.close();

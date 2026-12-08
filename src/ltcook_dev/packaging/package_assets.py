@@ -29,6 +29,7 @@ REQUIRED_RUNTIME_ENTRIES = (
     "dist/repository/inspect/worker.js",
     "resources/evals/manifest.json",
     "resources/evals/verify.cjs",
+    "resources/modes/scope.md",
     "dist/integrations/pi-rpc.js",
     "dist/team-api/index.js",
     "dist/mode-api/index.js",
@@ -239,7 +240,7 @@ def stage_assets(root: Path, destination: Path) -> tuple[Path, ...]:
         path = root / "runtime" / entry
         if path.is_symlink() or not path.is_file():
             raise FileNotFoundError(
-                f"Compiled runtime entry is required before staging: {entry}"
+                f"Runtime entry is required before staging: {entry}"
             )
     for asset in REQUIRED_CONTRACT_ASSETS:
         path = root / asset
