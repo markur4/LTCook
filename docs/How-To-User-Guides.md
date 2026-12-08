@@ -1283,6 +1283,56 @@ Global roots resolve before native agents change `HOME`; project settings cannot
 redirect shared state, User guidance or the shared auth home. Core planning guidance applies to every Team. Optional integrations do not disable
 it or the execution guards.
 
+### Configure Mode guidance and GitHub follow-ups
+
+The optional User workflow profile lives at `workflows/profile.json` in the
+LTCook guidance directory. Its usual location is
+`~/.config/ltcook/guidance/workflows/profile.json`. Restart LTCook after editing
+the profile. Without that file, managed Modes keep their packaged guidance and
+the personal GitHub follow-ups are disabled.
+
+```json
+{
+  "version": 1,
+  "guidance": [
+    { "stage": "design", "file": "design.md" }
+  ],
+  "subscriptions": [
+    {
+      "event": "design.finished",
+      "repository": "owner/repository",
+      "targetBranch": "main"
+    },
+    {
+      "event": "plan.presented",
+      "repository": "owner/repository",
+      "targetBranch": "main"
+    }
+  ],
+  "standingGrants": []
+}
+```
+
+Place the Markdown files next to the profile or in a subdirectory. A file can
+apply to `design`, `plan-preparation`, `plan-review`, `goal-preparation`,
+`goal-pursuit`, or `goal-paused`. The admitted Mode turn receives only the
+applicable User guidance. The Mode package and Team retain their own guidance.
+
+The Design event offers one feature-request issue. The Plan event offers a
+draft PR from an eligible Design snapshot or an existing checkout-bound
+branch diff. LTCook publishes the complete presented Plan as revisioned
+comments and indexes the comments in the PR description. When the workflow has
+a Design issue in that repository, the draft also links to the issue.
+
+With an empty `standingGrants` list, LTCook asks for publication before making
+each external change. A subscription can add `branch` to match one exact work
+branch. A standing grant requires `event`, `repository`, `targetBranch`,
+`branch`, and `visibility` with the value `private` or `public`. It must
+match a subscription. Choose **Keep local** to decline, or use **Retry
+publication** in the workflow panel after correcting a blocked destination.
+Publication and execution approval are separate. A failed or declined
+publication leaves the frozen Plan available for local review.
+
 ## Configure research tools
 
 Agents prefer LTCook's web search and fetch tools when available. They can use

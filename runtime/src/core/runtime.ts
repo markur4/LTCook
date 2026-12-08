@@ -14,9 +14,10 @@ import {
   worktreeIncarnation,
 } from '../integrations/pass-worktree-preparation.js';
 import { ModeRegistry } from '../integrations/mode-loader.js';
-import type {
-  UserWorkflowProfile,
-  UserWorkflowStage,
+import {
+  subscribedToWorkflowEvent,
+  type UserWorkflowProfile,
+  type UserWorkflowStage,
 } from '../integrations/user-workflow-profile.js';
 import { canonicalModeId, modeDocument, noMode, stockModes } from '../mode-api/index.js';
 import { TeamRegistry } from '../integrations/team-loader.js';
@@ -580,6 +581,19 @@ export class RuntimeController implements RuntimeControllerContract {
       deliverBinding: (sessionId, agentId, action, mutation, scope) =>
         this.delivery.deliverBinding(sessionId, agentId, action, mutation, scope),
       deliverJournal: (binding) => this.delivery.deliverJournal(binding),
+      profileOwnsPlanPublication: ({ remoteRepository, targetBranch, branch }) =>
+        Boolean(
+          remoteRepository &&
+          options.userWorkflowProfile &&
+          subscribedToWorkflowEvent(options.userWorkflowProfile, {
+            event: 'plan.presented',
+            repository: remoteRepository.toLowerCase(),
+            targetBranch,
+            branch,
+          }),
+        ),
+      designIssue: (sessionId, planId, repository) =>
+        this.followUps?.designIssue(sessionId, planId, repository),
       writeDeliveryTasks: (binding) => this.delivery.writeDeliveryTasks(binding),
       emit: (event) => this.emit(event),
     });

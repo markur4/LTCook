@@ -29,6 +29,7 @@ import { TeamRegistry } from '../../../runtime/src/integrations/team-loader.js';
 import { SessionWorktrees } from '../../../runtime/src/integrations/session-worktrees.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
 import { readInspectGuidance } from '../../../runtime/src/integrations/native-guidance.js';
+import { loadUserWorkflowProfile } from '../../../runtime/src/integrations/user-workflow-profile.js';
 import { ollamaEndpoint } from '../../../runtime/src/integrations/ollama.js';
 import { readToolCallDetails } from '../../../runtime/src/paseo-plugin/server/activity-tool-calls.js';
 import {
@@ -417,6 +418,21 @@ const provider = createServer(async (request, response) => {
     }
     if (marker === 'call_codex_fresh')
       assert.doesNotMatch(instructions, /\[Default(?: Minimal)? · rules\//);
+    if (
+      [
+        'call_managed_pi_design_write_denied',
+        'call_codex_regular_chat_to_design',
+        'call_codex_design_after_resume',
+      ].includes(marker)
+    ) {
+      assert.match(instructions, /User workflow guidance · design/);
+      assert.match(instructions, /User Design fixture guidance/);
+    }
+    if (
+      marker === 'call_managed_pi_native_write' ||
+      marker === 'call_codex_host_mcp_after_returning_to_chat'
+    )
+      assert.doesNotMatch(instructions, /User Design fixture guidance/);
     if (codex && marker.startsWith('call_codex_team_')) {
       const selectedRule = marker.endsWith('_default')
         ? 'Default · rules/delegation.md'
@@ -754,12 +770,25 @@ type LiveSearch = Parameters<typeof gradeRepositoryBehavior>[0]['searches'][numb
 type LiveCall = { tool: string; searches: LiveSearch[] };
 const liveCalls = new Map<string, LiveCall[]>();
 const absentSymbol = 'releaseBackoffWindow';
+const profileRoot = path.join(fixture, 'user-workflow-guidance');
+await mkdir(path.join(profileRoot, 'workflows'), { recursive: true });
+await writeFile(
+  path.join(profileRoot, 'workflows', 'profile.json'),
+  JSON.stringify({ version: 1, guidance: [{ stage: 'design', file: 'design.md' }] }),
+);
+await writeFile(
+  path.join(profileRoot, 'workflows', 'design.md'),
+  '# User Design fixture guidance\n',
+);
+const fixtureWorkflowProfile = loadUserWorkflowProfile(profileRoot);
+assert(fixtureWorkflowProfile);
 async function start() {
   colgrep = createColgrepProvider({ background: true });
   const worktrees = new SessionWorktrees(process.env.PATH ?? '');
   const ried = new RiedService(path.join(fixture, 'cache'), undefined, () => ({ PATH: '' }));
   deliveryRuntime = createRuntime({
     databasePath: path.join(fixture, 'workspace-mcp-core.sqlite'),
+    userWorkflowProfile: fixtureWorkflowProfile,
     ried,
     stateDirectory: path.join(fixture, 'workspace-mcp-core'),
     agents: new (class extends FixtureDeliveryAgents {
@@ -1185,6 +1214,7 @@ async function exerciseManagedDeliver(
       await deliveryRuntime?.close();
       deliveryRuntime = createRuntime({
         databasePath: ':memory:',
+        userWorkflowProfile: fixtureWorkflowProfile,
         stateDirectory: path.join(fixture, `deliver-core-${provider}`),
         agents: new FixtureDeliveryAgents(),
         team,

@@ -38,6 +38,8 @@ interface WorkflowPublicationDependencies {
   deliverJournal(
     binding: Pick<DeliverBinding, 'sessionId' | 'passId' | 'scopeId'>,
   ): readonly DeliverRecord[];
+  profileOwnsPlanPublication(binding: DeliverBinding): boolean;
+  designIssue(sessionId: string, planId: string, repository: string): string | undefined;
   writeDeliveryTasks(binding: DeliverBinding): void;
   emit(event: RuntimeEvent): void;
 }
@@ -95,7 +97,7 @@ export class WorkflowPublication {
   ): Promise<void> {
     const { sessionId, agentId } = binding;
     this.dependencies.writeDeliveryTasks(binding);
-    if (!binding.remoteRepository || !binding.planId) return;
+    if (!binding.remoteRepository || !binding.planId || binding.phase === 'preparation') return;
     const plan = this.dependencies.plan(sessionId, binding.planId);
     if (plan.preparationOnly && binding.phase !== 'abandoned') return;
     const checkouts = this.dependencies.checkoutRecords(sessionId);
@@ -116,8 +118,7 @@ export class WorkflowPublication {
     };
     const invoke = async (input: DeliverInput) => {
       if (this.dependencies.closed()) return { status: 'blocked' } satisfies DeliverResult;
-      const preparatoryGit = ['commit', 'push', 'pr'].includes(input.action);
-      const selection = preparatoryGit ? undefined : (input.deliveryScopeId ?? scope);
+      const selection = input.deliveryScopeId ?? scope;
       const current = this.dependencies.deliverBinding(
         sessionId,
         agentId,
@@ -126,7 +127,7 @@ export class WorkflowPublication {
         selection,
       );
       if (
-        (!selection || selection === scope) &&
+        selection === scope &&
         (current.scopeId !== scope ||
           current.passId !== binding.passId ||
           current.phase !== binding.phase ||
@@ -135,20 +136,17 @@ export class WorkflowPublication {
           current.remoteRepository !== binding.remoteRepository)
       )
         throw new Error('The publication scope changed.');
-      return this.dependencies.invokeDelivery!(
-        selection ? { ...input, deliveryScopeId: selection } : input,
-        context,
-      );
+      return this.dependencies.invokeDelivery!({ ...input, deliveryScopeId: selection }, context);
     };
     let status = await invoke({ action: 'status' });
     if (status.status !== 'success') return;
     const queued = status.recovery as Array<{ id: string; action: DeliverAction }> | undefined;
+    const journal = this.dependencies.deliverJournal(binding);
     for (const operation of queued ?? []) {
+      if (journal.some(({ id, followUpId }) => id === operation.id && followUpId)) continue;
       if (
         deliverPublicationActions.has(operation.action) ||
         operation.action === 'pr' ||
-        (binding.phase === 'preparation' &&
-          (operation.action === 'commit' || operation.action === 'push')) ||
         (binding.phase === 'abandoned' && operation.action === 'abandon')
       )
         await invoke({ action: 'recover', operationId: operation.id });
@@ -161,28 +159,16 @@ export class WorkflowPublication {
     if (goal?.approvedLink && ['pausing', 'paused'].includes(goal.status)) return;
     const remote = status.remote as DeliverRemoteResult | undefined;
     if (!remote?.pullRequest) return;
-    if (binding.phase === 'preparation') {
-      await invoke({ action: 'publish-document', document: 'design' });
-      if (plan.stage === 'awaiting-approval') {
-        if (goal) await invoke({ action: 'publish-document', document: 'goal' });
-        await invoke({ action: 'publish-document', document: 'plan' });
-      }
-      await invoke({
-        action: 'set-lifecycle',
-        label: plan.stage === 'awaiting-approval' ? 'planned' : 'preparing',
-      });
-    } else {
-      if (binding.scopeId === anchorScope) {
-        if (goal) await invoke({ action: 'publish-document', document: 'goal' });
-        await invoke({ action: 'publish-document', document: 'plan' });
-      }
-      await invoke({ action: 'publish-document', document: 'tasks' });
-      const currentLabel = (status.publication as DeliverPublicationState | undefined)?.lifecycle;
-      if (binding.worktreeRetired || remote.pullRequestState === 'MERGED')
-        await invoke({ action: 'set-lifecycle', label: null });
-      else if (currentLabel !== 'failed-implementation' && currentLabel !== 'failed-integration')
-        await invoke({ action: 'set-lifecycle', label: 'in-progress' });
+    if (binding.scopeId === anchorScope && !this.dependencies.profileOwnsPlanPublication(binding)) {
+      if (goal) await invoke({ action: 'publish-document', document: 'goal' });
+      await invoke({ action: 'publish-document', document: 'plan' });
     }
+    await invoke({ action: 'publish-document', document: 'tasks' });
+    const currentLabel = (status.publication as DeliverPublicationState | undefined)?.lifecycle;
+    if (binding.worktreeRetired || remote.pullRequestState === 'MERGED')
+      await invoke({ action: 'set-lifecycle', label: null });
+    else if (currentLabel !== 'failed-implementation' && currentLabel !== 'failed-integration')
+      await invoke({ action: 'set-lifecycle', label: 'in-progress' });
     status = await invoke({ action: 'status' });
     const state = status.publication as DeliverPublicationState | undefined;
     if (!state || status.status !== 'success') return;
@@ -261,7 +247,13 @@ export class WorkflowPublication {
         : `Pass ${(plan.passIds?.indexOf(binding.passId) ?? -1) + 1} of ${plan.passIds?.length ?? 0}`;
     await invoke({
       action: 'publish-index',
-      body: this.workflowIndex(plan, title, state, siblings),
+      body: this.workflowIndex(
+        plan,
+        title,
+        state,
+        siblings,
+        this.dependencies.designIssue(sessionId, plan.id, binding.remoteRepository),
+      ),
     });
     if (
       anchorScope &&
@@ -278,7 +270,14 @@ export class WorkflowPublication {
         .map(({ url }) => url);
       await invoke({
         action: 'publish-index',
-        body: this.workflowIndex(plan, plan.title, anchorPublication, [...known, state.url]),
+        body: this.workflowIndex(
+          plan,
+          plan.title,
+          anchorPublication,
+          [...known, state.url],
+          primary?.remoteRepository &&
+            this.dependencies.designIssue(sessionId, plan.id, primary.remoteRepository),
+        ),
         deliveryScopeId: anchorScope,
       });
     }
@@ -289,6 +288,7 @@ export class WorkflowPublication {
     title: string,
     state: DeliverPublicationState,
     related: string[],
+    designIssue?: string,
   ): string {
     const names = {
       goal: 'Goal',
@@ -307,7 +307,13 @@ export class WorkflowPublication {
       .sort()
       .map((url) => `- [Pass PR](${url})`)
       .join('\n');
-    return [`### ${title}`, `Plan status: ${plan.stage}`, links.join(' · '), pulls]
+    return [
+      `### ${title}`,
+      `Plan status: ${plan.stage}`,
+      links.join(' · '),
+      ...(designIssue ? [`[Design issue](${designIssue})`] : []),
+      pulls,
+    ]
       .filter(Boolean)
       .join('\n\n');
   }

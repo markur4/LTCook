@@ -8,6 +8,7 @@ import type {
 } from '../core/workflow-follow-ups.js';
 import { documentDigest } from '../core/planning-documents.js';
 import { createDeliverRemote, type DeliverRemoteScope } from '../operations/deliver-remote.js';
+import type { DeliverPublicationState } from '../operations/deliver-publication.js';
 import type { DeliverBinding } from '../operations/deliver-service.js';
 import type { DeliverInput, DeliverResult } from '../tools/deliver.js';
 import {
@@ -375,15 +376,19 @@ export function createUserWorkflowPublication(
       if (pushed.status !== 'success') return remember(pushed);
       const pr = await invoke({
         action: 'pr',
-        title: source.title.slice(0, 256),
+        ...(!known.pullRequest && {
+          title: source.title
+            .replace(/[\r\n]/g, ' ')
+            .trim()
+            .slice(0, 256),
+        }),
         ...(issueUrl && !known.pullRequest && { body: `Design issue: ${issueUrl}` }),
       });
       if (pr.status !== 'success' || typeof pr.url !== 'string') return remember(pr);
       const presented = await invoke({ action: 'publish-document', document: 'plan' });
       if (presented.status !== 'success') return remember(presented);
       const details = await invoke({ action: 'status' });
-      const publication = details.publication as
-        { documents?: { plan?: { revision: string; parts: string[] } } } | undefined;
+      const publication = details.publication as DeliverPublicationState | undefined;
       const plan = publication?.documents?.plan;
       if (
         details.status !== 'success' ||
@@ -398,11 +403,13 @@ export function createUserWorkflowPublication(
         action: 'publish-index',
         body: [
           `- Presented Plan \`${plan.revision.slice(0, 12)}\``,
-          ...plan.parts.map((url, index) => `  - [Plan part ${index + 1}](${url})`),
+          ...plan.parts.map(({ url }, index) => `  - [Plan part ${index + 1}](${url})`),
           ...(issueUrl ? [`- [Design issue](${issueUrl})`] : []),
         ].join('\n'),
       });
       if (index.status !== 'success') return remember(index);
+      if (binding.phase === 'preparation')
+        await invoke({ action: 'set-lifecycle', label: 'planned' });
       return { kind: 'published', url: pr.url };
     },
   };

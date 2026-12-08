@@ -231,6 +231,27 @@ test('creates a draft after finding no match and observes success despite a lost
   expect(mutations).toEqual(['pr']);
 });
 
+test('a feature request reconciles a lost response by its stable issue marker across pages', async () => {
+  const id = 'a'.repeat(64);
+  const body = `<!-- ltcook-feature-request:${id} -->\n\n# Frozen Design\n`;
+  const request = { id, title: 'Add managed workflow', markdown: '# Frozen Design\n' };
+  const observed = ok(
+    JSON.stringify([[{ number: 8, body, pull_request: {} }], [{ number: 9, body }]]),
+  );
+  const { service, calls, mutations } = backend([
+    ['issues?state=all', ok('[[]]')],
+    ['issues --method POST', new Error('lost response')],
+    ['issues?state=all', observed],
+    ['issues?state=all', observed],
+  ]);
+  const receipt = { status: 'success', url: 'https://github.com/example/project/issues/9' };
+  expect(await service.featureRequest(scope, request)).toEqual(receipt);
+  expect(await service.featureRequest(scope, request)).toEqual(receipt);
+  expect(calls[0]?.args).toContain('--paginate');
+  expect(calls[1]?.args).toContain(`body=${body}`);
+  expect(mutations).toEqual(['publish']);
+});
+
 test('reuses managed comment evidence without rewriting an existing PR body', async () => {
   const comment = '<!-- ltcook-deliver:op-1 -->\n\nReady for review.';
   const { service, mutations } = backend([

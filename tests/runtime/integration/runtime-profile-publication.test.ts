@@ -13,6 +13,11 @@ import {
 } from '../../../runtime/src/integrations/user-workflow-profile.js';
 import type { PlanningRecord } from '../../../runtime/src/workflow-api/index.js';
 import { FakeAgents } from './runtime-fixtures.js';
+import {
+  fixture as planningFixture,
+  finishFinalStage,
+  finishStages,
+} from './runtime-planning-fixture.js';
 
 const user = { kind: 'user' } as const;
 const sessionId = 'publication-fixture';
@@ -210,5 +215,109 @@ test('authenticated publication remains separate from execution and reconciles a
   } finally {
     await runtime.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a standalone Plan can be reviewed locally after failed push or declined publication and reuse its draft after re-presentation', async () => {
+  const planSubscription = { ...subscription, event: 'plan.presented' } as const;
+  const revisions: string[] = [];
+  let pushSucceeds = false;
+  const f = await planningFixture(
+    defaultTeam,
+    false,
+    false,
+    false,
+    false,
+    'legacy',
+    undefined,
+    false,
+    false,
+    undefined,
+    {
+      userWorkflowProfile: { guidance: [], subscriptions: [planSubscription], standingGrants: [] },
+      userWorkflowPublication: {
+        async targets() {
+          return [target];
+        },
+        async publish(_id, receipt, issueUrl) {
+          expect(issueUrl).toBeUndefined();
+          revisions.push(receipt.event.revision);
+          return pushSucceeds
+            ? { kind: 'published', url: 'https://github.com/owner/repo/pull/42' }
+            : { kind: 'blocked', reason: 'Git rejected the authorized branch push.' };
+        },
+      },
+    },
+  );
+  const { runtime } = f;
+  const id = f.snapshot.session.id;
+  async function answerPublication(optionId: 'publish' | 'decline-publication') {
+    const active = () =>
+      runtime
+        .snapshot(id)
+        .questions?.find(
+          ({ subject, status }) => subject.kind === 'workflow-publication' && status === 'pending',
+        );
+    await eventually(() => active() !== undefined);
+    const question = active()!;
+    await runtime.execute(id, user, {
+      type: 'question.answer',
+      questionId: question.id,
+      expectedRevision: question.revision,
+      answer: { kind: 'option', optionId },
+    });
+  }
+  const revise = async (markdown: string) => {
+    await runtime.execute(id, user, { type: 'planning.continue', planId: f.plan.id });
+    writeFileSync(f.plan.plan.path, markdown);
+    await finishFinalStage(f, 'Resolved', {});
+  };
+  try {
+    await finishStages(f);
+    const first = runtime.snapshot(id).planning[0]!.revision!;
+    expect(revisions).toEqual([]);
+    await answerPublication('publish');
+    await eventually(
+      () =>
+        runtime.snapshot(id).workflowFollowUps?.some(({ status }) => status === 'blocked') === true,
+    );
+    const current = runtime.snapshot(id);
+    expect(current.planning[0]).toMatchObject({ stage: 'awaiting-approval', revision: first });
+    expect(current.approvals).toHaveLength(0);
+    pushSucceeds = true;
+    await runtime.execute(id, user, {
+      type: 'workflow.follow-up.retry',
+      followUpId: current.workflowFollowUps![0].id,
+    });
+    await eventually(
+      () =>
+        runtime.snapshot(id).workflowFollowUps?.some(({ status }) => status === 'published') ===
+        true,
+    );
+    await revise('# Plan with material review feedback\n');
+    const second = runtime.snapshot(id).planning[0]!.revision!;
+    await answerPublication('publish');
+    await eventually(
+      () =>
+        runtime.snapshot(id).workflowFollowUps?.filter(({ status }) => status === 'published')
+          .length === 2,
+    );
+    expect(first).not.toEqual(second);
+    expect(revisions).toEqual([first, first, second]);
+    expect(new Set(runtime.snapshot(id).workflowFollowUps!.map(({ url }) => url))).toEqual(
+      new Set(['https://github.com/owner/repo/pull/42']),
+    );
+    await revise('# Plan for private review\n');
+    await answerPublication('decline-publication');
+    await eventually(
+      () =>
+        runtime.snapshot(id).workflowFollowUps?.some(({ status }) => status === 'declined') ===
+        true,
+    );
+    expect(revisions).toHaveLength(3);
+    expect(runtime.snapshot(id).approvals).toHaveLength(0);
+  } finally {
+    await runtime.close();
+    rmSync(f.directory, { recursive: true, force: true });
   }
 });

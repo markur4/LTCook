@@ -99,6 +99,16 @@ export class WorkflowFollowUps {
     return this.store.records(sessionId, publicationRecords);
   }
 
+  designIssue(sessionId: string, planId: string, repository: string): string | undefined {
+    return this.project(sessionId).findLast(
+      (item) =>
+        item.event.type === 'design.finished' &&
+        item.event.planId === planId &&
+        item.target?.repository.toLowerCase() === repository.toLowerCase() &&
+        item.status === 'published',
+    )?.url;
+  }
+
   assertPublishing(sessionId: string, record: WorkflowFollowUp): void {
     const current = this.store.record<WorkflowFollowUp>(sessionId, publicationRecords, record.id);
     if (
@@ -245,13 +255,7 @@ export class WorkflowFollowUps {
     }
     signal.throwIfAborted();
     this.save(sessionId, { ...record, questionId, status: 'publishing' });
-    const priorIssueUrl = this.project(sessionId).findLast(
-      (item) =>
-        item.event.type === 'design.finished' &&
-        item.event.planId === event.planId &&
-        item.target?.repository === target.repository &&
-        item.status === 'published',
-    )?.url;
+    const priorIssueUrl = this.designIssue(sessionId, event.planId, target.repository);
     const result = await this.ports
       .publish(sessionId, { ...record, questionId }, priorIssueUrl, signal)
       .catch(() => ({
