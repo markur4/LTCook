@@ -1225,7 +1225,7 @@ describe('authoritative planning workflow', () => {
   });
 
   test('a preparing Goal can switch between its own Plan and Goal documents without creating more drafts', async () => {
-    const f = await fixture(team, false, false, false, false, 'direct', undefined, true);
+    const f = await fixture(team, false, false, false, false, 'design', undefined, true);
     const { id } = f.snapshot.session;
     const user = { kind: 'user' } as const;
     const select = (mode: string, planId?: string) =>
@@ -1236,6 +1236,14 @@ describe('authoritative planning workflow', () => {
         expectedRevision: f.runtime.snapshot(id).sessionMode!.revision,
       });
     try {
+      await select('goal');
+      const beforeContinue = f.runtime.snapshot(id);
+      expect(beforeContinue.modeDocument?.document).toBe('goal');
+      await f.runtime.execute(id, user, { type: 'planning.continue', planId: f.plan.id });
+      expect(f.runtime.snapshot(id).modeDocument?.document).toBe('plan');
+      expect(f.runtime.snapshot(id).sessionMode?.revision).toBe(
+        beforeContinue.sessionMode!.revision + 1,
+      );
       expect(
         f.runtime.snapshot(id).modeSelections?.find(({ id }) => id === 'ltcook-design'),
       ).toMatchObject({

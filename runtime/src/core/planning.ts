@@ -28,7 +28,7 @@ import type {
 import type { GuidanceInspection } from '../guidance-api/index.js';
 import { CoordinationStore } from '../storage/coordination.js';
 import { legacyPlanDecisions } from './questions.js';
-import { focusPreparation, selectedPreparation } from './workflow-mode.js';
+import { focusPreparation, readSessionMode, selectedPreparation } from './workflow-mode.js';
 import { stockModes } from '../mode-api/index.js';
 import { worktreeIncarnation } from '../integrations/pass-worktree-preparation.js';
 import {
@@ -730,7 +730,11 @@ export class PlanningWorkflow {
               'Plan preparation changed while checking the native Session',
             );
         };
-        const focusChanges = selectedPreparation(this.store, sessionId)?.planId !== record.id;
+        const selected = readSessionMode(this.store, sessionId);
+        const focus = selectedPreparation(this.store, sessionId);
+        const documentMode =
+          focus?.modeRevision === selected.revision ? focus.documentMode : selected.mode;
+        const focusChanges = focus?.planId !== record.id || documentMode !== stockModes.plan;
         if (record.stage !== 'preparing' && (command.checkout || command.validationPaths))
           throw new CommandRejectedError(
             'state-conflict',
