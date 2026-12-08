@@ -418,9 +418,21 @@ export interface SessionSnapshot {
   workflow?: NativeWorkflowSnapshot;
   sessionMode?: SessionModeState;
   modeCatalog?: ModeCatalogEntry[];
+  modeSelections?: ModeSelectionOption[];
+  modeActions?: ModeLifecycleAction[];
+  modeDocument?: {
+    document: 'design' | 'plan' | 'goal';
+    planId?: string;
+    goalId?: string;
+  };
   goal?: GoalRecord;
   subagentHandoffs?: SubagentHandoff[];
 }
+export interface ModeSelectionOption extends ModeCatalogEntry {
+  available: boolean;
+  preparation?: { id: string; title: string; continuesDesign: boolean }[];
+}
+export type ModeLifecycleAction = Extract<RuntimeCommand, { type: 'mode.action' }>['action'];
 export type RuntimeActor = { kind: 'user' } | { kind: 'agent'; nativeAgentId: string };
 export interface RuntimeEvent {
   type: string;

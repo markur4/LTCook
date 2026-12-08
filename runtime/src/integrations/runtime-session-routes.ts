@@ -1,7 +1,7 @@
 import { once } from 'node:events';
-import { stockModes } from '../mode-api/index.js';
 import { z } from 'zod';
 import {
+  WorkflowChatReplySchema,
   WorkflowControlCommandSchema,
   WorkflowControlStateSchema,
 } from '../paseo-plugin/shared/workflow.js';
@@ -656,6 +656,9 @@ function readWorkflowState(
     leaderAgentId: input.nativeAgentId,
     sessionMode: snapshot.sessionMode,
     modeCatalog: snapshot.modeCatalog,
+    modeSelections: snapshot.modeSelections,
+    modeDocument: snapshot.modeDocument,
+    modeActions: snapshot.modeActions,
     ...(access?.managed && {
       nativeAccess: { kind: access.access.kind, reason: access.reason },
     }),
@@ -726,15 +729,16 @@ export async function handleSessionWorktrees(
   return;
 }
 
-const startingPreparation = new Set<string>();
-
 export async function handleWorkflowState(
   parsed: object,
   response: ServerResponse,
   services: WorkflowRouteServices,
 ) {
   const scope = worktreeRequest
-    .extend({ command: WorkflowControlCommandSchema.optional() })
+    .extend({
+      command: WorkflowControlCommandSchema.optional(),
+      reply: WorkflowChatReplySchema.optional(),
+    })
     .parse(parsed);
   const runtime = services.runtime();
   const read = () => readWorkflowState(services.runtime(), scope);
@@ -743,8 +747,10 @@ export async function handleWorkflowState(
     response.writeHead(404).end('{}');
     return;
   }
-  const { command } = scope;
-  if (command && runtime) {
+  const { command, reply } = scope;
+  if (command && reply)
+    throw new SessionRouteError(400, 'Send one workflow command or chat reply.');
+  if ((command || reply) && runtime) {
     if (scope.observe)
       throw new SessionRouteError(400, 'Workflow observation cannot carry a command.');
     const { session } = runtime.snapshot(snapshot.sessionId);
@@ -757,7 +763,22 @@ export async function handleWorkflowState(
     snapshot = read();
     if (runtime !== services.runtime() || snapshot?.sessionId !== session.id)
       throw new SessionRouteError(409, 'The active LTCook Session binding changed.');
-    if ('planId' in command && command.planId && command.planId !== snapshot.workflow?.planId)
+    if (reply) {
+      const result = await runtime.execute(
+        snapshot.sessionId,
+        { kind: 'user' },
+        { type: 'workflow.chat', ...reply },
+      );
+      response.writeHead(200).end(JSON.stringify(result));
+      return;
+    }
+    if (!command) return;
+    if (
+      command.type !== 'mode.select' &&
+      'planId' in command &&
+      command.planId &&
+      command.planId !== snapshot.workflow?.planId
+    )
       throw new SessionRouteError(
         409,
         'The active Plan changed. Refresh the workflow before retrying.',
@@ -774,43 +795,11 @@ export async function handleWorkflowState(
         'The active Goal changed. Refresh the workflow before retrying.',
       );
     const actor = { kind: 'user' } as const;
-    const sessionId = snapshot.sessionId;
-    if (command.type === 'mode.set' && startingPreparation.has(sessionId))
-      throw new SessionRouteError(409, 'Wait for the current preparation to open.');
-    if (
-      command.type === 'mode.set' &&
-      command.expectedRevision === snapshot.sessionMode.revision &&
-      (command.mode === stockModes.design || command.mode === stockModes.plan) &&
-      (!snapshot.workflow || snapshot.workflow.mode === 'complete') &&
-      (!snapshot.goal ||
-        snapshot.goal.status === 'preparing' ||
-        snapshot.goal.status === 'completed' ||
-        snapshot.goal.status === 'abandoned')
-    ) {
-      startingPreparation.add(sessionId);
-      try {
-        // An explicit switch also opens the working document when a Goal is preparing.
-        await runtime.execute(sessionId, actor, command);
-        const selected = read();
-        if (
-          selected?.sessionId !== sessionId ||
-          selected.sessionMode.mode !== command.mode ||
-          (selected.workflow && selected.workflow.mode !== 'complete')
-        )
-          throw new SessionRouteError(
-            409,
-            'The active preparation changed. Open the current document.',
-          );
-        await runtime.execute(sessionId, actor, {
-          type: command.mode === stockModes.design ? 'planning.design.start' : 'planning.start',
-          title: command.mode === stockModes.design ? 'Design' : 'Plan',
-          ...(selected.goal?.status === 'preparing' &&
-            !selected.goal.planId && { goalId: selected.goal.id }),
-        });
-      } finally {
-        startingPreparation.delete(sessionId);
-      }
-    } else await runtime.execute(sessionId, actor, command);
+    await runtime.execute(
+      snapshot.sessionId,
+      actor,
+      command.type === 'mode.set' ? { ...command, type: 'mode.select' } : command,
+    );
     response.writeHead(200).end(JSON.stringify(read() ?? { kind: 'unavailable' }));
     return;
   }

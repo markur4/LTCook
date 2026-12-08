@@ -283,3 +283,88 @@ diff --git a/packages/app/src/components/workspace-setup-dialog.tsx b/packages/a
      ...(text.trim() ? { initialPrompt: text.trim() } : {}),
      ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
      ...(attachments.length > 0 ? { attachments } : {}),
+diff --git a/packages/app/src/composer/index.tsx b/packages/app/src/composer/index.tsx
+--- a/packages/app/src/composer/index.tsx
++++ b/packages/app/src/composer/index.tsx
+@@ -72,6 +72,8 @@
+   useSessionStore,
+ } from "@/stores/session-store";
+ import { useFilePicker } from "@/hooks/use-file-picker";
++import { withManagedWorkflowFilesSaved } from "@/file-pane/managed-workflow-file";
++import { generateMessageId } from "@/types/stream";
+ import { useFileDrop } from "@/components/file-drop/use-file-drop";
+ import type { DroppedItem } from "@/components/file-drop/types";
+ import {
+@@ -1775,12 +1777,45 @@
+       outgoingAttachments: ComposerAttachment[],
+       forceSend?: boolean,
+     ) => {
++      let appliedWorkflowReply = false;
++      const text = outgoingMessage.trim();
++      // Only a focused, interactive write to a managed composer can carry a workflow reply.
++      // The daemon matches complete phrases and binds them to the live Session and Question.
++      if (
++        isWeb && client && !onSubmitMessageRef.current && outgoingAttachments.length === 0 &&
++        text.length <= 4000 &&
++        /^(?:let['’]?s (?:plan|design) this|start (?:planning|(?:the |this )?goal)|enter goal mode|return to no mode|\/mode |(?:i )?approve(?:[ .!]|$)|answer [^:\s]+\s*:)/i.test(text) &&
++        useSessionStore.getState().sessions[serverId]?.agents?.get(agentId)?.metadata?.[
++          "ltcook.workflowAgentId"
++        ] === agentId
++      ) {
++        try {
++          const content = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
++          const digest = Array.from(new Uint8Array(content), (byte) => byte.toString(16).padStart(2, "0")).join("");
++          const key = JSON.stringify(["ltcook-workflow-reply", serverId, agentId, digest]);
++          const storage = globalThis.sessionStorage;
++          const requestId = storage.getItem(key) ?? generateMessageId();
++          storage.setItem(key, requestId);
++          await withManagedWorkflowFilesSaved(serverId, agentId, async () => {
++            const result = await client.invokePluginRpc("ltcook", "ltcook.session.workflow-chat", {
++              agentId,
++              reply: { requestId, text },
++            }) as { kind: "ordinary" | "choose" | "applied"; message?: string };
++            storage.removeItem(key);
++            if (result.kind === "choose") throw new Error(result.message);
++            appliedWorkflowReply = result.kind === "applied";
++          });
++        } catch (error) {
++          setSendError(error instanceof Error ? error.message : String(error));
++          return;
++        }
++      }
+       const result = await submitAgentInput({
+         message: outgoingMessage,
+         attachments: outgoingAttachments,
+         hasExternalContent,
+         allowEmptySubmit,
+-        forceSend,
++        forceSend: appliedWorkflowReply || forceSend,
+         submitBehavior,
+         isAgentRunning,
+         // Parent-managed submits are still valid submit paths even when the
+@@ -1793,7 +1828,7 @@
+           if (submitBehavior !== "preserve-and-lock") {
+             beginSubmit(submitAttachments);
+           }
+-          await submitMessage(submitText, submitAttachments);
++          if (!appliedWorkflowReply) await submitMessage(submitText, submitAttachments);
+         },
+         clearDraft,
+         setUserInput: replaceUserInput,
+@@ -1813,13 +1848,16 @@
+       });
+     },
+     [
++      agentId,
+       allowEmptySubmit,
+       beginSubmit,
+       clearDraft,
++      client,
+       completeSubmit,
+       hasExternalContent,
+       isAgentRunning,
+       queueMessage,
++      serverId,
+       setSelectedAttachments,
+       replaceUserInput,
+       submitBehavior,

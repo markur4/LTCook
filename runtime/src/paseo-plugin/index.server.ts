@@ -54,6 +54,8 @@ import {
   WORKFLOW_CHAT_KIND,
   WORKFLOW_QUESTION_PREVIEW_LENGTH,
   workflowAgentMetadataKey,
+  workflowChatRpc,
+  WorkflowChatResultSchema,
   WorkflowGoalPursuitSchema,
   workflowControlRpc,
   WorkflowControlStateSchema,
@@ -1344,6 +1346,13 @@ export default function contribute(server: PluginServerContext) {
     )
       throw new Error('The active LTCook Session binding changed.');
     return confirmed;
+  });
+  server.handle(workflowChatRpc, async ({ agentId, reply }, { paseo }) => {
+    const identity = await workflowIdentity(paseo, agentId);
+    if (!identity) throw new Error('The active conversation has no managed LTCook Session.');
+    return WorkflowChatResultSchema.parse(
+      await runtimeJson('/v1/session/workflow-state', { ...identity, reply }),
+    );
   });
   server.handle(codexPermissionsRpc, async ({ agentId }, { paseo }) => {
     const { identity } = await readWorkflowControl(paseo, agentId);

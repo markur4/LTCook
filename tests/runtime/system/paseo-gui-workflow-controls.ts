@@ -353,7 +353,18 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await revisePresentedPlan();
   await browser('wait', '--text', 'Changed after presentation');
   await waitForIdleLeader();
-  await browser('click', `${review} [aria-label="Approve & Start Goal"]`);
+  await clickButton(title);
+  await waitForComposer(title);
+  const activeComposer = '[data-ltcook-acceptance-composer=visible]';
+  await browser('fill', activeComposer, 'Approve');
+  await browser('press', 'Enter');
+  await browser('wait', '--text', 'More than one approval is available');
+  assert.equal(
+    runtime.snapshot(leaderId).approvals.filter(({ decision }) => decision === 'approved').length,
+    0,
+  );
+  await browser('fill', activeComposer, 'I approve this Goal');
+  await browser('press', 'Enter');
   await waitForState('approved Goal', () => runtime.snapshot(leaderId).goal?.status === 'pursuing');
   await clickButton(title);
   await waitForComposer(title);
@@ -629,8 +640,9 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   assert(regular?.runtimeInfo?.sessionId, 'Regular creation returns a managed native thread');
   assert.equal(runtime.managedSessionForAgent(regular.id), regular.id);
   assert.equal(codex.calls(), 3);
-  await clickButton('LTCook Mode: No Mode');
-  await browser('find', 'role', 'menuitem', 'click', '--name', 'LTCook-Plan', '--exact');
+  await waitForComposer();
+  await browser('fill', activeComposer, "Let's plan this");
+  await browser('press', 'Enter');
   await browser('wait', '[aria-label="LTCook Mode: LTCook-Plan"]');
   assert.equal(
     (await host.api.agents.ref(regular.id).refresh())?.agent.runtimeInfo?.sessionId,
@@ -667,7 +679,29 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   const draft = runtime.snapshot(inExistingWorkspace.id).planning[0]!;
   assert(draft.preparationOnly);
   assert.equal(await readFile(draft.design.path, 'utf8'), designTemplate);
-  await clickButton('Continue to Plan');
+  const command = await fetch(`${endpoint}/v1/command`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      sessionId: inExistingWorkspace.id,
+      command: { type: 'planning.design.start', title: 'Alternative Design from CLI' },
+    }),
+  });
+  assert.equal(command.status, 200);
+  const alternative = runtime
+    .snapshot(inExistingWorkspace.id)
+    .planning.find(({ title }) => title === 'Alternative Design from CLI');
+  assert(alternative?.preparationOnly);
+  await clickButton('LTCook Mode: LTCook-Design');
+  await browser(
+    'find',
+    'role',
+    'menuitem',
+    'click',
+    '--name',
+    `LTCook-Plan · ${draft.title} · ${draft.id.slice(0, 8)}`,
+    '--exact',
+  );
   await waitForState(
     'the same preparation entering Plan',
     () =>
@@ -678,6 +712,10 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   assert.equal(advanced.id, draft.id);
   assert.equal(advanced.design.path, draft.design.path);
   assert(!advanced.preparationOnly);
+  assert(
+    runtime.snapshot(inExistingWorkspace.id).planning.find(({ id }) => id === alternative.id)
+      ?.preparationOnly,
+  );
 
   assert.doesNotMatch(await browser('snapshot'), /Unmanaged Codex/);
   console.log(
