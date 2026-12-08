@@ -1091,8 +1091,10 @@ When a Design already exists, use `start --design PATH` with its registered
 path. Add `--checkout INTENT.json` to the preparation command that should create
 or adopt the checkout. Use `--validation-path` for each authorized validation
 file. The same checkout and branch continue with the Pass. Deliver can
-publish the settled records on its draft PR. For a multi-Pass Plan the early
-draft PR is the Plan anchor. Later Pass PRs link to it where their audience can
+publish the settled records on its draft PR. An optional
+[GitHub follow-up](#configure-mode-guidance-and-github-follow-ups) can publish
+the presented Plan during preparation. For a multi-Pass Plan the PR with the
+complete approved Plan is the anchor. Later Pass PRs link to it where their audience can
 open it. Deliver uses the presented Goal and Plan revisions so an edit to a
 working file cannot change the approved text. Full Goal and Plan publication for
 a cross-repository Goal requires a verified private anchor. The exact approved
@@ -1159,8 +1161,8 @@ ltcook planning reject --session SESSION --plan PLAN_ID --revision SHA256 --pres
 ```
 
 Copy the revision and presentation ID from `show` when approving. Approval requires
-finalization, complete topic coverage, answered mandatory categories and no
-outstanding blocking decisions. The revision covers the Plan text and the
+finalization, complete topic coverage and resolution of blocking decisions.
+The revision covers the Plan text and the
 repository scope of every Pass. Rejection leaves execution unauthorized.
 Missing responses, defaults and cancellation remain pending. Supply the
 Session and Plan explicitly for every decision.
@@ -1264,7 +1266,13 @@ ltcook guidance inspect --session SESSION
 ltcook guidance inspect --session SESSION --agent NATIVE_AGENT_ID
 ```
 
-Personal writing, language/frontend guidance and detailed Modes planning preferences are supplied by the User, not bundled by Core. For example, register native skills named `typescript-best-practices`, `vercel-react-best-practices`, and `principle-minimize-reader-load` in the user skills directory. Existing `ltcook-typescript`, `ltcook-react-vite` and `ltcook-reader-load` invocations are removed.
+LTCook supplies the [stock Design, Plan, and Goal methods](Development.md#stock-mode-guidance)
+with the relevant managed turns. A standalone skill can read the same files
+from an installed application or a checkout while LTCook is stopped.
+Personal writing, coding preferences and optional stage additions come from
+User guidance. For example, register native skills named
+`typescript-best-practices`, `vercel-react-best-practices`, and
+`principle-minimize-reader-load` in the user skills directory.
 
 Shared personal skills in `~/.agents/skills/` are also loaded, matching standalone
 Pi and Codex. LTCook resolves this user directory before switching native agent

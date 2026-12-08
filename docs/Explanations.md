@@ -403,9 +403,12 @@ native observations. Archive alone does not remove a worktree.
 
 ## Guidance and planning
 
-Core supplies required functional planning guidance and research methods. Personal writing, coding preferences and detailed Modes strategy come from User guidance. Teams add member responsibilities
-and methods; Projects retain native repository instructions and skills; Users add
-global personal guidance. Rules enter applicable standing context. Native Pi
+Core supplies functional planning guidance and research methods. LTCook owns
+the [stock Design, Plan, and Goal methods](Development.md#stock-mode-guidance)
+used in the relevant managed turns and available as files for standalone work.
+Teams add member responsibilities and methods. Projects retain native
+repository instructions and skills. Users add personal writing, coding
+preferences and optional stage guidance. Rules enter applicable standing context. Native Pi
 advertises skill descriptions and reads bodies/references when needed. Required
 Core guidance and execution guards cannot be disabled by optional resource flags.
 The [guidance inspector](References.md#guidance-api) reports sources, applicability,

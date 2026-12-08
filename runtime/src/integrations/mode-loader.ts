@@ -15,6 +15,7 @@ import { isWithin } from '../path-containment.js';
 
 const declarationSchema = z.object({ ltcookMode: modeManifestSchema });
 const excludedPathParts = new Set(['', '.', '..', '.cache', '.git', 'node_modules']);
+const scopeChecklistPath = 'runtime/resources/modes/scope.md';
 
 export interface ModePackage {
   manifest: ModeManifest;
@@ -46,11 +47,20 @@ function resourceFile(
 export class ModeRegistry {
   private readonly packages = new Map<string, ModePackage>();
 
+  private constructor(readonly scopeChecklist: { readonly path: string; readonly text: string }) {}
+
   static load(
     root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'),
     installedFiles?: ReadonlySet<string>,
   ): ModeRegistry {
-    const registry = new ModeRegistry();
+    if (installedFiles && !installedFiles.has(scopeChecklistPath))
+      throw new Error(`Mode resource is not part of the installed build: ${scopeChecklistPath}`);
+    const scopeChecklist = readFileSync(
+      resourceFile(realpathSync(root), scopeChecklistPath),
+      'utf8',
+    );
+    if (!scopeChecklist.trim()) throw new Error('Mode scope checklist is empty');
+    const registry = new ModeRegistry({ path: scopeChecklistPath, text: scopeChecklist });
     const modules = path.join(root, 'modules', 'modes');
     for (const entry of readdirSync(modules, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),

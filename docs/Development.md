@@ -14,6 +14,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
   - [Repository routing](#repository-routing)
     - [Paseo service navigation](#paseo-service-navigation)
   - [Mode packages](#mode-packages)
+    - [Stock Mode guidance](#stock-mode-guidance)
   - [Workspace tool guidance](#workspace-tool-guidance)
     - [Tool-registration policy](#tool-registration-policy)
   - [Shared personal skill discovery](#shared-personal-skill-discovery)
@@ -353,6 +354,22 @@ Mode revision, the declared action, and the authenticated user. Core routes
 Design settlement, continuation and Goal control through their existing records.
 Plan presentation follows an assigned agent's valid final submission. A
 standalone execution approval returns the session to No Mode.
+
+### Stock Mode guidance
+
+Edit the reusable methods in the [Design](../modules/modes/ltcook-design/skills/design.md),
+[Plan](../modules/modes/ltcook-plan/skills/plan.md), and
+[Goal](../modules/modes/ltcook-goal/skills/goal.md) packages. Maintain the
+[scope checklist](../runtime/resources/modes/scope.md) in Core resources.
+Core includes that checklist once in each admitted stock Design or Plan turn,
+including the corresponding Phase of Goal preparation. The package guidance
+files describe managed actions and the method files describe the work itself.
+
+Standalone skills can read the same method and template files from a checkout
+or installed application tree. A local fallback should preserve the original
+paths and bytes from a named LTCook revision. See
+[Configure guidance](How-To-User-Guides.md#configure-guidance) for how personal
+guidance and the stock methods enter a session.
 
 ## Workspace tool guidance
 

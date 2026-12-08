@@ -439,12 +439,21 @@ const provider = createServer(async (request, response) => {
     ) {
       assert.match(currentWorkflowInstructions, /User workflow guidance · design/);
       assert.match(currentWorkflowInstructions, /User Design fixture guidance/);
+      assert.match(currentWorkflowInstructions, /# Design method/);
+      assert.equal(currentWorkflowInstructions.split('# Agree on expected changes').length, 2);
+    }
+    if (marker === 'call_codex_managed_resume_mode') {
+      assert.match(currentWorkflowInstructions, /# Plan method/);
+      assert.doesNotMatch(currentWorkflowInstructions, /# Design method/);
+      assert.equal(currentWorkflowInstructions.split('# Agree on expected changes').length, 2);
     }
     if (
       marker === 'call_managed_pi_native_write' ||
       marker === 'call_codex_host_mcp_after_returning_to_chat'
-    )
+    ) {
       assert.doesNotMatch(currentWorkflowInstructions, /User Design fixture guidance/);
+      assert.doesNotMatch(currentWorkflowInstructions, /# Agree on expected changes/);
+    }
     if (codex && marker.startsWith('call_codex_team_')) {
       const selectedRule = marker.endsWith('_default')
         ? 'Default · rules/delegation.md'

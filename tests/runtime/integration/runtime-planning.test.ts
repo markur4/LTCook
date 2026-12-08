@@ -617,6 +617,11 @@ describe('authoritative planning workflow', () => {
         .filter((entry) => entry.isFile())
         .map((entry) => relative(app, join(entry.parentPath, entry.name)).replaceAll('\\', '/')),
     );
+    const scopePath = 'runtime/resources/modes/scope.md';
+    mkdirSync(join(app, 'runtime/resources/modes'), { recursive: true });
+    cpSync(resolve(import.meta.dir, '../../..', scopePath), join(app, scopePath));
+    expect(() => ModeRegistry.load(app, installedFiles)).toThrow(scopePath);
+    installedFiles.add(scopePath);
     const custom = join(modules, 'test-mode');
     mkdirSync(custom);
     const manifest = {
@@ -673,6 +678,7 @@ describe('authoritative planning workflow', () => {
       ).toMatchObject({
         mode: 'test-mode',
         guidance: expect.stringContaining('Use the installed Test Mode guidance.'),
+        modeGuidance: [{ scope: 'mode', modeId: 'test-mode', path: 'guidance.md', kind: 'rule' }],
         access: { kind: 'read-only' },
       });
     } finally {
@@ -999,13 +1005,22 @@ describe('authoritative planning workflow', () => {
           mode: 'ltcook-goal',
           modeGuidance: [
             { scope: 'mode', modeId: 'ltcook-goal', path: 'guidance.md', kind: 'rule' },
+            { scope: 'mode', modeId: 'ltcook-goal', path: 'skills/goal.md', kind: 'skill' },
             { scope: 'mode', modeId: 'ltcook-plan', path: 'guidance.md', kind: 'rule' },
+            { scope: 'mode', modeId: 'ltcook-plan', path: 'skills/plan.md', kind: 'skill' },
+            {
+              scope: 'mode',
+              modeId: 'ltcook-plan',
+              path: 'runtime/resources/modes/scope.md',
+              kind: 'skill',
+            },
           ],
           access: { kind: 'read-only' },
         });
         if (!policy.managed) throw new Error('Missing managed admission');
         expect(policy.guidance).toContain('Prepare the registered Plan');
         expect(policy.guidance).toContain('Follow the authorized Goal and Plan');
+        expect(policy.guidance.match(/^# Agree on expected changes$/gm)).toHaveLength(1);
       } finally {
         await runtime.close();
       }
@@ -1013,10 +1028,22 @@ describe('authoritative planning workflow', () => {
   );
 
   test('settles the authored Design once through its declared Mode action', async () => {
-    const f = await fixture(team, false, false, false, false, 'design');
+    const f = await fixture(team, false, false, true, false, 'design');
     let runtime = f.runtime;
     const { plan } = f;
     const sessionId = f.snapshot.session.id;
+    const nativeAgentId = f.snapshot.members.find(({ binding }) => binding?.state === 'bound')
+      ?.binding?.nativeAgentId;
+    if (!nativeAgentId) throw new Error('Missing fixture owner');
+    const guidance = () => {
+      const policy = runtime.nativeWorkflowPolicy({
+        nativeAgentId,
+        workspaceRoot: f.original,
+        operation: 'turn',
+      });
+      if (!policy.managed) throw new Error('Missing managed admission');
+      return policy.guidance;
+    };
     const user = { kind: 'user' } as const;
     const before = runtime.snapshot(sessionId).sessionMode!;
     const markdown = '# Mode lifecycle Design\n';
@@ -1027,6 +1054,8 @@ describe('authoritative planning workflow', () => {
       action: { name: 'finish-design', planId: plan.id, expectedDigest },
     } as const;
     try {
+      expect(guidance()).toContain('# Design method');
+      expect(guidance().match(/^# Agree on expected changes$/gm)).toHaveLength(1);
       expect(readFileSync(plan.design.path, 'utf8')).toContain('## Design Decisions');
       await expect(runtime.execute(sessionId, user, finish)).rejects.toThrow('Finish writing');
       writeFileSync(plan.design.path, markdown);
@@ -1043,6 +1072,9 @@ describe('authoritative planning workflow', () => {
       } as const;
       const continued = await runtime.execute(sessionId, user, continuePlan);
       expect(runtime.snapshot(sessionId).sessionMode?.mode).toBe('ltcook-plan');
+      expect(guidance()).toContain('# Plan method');
+      expect(guidance()).not.toContain('# Design method');
+      expect(guidance().match(/^# Agree on expected changes$/gm)).toHaveLength(1);
       expect(runtime.snapshot(sessionId).planning[0]?.design.path).toBe(plan.design.path);
       expect(readFileSync(plan.plan.path, 'utf8')).toContain('## Passes and timeline');
       expect(await runtime.execute(sessionId, user, finish)).toEqual(settled);

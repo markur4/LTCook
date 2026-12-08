@@ -125,18 +125,25 @@ export function sessionModeGuidance(
   const selected = modes.get(mode, harness);
   if (!selected && mode !== noMode)
     text.push('The selected Mode is unavailable. The user can select No Mode.');
+  let scopeModeId: string | undefined;
   for (const active of [
     selected,
     preparationMode ? modes.get(preparationMode, harness) : undefined,
   ]) {
     if (!active) continue;
     const { id: modeId, name, guidance } = active.manifest;
+    if (modeId === stockModes.design || modeId === stockModes.plan) scopeModeId = modeId;
     modeGuidance.push({ scope: 'mode', modeId, path: guidance, kind: 'rule' });
     text.push(`## ${name}\n\n${active.guidance}`);
     for (const skill of active.skills) {
       modeGuidance.push({ scope: 'mode', modeId, path: skill.path, kind: 'skill' });
       text.push(`### ${skill.path}\n\n${skill.text}`);
     }
+  }
+  if (scopeModeId) {
+    const checklist = modes.scopeChecklist;
+    modeGuidance.push({ scope: 'mode', modeId: scopeModeId, path: checklist.path, kind: 'skill' });
+    text.push(checklist.text);
   }
   return { guidance: text.join('\n\n'), modeGuidance };
 }

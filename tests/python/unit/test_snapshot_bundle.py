@@ -44,6 +44,7 @@ def _committed_project(root: Path) -> str:
             ),
         )
     shutil.copytree(ROOT / "modules/modes", root / "modules/modes")
+    shutil.copytree(ROOT / "runtime/resources/modes", root / "runtime/resources/modes")
     declarations = {
         "package.json": '{"name":"snapshot-fixture","private":true}',
         "package-lock.json": '{"name":"snapshot-fixture","lockfileVersion":3}',
@@ -320,11 +321,19 @@ def _initialize_snapshot_wheel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert f'name="ltcook-web-build" content="{build}"' in deployed
         else:
             assert deployed == content
+    mode_resources = [Path("runtime/resources/modes/scope.md")]
     for name in ("design", "plan", "goal"):
         package = Path("modules/modes") / f"ltcook-{name}"
-        template = package / "templates" / f"{name.upper()}.md"
-        assert (deployment / "app" / template).read_bytes() == (
-            ROOT / template
+        mode_resources.extend(
+            (
+                package / "skills" / f"{name}.md",
+                package / "templates" / f"{name.upper()}.md",
+            )
+        )
+    for resource in mode_resources:
+        assert resource.as_posix() in manifest["files"]
+        assert (deployment / "app" / resource).read_bytes() == (
+            ROOT / resource
         ).read_bytes()
     runtime = json.loads((deployment / "runtime.json").read_text(encoding="utf-8"))
     services = json.loads((deployment / "services.json").read_text(encoding="utf-8"))

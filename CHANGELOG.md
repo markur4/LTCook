@@ -33,6 +33,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Ship LTCook's Design, Plan, and Goal methods for managed and standalone use.
+  Design and Plan share one scope checklist, including during Goal preparation.
+  [Stock Mode guidance](docs/Development.md#stock-mode-guidance)
+
 - Add an optional User workflow profile for stage-specific guidance and
   consent to publish a completed Design or a presented Plan on GitHub.
   [Configure the profile](docs/How-To-User-Guides.md#configure-mode-guidance-and-github-follow-ups)
