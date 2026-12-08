@@ -54,6 +54,16 @@ const nativeWorkflowPolicySchema = z.object({
       }),
     )
     .optional(),
+  userWorkflowGuidance: z
+    .array(
+      z.object({
+        scope: z.literal('user'),
+        stage: z.string().min(1),
+        path: z.string().min(1),
+        kind: z.literal('rule'),
+      }),
+    )
+    .optional(),
   documentEdits: z
     .object({ receipt: z.string().regex(/^[a-f0-9]{64}$/), text: z.string() })
     .optional(),

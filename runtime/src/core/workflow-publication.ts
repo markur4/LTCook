@@ -38,11 +38,6 @@ interface WorkflowPublicationDependencies {
   deliverJournal(
     binding: Pick<DeliverBinding, 'sessionId' | 'passId' | 'scopeId'>,
   ): readonly DeliverRecord[];
-  hasPublicationDocument(
-    binding: DeliverBinding,
-    input: DeliverInput,
-    signal: AbortSignal,
-  ): boolean;
   writeDeliveryTasks(binding: DeliverBinding): void;
   emit(event: RuntimeEvent): void;
 }
@@ -164,31 +159,7 @@ export class WorkflowPublication {
     }
     if (queued?.length) status = await invoke({ action: 'status' });
     if (goal?.approvedLink && ['pausing', 'paused'].includes(goal.status)) return;
-    let remote = status.remote as DeliverRemoteResult | undefined;
-    if (!remote?.pullRequest && binding.phase === 'preparation' && !binding.worktreeRetired) {
-      // > Resolve the exact, publishable Design before its bytes can be committed.
-      if (
-        !this.dependencies.hasPublicationDocument(
-          binding,
-          { action: 'publish-document', document: 'design' },
-          context.signal,
-        )
-      )
-        return;
-      const commit = await invoke({
-        action: 'commit',
-        paths: ['agents/draft-pr/DESIGN.md'],
-        message: 'docs(workflow): record settled Design',
-      });
-      if (commit.status !== 'success' && commit.code !== 'NOTHING_TO_COMMIT') return;
-      if ((await invoke({ action: 'push' })).status !== 'success') return;
-      const pr = await invoke({ action: 'pr', title: plan.title });
-      if (pr.status !== 'success') return;
-      remote = {
-        status: 'success',
-        pullRequest: typeof pr.pullRequest === 'number' ? pr.pullRequest : undefined,
-      };
-    }
+    const remote = status.remote as DeliverRemoteResult | undefined;
     if (!remote?.pullRequest) return;
     if (binding.phase === 'preparation') {
       await invoke({ action: 'publish-document', document: 'design' });

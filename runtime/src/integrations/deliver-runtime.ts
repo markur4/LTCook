@@ -113,7 +113,7 @@ export async function resolveDeliverRepository(
   if (repository && urls.every((url) => githubRepository(url) === repository)) return repository;
 }
 
-async function configuredRemote(binding: DeliverBinding, signal: AbortSignal) {
+export async function configuredRemote(binding: DeliverBinding, signal: AbortSignal) {
   // > Compare the effective remote with the repository pinned by Core.
   if (!binding.gitDirectory || !binding.remoteRepository) return undefined;
   const repository = await resolveDeliverRepository(
@@ -409,7 +409,7 @@ export function managedDeliverTool(
     },
     recoverCleanup: (binding, proof, signal) => completeLocalCleanup(binding, proof, signal, true),
   });
-  return createDeliverTool(async (input, context) => {
+  const tool = createDeliverTool(async (input, context) => {
     const { sessionId, agentId } = context;
     if (sessionId && input.action === 'status' && !input.deliveryScopeId) {
       const owner = controller();
@@ -422,4 +422,5 @@ export function managedDeliverTool(
     }
     return deliver(input, context);
   });
+  return { ...tool, invokeFollowUp: deliver };
 }

@@ -21,11 +21,13 @@ import { canonicalWorkspace } from './workspace.js';
 import { taskGateBlockers } from './task-gates.js';
 import { noMode } from '../mode-api/index.js';
 import type { ModeRegistry } from '../integrations/mode-loader.js';
+import type { UserWorkflowGuidance } from '../integrations/user-workflow-profile.js';
 import { readSessionMode, sessionModeGuidance } from './workflow-mode.js';
 
 interface NativeWorkflowDependencies {
   modes: ModeRegistry;
   preparationMode(sessionId: string, selected: string): string | undefined;
+  userGuidance?(sessionId: string, mode: string): UserWorkflowGuidance[];
   stateDirectory?: string;
   evaluationSessionId?: string;
   session(sessionId: string): Session;
@@ -258,26 +260,44 @@ export class NativeWorkflowAuthority {
       throw new CommandRejectedError('state-conflict', 'The native checkout is unavailable');
     }
     const sessionMode = readSessionMode(this.store, sessionId);
-    const grant = (access: NativeAccess, reason: string): NativeWorkflowPolicy => ({
-      managed: true,
-      sessionId,
-      ...sessionMode,
-      workspaceRoot,
-      workspaceIdentity,
-      access,
-      accessKey:
-        access.kind === 'checkout-write'
-          ? JSON.stringify([access.kind, access.assignmentId, access.attempt])
-          : access.kind,
-      reason,
-      ...sessionModeGuidance(
+    const grant = (access: NativeAccess, reason: string): NativeWorkflowPolicy => {
+      const { guidance, modeGuidance } = sessionModeGuidance(
         this.dependencies.modes,
         sessionMode.mode,
         access.kind,
         this.managedCodexAgent(input.nativeAgentId, workspaceRoot) ? 'codex' : 'pi',
         this.dependencies.preparationMode(sessionId, sessionMode.mode),
-      ),
-    });
+      );
+      const user = this.dependencies.userGuidance?.(sessionId, sessionMode.mode) ?? [];
+      return {
+        managed: true,
+        sessionId,
+        ...sessionMode,
+        workspaceRoot,
+        workspaceIdentity,
+        access,
+        accessKey:
+          access.kind === 'checkout-write'
+            ? JSON.stringify([access.kind, access.assignmentId, access.attempt])
+            : access.kind,
+        reason,
+        guidance: [
+          guidance,
+          ...user.map(
+            ({ stage, markdown }) => `## User workflow guidance · ${stage}\n\n${markdown}`,
+          ),
+        ].join('\n\n'),
+        modeGuidance,
+        ...(user.length && {
+          userWorkflowGuidance: user.map(({ stage, path }) => ({
+            stage,
+            path,
+            scope: 'user',
+            kind: 'rule',
+          })),
+        }),
+      };
+    };
     if (!binding) {
       if (input.operation !== 'create' || launch?.workspaceRoot !== workspaceRoot)
         throw new CommandRejectedError(

@@ -8,6 +8,12 @@ export interface ModeGuidanceSource {
   path: string;
   kind: GuidanceKind;
 }
+export interface UserWorkflowGuidanceSource {
+  scope: 'user';
+  stage: string;
+  path: string;
+  kind: 'rule';
+}
 export interface GuidanceResource {
   path: string;
   url: string;

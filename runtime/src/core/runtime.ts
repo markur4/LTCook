@@ -14,11 +14,22 @@ import {
   worktreeIncarnation,
 } from '../integrations/pass-worktree-preparation.js';
 import { ModeRegistry } from '../integrations/mode-loader.js';
+import type {
+  UserWorkflowProfile,
+  UserWorkflowStage,
+} from '../integrations/user-workflow-profile.js';
 import { canonicalModeId, modeDocument, noMode, stockModes } from '../mode-api/index.js';
 import { TeamRegistry } from '../integrations/team-loader.js';
 import { approvedPlanComplete, PlanningWorkflow } from './planning.js';
 import { ManagedCheckout } from './managed-checkout.js';
 import { WorkflowPublication } from './workflow-publication.js';
+import {
+  WorkflowFollowUps,
+  type ConfirmedWorkflowEvent,
+  type WorkflowFollowUpPorts,
+  type WorkflowFollowUp,
+  type WorkflowFollowUpSource,
+} from './workflow-follow-ups.js';
 import { ManagedDelivery } from './managed-delivery.js';
 import { CommandDispatcher, type CommandCaller, type CommandEffect } from './command-dispatch.js';
 import { NativeMemberLifecycle } from './native-member-lifecycle.js';
@@ -106,20 +117,28 @@ import {
 import type { MemoryScope, MemoryTaskContext } from '../session-memory/units.js';
 import { unavailableMemoryHandoff } from '../session-memory/handoff.js';
 
-import type { DeliverRecord } from '../operations/deliver-service.js';
+import type {
+  DeliverBinding,
+  DeliverMutation,
+  DeliverRecord,
+} from '../operations/deliver-service.js';
 import {
   validDeliverInput,
   DELIVER_TOOL_NAME,
+  type DeliverAction,
   type DeliverInput,
   type DeliverResult,
 } from '../tools/deliver.js';
 import type { ToolContext } from '../tools/types.js';
+import { formatPresentedPlan } from '../paseo-plugin/shared/plan-markdown.js';
 
 type RuntimeOptions = {
   databasePath: string;
   team?: TeamPackage;
   teams?: TeamRegistry;
   modes?: ModeRegistry;
+  userWorkflowProfile?: UserWorkflowProfile;
+  userWorkflowPublication?: Pick<WorkflowFollowUpPorts, 'targets' | 'publish'>;
   agents: AgentBackend;
   stateDirectory?: string;
   ried?: RiedService;
@@ -150,6 +169,7 @@ export class RuntimeController implements RuntimeControllerContract {
   private readonly checkouts: ManagedCheckout;
   private readonly executionHandoffs = new Map<string, Promise<void>>();
   private readonly publication: WorkflowPublication;
+  private readonly followUps?: WorkflowFollowUps;
   readonly delivery: ManagedDelivery;
   private evaluationPass: { sessionId: string; passId: string } | undefined;
   private readonly evaluationSessionId: string | undefined;
@@ -192,6 +212,18 @@ export class RuntimeController implements RuntimeControllerContract {
     this.onEvent = options.onEvent ?? (() => undefined);
     this.store = new CoordinationStore(options.databasePath);
     this.questions = new Questions(this.store);
+    if (options.userWorkflowProfile?.subscriptions.length && options.userWorkflowPublication)
+      this.followUps = new WorkflowFollowUps(
+        this.store,
+        this.questions,
+        options.userWorkflowProfile,
+        {
+          ...options.userWorkflowPublication,
+          initialized: (id) => !this.closed && this.initializedSessions.has(id),
+          current: (id, event) => this.currentWorkflowFollowUp(id, event),
+          emit: (event) => this.emit(event),
+        },
+      );
     this.preparationScopes = new PreparationScopes(this.store, this.questions, () =>
       this.modes.documentTemplate('design'),
     );
@@ -210,6 +242,10 @@ export class RuntimeController implements RuntimeControllerContract {
     this.nativeAuthority = new NativeWorkflowAuthority(this.store, {
       modes: this.modes,
       preparationMode: (id, selected) => this.goalPreparationMode(id, selected),
+      userGuidance: (id, selected) =>
+        options.userWorkflowProfile?.guidance.filter(({ stage }) =>
+          this.userWorkflowStages(id, selected).includes(stage),
+        ) ?? [],
       stateDirectory: options.stateDirectory,
       evaluationSessionId: this.evaluationSessionId,
       session: (id) => this.session(id),
@@ -274,6 +310,7 @@ export class RuntimeController implements RuntimeControllerContract {
           revision: presentation.revision,
         });
       },
+      confirmWorkflowEvent: (sessionId, event) => this.followUps?.confirm(sessionId, event),
       recordPlanChoice: (sessionId, plan, answer) =>
         this.questions.recordPlanChoice(sessionId, plan, answer),
       pendingQuestion: (sessionId, planId, kind) =>
@@ -523,8 +560,6 @@ export class RuntimeController implements RuntimeControllerContract {
       deliverBinding: (sessionId, agentId, action, mutation, scope) =>
         this.delivery.deliverBinding(sessionId, agentId, action, mutation, scope),
       deliverJournal: (binding) => this.delivery.deliverJournal(binding),
-      hasPublicationDocument: (binding, input, signal) =>
-        Boolean(this.delivery.deliverPublicationDocument(binding, input, signal)),
       writeDeliveryTasks: (binding) => this.delivery.writeDeliveryTasks(binding),
       emit: (event) => this.emit(event),
     });
@@ -611,6 +646,23 @@ export class RuntimeController implements RuntimeControllerContract {
         ...this.questions.commands((sessionId, command) =>
           this.execute(sessionId, { kind: 'user' }, command),
         ),
+        'workflow.follow-up.retry': {
+          effects: [],
+          run: ({ session, actor }, { followUpId }) => {
+            if (actor.kind !== 'user')
+              throw new CommandRejectedError(
+                'forbidden',
+                'Publication retries require an authenticated user.',
+              );
+            if (!this.followUps)
+              throw new CommandRejectedError(
+                'state-conflict',
+                'User workflow publication is unavailable.',
+              );
+            this.followUps.retry(session.id, followUpId);
+            return { requested: true };
+          },
+        },
         ...this.preparationScopes.commands(),
         ...this.members.commands,
       },
@@ -2394,6 +2446,7 @@ Task to register: ${input.description}`,
       if (waitForScheduling) await this.scheduler.schedule(session);
       else this.scheduler.wake(session);
       this.publication.queue(session.id);
+      this.followUps?.queue(session.id);
     })();
     this.initializingSessions.set(session.id, initialization);
     try {
@@ -2416,6 +2469,20 @@ Task to register: ${input.description}`,
       sessionMode: readSessionMode(this.store, sessionId),
       modeCatalog: this.modes.catalog(),
       questions: this.questions.project(sessionId),
+      ...(this.followUps && {
+        workflowFollowUps: this.followUps
+          .project(sessionId)
+          .map(({ id, event, target, status, detail, url }) => ({
+            id,
+            event: event.type,
+            planId: event.planId,
+            revision: event.revision,
+            repository: target?.repository,
+            status,
+            detail,
+            url,
+          })),
+      }),
       goal: this.goals.latest(sessionId),
       ...(workflow ? { workflow } : {}),
     };
@@ -2839,6 +2906,30 @@ Task to register: ${input.description}`,
     const plan = this.planning.list(sessionId).find(({ id }) => id === goal.planId);
     if (!plan || plan.stage === 'abandoned' || plan.stage === 'approved') return;
     return plan.preparationOnly ? stockModes.design : stockModes.plan;
+  }
+
+  private userWorkflowStages(sessionId: string, mode: SessionMode): UserWorkflowStage[] {
+    if (mode === stockModes.design) return ['design'];
+    const goal = mode === stockModes.goal ? this.goals.active(sessionId) : undefined;
+    if (mode !== stockModes.plan && !goal) return [];
+    if (goal && goal.status !== 'preparing') {
+      if (goal.status === 'pursuing') return ['goal-pursuit'];
+      return ['goal-paused'];
+    }
+    const stages: UserWorkflowStage[] = goal ? ['goal-preparation'] : [];
+    const plans = this.planning.list(sessionId);
+    const plan = goal?.planId
+      ? plans.find(({ id }) => id === goal.planId)
+      : plans.filter(({ stage }) => stage !== 'approved' && stage !== 'abandoned').at(-1);
+    if (goal && !plan) return stages;
+    stages.push(
+      plan?.preparationOnly
+        ? 'design'
+        : plan?.stage === 'awaiting-approval'
+          ? 'plan-review'
+          : 'plan-preparation',
+    );
+    return stages;
   }
 
   private modeOwnsDocument(
@@ -4092,6 +4183,16 @@ Task to register: ${input.description}`,
   }
   private emit(event: RuntimeEvent): void {
     this.onEvent(event);
+    if (
+      [
+        'plan.presented',
+        'design.finished',
+        'planning.changed',
+        'workflow.goal.changed',
+        'worktree.changed',
+      ].includes(event.type)
+    )
+      this.followUps?.queue(event.sessionId);
     if (event.type !== 'session.team.changed') this.teamChanges?.wake(event.sessionId);
     if (event.type !== 'worktree.changed') return;
     const paths = this.checkouts
@@ -4115,7 +4216,111 @@ Task to register: ${input.description}`,
     this.evaluationPass = undefined;
     this.teamChanges.stop();
     this.members.subagents.stop();
+    this.followUps?.close();
     this.store.close();
     this.closed = true;
+  }
+
+  private currentWorkflowFollowUp(sessionId: string, event: ConfirmedWorkflowEvent): boolean {
+    if (this.closed) return false;
+    const plan = this.planning.list(sessionId).find(({ id }) => id === event.planId);
+    if (!plan || plan.stage === 'abandoned') return false;
+    const goal = this.goals.forPlan(sessionId, plan.id);
+    if (goal?.status === 'paused' || goal?.status === 'pausing' || goal?.status === 'abandoned')
+      return false;
+    if (event.type === 'design.finished')
+      return this.planning.finishedDesign(sessionId, plan.id, event.revision)?.id === event.id;
+    return (
+      ['awaiting-approval', 'approved'].includes(plan.stage) &&
+      plan.presentationId === event.id &&
+      plan.revision === event.revision
+    );
+  }
+
+  workflowFollowUpSource(
+    sessionId: string,
+    event: ConfirmedWorkflowEvent,
+  ): WorkflowFollowUpSource | undefined {
+    if (!this.currentWorkflowFollowUp(sessionId, event)) return;
+    const plan = this.planning.get(sessionId, event.planId);
+    const scope = this.preparationScopes.accepted(sessionId, plan.id);
+    const session = this.session(sessionId);
+    const agentId = this.members.leaderBinding(session)?.nativeAgentId;
+    const records = this.checkouts.records(sessionId);
+    const checkout = records.find(
+      ({ id, state }) => id === this.checkouts.preparationCheckoutId(plan.id) && state === 'ready',
+    );
+    const scopeId = checkout?.deliveryScopeId ?? checkout?.id;
+    let binding: DeliverBinding | undefined;
+    if (agentId && scopeId) {
+      try {
+        binding = this.delivery.deliverBinding(sessionId, agentId, 'status', undefined, scopeId);
+      } catch {
+        // A retained but unavailable preparation cannot authorize a remote write.
+      }
+    }
+    const roots = scope?.repositories.map(({ root }) => root) ?? [];
+    if (binding && !roots.includes(binding.repositoryRoot)) roots.push(binding.repositoryRoot);
+    if (!roots.length) roots.push(session.workspaceRoot);
+    const selected = scope?.repositories.find(({ root }) => root === binding?.repositoryRoot);
+    const paths = new Set(
+      scope?.changes
+        .filter(
+          ({ repository }) =>
+            repository === selected?.name || (!repository && scope.repositories.length === 1),
+        )
+        .map(({ path }) => path),
+    );
+    paths.add('agents/draft-pr/DESIGN.md');
+    let markdown: string;
+    if (event.type === 'design.finished') {
+      const design = this.store.record<{ markdown: string }>(
+        sessionId,
+        'design-revision',
+        event.id,
+      );
+      if (!design) return;
+      markdown = design.markdown;
+    } else {
+      const planPresentation = this.planning.presented(sessionId, plan.id);
+      if (!planPresentation) return;
+      markdown = formatPresentedPlan(planPresentation);
+    }
+    const design = scope && {
+      path: plan.design.path,
+      revision: scope.designDigest,
+    };
+    return { title: plan.title, markdown, roots, binding, design, paths };
+  }
+
+  verifyWorkflowFollowUpPublication(sessionId: string, record: WorkflowFollowUp) {
+    if (!this.followUps) throw new Error('User workflow publication is unavailable.');
+    this.followUps.assertPublishing(sessionId, record);
+    const source = this.workflowFollowUpSource(sessionId, record.event);
+    if (!source) throw new Error('The confirmed workflow document is unavailable.');
+    return source;
+  }
+
+  bindFollowUpDelivery(
+    sessionId: string,
+    record: WorkflowFollowUp,
+    action: DeliverAction,
+    mutation?: DeliverMutation,
+  ) {
+    const source = this.verifyWorkflowFollowUpPublication(sessionId, record);
+    const { binding, paths } = source;
+    if (!binding?.scopeId || binding.scopeId !== record.target?.scopeId)
+      throw new Error('The publication checkout is unavailable.');
+    return {
+      ...this.delivery.deliverBinding(
+        sessionId,
+        binding.agentId,
+        action,
+        mutation,
+        binding.scopeId,
+        paths,
+      ),
+      followUpId: record.id,
+    };
   }
 }

@@ -6,6 +6,8 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { SessionSnapshot } from './workflow-api/index.js';
 import { ModeRegistry } from './integrations/mode-loader.js';
+import { loadUserWorkflowProfile } from './integrations/user-workflow-profile.js';
+import { createUserWorkflowPublication } from './integrations/workflow-follow-up-delivery.js';
 import { TeamRegistry } from './integrations/team-loader.js';
 import { RiedService } from './repository/discovery.js';
 import { createTools } from './tools/catalog.js';
@@ -626,6 +628,7 @@ async function run(): Promise<void> {
       },
     });
     if (stopping) return;
+    const userWorkflowProfile = loadUserWorkflowProfile(process.env.LTCOOK_GUIDANCE_DIR);
     const runtimeController = createRuntime({
       databasePath: canonicalDatabasePath,
       stateDirectory,
@@ -633,6 +636,18 @@ async function run(): Promise<void> {
       ...(team ? { team } : {}),
       teams,
       modes,
+      userWorkflowProfile,
+      ...(userWorkflowProfile?.subscriptions.length && {
+        userWorkflowPublication: createUserWorkflowPublication(
+          userWorkflowProfile,
+          () => {
+            if (!runtime) throw new Error('The workflow runtime is unavailable.');
+            return runtime;
+          },
+          deliver,
+          stateDirectory,
+        ),
+      }),
       agents: backend,
       memory,
       invokeDelivery: (input, context) => deliver.invoke(input, context) as Promise<DeliverResult>,
@@ -654,6 +669,7 @@ async function run(): Promise<void> {
             'workflow.mode.changed',
             'workflow.chat-access.changed',
             'workflow.goal.changed',
+            'workflow.follow-up.changed',
             'planning.changed',
             'session.initialized',
             'scheduler.end',

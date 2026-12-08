@@ -15,6 +15,7 @@ import type {
 import type { CommandRoutes } from './command-dispatch.js';
 import { CommandRejectedError, recordStoredCommand } from './command-outcome.js';
 import { documentDigest } from './planning-documents.js';
+import { workflowPublicationRecord, type WorkflowFollowUp } from './workflow-follow-ups.js';
 
 type QuestionCommand = Extract<RuntimeCommand['type'], `question.${string}`>;
 type PlanConsent = Extract<QuestionSubject, { kind: 'plan-approval' }>;
@@ -331,6 +332,8 @@ export class Questions {
           'The proposed scope changed. Open the current Question.',
         );
     }
+    if (question.subject.kind === 'workflow-publication' && answer.kind !== 'option')
+      throw new CommandRejectedError('invalid-request', 'Choose Publish or Keep local.');
     if (
       answer.kind === 'text'
         ? !answer.text
@@ -393,6 +396,22 @@ export class Questions {
       return task !== undefined && !['completed', 'cancelled'].includes(task.status);
     }
     const plan = this.store.record<PlanningRecord>(sessionId, 'planning', subject.planId);
+    if (subject.kind === 'workflow-publication') {
+      const followUp = this.store.record<WorkflowFollowUp>(
+        sessionId,
+        workflowPublicationRecord,
+        subject.followUpId,
+      );
+      return (
+        followUp?.status === 'pending' &&
+        followUp.event.planId === plan?.id &&
+        plan.stage !== 'abandoned' &&
+        (followUp.event.type === 'design.finished' ||
+          ((plan.stage === 'awaiting-approval' || plan.stage === 'approved') &&
+            plan.presentationId === followUp.event.id &&
+            plan.revision === followUp.event.revision))
+      );
+    }
     if (subject.kind === 'plan-approval')
       return (
         plan?.stage === 'awaiting-approval' &&
@@ -415,6 +434,11 @@ export class Questions {
         effects: ['planning'],
         run: ({ session, actor, leader, recordCommit }, { question }) => {
           const { subject, blocking } = question;
+          if (subject.kind === 'workflow-publication')
+            throw new CommandRejectedError(
+              'forbidden',
+              'Only Core can request workflow publication.',
+            );
           if (subject.kind === 'scope')
             throw new CommandRejectedError(
               'invalid-request',

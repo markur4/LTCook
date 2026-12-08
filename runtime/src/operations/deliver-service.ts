@@ -44,6 +44,7 @@ export interface DeliverBinding {
   passRevision?: number;
   worktreeIncarnation?: string;
   worktreeRetired?: boolean;
+  followUpId?: string;
 }
 
 export type DeliverMutation = {
@@ -109,6 +110,7 @@ export interface DeliverRecord {
   agentId: string;
   passRevision?: number;
   repositoryIdentity: string;
+  followUpId?: string;
   worktree: string;
   worktreeIncarnation?: string;
   branch: string;
@@ -221,6 +223,7 @@ function sameBinding(left: DeliverBinding, right: DeliverBinding) {
     left.gitDirectory === right.gitDirectory &&
     left.worktreeIncarnation === right.worktreeIncarnation &&
     left.worktreeRetired === right.worktreeRetired &&
+    left.followUpId === right.followUpId &&
     left.allowUnsigned === right.allowUnsigned
   );
 }
@@ -335,15 +338,13 @@ export function createDeliverService(options: DeliverServiceOptions) {
   const locked = new Set<string>();
   const git = createDeliverGit(options.run);
 
-  return async (input: DeliverInput, context: ToolContext): Promise<DeliverResult> => {
+  return async (
+    input: DeliverInput,
+    context: ToolContext,
+    authorize = options.authorize,
+  ): Promise<DeliverResult> => {
     const { action } = input;
-    const binding = await options.authorize(
-      context,
-      action,
-      undefined,
-      undefined,
-      input.deliveryScopeId,
-    );
+    const binding = await authorize(context, action, undefined, undefined, input.deliveryScopeId);
     const signal = context.signal;
     signal.throwIfAborted();
 
@@ -438,7 +439,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
 
     async function authorizeMutation(actionName: DeliverAction, mutation: DeliverMutation) {
       signal.throwIfAborted();
-      const current = await options.authorize(
+      const current = await authorize(
         context,
         actionName,
         binding,
@@ -472,6 +473,7 @@ export function createDeliverService(options: DeliverServiceOptions) {
         agentId: binding.agentId,
         passRevision: binding.passRevision,
         repositoryIdentity: binding.repositoryIdentity,
+        ...(binding.followUpId && { followUpId: binding.followUpId }),
         worktree: binding.worktree,
         worktreeIncarnation: binding.worktreeIncarnation,
         branch: binding.branch,

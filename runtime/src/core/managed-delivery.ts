@@ -94,6 +94,7 @@ export class ManagedDelivery {
     action: DeliverAction,
     mutation?: DeliverMutation,
     selection?: string,
+    followUpPaths?: ReadonlySet<string>,
   ): DeliverBinding {
     this.dependencies.assertOpen();
     const session = this.dependencies.session(sessionId);
@@ -114,9 +115,19 @@ export class ManagedDelivery {
       throw new Error('Deliver mutations require the authorized coordinator.');
 
     if (selection !== undefined) {
-      if (!coordinator || (action !== 'abandon' && !deliverRetiredActions.has(action)))
+      const scopedPreparation =
+        followUpPaths !== undefined && deliverPreparationActions.has(action);
+      if (
+        !coordinator ||
+        (action !== 'abandon' && !deliverRetiredActions.has(action) && !scopedPreparation)
+      )
         throw new Error('Selecting a delivery scope requires coordinator publication authority.');
-      return this.selectedDelivery(session, nativeAgentId, action, selection, mutation);
+      const binding = this.selectedDelivery(session, nativeAgentId, action, selection, mutation);
+      if (scopedPreparation && (action === 'commit' || action === 'push') && mutation) {
+        if (!mutation.paths?.length || mutation.paths.some((file) => !followUpPaths.has(file)))
+          throw new Error('Publication may use only the confirmed repository paths.');
+      }
+      return binding;
     }
 
     const scoped = 'passId' in native ? native : undefined;
@@ -795,7 +806,10 @@ export class ManagedDelivery {
     }
   }
 
-  private assertPublishableMarkdown(binding: DeliverBinding, markdown: string): void {
+  assertPublishableMarkdown(
+    binding: Pick<DeliverBinding, 'sessionId' | 'planId' | 'worktree' | 'repositoryRoot'>,
+    markdown: string,
+  ): void {
     const plan = binding.planId && this.planning.get(binding.sessionId, binding.planId);
     const repositories = plan
       ? plan.passSpecs?.flatMap(({ repositories }) => repositories.map(({ root }) => root))

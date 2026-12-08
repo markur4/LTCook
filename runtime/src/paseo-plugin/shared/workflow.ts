@@ -144,9 +144,18 @@ const QuestionAnswerSchema = z.discriminatedUnion('kind', [
 const WorkflowQuestionSchema = z.object({
   id: workflowId,
   subject: z.object({
-    kind: z.enum(['session', 'design', 'plan', 'task', 'scope', 'plan-approval']),
+    kind: z.enum([
+      'session',
+      'design',
+      'plan',
+      'task',
+      'scope',
+      'plan-approval',
+      'workflow-publication',
+    ]),
     planId: workflowId.optional(),
     presentationId: workflowId.optional(),
+    followUpId: workflowId.optional(),
   }),
   revision: z.number().int().positive(),
   status: z.enum(['pending', 'answered', 'superseded']),
@@ -206,6 +215,23 @@ export const WorkflowControlStateSchema = z.object({
   blockingDecisions: z.array(WorkflowDecisionSchema).optional(),
   pendingDecisions: z.array(WorkflowDecisionSchema).optional(),
   questions: z.array(WorkflowQuestionSchema).optional(),
+  workflowFollowUps: z
+    .array(
+      z.object({
+        id: workflowId,
+        event: z.enum(['design.finished', 'plan.presented']),
+        planId: workflowId,
+        revision: workflowRevision,
+        repository: workflowId.optional(),
+        status: z.enum(['pending', 'declined', 'publishing', 'published', 'blocked', 'uncertain']),
+        detail: z.string().optional(),
+        url: z
+          .string()
+          .regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/[1-9]\d*$/)
+          .optional(),
+      }),
+    )
+    .optional(),
   approval: z.enum(['none', 'pending', 'approved', 'rejected', 'revoked']).optional(),
   activePasses: z.array(z.object({ id: workflowId, title: z.string() })).optional(),
   goal: z
@@ -267,6 +293,10 @@ const planConsent = {
 };
 const preparation = { title: workflowId, goalId: workflowId.optional() };
 export const WorkflowControlCommandSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('workflow.follow-up.retry'),
+    followUpId: workflowId,
+  }),
   z.strictObject({
     type: z.literal('mode.set'),
     mode: SessionModeSchema,

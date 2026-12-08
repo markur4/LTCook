@@ -333,6 +333,59 @@ export function createDeliverRemote(options: RemoteOptions) {
     }
   }
 
+  async function featureRequest(
+    scope: DeliverRemoteScope,
+    request: { id: string; title: string; markdown: string },
+  ): Promise<DeliverRemoteResult> {
+    if (
+      !/^[a-f0-9]{64}$/.test(request.id) ||
+      !request.title.trim() ||
+      request.title.length > 256 ||
+      /[\r\n\0]/.test(request.title) ||
+      request.markdown.length > 60_000 ||
+      /<!--\s*ltcook-feature-request:/.test(request.markdown)
+    )
+      return blocked('REMOTE_ISSUE_INVALID_REQUEST');
+    const marker = `<!-- ltcook-feature-request:${request.id} -->`;
+    const observe = async () => {
+      const item = z.object({
+        number: z.number().int().positive(),
+        body: z.string().nullable(),
+        pull_request: z.unknown().optional(),
+      });
+      const pages = z
+        .array(z.array(item))
+        .parse(
+          await json(scope, [
+            ...repoApi(scope, 'issues?state=all&per_page=100'),
+            '--paginate',
+            '--slurp',
+          ]),
+        );
+      const matches = pages
+        .flat()
+        .filter(({ body, pull_request }) => !pull_request && body?.split(/\r?\n/).includes(marker));
+      if (matches.length > 1) throw new Error('The publication marker identifies several issues.');
+      return matches[0]
+        ? `https://github.com/${repositoryName(scope)}/issues/${matches[0].number}`
+        : undefined;
+    };
+    const existing = await observe().catch(() => null);
+    if (existing === null) return unknown('REMOTE_ISSUE_LOOKUP_UNAVAILABLE');
+    if (existing) return { status: 'success', url: existing };
+    await mutate(scope, 'publish', 'gh', [
+      ...repoApi(scope, 'issues'),
+      '--method',
+      'POST',
+      '-f',
+      `title=${request.title}`,
+      '-f',
+      `body=${marker}\n\n${request.markdown}`,
+    ]);
+    const url = await observe().catch(() => undefined);
+    return url ? { status: 'success', url } : unknown('REMOTE_ISSUE_CREATION_UNCONFIRMED');
+  }
+
   async function status(scope: DeliverRemoteScope): Promise<DeliverRemoteResult> {
     try {
       const [remoteHead, remoteTarget, pr] = await Promise.all([
@@ -852,6 +905,8 @@ export function createDeliverRemote(options: RemoteOptions) {
     status,
     remoteRef,
     readPullRequest,
+    repositoryVisibility,
+    featureRequest,
     observePr,
     push,
     pr,

@@ -569,12 +569,25 @@ export default async function activate(
       applicable: true,
       loaded: true,
     }));
+    const userResources = (turnPolicy?.userWorkflowGuidance ?? []).map(
+      ({ stage, path, scope, kind }) => ({
+        name: `Workflow · ${stage}`,
+        path,
+        scope,
+        kind,
+        applicable: true,
+        loaded: true,
+      }),
+    );
     const response = await rpc(
       '/v1/command',
       {
         command: {
           type: 'guidance.loaded',
-          inspection: { ...observed, resources: [...observed.resources, ...modeResources] },
+          inspection: {
+            ...observed,
+            resources: [...observed.resources, ...modeResources, ...userResources],
+          },
           ...(waitUntilReady ? { waitUntilReady: true } : {}),
         },
       },
@@ -646,7 +659,9 @@ export default async function activate(
         turnWork = work;
         turnPolicy = admitted;
         let inspectGuidance: string | undefined;
-        let guidanceChanged = Boolean(admitted.modeGuidance?.length);
+        let guidanceChanged = Boolean(
+          admitted.modeGuidance?.length || admitted.userWorkflowGuidance?.length,
+        );
         if (inspectTool) {
           const offer = await inspectRequest(admitted).then(
             (response) => response.ok,
