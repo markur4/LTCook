@@ -1,4 +1,5 @@
 import { Type, type Static } from 'typebox';
+import { Value } from 'typebox/value';
 import { REPO_SEARCH_TOOL_NAME } from './workspace-tools.js';
 import { RepositorySourceReader } from '../repository/evidence.js';
 import { isRepositoryPathVisible } from '../repository/filesystem.js';
@@ -32,6 +33,9 @@ export const repositoryEvidenceGuidance =
 
 export const RepositorySearchBaseSchema = Type.String({ minLength: 1, maxLength: 512 });
 
+const searchLimit = Type.Integer({ minimum: 1, maximum: COLGREP_MAX_RESULTS });
+const searchLimitRange = `integer 1–${COLGREP_MAX_RESULTS}`;
+
 const RepositorySearchInputSchema = Type.Object(
   {
     query: Type.String({ minLength: 1, maxLength: 1024 }),
@@ -46,7 +50,7 @@ const RepositorySearchInputSchema = Type.Object(
     ),
     filter: Type.Optional(RepositoryFilterSchema),
     base: Type.Optional(RepositorySearchBaseSchema),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: COLGREP_MAX_RESULTS })),
+    limit: Type.Optional(searchLimit),
   },
   { additionalProperties: false },
 );
@@ -223,9 +227,19 @@ export function createRepoSearchTool(
       name: REPO_SEARCH_TOOL_NAME,
       description:
         'Search the authorized local workspace. Use semantic for conceptual queries when common words produce irrelevant keyword matches. Semantic ranks by meaning alone and reports index unavailability directly. Hybrid combines semantic and keyword signals. Use exact for whole identifiers, literal for substrings, and regex for patterns. Use filter to scope paths and verified source units. Prefer includeText and excludeText for literal content. Optionally supply base (a local Git ref) to prioritize changed paths and matching test names within the results.' +
+        ` Optionally set limit (${searchLimitRange}).` +
         repositoryEvidenceGuidance,
       inputSchema: RepositorySearchInputSchema,
       outputSchema: RepositorySearchOutputSchema,
+      invalidArgument(input) {
+        if (
+          input &&
+          typeof input === 'object' &&
+          'limit' in input &&
+          !Value.Check(searchLimit, input.limit)
+        )
+          return new Error(`limit must be an ${searchLimitRange}.`);
+      },
       async execute(input, context) {
         return search(await openAuthorizedSearchWorkspace(context), input, context.signal);
       },

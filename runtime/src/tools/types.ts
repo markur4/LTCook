@@ -29,6 +29,7 @@ export function defineTool<I extends TObject, O extends TObject>(definition: {
   description: string;
   inputSchema: I;
   outputSchema: O;
+  invalidArgument?(input: unknown): Error | undefined;
   execute(input: Static<I>, context: ToolContext): Promise<Static<O>>;
 }) {
   return {
@@ -36,6 +37,7 @@ export function defineTool<I extends TObject, O extends TObject>(definition: {
     async invoke(input: unknown, context: ToolContext): Promise<Record<string, unknown>> {
       if (!Value.Check(definition.inputSchema, input)) {
         throw (
+          definition.invalidArgument?.(input) ||
           (Object.hasOwn(definition.inputSchema.properties, 'filter') &&
             invalidRepositoryFilterArgument(input)) ||
           new Error('Invalid tool arguments.')

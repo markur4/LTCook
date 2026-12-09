@@ -436,6 +436,17 @@ test('authenticated workspace grants persist across reconnect and enforce worksp
         name: 'ltcook_repo_search',
         arguments: { query: 'otherWorkspace', mode: 'exact', ...args },
       });
+    expect(codexTools.find(({ name }) => name === 'ltcook_repo_search')?.description).toContain(
+      'limit (integer 1–20)',
+    );
+    for (const limit of [1, 20]) {
+      expect((await search({ limit })).isError).not.toBe(true);
+    }
+    for (const limit of [0, 21, 1.5, '2']) {
+      const invalid = await search({ limit });
+      expect(invalid.isError).toBe(true);
+      expect(invalid.content).toEqual([{ type: 'text', text: 'limit must be an integer 1–20.' }]);
+    }
     const lexical = await search({});
     expect(lexical.isError).not.toBe(true);
     expect(lexical.structuredContent).toMatchObject({
