@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { codexTest } from '../codex.js';
 import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -325,47 +326,54 @@ test('refuses to publish a discovery that outlives its native session binding', 
   expect((await service.snapshot(scope)).scope).toEqual(scope);
 });
 
-test('limits passive Codex config-home discovery to the named instructions and skill roots', async () => {
-  const home = await tempRoot();
-  const appRoot = path.join(home, 'application');
-  const codex = path.join(home, 'custom-codex-home');
-  const skill = path.join(codex, 'skills', 'packaged-name');
-  await mkdir(path.join(appRoot, 'runtime/resources'), { recursive: true });
-  await mkdir(path.join(codex, 'sessions'), { recursive: true });
-  await mkdir(skill, { recursive: true });
-  await writeFile(path.join(appRoot, 'runtime/resources/catalog.json'), '[]');
-  await writeFile(path.join(codex, 'AGENTS.md'), '# User instructions\n');
-  await writeFile(path.join(codex, 'sessions', 'INSTRUCTIONS.md'), '# Private session file\n');
-  await writeFile(
-    path.join(skill, 'SKILL.md'),
-    '---\nname: native-skill-name\n---\nUse the skill.\n',
-  );
-  const sourceOptions = {
-    appRoot,
-    environment: { HOME: home, CODEX_HOME: codex },
-    teams: {
-      catalog: () => [],
-      resolve() {
-        throw new Error('No teams expected');
+codexTest(
+  'limits passive Codex config-home discovery to the named instructions and skill roots',
+  async () => {
+    const home = await tempRoot();
+    const appRoot = path.join(home, 'application');
+    const codex = path.join(home, 'custom-codex-home');
+    const skill = path.join(codex, 'skills', 'packaged-name');
+    await mkdir(path.join(appRoot, 'runtime/resources'), { recursive: true });
+    await mkdir(path.join(codex, 'sessions'), { recursive: true });
+    await mkdir(skill, { recursive: true });
+    await writeFile(path.join(appRoot, 'runtime/resources/catalog.json'), '[]');
+    await writeFile(path.join(codex, 'AGENTS.md'), '# User instructions\n');
+    await writeFile(path.join(codex, 'sessions', 'INSTRUCTIONS.md'), '# Private session file\n');
+    await writeFile(
+      path.join(skill, 'SKILL.md'),
+      '---\nname: native-skill-name\n---\nUse the skill.\n',
+    );
+    const sourceOptions = {
+      appRoot,
+      environment: { HOME: home, CODEX_HOME: codex },
+      teams: {
+        catalog: () => [],
+        resolve() {
+          throw new Error('No teams expected');
+        },
       },
-    },
-    selectTeam: () => false,
-  };
-  const sharedAuditSources = await resolveInstructionSources(sourceOptions);
-  expect(sharedAuditSources.roots.map(({ id }) => id)).toEqual(['core-guidance']);
-  const sources = await resolveInstructionSources({
-    ...sourceOptions,
-    includeCatalogSources: true,
-  });
-  const service = new CatalogService({
-    resolve: async () => ({ identity: 'codex-home', instructions: sources, workspaces: new Map() }),
-  });
-  const snapshot = await service.snapshot(global);
-  expect(snapshot.entries.map(({ name, source, category }) => [name, source, category])).toEqual([
-    ['AGENTS.md', 'user', 'instructions'],
-    ['native-skill-name', 'user', 'skills'],
-  ]);
-});
+      selectTeam: () => false,
+    };
+    const sharedAuditSources = await resolveInstructionSources(sourceOptions);
+    expect(sharedAuditSources.roots.map(({ id }) => id)).toEqual(['core-guidance']);
+    const sources = await resolveInstructionSources({
+      ...sourceOptions,
+      includeCatalogSources: true,
+    });
+    const service = new CatalogService({
+      resolve: async () => ({
+        identity: 'codex-home',
+        instructions: sources,
+        workspaces: new Map(),
+      }),
+    });
+    const snapshot = await service.snapshot(global);
+    expect(snapshot.entries.map(({ name, source, category }) => [name, source, category])).toEqual([
+      ['AGENTS.md', 'user', 'instructions'],
+      ['native-skill-name', 'user', 'skills'],
+    ]);
+  },
+);
 
 test('inspects only bounded authorized skill files and preserves the snapshot digest', async () => {
   const { directory, context } = await checkout();
@@ -548,67 +556,73 @@ test('ties Audit file references to the exact captured Catalog entry and digest,
   });
 });
 
-test('attributes a disabled Codex skill to an authorized user config path rule only', async () => {
-  const codexHome = await tempRoot();
-  const skillHome = path.join(codexHome, 'skills');
-  async function writeSkill(root: string, name: string) {
-    const directory = path.join(root, name);
-    await mkdir(directory, { recursive: true });
-    const file = path.join(directory, 'SKILL.md');
-    await writeFile(file, `---\nname: ${name}\n---\n# ${name}\n`);
-    return file;
-  }
-  const disabled = await writeSkill(skillHome, 'declared-disabled');
-  const reenabled = await writeSkill(skillHome, 'enabled-by-name');
-  const privatePath = await writeSkill(await tempRoot(), 'out-of-scope-private');
-  await writeFile(
-    path.join(codexHome, 'config.toml'),
-    [
-      ...[disabled, reenabled, privatePath].map(
-        (file) => `[[skills.config]]\npath = ${JSON.stringify(file)}\nenabled = false\n`,
-      ),
-      '[[skills.config]]\nname = "enabled-by-name"\nenabled = true\n',
-    ].join('\n'),
-  );
-  const environment = { CODEX_HOME: codexHome, HOME: codexHome };
-  const service = new CatalogService({
-    resolve: async () => ({
-      identity: 'fixture',
-      workspaces: new Map(),
-      instructions: {
-        roots: [
-          {
-            id: 'codex-user-skills',
-            kind: 'global',
-            workspace: await openRepositoryWorkspace(skillHome),
-          },
-        ],
-        seeds: [],
-        unavailable: [],
-      },
-    }),
-    adapters: [
-      createCatalogHarnessAdapter({ environment, observations: new CatalogPiObservations() }),
-    ],
-  });
-  const snapshot = await service.snapshot(global);
-  const entries = snapshot.entries.filter(({ category }) => category === 'skills');
-  expect(entries.map(({ name }) => name).sort()).toEqual(['declared-disabled', 'enabled-by-name']);
-  expect(entries.find(({ name }) => name === 'declared-disabled')?.observations).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        claim: 'configured',
-        state: 'excluded',
-        freshness: 'current',
-        provenance: 'Codex user skill configuration',
+codexTest(
+  'attributes a disabled Codex skill to an authorized user config path rule only',
+  async () => {
+    const codexHome = await tempRoot();
+    const skillHome = path.join(codexHome, 'skills');
+    async function writeSkill(root: string, name: string) {
+      const directory = path.join(root, name);
+      await mkdir(directory, { recursive: true });
+      const file = path.join(directory, 'SKILL.md');
+      await writeFile(file, `---\nname: ${name}\n---\n# ${name}\n`);
+      return file;
+    }
+    const disabled = await writeSkill(skillHome, 'declared-disabled');
+    const reenabled = await writeSkill(skillHome, 'enabled-by-name');
+    const privatePath = await writeSkill(await tempRoot(), 'out-of-scope-private');
+    await writeFile(
+      path.join(codexHome, 'config.toml'),
+      [
+        ...[disabled, reenabled, privatePath].map(
+          (file) => `[[skills.config]]\npath = ${JSON.stringify(file)}\nenabled = false\n`,
+        ),
+        '[[skills.config]]\nname = "enabled-by-name"\nenabled = true\n',
+      ].join('\n'),
+    );
+    const environment = { CODEX_HOME: codexHome, HOME: codexHome };
+    const service = new CatalogService({
+      resolve: async () => ({
+        identity: 'fixture',
+        workspaces: new Map(),
+        instructions: {
+          roots: [
+            {
+              id: 'codex-user-skills',
+              kind: 'global',
+              workspace: await openRepositoryWorkspace(skillHome),
+            },
+          ],
+          seeds: [],
+          unavailable: [],
+        },
       }),
-      ...['exposed', 'loaded', 'invoked'].map((claim) =>
-        expect.objectContaining({ claim, state: 'unknown' }),
-      ),
-    ]),
-  );
-  expect(entries.find(({ name }) => name === 'enabled-by-name')?.observations).not.toContainEqual(
-    expect.objectContaining({ claim: 'configured', state: 'excluded' }),
-  );
-  expect(JSON.stringify(snapshot)).not.toContain(privatePath);
-});
+      adapters: [
+        createCatalogHarnessAdapter({ environment, observations: new CatalogPiObservations() }),
+      ],
+    });
+    const snapshot = await service.snapshot(global);
+    const entries = snapshot.entries.filter(({ category }) => category === 'skills');
+    expect(entries.map(({ name }) => name).sort()).toEqual([
+      'declared-disabled',
+      'enabled-by-name',
+    ]);
+    expect(entries.find(({ name }) => name === 'declared-disabled')?.observations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          claim: 'configured',
+          state: 'excluded',
+          freshness: 'current',
+          provenance: 'Codex user skill configuration',
+        }),
+        ...['exposed', 'loaded', 'invoked'].map((claim) =>
+          expect.objectContaining({ claim, state: 'unknown' }),
+        ),
+      ]),
+    );
+    expect(entries.find(({ name }) => name === 'enabled-by-name')?.observations).not.toContainEqual(
+      expect.objectContaining({ claim: 'configured', state: 'excluded' }),
+    );
+    expect(JSON.stringify(snapshot)).not.toContain(privatePath);
+  },
+);

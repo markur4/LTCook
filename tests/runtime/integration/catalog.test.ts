@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { codexTest } from '../codex.js';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -308,54 +309,57 @@ test('Catalog reports matching MCP offers without claiming native model exposure
   }
 });
 
-test('manual Global refresh lists a configured Codex MCP server without contacting it', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-catalog-mcp-'));
-  let connections = 0;
-  const server = createServer((socket) => {
-    connections++;
-    socket.end();
-  }).listen(0, '127.0.0.1');
-  try {
-    await once(server, 'listening');
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Loopback port is unavailable.');
-    await writeFile(
-      path.join(root, 'config.toml'),
-      `[mcp_servers.fixture_disconnected]\nurl = "http://127.0.0.1:${address.port}/mcp"\nbearer_token_env_var = "PRIVATE_FIXTURE_NAME"\n`,
-    );
-    const service = new CatalogService({
-      resolve: async () => ({
-        identity: 'offline',
-        instructions: { roots: [], seeds: [], unavailable: [] },
-        workspaces: new Map(),
-      }),
-      adapters: [
-        createCatalogHarnessAdapter({
-          observations: new CatalogPiObservations(),
-          environment: {
-            CODEX_HOME: root,
-            PI_CODING_AGENT_DIR: root,
-            PRIVATE_FIXTURE_NAME: 'private-fixture-value',
-          },
-        }),
-      ],
-    });
-    const initial = await service.snapshot({ kind: 'global' });
-    const refreshed = await service.snapshot({ kind: 'global' }, true);
-    for (const snapshot of [initial, refreshed]) {
-      const fixture = snapshot.entries.find(({ name }) => name === 'fixture_disconnected');
-      expect(fixture?.observations).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ claim: 'configured', state: 'confirmed' }),
-          expect.objectContaining({ claim: 'exposed', state: 'unknown' }),
-        ]),
+codexTest(
+  'manual Global refresh lists a configured Codex MCP server without contacting it',
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'ltcook-catalog-mcp-'));
+    let connections = 0;
+    const server = createServer((socket) => {
+      connections++;
+      socket.end();
+    }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Loopback port is unavailable.');
+      await writeFile(
+        path.join(root, 'config.toml'),
+        `[mcp_servers.fixture_disconnected]\nurl = "http://127.0.0.1:${address.port}/mcp"\nbearer_token_env_var = "PRIVATE_FIXTURE_NAME"\n`,
       );
-      expect(JSON.stringify(snapshot)).not.toContain('private-fixture-value');
-      expect(JSON.stringify(snapshot)).not.toContain('PRIVATE_FIXTURE_NAME');
+      const service = new CatalogService({
+        resolve: async () => ({
+          identity: 'offline',
+          instructions: { roots: [], seeds: [], unavailable: [] },
+          workspaces: new Map(),
+        }),
+        adapters: [
+          createCatalogHarnessAdapter({
+            observations: new CatalogPiObservations(),
+            environment: {
+              CODEX_HOME: root,
+              PI_CODING_AGENT_DIR: root,
+              PRIVATE_FIXTURE_NAME: 'private-fixture-value',
+            },
+          }),
+        ],
+      });
+      const initial = await service.snapshot({ kind: 'global' });
+      const refreshed = await service.snapshot({ kind: 'global' }, true);
+      for (const snapshot of [initial, refreshed]) {
+        const fixture = snapshot.entries.find(({ name }) => name === 'fixture_disconnected');
+        expect(fixture?.observations).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ claim: 'configured', state: 'confirmed' }),
+            expect.objectContaining({ claim: 'exposed', state: 'unknown' }),
+          ]),
+        );
+        expect(JSON.stringify(snapshot)).not.toContain('private-fixture-value');
+        expect(JSON.stringify(snapshot)).not.toContain('PRIVATE_FIXTURE_NAME');
+      }
+      expect(connections).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
     }
-    expect(connections).toBe(0);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(root, { recursive: true, force: true });
-  }
-});
+  },
+);

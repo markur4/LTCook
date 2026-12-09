@@ -911,7 +911,9 @@ def test_pi_writer_retains_the_prior_local_model_after_alias_edit(tmp_path):
     assert len(providers["ollama"]["models"]) == 5
 
 
-@pytest.mark.parametrize("harness", ["pi", "codex"])
+@pytest.mark.parametrize(
+    "harness", ["pi", pytest.param("codex", marks=pytest.mark.codex)]
+)
 def test_model_launcher_forwards_native_arguments_and_exit_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: str
 ) -> None:
