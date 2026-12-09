@@ -26,20 +26,17 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass - Read-only Pi shell](#planned-pass---read-only-pi-shell)
-   1. [P1 / E2 \[Feature\] - _Read-only Pi Bash_](#issue-242)
-3. [Planned Pass - Pi command handles](#planned-pass---pi-command-handles)
+2. [Planned Pass - Pi command handles](#planned-pass---pi-command-handles)
    1. [P1 / E2 \[Feature\] - _Yield and resume Pi Bash commands_](#issue-243)
-4. [Planned Pass - Implementation Suggestions](#planned-pass---implementation-suggestions)
+3. [Planned Pass - Implementation Suggestions](#planned-pass---implementation-suggestions)
    1. [P1 / E2 \[Feature\] - _Non-blocking Suggestions_](#issue-246)
-5. [Planned Pass - Worktree status](#planned-pass---worktree-status)
+4. [Planned Pass - Worktree status](#planned-pass---worktree-status)
    1. [P2 / E2 \[Feature\] - _Who still needs each worktree_](#issue-257)
-6. [Planned Pass - Local browser and compaction view](#planned-pass---local-browser-and-compaction-view)
-   1. [P2 / E1 \[Feature\] - _Packaged browser in managed Pi Chat_](#issue-253)
-   2. [P3 / E1 \[Feature\] - _Pi compaction settings in Paseo_](#issue-252)
-7. [Planned Pass - Tool-schema measurement](#planned-pass---tool-schema-measurement)
+5. [Planned Pass - Pi compaction view](#planned-pass---pi-compaction-view)
+   1. [P3 / E1 \[Feature\] - _Pi compaction settings in Paseo_](#issue-252)
+6. [Planned Pass - Tool-schema measurement](#planned-pass---tool-schema-measurement)
    1. [P2 / E2 \[Feature\] - _Measure before deferring tool discovery_](#issue-250)
-8. [Deferred](#deferred)
+7. [Deferred](#deferred)
    1. [P2 / E1 \[Code smell\] - _Give Pass progression one Core owner_](#issue-194)
    2. [P2 / E1 \[Code smell\] - _Run BugFix repairs as ordinary managed Passes_](#issue-195)
    3. [P2 / E1 \[Tooling\] - _Upgrade the Paseo pin when worth porting the patches_](#issue-128)
@@ -171,16 +168,8 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 
 <a id="planned-pass---read-only-pi-shell-and-codex-features"></a>
 
-# Planned Pass - Read-only Pi shell
-
+<a id="planned-pass---read-only-pi-shell"></a>
 <a id="issue-242"></a>
-
-## P1 / E2 [Feature] - _Read-only Pi Bash_
-
-- **Problem:** Managed Pi rejects every Bash call under a read-only grant.
-- **Expected outcome:** Run inspection pipelines and read-only Git commands in a read-only Bubblewrap mount.
-- **Issue:** https://github.com/markur4/LTCook/issues/242
-
 
 # Planned Pass - Pi command handles
 
@@ -216,15 +205,10 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 - **Issue:** https://github.com/markur4/LTCook/issues/257
 
 
-# Planned Pass - Local browser and compaction view
-
+<a id="planned-pass---local-browser-and-compaction-view"></a>
 <a id="issue-253"></a>
 
-## P2 / E1 [Feature] - _Packaged browser in managed Pi Chat_
-
-- **Problem:** Managed Pi skips the packaged browser extension.
-- **Expected outcome:** Load it in managed Chat when the browser is enabled.
-- **Issue:** https://github.com/markur4/LTCook/issues/253
+# Planned Pass - Pi compaction view
 
 <a id="issue-252"></a>
 
