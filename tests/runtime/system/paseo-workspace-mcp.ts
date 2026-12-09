@@ -433,12 +433,16 @@ const provider = createServer(async (request, response) => {
         );
       }
       if (bootstrap.includes(legacyCodexBootstrap)) {
+        const admittedTurn = developerBlocks.findLast((text) =>
+          text.includes('<collaboration_mode>'),
+        );
+        assert(admittedTurn);
         assert.match(
-          currentWorkflowInstructions,
+          admittedTurn,
           /supersedes any LTCook Mode and access guidance from setup or earlier turns/,
         );
-        assert.match(currentWorkflowInstructions, /Ordinary development can use the host account/);
-        assert.doesNotMatch(currentWorkflowInstructions, /Native access is bounded/);
+        assert.match(admittedTurn, /Ordinary development can use the host account/);
+        assert.doesNotMatch(admittedTurn, /Native access is bounded/);
       }
       assert.doesNotMatch(
         bootstrap.replaceAll(legacyCodexBootstrap, ''),
@@ -1891,6 +1895,8 @@ try {
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
   });
   await exercise(managedCodexChat, 'codex_fresh');
+  const legacyThread = (await managedCodexChat.refresh())?.agent.runtimeInfo?.sessionId;
+  assert(legacyThread);
   createWithLegacyCodexBootstrap = false;
   await managedCodexChat.reload();
   await exercise(
@@ -1904,6 +1910,7 @@ try {
     },
     (output) => assert.match(output, /true[^a-z]+true/),
   );
+  assert.equal((await managedCodexChat.refresh())?.agent.runtimeInfo?.sessionId, legacyThread);
   await exercise(
     managedCodexChat,
     'codex_reads_development_workflows',
@@ -2320,8 +2327,6 @@ try {
     expectedCodexMode = undefined;
     await regularChat.archive();
   }
-  const savedCodexThread = (await managedCodexChat.refresh())?.agent.runtimeInfo?.sessionId;
-  assert(savedCodexThread);
   const listQuestions = { command: { type: 'question.list' } } as const;
   const verifyQuestions = (text: string) => assert.match(text, /"result"\s*:\s*\[/);
   await managedCodexChat.reload();
@@ -2434,7 +2439,7 @@ try {
   assert.match(await mismatchedResume.text(), /native workspace changed after binding/);
   const resumedCodex = active.api.agents.ref(managedCodexChat.id);
   await exercise(resumedCodex, 'codex_restart_resume', listQuestions, verifyQuestions);
-  assert.equal((await resumedCodex.refresh())?.agent.runtimeInfo?.sessionId, savedCodexThread);
+  assert.equal((await resumedCodex.refresh())?.agent.runtimeInfo?.sessionId, legacyThread);
   assert.equal(deliveryRuntime?.managedSessionForAgent(resumedCodex.id), resumedCodex.id);
   await exerciseManagedCodex(active, {
     apiOwner: api,
