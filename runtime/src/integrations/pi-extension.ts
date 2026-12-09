@@ -70,8 +70,21 @@ import {
   readPaseoHostedModel,
 } from '../evals/paseo-hosted.js';
 const require = createRequire(import.meta.url);
-async function activateOptionalBrowser(pi: ExtensionAPI): Promise<void> {
-  if (process.env.LTCOOK_BROWSER_ENABLED !== 'true') return;
+/** Load the packaged browser extension and return the tool names it registered. */
+async function activateOptionalBrowser(pi: ExtensionAPI): Promise<string[] | 'failed'> {
+  if (process.env.LTCOOK_BROWSER_ENABLED !== 'true') return [];
+  const tools: string[] = [];
+  const recording = new Proxy(pi, {
+    get(target, key) {
+      if (key === 'registerTool')
+        return (tool: Parameters<ExtensionAPI['registerTool']>[0]) => {
+          tools.push(tool.name);
+          target.registerTool(tool);
+        };
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
   try {
     const extensionPath =
       require.resolve('pi-agent-browser-native/dist/extensions/agent-browser/index.js');
@@ -80,11 +93,13 @@ async function activateOptionalBrowser(pi: ExtensionAPI): Promise<void> {
     };
     if (typeof extension.default !== 'function')
       throw new Error('Native browser extension entrypoint unavailable');
-    await extension.default(pi);
+    await extension.default(recording);
+    return tools;
   } catch {
     console.warn(
       'Optional native browser extension failed to load; core chat and search remain available.',
     );
+    return 'failed';
   }
 }
 
@@ -244,6 +259,9 @@ export default async function activate(
   const policyError = 'LTCook workflow policy is unavailable or has changed. Start a new turn.';
   type NativeWork = { id: string; cwd: string; receipt?: string; questionsReceipt?: string };
   let turnPolicy: ManagedNativePolicy | undefined;
+  // > Managed Pi offers the packaged browser in Full Access Chat only.
+  let browserTools: readonly string[] = [];
+  let browserFailed = false;
   let turnWork: NativeWork | undefined;
   let unsettledWork: NativeWork | undefined;
   const readPolicy = async (cwd: string, admission?: NativeWorkflowPolicyRequest['admission']) =>
@@ -658,6 +676,19 @@ export default async function activate(
         const { work, admitted } = await admit(policy, 'prompt');
         turnWork = work;
         turnPolicy = admitted;
+        if (browserTools.length) {
+          const tools = pi.getActiveTools().filter((name) => !browserTools.includes(name));
+          pi.setActiveTools(
+            admitted.access.kind === 'full-access' ? [...tools, ...browserTools] : tools,
+          );
+        }
+        if (browserFailed) {
+          browserFailed = false;
+          context.ui.notify(
+            'The optional browser failed to load; browser tools are unavailable in this session.',
+            'warning',
+          );
+        }
         let inspectGuidance: string | undefined;
         let guidanceChanged = Boolean(
           admitted.modeGuidance?.length || admitted.userWorkflowGuidance?.length,
@@ -888,6 +919,12 @@ export default async function activate(
           await authorizeFile(event.toolName, event.input, ctx.cwd, policy);
           if (!event.parentToolCallId)
             outputCompression?.admitted(event.toolCallId, event.toolName, event.input);
+          return;
+        }
+        if (browserTools.includes(event.toolName)) {
+          // > Full Access Chat already has a host shell, so the browser needs no Core grant.
+          if (policy.access.kind !== 'full-access')
+            throw new Error('The browser is available in Full Access Chat.');
           return;
         }
         if (event.toolName === 'bash') {
@@ -1147,7 +1184,11 @@ export default async function activate(
       },
     });
   }
-  if (!bugScan && !managedWorkflow) await activateOptionalBrowser(pi);
+  if (!bugScan) {
+    const loaded = await activateOptionalBrowser(pi);
+    if (loaded === 'failed') browserFailed = managedWorkflow;
+    else if (managedWorkflow) browserTools = loaded;
+  }
   if (catalog && !evaluation && !bugScan) {
     const ltcookNames = new Set([
       INSPECT_TOOL_NAME,

@@ -33,6 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Managed Pi offers the packaged browser in Full Access Chat, so an agent can
+  open a local app, click, type and take screenshots. Read-only Modes and
+  Passes don't offer it. A browser that fails to load shows a warning.
+  [#253](https://github.com/markur4/LTCook/issues/253)
+
 - Ship LTCook's Design, Plan, and Goal methods for managed and standalone use.
   Design and Plan share one scope checklist, including during Goal preparation.
   [Stock Mode guidance](docs/Development.md#stock-mode-guidance)
