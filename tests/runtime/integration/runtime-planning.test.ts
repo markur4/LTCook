@@ -585,7 +585,7 @@ describe('authoritative planning workflow', () => {
             policyRevision: 1,
           },
         ).allowed,
-      ).toBe(false);
+      ).toBe(true);
       expect(
         runtime.authorizeTool(
           sessionId,

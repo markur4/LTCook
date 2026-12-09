@@ -38,6 +38,11 @@ All notable changes to `ltcook` will be documented in this file.
   Passes don't offer it. A browser that fails to load shows a warning.
   [#253](https://github.com/markur4/LTCook/issues/253)
 
+- Managed Pi runs Bash in read-only Modes such as Design and Plan. Commands see
+  the checkout and its Git metadata read-only, so pipelines and `git diff`,
+  `git log` or `git show` work while writes fail. Requires Linux Bubblewrap.
+  [#242](https://github.com/markur4/LTCook/issues/242)
+
 - Ship LTCook's Design, Plan, and Goal methods for managed and standalone use.
   Design and Plan share one scope checklist, including during Goal preparation.
   [Stock Mode guidance](docs/Development.md#stock-mode-guidance)
