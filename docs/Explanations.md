@@ -555,7 +555,8 @@ describes the bounded scan. A complete response has neither `partial` nor
 Managed Pi and Codex start with a native binding to Core. Core resolves a
 read-only, checkout-write, or Full Access grant. The harness applies that grant
 to native editors and commands and Core checks each workflow tool independently.
-A writable Chat leader uses the host account. Design and Plan use bounded
+A writable Session Leader in No-Mode uses the host account. Design and Plan use
+bounded
 investigation and the exact preparation grants for registered files. An active
 approved Task can use its assigned checkout. The managed repository tools
 continue to scope their reads to the authorized workspace.

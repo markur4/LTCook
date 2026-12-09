@@ -949,7 +949,11 @@ export class RuntimeController implements RuntimeControllerContract {
       const team = this.teamFor(policy.sessionId);
       if (team) {
         const guidance = this.stockCodexTeamGuidance(team);
-        if (guidance) policy = { ...policy, guidance: [policy.guidance, guidance].join('\n\n') };
+        if (guidance)
+          policy = {
+            ...policy,
+            guidance: [policy.guidance, guidance].filter(Boolean).join('\n\n'),
+          };
       }
     }
     if (!policy.managed || !input.admission) return policy;

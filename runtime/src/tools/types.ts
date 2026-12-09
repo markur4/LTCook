@@ -29,6 +29,7 @@ export function defineTool<I extends TObject, O extends TObject>(definition: {
   description: string;
   inputSchema: I;
   outputSchema: O;
+  invalidArgument?(input: unknown): Error | undefined;
   execute(input: Static<I>, context: ToolContext): Promise<Static<O>>;
 }) {
   return {
@@ -38,6 +39,7 @@ export function defineTool<I extends TObject, O extends TObject>(definition: {
         throw (
           (Object.hasOwn(definition.inputSchema.properties, 'filter') &&
             invalidRepositoryFilterArgument(input)) ||
+          definition.invalidArgument?.(input) ||
           new Error('Invalid tool arguments.')
         );
       }

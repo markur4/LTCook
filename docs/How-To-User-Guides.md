@@ -75,6 +75,11 @@ Podman and its Compose provider. Missing native prerequisites can require normal
 host elevation; this preparation does not start containers. `--skip-setup`
 skips only optional configuration, not required initialization.
 
+`just sync` prepares the checkout and its package. The desktop runtime uses the
+build in the AppRC deployment. Run `ltcook restart --update --yes` to refresh it
+with the existing configuration and state paths. For `just runtime dev`, see
+the [maintainer environment](Development.md#maintainer-environment).
+
 Editable installations start BugHunter in `dev` mode by default and use the
 registered checkout for source inspection. BugFix actions require a standing grant.
 See [BugHunter settings](References.md#workspace-service-settings).
@@ -295,7 +300,7 @@ Services**, and **Open Tasks panel**. Activity links to **Agent Evals**.
 
 In the bundled Paseo web app, **Changes** follows the focused agent's verified
 checkout. LTCook prepares and records the shared checkout for a managed Git Pass
-before implementation and review. For managed Chat, Changes follows the verified
+before implementation and review. In No-Mode, Changes follows the verified
 native checkout.
 
 Use **Worktree** to pin a checkout for review, and **Follow session** to resume
@@ -347,8 +352,8 @@ tools through tool search. The grants by harness are listed in the
 [feature support matrix](Feature-Support.md#essential-workflow-functionality).
 
 In managed Codex, enabled servers from your Codex configuration are available
-in **Full Access in Chat**, including with **No Team**. Read-only and scoped
-Modes disable those servers for the conversation and retain the LTCook tools
+with **Full Access** in **No-Mode**, including with **No Team**. Read-only and
+checkout-scoped access disable those servers and retain the LTCook tools
 allowed by the current grant. A switch between these access levels can
 reconnect Codex to the same conversation before the next prompt. LTCook
 reserves the server name `ltcook_workspace` for its scoped tools.
@@ -1072,9 +1077,9 @@ follows the LTCook runtime lifecycle.
 
 ## Plan work and answer decisions
 
-Open an explicit LTCook Session first. Managed Sessions start in No Mode. Use
+Open an explicit LTCook Session first. Managed Sessions start in **No-Mode**. Use
 `ltcook planning mode --session SESSION` to see the current Mode and its revision.
-Change it with `--set chat|design|plan|goal --expected-revision REVISION` using the
+Change it with `--set no-mode|ltcook-design|ltcook-plan|ltcook-goal --expected-revision REVISION` using the
 revision you just read. If several drafts are listed, pass the desired
 `--plan PLAN_ID`. The same registered draft opens when you return to Paseo.
 Core requires separate preparation grants or approved Pass assignments for changes.
@@ -1101,8 +1106,9 @@ a cross-repository Goal requires a verified private anchor. The exact approved
 documents also remain readable through the managed Session after checkout
 retirement. Recover an interrupted document publication before cleanup.
 
-In the bundled Paseo app, new Pi and Codex conversations start in managed Chat.
-A writable leader can use **Full Access** after LTCook verifies the binding.
+In **No-Mode**, the Mode module contributes no guidance or access limits.
+A writable leader can use **Full Access** after LTCook verifies the binding
+and checks the checkout. The user's native access setting still applies.
 The shell uses the host account's filesystem, network, and development tools.
 Design and Plan narrow access for the next turn. Tracked commands must settle
 before switching Modes. Detached host jobs can continue independently. Approved
@@ -1130,7 +1136,7 @@ available for approval when chat controls are unavailable.
 Use the **LTCook Mode** selector above the chat input. Select **LTCook-Design**
 to open an editable `DESIGN.md` beside the chat, then choose **Continue to Plan**
 from the same menu to carry that Design and checkout forward. If several drafts
-are available, choose the named draft. Select **No Mode** for ordinary
+are available, choose the named draft. Select **No-Mode** for ordinary
 development. **Tasks** shows progress, blockers, and working-document links.
 
 Answer workflow questions where they appear in chat. Open **Review Plan** in

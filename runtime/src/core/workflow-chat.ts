@@ -33,6 +33,7 @@ function requestedMode(text: string) {
     case 'enter goal mode':
       return stockModes.goal;
     case 'return to no mode':
+    case 'return to no-mode':
       return noMode;
   }
   const mode = normalized(text).match(/^\/mode (\S+)$/)?.[1];

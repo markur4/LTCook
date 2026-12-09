@@ -118,13 +118,13 @@ export function sessionModeGuidance(
     access === 'checkout-write'
       ? 'You have an active approved checkout-bound assignment. Work within it.'
       : access === 'full-access'
-        ? 'Ordinary development can use the host account environment. Workflow operations still require their own authorization.'
+        ? "Ordinary development can use the host account environment within the native harness's current permissions. Workflow operations still require their own authorization."
         : 'Native access is bounded. Use only the available investigation and preparation tools.';
   const text = [`LTCook Session Mode: ${mode}.`, grant];
   const modeGuidance: ModeGuidanceSource[] = [];
   const selected = modes.get(mode, harness);
   if (!selected && mode !== noMode)
-    text.push('The selected Mode is unavailable. The user can select No Mode.');
+    text.push('The selected Mode is unavailable. The user can select No-Mode.');
   let scopeModeId: string | undefined;
   for (const active of [
     selected,

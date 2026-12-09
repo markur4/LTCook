@@ -520,7 +520,15 @@ describe('authoritative planning workflow', () => {
       const request = { nativeAgentId, workspaceRoot, operation: 'turn' } as const;
       expect(runtime.nativeWorkflowPolicy(request)).toMatchObject({
         access: { kind: 'full-access' },
+        modeGuidance: [],
       });
+      for (const operation of ['create', 'resume'] as const) {
+        expect(runtime.nativeWorkflowPolicy({ ...request, operation })).toMatchObject({
+          access: { kind: 'read-only' },
+          guidance: '',
+          modeGuidance: [],
+        });
+      }
       expect(
         runtime.authorizeTool(
           sessionId,
@@ -560,6 +568,11 @@ describe('authoritative planning workflow', () => {
         revision: 1,
         access: { kind: 'read-only' },
       });
+      expect(runtime.nativeWorkflowPolicy({ ...request, operation: 'resume' })).toMatchObject({
+        access: { kind: 'read-only' },
+        guidance: '',
+        modeGuidance: [],
+      });
       expect(
         runtime.authorizeTool(
           sessionId,
@@ -584,6 +597,18 @@ describe('authoritative planning workflow', () => {
           },
         ).allowed,
       ).toBe(false);
+      await expect(
+        runtime.execute(
+          sessionId,
+          { kind: 'user' },
+          {
+            type: 'workflow.chat',
+            requestId: 'return-to-no-mode',
+            text: 'Return to No-Mode',
+          },
+        ),
+      ).resolves.toEqual({ kind: 'applied' });
+      expect(runtime.snapshot(sessionId).sessionMode).toEqual({ mode: 'no-mode', revision: 2 });
     } finally {
       await runtime.close();
     }
@@ -591,7 +616,7 @@ describe('authoritative planning workflow', () => {
     try {
       previousStore.putRecord(sessionId, 'session-mode', {
         id: 'mode',
-        mode: 'design',
+        mode: 'chat',
         revision: 1,
       });
     } finally {
@@ -600,7 +625,7 @@ describe('authoritative planning workflow', () => {
     const recovered = createRuntime(options);
     try {
       const snapshot = await recovered.openSession({ id: sessionId, workspaceRoot });
-      expect(snapshot.sessionMode).toEqual({ mode: 'ltcook-design', revision: 1 });
+      expect(snapshot.sessionMode).toEqual({ mode: 'no-mode', revision: 1 });
     } finally {
       await recovered.close();
     }

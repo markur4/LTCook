@@ -43,7 +43,7 @@ packaging internals, verification limits, troubleshooting, and release procedure
 
 Pi is LTCook’s primary harness and the first target for new product features.
 The bundled Paseo host supports managed Pi and managed stock Codex. Core owns
-the access grant for both harnesses. Ordinary managed Chat uses Full Access for
+the access grant for both harnesses. No-Mode allows Full Access for
 a writable leader on a compatible host. Preparation and approved Pass work
 use their respective grants.
 
@@ -82,7 +82,7 @@ the integration Task and its dependents pending in the same Pass. Preserve the
 checkout and report the denied action, the reason, and the relevant user
 authorization. Leave the Pass open until the agreed integration succeeds.
 
-Use managed Chat to verify the normal development entry point. Managed Codex
+Use No-Mode to verify the normal development entry point. Managed Codex
 uses the grant from Core with command approval set to `never`. Confirm the
 effective profile and behavior after resume or a Mode change. Use isolated
 scripted native fixtures to qualify command, filesystem, and network behavior.
@@ -110,6 +110,8 @@ the production assets. It then installs the locked Python application and
 development groups into that same environment. `UV_PROJECT_ENVIRONMENT`
 defaults to this checkout's `.venv`; set it explicitly for an isolated environment.
 Directory entry does not create or activate a virtual environment.
+To refresh the build Paseo serves, use the
+[registered editable update](How-To-User-Guides.md#install-from-a-checkout).
 
 Root `package-lock.json` is used by installed production deployment; `bun.lock`
 locks JavaScript development, and `uv.lock` locks Python and authoring tools.
@@ -347,13 +349,14 @@ package through the normal entry point. A stock document template named
 `DESIGN.md`, `PLAN.md` or `GOAL.md` seeds its newly registered working document.
 Core supplies applicable guidance and skills with the admitted native turn. While
 a Goal is preparing, its registered Design or Plan contributes its own
-instructions. No Mode contributes no Mode resources.
+instructions. No-Mode contributes no Mode resources or access restrictions
+of its own. Existing Core and native harness permissions still apply.
 
 `mode.show` exposes the configured actions. `mode.action` validates the current
 Mode revision, the declared action, and the authenticated user. Core routes
 Design settlement, continuation and Goal control through their existing records.
 Plan presentation follows an assigned agent's valid final submission. A
-standalone execution approval returns the session to No Mode.
+standalone execution approval returns the session to No-Mode.
 
 ### Stock Mode guidance
 
