@@ -31,7 +31,7 @@
 
 ### Integration & Delivery
 
-- **Git Strategy:** <Branch and worktree strategy>
+- **Git Strategy:** <Branch and worktree strategy; worktree path, by default `$AGENT_WORKTREES/<repo>/<branch>`>
 - **Commits:** <Commit boundaries, conventions, and signing requirements>
 - **Push:** <Remote, branch, and push strategy>
 - **PR:** <Draft PR and review strategy>

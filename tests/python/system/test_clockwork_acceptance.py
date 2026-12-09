@@ -27,6 +27,7 @@ def test_native_paseo_leader_adoption(tmp_path: Path) -> None:
 
 
 @pytest.mark.system
+@pytest.mark.codex
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux process acceptance")
 def test_native_paseo_workspace_mcp(tmp_path: Path) -> None:
     """Call the local MCP tools through actual Pi and Codex sessions."""

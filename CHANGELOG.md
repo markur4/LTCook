@@ -402,6 +402,18 @@ All notable changes to `ltcook` will be documented in this file.
 - The stock Design method scales constraints and failure handling to the
   project's stage. For a prototype it covers observed failures and data loss,
   and records other risks as considered but not required.
+
+- Codex is frozen and unmaintained. LTCook keeps its Codex integration, but
+  default local test runs and CI exclude Codex-specific tests. Set
+  `LTCOOK_TEST_CODEX=1` to run them.
+  [Harness support policy](docs/Development.md#harness-support-policy)
+
+- Planning guidance places a created Pass checkout at
+  `$AGENT_WORKTREES/<repo>/<branch>` by default, using `~/_WORKTREES` when the
+  variable is unset. Pass preparation creates missing directories below an
+  existing canonical directory, so a branch such as `feat/x` nests.
+  [Repository routing](docs/Development.md#repository-routing)
+
 - **Breaking:** 💥 Managed Mode state now reports the IDs `no-mode`,
   `ltcook-design`, `ltcook-plan`, and `ltcook-goal`. Update scripts that read
   the Mode from a response. Existing saved sessions and CLI selection arguments

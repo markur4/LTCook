@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
+import { codexTest } from '../codex.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { WorkspaceMcp } from '../../../runtime/src/integrations/mcp.js';
@@ -18,90 +19,93 @@ import { RiedAccessError, type RiedRequest } from '../../../runtime/src/reposito
 import { freePort, snapshotFor } from './native-boundary-fixtures.js';
 
 describe('native workspace tools', () => {
-  test('a managed Codex grant exposes scoped repository reads and cannot admit its own writable turn', async () => {
-    const secret = 'fixture-master';
-    const nativeAgentId = 'managed-codex';
-    const root = process.cwd();
-    const controller = {
-      managedSessionForAgent: (id: string) => (id === nativeAgentId ? 'session' : undefined),
-      managedCodexAgent: (id: string, cwd: string) => id === nativeAgentId && cwd === root,
-      nativeWorkflowPolicy: (input: { nativeAgentId: string; workspaceRoot: string }) =>
-        input.nativeAgentId === nativeAgentId && input.workspaceRoot === root
-          ? {
-              managed: true,
-              sessionId: 'session',
-              mode: 'chat',
-              revision: 0,
-              workspaceRoot: root,
-              guidance: 'Fixture scope.',
-              workspaceIdentity: 'fixture',
-              access: { kind: 'full-access' },
-              accessKey: 'full-access',
-              reason: 'Fixture scope.',
-            }
-          : { managed: false },
-    } as RuntimeController;
-    const authority = `127.0.0.1:${await freePort()}`;
-    const catalog = new ToolCatalog([
-      createRepoSearchTool(createColgrepProvider({ deploymentDirectory: '' })),
-      ...createWebTools({
-        call: async () => {
-          throw new Error('Unscoped invocation');
-        },
-      } as unknown as WebToolService),
-    ]);
-    const api = new RuntimeApi(controller, secret, authority, new SessionActivation());
-    const endpoint = await api.listen();
-    api.setWorkspaceMcp(new WorkspaceMcp(catalog, authority));
-    const client = new Client({ name: 'managed-chat-fixture', version: '1' });
-    const post = (path: string, token: string, body: unknown) =>
-      fetch(`${endpoint}${path}`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-    try {
-      const grant = await post('/v1/mcp/grant', secret, {
-        nativeAgentId,
-        workspaceRoot: root,
-        provider: 'codex',
-      });
-      expect(grant.status).toBe(200);
-      const { token } = await grant.json();
-      await client.connect(
-        new StreamableHTTPClientTransport(new URL(`${endpoint}/mcp`), {
-          requestInit: { headers: { Authorization: `Bearer ${token}` } },
-        }),
-      );
-      expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
-        'ltcook_repo_search',
+  codexTest(
+    'a managed Codex grant exposes scoped repository reads and cannot admit its own writable turn',
+    async () => {
+      const secret = 'fixture-master';
+      const nativeAgentId = 'managed-codex';
+      const root = process.cwd();
+      const controller = {
+        managedSessionForAgent: (id: string) => (id === nativeAgentId ? 'session' : undefined),
+        managedCodexAgent: (id: string, cwd: string) => id === nativeAgentId && cwd === root,
+        nativeWorkflowPolicy: (input: { nativeAgentId: string; workspaceRoot: string }) =>
+          input.nativeAgentId === nativeAgentId && input.workspaceRoot === root
+            ? {
+                managed: true,
+                sessionId: 'session',
+                mode: 'chat',
+                revision: 0,
+                workspaceRoot: root,
+                guidance: 'Fixture scope.',
+                workspaceIdentity: 'fixture',
+                access: { kind: 'full-access' },
+                accessKey: 'full-access',
+                reason: 'Fixture scope.',
+              }
+            : { managed: false },
+      } as RuntimeController;
+      const authority = `127.0.0.1:${await freePort()}`;
+      const catalog = new ToolCatalog([
+        createRepoSearchTool(createColgrepProvider({ deploymentDirectory: '' })),
+        ...createWebTools({
+          call: async () => {
+            throw new Error('Unscoped invocation');
+          },
+        } as unknown as WebToolService),
       ]);
-      expect(
-        await client.callTool({ name: 'ltcook_web_search', arguments: { query: 'fixture' } }),
-      ).toMatchObject({ isError: true });
-      const response = await post(
-        '/v1/workflow/native-policy',
-        agentBearer(secret, nativeAgentId),
-        {
+      const api = new RuntimeApi(controller, secret, authority, new SessionActivation());
+      const endpoint = await api.listen();
+      api.setWorkspaceMcp(new WorkspaceMcp(catalog, authority));
+      const client = new Client({ name: 'managed-chat-fixture', version: '1' });
+      const post = (path: string, token: string, body: unknown) =>
+        fetch(`${endpoint}${path}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      try {
+        const grant = await post('/v1/mcp/grant', secret, {
           nativeAgentId,
           workspaceRoot: root,
-          operation: 'turn',
-          admission: {
-            action: 'admit',
-            id: crypto.randomUUID(),
-            pid: process.pid,
-            revision: 0,
-            workspaceIdentity: 'fixture',
-            accessKey: 'full-access',
+          provider: 'codex',
+        });
+        expect(grant.status).toBe(200);
+        const { token } = await grant.json();
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL(`${endpoint}/mcp`), {
+            requestInit: { headers: { Authorization: `Bearer ${token}` } },
+          }),
+        );
+        expect((await client.listTools()).tools.map(({ name }) => name)).toEqual([
+          'ltcook_repo_search',
+        ]);
+        expect(
+          await client.callTool({ name: 'ltcook_web_search', arguments: { query: 'fixture' } }),
+        ).toMatchObject({ isError: true });
+        const response = await post(
+          '/v1/workflow/native-policy',
+          agentBearer(secret, nativeAgentId),
+          {
+            nativeAgentId,
+            workspaceRoot: root,
+            operation: 'turn',
+            admission: {
+              action: 'admit',
+              id: crypto.randomUUID(),
+              pid: process.pid,
+              revision: 0,
+              workspaceIdentity: 'fixture',
+              accessKey: 'full-access',
+            },
           },
-        },
-      );
-      expect(response.status).toBe(403);
-    } finally {
-      await client.close();
-      await api.close();
-    }
-  });
+        );
+        expect(response.status).toBe(403);
+      } finally {
+        await client.close();
+        await api.close();
+      }
+    },
+  );
 
   test('managed workspace tools enforce runtime authorization before invoking the catalog', async () => {
     const master = 'test-master';

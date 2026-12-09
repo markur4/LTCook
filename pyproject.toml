@@ -103,4 +103,5 @@ addopts = "-ra -n 6 --maxschedchunk=1"
 markers = [
     "integration: requires an explicitly prepared local integration environment",
     "system: slow end-to-end or installer checks with native prerequisites",
+    "codex: Codex-specific checks; Codex is frozen, so they run only with LTCOOK_TEST_CODEX=1",
 ]
