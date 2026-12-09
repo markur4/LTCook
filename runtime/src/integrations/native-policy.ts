@@ -1,6 +1,13 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  open,
+  readFile as readHostFile,
+  realpath,
+  type FileHandle,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { createLocalBashOperations, type BashOperations } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
@@ -249,7 +256,30 @@ export function managedFileOperations(
   };
 }
 
-/** Run Chat commands through Pi's host shell and isolate approved checkout commands. */
+/** Find the Git metadata a linked worktree needs, so read-only Git commands work in the sandbox. */
+async function linkedGitDirectories(workspace: string, gitFile: string): Promise<string[]> {
+  const match = /^gitdir:\s*(.+?)\s*$/m.exec(await readHostFile(gitFile, 'utf8'));
+  if (!match?.[1]) return [];
+  const gitDirectory = await realpath(path.resolve(workspace, match[1])).catch(() => undefined);
+  if (!gitDirectory) return [];
+  const common = await readHostFile(path.join(gitDirectory, 'commondir'), 'utf8').then(
+    (value) => realpath(path.resolve(gitDirectory, value.trim())),
+    () => undefined,
+  );
+  const directories = common ? [common, gitDirectory] : [gitDirectory];
+  // > Mount only directories that look like Git metadata.
+  const valid = await Promise.all(
+    directories.map((directory) =>
+      lstat(path.join(directory, 'HEAD')).then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+  return directories.filter((_, index) => valid[index]);
+}
+
+/** Run Chat commands through Pi's host shell and isolate checkout commands in Bubblewrap. */
 export function managedPiShell(
   authorize: (cwd: string, command: string) => Promise<ManagedNativePolicy>,
 ): BashOperations {
@@ -258,7 +288,6 @@ export function managedPiShell(
     async exec(command, cwd, { onData, signal, timeout, env }) {
       signal?.throwIfAborted();
       const policy = await authorize(cwd, command);
-      if (policy.access.kind === 'read-only') throw new Error(policy.reason);
       if (policy.access.kind === 'full-access') {
         const environment = Object.fromEntries(
           Object.entries({ ...process.env, ...env }).filter(
@@ -276,11 +305,17 @@ export function managedPiShell(
       const sandbox = await linuxBubblewrap();
       if (!sandbox) throw new Error('Managed shell execution requires Linux Bubblewrap.');
       const workspace = policy.workspaceRoot;
+      // > Read-only turns see the checkout and its Git metadata read-only at their real paths.
+      const readOnly = policy.access.kind === 'read-only';
+      const mountPoint = readOnly ? workspace : '/workspace';
       const checkout = await openNativeDirectory(workspace);
       try {
-        const gitFile = await lstat(path.join(fileDescriptor(checkout), '.git'));
-        if (!gitFile.isFile() || gitFile.nlink !== 1)
+        const gitPath = path.join(fileDescriptor(checkout), '.git');
+        const gitFile = await lstat(gitPath).catch(() => undefined);
+        if (!readOnly && (!gitFile?.isFile() || gitFile.nlink !== 1))
           throw new Error('Managed shell execution requires a linked Pass checkout.');
+        const gitDirectories =
+          readOnly && gitFile?.isFile() ? await linkedGitDirectories(workspace, gitPath) : [];
         const { dev, ino } = await checkout.stat({ bigint: true });
         signal?.throwIfAborted();
         // > Bubblewrap resolves the inherited descriptor to a bind source during setup.
@@ -288,7 +323,7 @@ export function managedPiShell(
         const bootstrap = [
           'set -e',
           'exec 3<&-',
-          'if [ "$(/usr/bin/stat --format=%d:%i -- /workspace)" != "$1" ]; then',
+          'if [ "$(/usr/bin/stat --format=%d:%i -- "$3")" != "$1" ]; then',
           '  echo "The mounted Pass checkout changed before execution." >&2',
           '  exit 1',
           'fi',
@@ -297,17 +332,15 @@ export function managedPiShell(
         const args = isolatedLinuxSandboxArgs();
         for (const systemPath of ['/usr/bin', '/usr/lib', '/usr/lib64', '/bin', '/lib', '/lib64'])
           args.push('--ro-bind-try', systemPath, systemPath);
+        args.push(readOnly ? '--ro-bind' : '--bind', '/proc/self/fd/3', mountPoint);
+        if (readOnly)
+          for (const directory of gitDirectories) args.push('--ro-bind', directory, directory);
+        else args.push('--ro-bind', '/dev/null', '/workspace/.git');
         args.push(
-          '--bind',
-          '/proc/self/fd/3',
-          '/workspace',
-          '--ro-bind',
-          '/dev/null',
-          '/workspace/.git',
           '--dir',
           '/tmp/home',
           '--chdir',
-          '/workspace',
+          mountPoint,
           '--',
           '/bin/bash',
           '--noprofile',
@@ -317,9 +350,16 @@ export function managedPiShell(
           'ltcook-managed-shell',
           `${dev}:${ino}`,
           command,
+          mountPoint,
         );
         const child = spawn(sandbox, args, {
-          env: { PATH: '/usr/bin:/bin', HOME: '/tmp/home', TMPDIR: '/tmp', LANG: 'C.UTF-8' },
+          env: {
+            PATH: '/usr/bin:/bin',
+            HOME: '/tmp/home',
+            TMPDIR: '/tmp',
+            LANG: 'C.UTF-8',
+            ...(readOnly && { GIT_OPTIONAL_LOCKS: '0' }),
+          },
           stdio: ['ignore', 'pipe', 'pipe', checkout.fd],
         });
         child.stdout?.on('data', onData);
