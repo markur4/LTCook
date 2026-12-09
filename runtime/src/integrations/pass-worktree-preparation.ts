@@ -135,6 +135,27 @@ export async function inspectPassWorktree(
   };
 }
 
+/**
+ * Check that the nearest existing ancestor of a checkout parent is canonical.
+ * Missing directories, such as `feat` in `<worktrees>/<repo>/feat/x`, are absent
+ * entries that Git creates for the worktree.
+ */
+async function hasCanonicalParent(checkout: string): Promise<boolean> {
+  for (let directory = path.dirname(checkout); ; directory = path.dirname(directory)) {
+    let info;
+    try {
+      info = lstatSync(directory);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ENOTDIR') return false;
+      if (code !== 'ENOENT') throw error;
+      if (directory === path.dirname(directory)) return false;
+      continue;
+    }
+    return info.isDirectory() && (await realpath(directory)) === directory;
+  }
+}
+
 export async function beginPassWorktree(
   workspaceRoot: string,
   id: string,
@@ -146,7 +167,7 @@ export async function beginPassWorktree(
     path.normalize(intent.path) !== intent.path ||
     intent.path.includes('\n') ||
     intent.path === source.root ||
-    (await realpath(path.dirname(intent.path))) !== path.dirname(intent.path) ||
+    !(await hasCanonicalParent(intent.path)) ||
     intent.branch === intent.targetBranch
   )
     throw new Error('An approved Pass needs a distinct canonical checkout and branch');

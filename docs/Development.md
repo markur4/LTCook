@@ -238,7 +238,11 @@ controller are ready.
 For a managed Git Pass, the finalized Plan specifies each affected repository's
 canonical root and checkout. Each checkout identifies its `kind` (`create` or
 `adopt`), canonical `path`, `branch`, full `startRevision`, and
-`targetBranch`. A later Pass can base a checkout on the verified integration
+`targetBranch`. Planning guidance places a created checkout at
+`$AGENT_WORKTREES/<repo>/<branch>` by default, using `~/_WORKTREES` when the
+variable is unset. `<repo>` is the basename of the canonical main checkout, and
+a branch such as `feat/x` becomes a nested directory. Git creates missing
+directories below the nearest existing canonical ancestor. A later Pass can base a checkout on the verified integration
 revision of an earlier Pass in that repository. Approval binds the Plan text
 and ordered repository scope to a SHA-256 revision.
 
