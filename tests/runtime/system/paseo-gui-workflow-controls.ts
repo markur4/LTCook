@@ -566,13 +566,18 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   assert.match(permissions, /Turn request · policy never · reviewer user · profile /);
   await showNativeFeatures();
   const nativeFeatures = await browser('snapshot');
-  assert.match(nativeFeatures, /\bFull Access\b/);
+  assert.match(nativeFeatures, /button "Select agent mode \(Full access\)"/i);
   assert.doesNotMatch(nativeFeatures, /Full Access in Chat/i);
   assert.doesNotMatch(
     nativeFeatures,
     /(?:button|switch) "(?:Plan|Toggle plan mode)"|agent-feature-plan_mode/,
   );
   assert.equal(runtime.snapshot(managed.session.id).sessionMode?.mode, 'no-mode');
+  await clickButton('Select agent mode (Full access)');
+  const accessOptions = await browser('snapshot');
+  assert.match(accessOptions, /"Full Access"/i);
+  assert.match(accessOptions, /"Read-only"/i);
+  assert.doesNotMatch(accessOptions, /Full Access in Chat/i);
   await browser('press', 'Escape');
   await clickButton('LTCook Mode: No-Mode');
   await browser('find', 'role', 'menuitem', 'click', '--name', 'LTCook-Design', '--exact');

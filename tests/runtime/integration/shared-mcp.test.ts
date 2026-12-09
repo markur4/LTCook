@@ -447,6 +447,13 @@ test('authenticated workspace grants persist across reconnect and enforce worksp
       expect(invalid.isError).toBe(true);
       expect(invalid.content).toEqual([{ type: 'text', text: 'limit must be an integer 1–20.' }]);
     }
+    const invalidFilter = await search({ filter: { includePaths: [42] } });
+    const mixedInvalid = await search({
+      filter: { includePaths: [42] },
+      limit: 0,
+    });
+    expect(invalidFilter.isError).toBe(true);
+    expect(mixedInvalid.content).toEqual(invalidFilter.content);
     const lexical = await search({});
     expect(lexical.isError).not.toBe(true);
     expect(lexical.structuredContent).toMatchObject({

@@ -37,9 +37,9 @@ export function defineTool<I extends TObject, O extends TObject>(definition: {
     async invoke(input: unknown, context: ToolContext): Promise<Record<string, unknown>> {
       if (!Value.Check(definition.inputSchema, input)) {
         throw (
-          definition.invalidArgument?.(input) ||
           (Object.hasOwn(definition.inputSchema.properties, 'filter') &&
             invalidRepositoryFilterArgument(input)) ||
+          definition.invalidArgument?.(input) ||
           new Error('Invalid tool arguments.')
         );
       }

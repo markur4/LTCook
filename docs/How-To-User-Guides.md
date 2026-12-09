@@ -76,7 +76,7 @@ host elevation; this preparation does not start containers. `--skip-setup`
 skips only optional configuration, not required initialization.
 
 `just sync` prepares the checkout and its package. The desktop runtime uses the
-build in the AppRC deployment. Run `ltcook update -u -y` to refresh that build
+build in the AppRC deployment. Run `ltcook restart --update --yes` to refresh it
 with the existing configuration and state paths. For `just runtime dev`, see
 the [maintainer environment](Development.md#maintainer-environment).
 

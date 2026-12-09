@@ -260,6 +260,7 @@ export class NativeWorkflowAuthority {
       throw new CommandRejectedError('state-conflict', 'The native checkout is unavailable');
     }
     const sessionMode = readSessionMode(this.store, sessionId);
+    const codex = this.managedCodexAgent(input.nativeAgentId, workspaceRoot);
     const grant = (access: NativeAccess, reason: string): NativeWorkflowPolicy => {
       // > Codex can retain setup developer instructions in its thread. Supply
       // > the Mode and access guidance with the turn that uses the grant.
@@ -269,7 +270,7 @@ export class NativeWorkflowAuthority {
               this.dependencies.modes,
               sessionMode.mode,
               access.kind,
-              this.managedCodexAgent(input.nativeAgentId, workspaceRoot) ? 'codex' : 'pi',
+              codex ? 'codex' : 'pi',
               this.dependencies.preparationMode(sessionId, sessionMode.mode),
             )
           : { guidance: '', modeGuidance: [] };
@@ -290,6 +291,11 @@ export class NativeWorkflowAuthority {
             : access.kind,
         reason,
         guidance: [
+          ...(codex && input.operation === 'turn'
+            ? [
+                'Use the LTCook Mode and access guidance below for this turn. It supersedes any LTCook Mode and access guidance from setup or earlier turns.',
+              ]
+            : []),
           guidance,
           ...user.map(
             ({ stage, markdown }) => `## User workflow guidance · ${stage}\n\n${markdown}`,

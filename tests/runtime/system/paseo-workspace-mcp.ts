@@ -74,6 +74,9 @@ const material = 'Release R-17 passed 42 checks but did not deploy. The cause is
 const summary = 'R-17 passed 42 checks and did not deploy. The cause is uncertain.';
 const summaryModel = 'fixture-summary';
 const agentPrompt = 'Preserve the fixture workspace instructions.';
+const legacyCodexBootstrap =
+  'LTCook Session Mode: chat. Native access is bounded. Use only the available investigation and preparation tools.';
+let createWithLegacyCodexBootstrap = false;
 const keptDiagnostic = 'MANAGED_DIAGNOSTIC_96BA';
 const originalDiagnostic = 'MANAGED_ORIGINAL_7D3E';
 let extractionCalls = 0;
@@ -423,7 +426,25 @@ const provider = createServer(async (request, response) => {
         input.instructions,
         ...developerBlocks.filter((text: string) => !text.includes('<collaboration_mode>')),
       ].join('\n');
-      assert.doesNotMatch(bootstrap, /LTCook Session Mode:|Native access is bounded/, marker);
+      if (marker === 'call_codex_fresh' || marker === 'call_exec_nested_repository_calls') {
+        assert(
+          bootstrap.includes(legacyCodexBootstrap),
+          'The legacy setup must reach the provider.',
+        );
+      }
+      if (bootstrap.includes(legacyCodexBootstrap)) {
+        assert.match(
+          currentWorkflowInstructions,
+          /supersedes any LTCook Mode and access guidance from setup or earlier turns/,
+        );
+        assert.match(currentWorkflowInstructions, /Ordinary development can use the host account/);
+        assert.doesNotMatch(currentWorkflowInstructions, /Native access is bounded/);
+      }
+      assert.doesNotMatch(
+        bootstrap.replaceAll(legacyCodexBootstrap, ''),
+        /LTCook Session Mode:|Native access is bounded/,
+        marker,
+      );
       assert(
         currentWorkflowInstructions.includes(
           `LTCook Session Mode: ${canonicalModeId(expectedCodexMode ?? 'chat')}.`,
@@ -870,6 +891,13 @@ async function start() {
     team,
     teams: new TeamRegistry([team, defaultTeam, skillTeam]),
   });
+  const nativeWorkflowPolicy = deliveryRuntime.nativeWorkflowPolicy.bind(deliveryRuntime);
+  deliveryRuntime.nativeWorkflowPolicy = (request) => {
+    const policy = nativeWorkflowPolicy(request);
+    return policy.managed && request.operation === 'create' && createWithLegacyCodexBootstrap
+      ? { ...policy, guidance: legacyCodexBootstrap }
+      : policy;
+  };
   const activation = new SessionActivation();
   activation.setWorkspaceActivator(
     async ({ sessionId, workspaceRoot, teamSelection, codex, leaderAgentId }) => {
@@ -1857,11 +1885,14 @@ try {
   );
   await linkedChat.archive();
 
+  createWithLegacyCodexBootstrap = true;
   const managedCodexChat = await active.api.agents.create({
     cwd: workspace,
     config: { provider: `codex/${model}`, systemPrompt: agentPrompt },
   });
   await exercise(managedCodexChat, 'codex_fresh');
+  createWithLegacyCodexBootstrap = false;
+  await managedCodexChat.reload();
   await exercise(
     managedCodexChat,
     'exec_nested_repository_calls',
