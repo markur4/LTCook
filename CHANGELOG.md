@@ -399,6 +399,9 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- The stock Design method scales constraints and failure handling to the
+  project's stage. For a prototype it covers observed failures and data loss,
+  and records other risks as considered but not required.
 - **Breaking:** 💥 Managed Mode state now reports the IDs `no-mode`,
   `ltcook-design`, `ltcook-plan`, and `ltcook-goal`. Update scripts that read
   the Mode from a response. Existing saved sessions and CLI selection arguments

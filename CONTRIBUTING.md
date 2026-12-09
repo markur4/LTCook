@@ -66,6 +66,19 @@ Suggested next step where useful. Use **Blocked on** for the specific change
 and link that block delivery. Use **Revisit when** for a deferred item's
 observable trigger.
 
+Below the required fields, keep the knowledge that saves the next agent from
+repeating research: code locations, evidence links pinned to a commit, and
+prior decisions. Then split the scope in two:
+
+- **Acceptance:** the main path, plus failures that have actually happened or
+  would lose user data. Each item becomes a required check.
+- **Considered, not required:** other edge cases, guards, and risks found
+  during research, each with its reasoning and links. Fold it in a
+  `<details>` block. It is a record, not scope.
+
+When revising an issue, move findings between these two parts rather than
+deleting them. See [Project stage](AGENTS.md#project-stage) for how much to guard.
+
 ## Dependency triage
 
 Use `Deferred` for repository-owned work deliberately postponed. Use
