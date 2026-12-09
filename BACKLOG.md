@@ -26,11 +26,27 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Deferred](#deferred)
-   1. [P3 / E1 \[Question\] - _Measure authorized conversation retrieval scaling_](#issue-98)
-   2. [P2 / E1 \[Code smell\] - _Give approved Pass progression and recovery one Core owner_](#issue-194)
-   3. [P2 / E1 \[Code smell\] - _Reuse managed Pass and Deliver operations for BugFix_](#issue-195)
-   4. [P2 / E2 \[Tooling\] - _Release Activity observation when native mobile hides a retained tab_](#issue-103)
+2. [Planned Pass - Read-only Pi shell and Codex features](#planned-pass---read-only-pi-shell-and-codex-features)
+   1. [P1 / E2 \[Feature\] - _Read-only Pi Bash_](#issue-242)
+   2. [P2 / E2 \[Feature\] - _Compatible Codex features in managed sessions_](#issue-275)
+3. [Planned Pass - Pi command handles](#planned-pass---pi-command-handles)
+   1. [P1 / E2 \[Feature\] - _Yield and resume Pi Bash commands_](#issue-243)
+4. [Planned Pass - Codex Chat history controls](#planned-pass---codex-chat-history-controls)
+   1. [P2 / E2 \[Bug\] - _Rewind and manual compaction in managed Codex Chat_](#issue-264)
+5. [Planned Pass - Implementation Suggestions](#planned-pass---implementation-suggestions)
+   1. [P1 / E2 \[Feature\] - _Non-blocking Suggestions_](#issue-246)
+6. [Planned Pass - Worktree status](#planned-pass---worktree-status)
+   1. [P2 / E2 \[Feature\] - _Who still needs each worktree_](#issue-257)
+7. [Planned Pass - Local browser and compaction view](#planned-pass---local-browser-and-compaction-view)
+   1. [P2 / E1 \[Feature\] - _Packaged browser in managed Pi Chat_](#issue-253)
+   2. [P3 / E1 \[Feature\] - _Pi compaction settings in Paseo_](#issue-252)
+8. [Planned Pass - Tool-schema measurement](#planned-pass---tool-schema-measurement)
+   1. [P2 / E2 \[Feature\] - _Measure before deferring tool discovery_](#issue-250)
+9. [Deferred](#deferred)
+   1. [P2 / E1 \[Code smell\] - _Give Pass progression one Core owner_](#issue-194)
+   2. [P2 / E1 \[Code smell\] - _Run BugFix repairs as ordinary managed Passes_](#issue-195)
+   3. [P2 / E1 \[Tooling\] - _Upgrade the Paseo pin when worth porting the patches_](#issue-128)
+   4. [P3 / E3 \[Tooling\] - _Name the failed stage in hosted Agent Evals errors_](#issue-129)
 
 <br>
 
@@ -154,40 +170,134 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 <a id="planned-pass--editable-mode-documents"></a>
 <a id="issue-202"></a>
 
+# Planned Pass - Read-only Pi shell and Codex features
+
+<a id="issue-242"></a>
+
+## P1 / E2 [Feature] - _Read-only Pi Bash_
+
+- **Problem:** Managed Pi rejects every Bash call under a read-only grant.
+- **Expected outcome:** Run inspection pipelines and read-only Git commands in a read-only Bubblewrap mount.
+- **Issue:** https://github.com/markur4/LTCook/issues/242
+
+<a id="issue-275"></a>
+
+## P2 / E2 [Feature] - _Compatible Codex features in managed sessions_
+
+- **Problem:** Managed Codex disables 13 host features on every launch and refuses to start if one is enabled.
+- **Expected outcome:** Keep only the flags that conflict with LTCook's own workflow disabled.
+- **Issue:** https://github.com/markur4/LTCook/issues/275
+
+
+# Planned Pass - Pi command handles
+
+<a id="issue-243"></a>
+
+## P1 / E2 [Feature] - _Yield and resume Pi Bash commands_
+
+- **Problem:** A long-running command occupies the Pi agent until it exits.
+- **Expected outcome:** Return a handle to poll or kill, and kill leftovers when the turn ends.
+- **Issue:** https://github.com/markur4/LTCook/issues/243
+
+
+# Planned Pass - Codex Chat history controls
+
+<a id="issue-264"></a>
+
+## P2 / E2 [Bug] - _Rewind and manual compaction in managed Codex Chat_
+
+- **Problem:** Rewind and manual compaction are rejected in every managed Codex Mode, including Chat.
+- **Expected outcome:** Allow them in Chat, rebind the rewound thread, and document the other Modes.
+- **Issue:** https://github.com/markur4/LTCook/issues/264
+
+
+# Planned Pass - Implementation Suggestions
+
+<a id="issue-246"></a>
+
+## P1 / E2 [Feature] - _Non-blocking Suggestions_
+
+- **Problem:** An agent can't invite a preference without stopping work.
+- **Expected outcome:** Post a non-blocking card, apply the recommendation, and list unanswered ones in the Done message.
+- **Issue:** https://github.com/markur4/LTCook/issues/246
+
+
+# Planned Pass - Worktree status
+
+<a id="issue-257"></a>
+
+## P2 / E2 [Feature] - _Who still needs each worktree_
+
+- **Problem:** Cleanup agents can't tell which Session owns a checkout and ask the user instead.
+- **Expected outcome:** A read-only status tool and Activity list show owner, activity and unpublished work per checkout.
+- **Issue:** https://github.com/markur4/LTCook/issues/257
+
+
+# Planned Pass - Local browser and compaction view
+
+<a id="issue-253"></a>
+
+## P2 / E1 [Feature] - _Packaged browser in managed Pi Chat_
+
+- **Problem:** Managed Pi skips the packaged browser extension.
+- **Expected outcome:** Load it in managed Chat when the browser is enabled.
+- **Issue:** https://github.com/markur4/LTCook/issues/253
+
+<a id="issue-252"></a>
+
+## P3 / E1 [Feature] - _Pi compaction settings in Paseo_
+
+- **Problem:** Managed Pi's effective compaction settings aren't visible.
+- **Expected outcome:** Show them and offer Compact now.
+- **Issue:** https://github.com/markur4/LTCook/issues/252
+
+
+# Planned Pass - Tool-schema measurement
+
+<a id="issue-250"></a>
+
+## P2 / E2 [Feature] - _Measure before deferring tool discovery_
+
+- **Problem:** Optional tool schemas may inflate the initial prompt; nobody has measured it.
+- **Expected outcome:** Measure, then enable Pi's tool_search only if it saves a meaningful share.
+- **Issue:** https://github.com/markur4/LTCook/issues/250
+
 # Deferred
 
 <a id="issue-98"></a>
-
-## P3 / E1 [Question] - _Measure authorized conversation retrieval scaling_
-
-- **Problem:** Broad transcript retrieval walks many pages. At larger workloads, that can make historical evidence slow to recover.
-- **Expected outcome:** Measure when retrieval latency or recall warrants an index on a representative workload.
-- **Issue:** https://github.com/markur4/LTCook/issues/98
-- **Revisit when:** Representative searches miss their deadlines or lose expected results.
-
+<a id="issue-103"></a>
 <a id="issue-194"></a>
 
-## P2 / E1 [Code smell] - _Give approved Pass progression and recovery one Core owner_
+## P2 / E1 [Code smell] - _Give Pass progression one Core owner_
 
-- **Problem:** Several components decide how approved work advances. A stalled Pass can therefore be hard to explain or resume.
-- **Expected outcome:** Core owns progression and exposes a consistent blocker and next action for the affected scope.
+- **Problem:** Progression decisions are spread across `runtime.ts`, `pass-scheduler.ts`, `goal.ts` and `session-snapshot.ts`, so a stalled Pass is hard to trace.
+- **Expected outcome:** One Core module owns eligibility, progression, completion and the blocker shown, with behavior unchanged.
 - **Issue:** https://github.com/markur4/LTCook/issues/194
-- **Revisit when:** After comparing the remaining responsibility split with the delivered Core ownership changes.
+- **Revisit when:** A Pass stalls in a way that is hard to explain, or before changing progression behavior.
 
 <a id="issue-195"></a>
 
-## P2 / E1 [Code smell] - _Reuse managed Pass and Deliver operations for BugFix_
+## P2 / E1 [Code smell] - _Run BugFix repairs as ordinary managed Passes_
 
-- **Problem:** BugFix has separate delivery and recovery operations, so repair behavior can diverge from ordinary Pass delivery.
-- **Expected outcome:** Reuse shared delivery operations where they provide equivalent behavior and preserve the applicable repair grant.
+- **Problem:** BugFix keeps its own delivery path beside managed Passes and Deliver.
+- **Expected outcome:** Repairs run as ordinary managed Pi Passes, and the BugFix delivery code is deleted.
 - **Issue:** https://github.com/markur4/LTCook/issues/195
-- **Revisit when:** The two routes can be compared on the same authorization and recovery contract.
+- **Revisit when:** BugHunter repair work is next touched.
 
-<a id="issue-103"></a>
+<a id="issue-128"></a>
 
-## P2 / E2 [Tooling] - _Release Activity observation when native mobile hides a retained tab_
+## P2 / E1 [Tooling] - _Upgrade the Paseo pin when worth porting the patches_
 
-- **Problem:** A hidden Activity panel can continue observing while Paseo stays in the foreground on native mobile.
-- **Expected outcome:** Hiding Activity stops observation, and the agent's background work continues.
-- **Issue:** https://github.com/markur4/LTCook/issues/103
-- **Revisit when:** A supported native visibility signal is available on a selected Paseo pin, or measured mobile impact warrants a validated local host change.
+- **Problem:** Upgrading Paseo means porting LTCook's patches to its internals.
+- **Expected outcome:** Upgrade to the latest release, port or retire each patch, keep the old build for rollback.
+- **Issue:** https://github.com/markur4/LTCook/issues/128
+- **Revisit when:** An upstream fix or feature is worth the porting work.
+
+<a id="issue-129"></a>
+
+## P3 / E3 [Tooling] - _Name the failed stage in hosted Agent Evals errors_
+
+- **Problem:** Hosted Agent Evals report one generic error for several failure stages.
+- **Expected outcome:** The saved report names the failed stage and HTTP status without credentials or prompts.
+- **Issue:** https://github.com/markur4/LTCook/issues/129
+- **Revisit when:** Before another hosted comparison is run or relied on.
