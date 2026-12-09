@@ -3827,8 +3827,9 @@ Task to register: ${input.description}`,
         return { allowed: true, reason: policy.reason, workspaceRoot: path.parse(input.path).root };
       }
     }
+    // > Managed Pi runs read-only commands in a read-only Bubblewrap mount of the checkout.
     if (toolName === 'bash' && policy.access.kind === 'read-only')
-      return { allowed: false, reason: policy.reason };
+      return { allowed: true, reason: policy.reason, workspaceRoot: policy.workspaceRoot };
     if (!authorization.allowed) return { allowed: false, reason: authorization.reason };
     const session = this.session(sessionId);
     if (modifiesFile && policy.access.kind !== 'checkout-write') {

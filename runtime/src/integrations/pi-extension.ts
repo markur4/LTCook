@@ -733,7 +733,7 @@ export default async function activate(
     async exec(command, cwd, options) {
       options.signal?.throwIfAborted();
       const policy = await currentPolicy(cwd);
-      if (member.readOnly || policy.access.kind === 'read-only') throw new Error(policy.reason);
+      if (member.readOnly) throw new Error(policy.reason);
       await authorized('bash', { command }, cwd, policy);
       const work = userCommand || !turnWork ? (await admit(policy)).work : undefined;
       try {
@@ -891,7 +891,7 @@ export default async function activate(
           return;
         }
         if (event.toolName === 'bash') {
-          if (!shellOptions || policy.access.kind === 'read-only') throw new Error(policy.reason);
+          if (!shellOptions) throw new Error(policy.reason);
         } else if (operatorMcpPrefixes.some((prefix) => event.toolName.startsWith(prefix))) {
           if (policy.access.kind !== 'checkout-write')
             throw new Error('Operator MCP tools require an active approved Pass checkout.');

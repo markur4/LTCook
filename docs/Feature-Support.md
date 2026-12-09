@@ -23,7 +23,7 @@ their own settings and integrations.
 | LTCook Modes, Plan approval, Goal pursuit and Pass execution | Supported | Limited · Requires the managed Linux path. Core governs each approved Pass. |
 | [Working Mode documents](How-To-User-Guides.md#edit-working-mode-documents-in-paseo) | Supported · Bundled web editor with managed writer handoff. | Limited · Bundled web editor in a verified managed Session. |
 | [Deliver](References.md#deliver) | Supported | Supported · Available with the applicable Core grant and workflow authority. |
-| Native permissions | Limited · Full Access in writable Chat. Bounded Pass commands use Bubblewrap. | Limited · Full Access in writable Chat. Native profiles enforce bounded access, including an explicit Read-only selection. |
+| Native permissions | Limited · Full Access in writable Chat. Bounded Pass commands use Bubblewrap. Read-only Modes run Bash in a read-only Bubblewrap mount. | Limited · Full Access in writable Chat. Native profiles enforce bounded access, including an explicit Read-only selection. |
 | [Workspace tools](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | Limited · Managed tools follow native registration and active authorization. | Limited · The managed workflow MCP grant supplies workflow tools and scoped repository search. |
 | [Codex host MCP servers](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | — | Limited · Configured and enabled servers are available with Full Access in No-Mode. Restricted turns use LTCook’s scoped tools. |
 | Native Code Mode | Limited · Scripts can compose authorized managed repository tools. | Limited · Uses the pinned Codex native composition tool and current permissions. |
