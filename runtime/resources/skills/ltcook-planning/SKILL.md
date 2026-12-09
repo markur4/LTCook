@@ -40,11 +40,15 @@ with `scope.show` and include the agreed tree near the Plan outcome and scope.
 
 Adjutant prefills the Plan. Leader resolves feasibility and finalizes the work,
 including the exact repository and checkout scope, Pass sequence, and Task
-dependencies. Cover intent, design, scope, implementation, verification and
-delivery. Cite applicable standing policy, repository evidence or confirmed
-answers for resolved topics. Extend the existing suite for changed behavior and
-regressions. Raise blocking Questions for unresolved decisions that affect the
-planned work.
+dependencies. Unless the user or repository names another location, place a
+created checkout at `$AGENT_WORKTREES/<repo>/<branch>`, with `~/_WORKTREES` when
+`AGENT_WORKTREES` is unset. `<repo>` is the basename of the canonical main
+checkout and `<branch>` is the full branch name, so `feat/x` nests. Record the
+expanded absolute path without symbolic links. Cover intent, design, scope,
+implementation, verification and delivery. Cite applicable standing policy,
+repository evidence or confirmed answers for resolved topics. Extend the
+existing suite for changed behavior and regressions. Raise blocking Questions
+for unresolved decisions that affect the planned work.
 
 In Paseo chat, use **Review Plan** to inspect the immutable Plan and its execution
 scope before approving. A message such as “approved” does not record approval.

@@ -1,5 +1,6 @@
 import { localInferencePolicy } from '../../../runtime/src/integrations/local-inference.js';
 import { expect, test } from 'bun:test';
+import { codexTest } from '../codex.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
@@ -764,290 +765,307 @@ test('authenticated workspace grants persist across reconnect and enforce worksp
   }
 });
 
-test('managed Codex offers scoped inventory and Inspect across verified checkout transitions', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'ltcook-mcp-managed-tools-'));
-  const first = path.join(root, 'first');
-  const second = path.join(root, 'second');
-  await Promise.all([mkdir(first), mkdir(second)]);
-  await Promise.all([
-    writeFile(path.join(first, 'value.json'), '{"value":"first checkout"}'),
-    writeFile(path.join(second, 'value.json'), '{"value":"second checkout"}'),
-  ]);
-  const authority = await localAuthority();
-  const ried = new RiedService(path.join(root, 'cache'), undefined, () => ({ PATH: '' }));
-  const tools = new ToolCatalog([...createTools(ried).definitions, createInspectTool()]);
-  let inspectEnabled = true;
-  let holdFirstLookup = false;
-  const firstLookupStarted = Promise.withResolvers<void>();
-  const finishFirstLookup = Promise.withResolvers<void>();
-  const mcp = new WorkspaceMcp(
-    tools,
-    authority,
-    undefined,
-    undefined,
-    undefined,
-    async (workspaceRoot) => {
-      if (holdFirstLookup && workspaceRoot === first) {
-        firstLookupStarted.resolve();
-        await finishFirstLookup.promise;
-      }
-      return inspectEnabled;
-    },
-    undefined,
-    undefined,
-    async () => {
-      throw new Error('The checkout-read fixture does not execute workflow commands.');
-    },
-  );
-  await expect(mcp.grant('managed-codex', first, true, true, true, true)).rejects.toThrow(
-    'authorized workspace',
-  );
-  const api = new RuntimeApi(
-    undefined,
-    'fixture-runtime-authority',
-    authority,
-    new SessionActivation(),
-  );
-  api.setWorkspaceMcp(mcp);
-  let managedCheckout = first;
-  mcp.setManagedCheckoutAuthorization(
-    (id, checkout) => id === 'managed-codex' && checkout === managedCheckout,
-  );
-  const clients: Client[] = [];
-  async function connect(token: string) {
-    const client = new Client({ name: 'workspace-tools-fixture', version: '1' });
-    clients.push(client);
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://${authority}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${token}` } },
-      }),
+codexTest(
+  'managed Codex offers scoped inventory and Inspect across verified checkout transitions',
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'ltcook-mcp-managed-tools-'));
+    const first = path.join(root, 'first');
+    const second = path.join(root, 'second');
+    await Promise.all([mkdir(first), mkdir(second)]);
+    await Promise.all([
+      writeFile(path.join(first, 'value.json'), '{"value":"first checkout"}'),
+      writeFile(path.join(second, 'value.json'), '{"value":"second checkout"}'),
+    ]);
+    const authority = await localAuthority();
+    const ried = new RiedService(path.join(root, 'cache'), undefined, () => ({ PATH: '' }));
+    const tools = new ToolCatalog([...createTools(ried).definitions, createInspectTool()]);
+    let inspectEnabled = true;
+    let holdFirstLookup = false;
+    const firstLookupStarted = Promise.withResolvers<void>();
+    const finishFirstLookup = Promise.withResolvers<void>();
+    const mcp = new WorkspaceMcp(
+      tools,
+      authority,
+      undefined,
+      undefined,
+      undefined,
+      async (workspaceRoot) => {
+        if (holdFirstLookup && workspaceRoot === first) {
+          firstLookupStarted.resolve();
+          await finishFirstLookup.promise;
+        }
+        return inspectEnabled;
+      },
+      undefined,
+      undefined,
+      async () => {
+        throw new Error('The checkout-read fixture does not execute workflow commands.');
+      },
     );
-    return client;
-  }
-  async function expectTools(client: Client, names: string[]) {
-    expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(names.sort());
-  }
+    await expect(mcp.grant('managed-codex', first, true, true, true, true)).rejects.toThrow(
+      'authorized workspace',
+    );
+    const api = new RuntimeApi(
+      undefined,
+      'fixture-runtime-authority',
+      authority,
+      new SessionActivation(),
+    );
+    api.setWorkspaceMcp(mcp);
+    let managedCheckout = first;
+    mcp.setManagedCheckoutAuthorization(
+      (id, checkout) => id === 'managed-codex' && checkout === managedCheckout,
+    );
+    const clients: Client[] = [];
+    async function connect(token: string) {
+      const client = new Client({ name: 'workspace-tools-fixture', version: '1' });
+      clients.push(client);
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`http://${authority}/mcp`), {
+          requestInit: { headers: { authorization: `Bearer ${token}` } },
+        }),
+      );
+      return client;
+    }
+    async function expectTools(client: Client, names: string[]) {
+      expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(names.sort());
+    }
 
-  await api.listen();
-  try {
-    for (const id of ['ordinary-pi', 'ordinary-codex']) {
-      await expectTools(await connect(await mcp.grant(id, first, true, true)), [
+    await api.listen();
+    try {
+      for (const id of ['ordinary-pi', 'ordinary-codex']) {
+        await expectTools(await connect(await mcp.grant(id, first, true, true)), [
+          'ltcook_explore_file',
+          'ltcook_repo_locate',
+          'ltcook_repo_search',
+          'ltcook_ried',
+        ]);
+      }
+      // Managed Pi owns native inventory. Its delivery-only MCP connection has no file-read grant.
+      await expectTools(
+        await connect(await mcp.grant('managed-pi', first, false, false, true)),
+        [],
+      );
+
+      const old = await connect(await mcp.grant('managed-codex', first, true, true, true, true));
+      await expectTools(old, [
         'ltcook_explore_file',
         'ltcook_repo_locate',
         'ltcook_repo_search',
         'ltcook_ried',
+        'ltcook_team',
+        'ltcook_workflow_document_write',
       ]);
+      const offer = await mcp.catalogToolOffer('managed-codex');
+      expect(offer?.sessionKind).toBe('managed Codex');
+      expect(offer?.restrictions.has('ltcook_deliver')).toBe(false);
+      const inspect = {
+        name: 'ltcook_explore_file',
+        arguments: { file: 'value.json', mode: 'get' },
+      };
+      const summary = { name: 'ltcook_ried', arguments: { operation: 'summary' } };
+      expect((await old.callTool(summary)).structuredContent).toMatchObject({
+        value: { workspaceRoot: first },
+      });
+      expect(JSON.stringify((await old.callTool(inspect)).content)).toContain('first checkout');
+
+      holdFirstLookup = true;
+      const staleGrant = mcp.grant('managed-codex', first, true, true, true, true);
+      const staleGrantRejected = staleGrant.catch((error: unknown) => error);
+      await firstLookupStarted.promise;
+      managedCheckout = second;
+      await expect(old.listTools()).rejects.toThrow('authorized workspace');
+      expect((await old.callTool(inspect)).isError).toBe(true);
+      expect((await old.callTool(summary)).isError).toBe(true);
+      const current = await connect(
+        await mcp.grant('managed-codex', second, true, true, true, true),
+      );
+      finishFirstLookup.resolve();
+      expect(await staleGrantRejected).toMatchObject({
+        message: expect.stringContaining('authorized workspace'),
+      });
+      expect((await current.callTool(summary)).structuredContent).toMatchObject({
+        value: { workspaceRoot: second },
+      });
+      expect(JSON.stringify((await current.callTool(inspect)).content)).toContain(
+        'second checkout',
+      );
+      expect(
+        (
+          await current.callTool({
+            name: inspect.name,
+            arguments: { file: '../first/value.json' },
+          })
+        ).isError,
+      ).toBe(true);
+      expect(
+        (
+          await current.callTool({
+            name: summary.name,
+            arguments: { operation: 'map', target: '../first' },
+          })
+        ).isError,
+      ).toBe(true);
+
+      inspectEnabled = false;
+      const optedOut = await connect(
+        await mcp.grant('managed-codex', second, true, true, true, true),
+      );
+      await expectTools(optedOut, [
+        'ltcook_repo_locate',
+        'ltcook_repo_search',
+        'ltcook_ried',
+        'ltcook_team',
+        'ltcook_workflow_document_write',
+      ]);
+      expect(await optedOut.callTool(inspect)).toMatchObject({ isError: true });
+      expect((await optedOut.callTool(summary)).structuredContent).toMatchObject({
+        value: { workspaceRoot: second },
+      });
+      await mcp.revoke('managed-codex');
+      expect(await mcp.catalogToolOffer('managed-codex')).toBeUndefined();
+      await expect(optedOut.listTools()).rejects.toThrow();
+    } finally {
+      finishFirstLookup.resolve();
+      await Promise.all(clients.map((client) => client.close()));
+      await api.close();
+      await rm(root, { recursive: true, force: true });
     }
-    // Managed Pi owns native inventory. Its delivery-only MCP connection has no file-read grant.
-    await expectTools(await connect(await mcp.grant('managed-pi', first, false, false, true)), []);
+  },
+  15_000,
+);
 
-    const old = await connect(await mcp.grant('managed-codex', first, true, true, true, true));
-    await expectTools(old, [
-      'ltcook_explore_file',
-      'ltcook_repo_locate',
-      'ltcook_repo_search',
-      'ltcook_ried',
-      'ltcook_team',
-      'ltcook_workflow_document_write',
-    ]);
-    const offer = await mcp.catalogToolOffer('managed-codex');
-    expect(offer?.sessionKind).toBe('managed Codex');
-    expect(offer?.restrictions.has('ltcook_deliver')).toBe(false);
-    const inspect = { name: 'ltcook_explore_file', arguments: { file: 'value.json', mode: 'get' } };
-    const summary = { name: 'ltcook_ried', arguments: { operation: 'summary' } };
-    expect((await old.callTool(summary)).structuredContent).toMatchObject({
-      value: { workspaceRoot: first },
-    });
-    expect(JSON.stringify((await old.callTool(inspect)).content)).toContain('first checkout');
-
-    holdFirstLookup = true;
-    const staleGrant = mcp.grant('managed-codex', first, true, true, true, true);
-    const staleGrantRejected = staleGrant.catch((error: unknown) => error);
-    await firstLookupStarted.promise;
-    managedCheckout = second;
-    await expect(old.listTools()).rejects.toThrow('authorized workspace');
-    expect((await old.callTool(inspect)).isError).toBe(true);
-    expect((await old.callTool(summary)).isError).toBe(true);
-    const current = await connect(await mcp.grant('managed-codex', second, true, true, true, true));
-    finishFirstLookup.resolve();
-    expect(await staleGrantRejected).toMatchObject({
-      message: expect.stringContaining('authorized workspace'),
-    });
-    expect((await current.callTool(summary)).structuredContent).toMatchObject({
-      value: { workspaceRoot: second },
-    });
-    expect(JSON.stringify((await current.callTool(inspect)).content)).toContain('second checkout');
-    expect(
-      (
-        await current.callTool({
-          name: inspect.name,
-          arguments: { file: '../first/value.json' },
-        })
-      ).isError,
-    ).toBe(true);
-    expect(
-      (
-        await current.callTool({
-          name: summary.name,
-          arguments: { operation: 'map', target: '../first' },
-        })
-      ).isError,
-    ).toBe(true);
-
-    inspectEnabled = false;
-    const optedOut = await connect(
-      await mcp.grant('managed-codex', second, true, true, true, true),
+codexTest(
+  'MCP restart requires matching Paseo approval and MCP acceptance before queueing',
+  async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'ltcook-mcp-restart-'));
+    const authority = await localAuthority();
+    const api = new RuntimeApi(
+      undefined,
+      'fixture-runtime-authority',
+      authority,
+      new SessionActivation(),
     );
-    await expectTools(optedOut, [
-      'ltcook_repo_locate',
-      'ltcook_repo_search',
-      'ltcook_ried',
-      'ltcook_team',
-      'ltcook_workflow_document_write',
-    ]);
-    expect(await optedOut.callTool(inspect)).toMatchObject({ isError: true });
-    expect((await optedOut.callTool(summary)).structuredContent).toMatchObject({
-      value: { workspaceRoot: second },
+    const queued: boolean[] = [];
+    const mcp = new WorkspaceMcp(new ToolCatalog([]), authority, undefined, async (update) => {
+      queued.push(update);
+      return { status: 'queued', update };
     });
-    await mcp.revoke('managed-codex');
-    expect(await mcp.catalogToolOffer('managed-codex')).toBeUndefined();
-    await expect(optedOut.listTools()).rejects.toThrow();
-  } finally {
-    finishFirstLookup.resolve();
-    await Promise.all(clients.map((client) => client.close()));
-    await api.close();
-    await rm(root, { recursive: true, force: true });
-  }
-}, 15_000);
-
-test('MCP restart requires matching Paseo approval and MCP acceptance before queueing', async () => {
-  const workspace = await mkdtemp(path.join(tmpdir(), 'ltcook-mcp-restart-'));
-  const authority = await localAuthority();
-  const api = new RuntimeApi(
-    undefined,
-    'fixture-runtime-authority',
-    authority,
-    new SessionActivation(),
-  );
-  const queued: boolean[] = [];
-  const mcp = new WorkspaceMcp(new ToolCatalog([]), authority, undefined, async (update) => {
-    queued.push(update);
-    return { status: 'queued', update };
-  });
-  api.setWorkspaceMcp(mcp);
-  const agentId = 'codex-restart';
-  const capable = new Client(
-    { name: 'codex-fixture', version: '1.0.0' },
-    { capabilities: { elicitation: { form: {} } } },
-  );
-  const incapable = new Client({ name: 'pi-fixture', version: '1.0.0' });
-  const dialogs: string[] = [];
-  let mcpAction: ElicitResult['action'] = 'accept';
-  let paseoDecision: 'allow' | 'deny' | undefined = 'deny';
-  function resolve(permissionId: string, behavior: 'allow' | 'deny', actor = agentId) {
-    mcp.observeRestartApproval({
-      type: 'agent_permission_resolved',
-      agentId: actor,
-      requestId: permissionId,
-      resolution: { behavior },
-    });
-  }
-  capable.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
-    if (params.mode !== 'form') throw new Error('Expected an MCP approval form.');
-    const { message } = params;
-    dialogs.push(message);
-    const id = `permission-${dialogs.length}`;
-    const request = {
-      id,
-      provider: 'codex',
-      kind: 'tool' as const,
-      name: 'CodexMcpElicitation',
-      title: `MCP approval: ${WORKSPACE_MCP_SERVER}`,
-      description: message,
-      metadata: { serverName: WORKSPACE_MCP_SERVER },
-      input: { mode: 'form' },
-    };
-    mcp.observeRestartApproval({
-      type: 'agent_permission_request',
-      agentId: 'other-agent',
-      request,
-    });
-    resolve(id, 'allow', 'other-agent');
-    mcp.observeRestartApproval({
-      type: 'agent_permission_request',
-      agentId,
-      request: { ...request, id: 'wrong-message', description: 'A different request.' },
-    });
-    resolve('wrong-message', 'allow');
-    mcp.observeRestartApproval({
-      type: 'agent_permission_request',
-      agentId,
-      request: { ...request, id: 'wrong-server', metadata: { serverName: 'other-server' } },
-    });
-    resolve('wrong-server', 'allow');
-    if (paseoDecision) {
-      mcp.observeRestartApproval({ type: 'agent_permission_request', agentId, request });
+    api.setWorkspaceMcp(mcp);
+    const agentId = 'codex-restart';
+    const capable = new Client(
+      { name: 'codex-fixture', version: '1.0.0' },
+      { capabilities: { elicitation: { form: {} } } },
+    );
+    const incapable = new Client({ name: 'pi-fixture', version: '1.0.0' });
+    const dialogs: string[] = [];
+    let mcpAction: ElicitResult['action'] = 'accept';
+    let paseoDecision: 'allow' | 'deny' | undefined = 'deny';
+    function resolve(permissionId: string, behavior: 'allow' | 'deny', actor = agentId) {
+      mcp.observeRestartApproval({
+        type: 'agent_permission_resolved',
+        agentId: actor,
+        requestId: permissionId,
+        resolution: { behavior },
+      });
+    }
+    capable.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
+      if (params.mode !== 'form') throw new Error('Expected an MCP approval form.');
+      const { message } = params;
+      dialogs.push(message);
+      const id = `permission-${dialogs.length}`;
+      const request = {
+        id,
+        provider: 'codex',
+        kind: 'tool' as const,
+        name: 'CodexMcpElicitation',
+        title: `MCP approval: ${WORKSPACE_MCP_SERVER}`,
+        description: message,
+        metadata: { serverName: WORKSPACE_MCP_SERVER },
+        input: { mode: 'form' },
+      };
+      mcp.observeRestartApproval({
+        type: 'agent_permission_request',
+        agentId: 'other-agent',
+        request,
+      });
       resolve(id, 'allow', 'other-agent');
-      resolve('wrong-permission', 'allow');
-      resolve(id, paseoDecision);
-    }
-    return { action: mcpAction, ...(mcpAction === 'accept' ? { content: {} } : {}) };
-  });
-  const connect = async (client: Client, id: string) => {
-    const token = await mcp.grant(id, workspace, true);
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`http://${authority}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${token}` } },
-      }),
-    );
-  };
-  const name = 'ltcook_restart';
-  const call = (args?: Record<string, unknown>) =>
-    capable.callTool({ name, arguments: args }, undefined, { timeout: 2_000 });
-
-  try {
-    await api.listen();
-    await connect(capable, agentId);
-    await connect(incapable, 'pi-restart');
-    expect(capable.getInstructions()).toBeUndefined();
-    expect((await capable.listTools()).tools.map((tool) => tool.name)).toContain(name);
-    expect((await incapable.listTools()).tools.map((tool) => tool.name)).not.toContain(name);
-    expect((await incapable.callTool({ name })).isError).toBe(true);
-    for (const input of [
-      { update: 'true' },
-      { yes: true },
-      { force: true },
-      { host: 'other' },
-      { path: '..' },
-    ])
-      expect((await call(input)).isError).toBe(true);
-    expect(dialogs).toHaveLength(0);
-
-    expect((await call()).isError).toBe(true);
-    paseoDecision = 'allow';
-    for (const action of ['decline', 'cancel'] as const) {
-      mcpAction = action;
-      expect((await call({ update: true })).isError).toBe(true);
-    }
-    expect(queued).toEqual([]);
-    mcpAction = 'accept';
-    expect((await call()).structuredContent).toEqual({ status: 'queued', update: false });
-    expect((await call({ update: true })).structuredContent).toEqual({
-      status: 'queued',
-      update: true,
+      mcp.observeRestartApproval({
+        type: 'agent_permission_request',
+        agentId,
+        request: { ...request, id: 'wrong-message', description: 'A different request.' },
+      });
+      resolve('wrong-message', 'allow');
+      mcp.observeRestartApproval({
+        type: 'agent_permission_request',
+        agentId,
+        request: { ...request, id: 'wrong-server', metadata: { serverName: 'other-server' } },
+      });
+      resolve('wrong-server', 'allow');
+      if (paseoDecision) {
+        mcp.observeRestartApproval({ type: 'agent_permission_request', agentId, request });
+        resolve(id, 'allow', 'other-agent');
+        resolve('wrong-permission', 'allow');
+        resolve(id, paseoDecision);
+      }
+      return { action: mcpAction, ...(mcpAction === 'accept' ? { content: {} } : {}) };
     });
-    expect(dialogs.at(-1)).toContain('update and restart this local installation');
+    const connect = async (client: Client, id: string) => {
+      const token = await mcp.grant(id, workspace, true);
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`http://${authority}/mcp`), {
+          requestInit: { headers: { authorization: `Bearer ${token}` } },
+        }),
+      );
+    };
+    const name = 'ltcook_restart';
+    const call = (args?: Record<string, unknown>) =>
+      capable.callTool({ name, arguments: args }, undefined, { timeout: 2_000 });
 
-    paseoDecision = undefined;
-    await expect(call()).rejects.toThrow('Request timed out');
-    expect(queued).toEqual([false, true]);
-    expect(new Set(dialogs).size).toBe(dialogs.length);
-  } finally {
-    await Promise.all([capable.close(), incapable.close()]);
-    await api.close();
-    await rm(workspace, { force: true, recursive: true });
-  }
-});
+    try {
+      await api.listen();
+      await connect(capable, agentId);
+      await connect(incapable, 'pi-restart');
+      expect(capable.getInstructions()).toBeUndefined();
+      expect((await capable.listTools()).tools.map((tool) => tool.name)).toContain(name);
+      expect((await incapable.listTools()).tools.map((tool) => tool.name)).not.toContain(name);
+      expect((await incapable.callTool({ name })).isError).toBe(true);
+      for (const input of [
+        { update: 'true' },
+        { yes: true },
+        { force: true },
+        { host: 'other' },
+        { path: '..' },
+      ])
+        expect((await call(input)).isError).toBe(true);
+      expect(dialogs).toHaveLength(0);
+
+      expect((await call()).isError).toBe(true);
+      paseoDecision = 'allow';
+      for (const action of ['decline', 'cancel'] as const) {
+        mcpAction = action;
+        expect((await call({ update: true })).isError).toBe(true);
+      }
+      expect(queued).toEqual([]);
+      mcpAction = 'accept';
+      expect((await call()).structuredContent).toEqual({ status: 'queued', update: false });
+      expect((await call({ update: true })).structuredContent).toEqual({
+        status: 'queued',
+        update: true,
+      });
+      expect(dialogs.at(-1)).toContain('update and restart this local installation');
+
+      paseoDecision = undefined;
+      await expect(call()).rejects.toThrow('Request timed out');
+      expect(queued).toEqual([false, true]);
+      expect(new Set(dialogs).size).toBe(dialogs.length);
+    } finally {
+      await Promise.all([capable.close(), incapable.close()]);
+      await api.close();
+      await rm(workspace, { force: true, recursive: true });
+    }
+  },
+);
 
 test('MCP summarization enforces workspace grants and cancels local Ollama requests', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'ltcook-summary-'));

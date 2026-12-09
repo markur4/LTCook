@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import defaultTeam from '@ltcook/team-default';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { codexTest } from '../codex.js';
 import { Database } from 'bun:sqlite';
 import { createRuntime } from '../../../runtime/src/core/runtime.js';
 import { ModeRegistry } from '../../../runtime/src/integrations/mode-loader.js';
@@ -739,147 +740,158 @@ describe('authoritative planning workflow', () => {
     }
   });
 
-  test('a fresh native Codex binding recovers and serializes Chat writes with workflow claims', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'ltcook-managed-chat-'));
-    temporaryDirectories.push(directory);
-    const repository = join(directory, 'repo');
-    const workspaceRoot = join(directory, 'chat-worktree');
-    mkdirSync(repository);
-    const git = (...args: string[]) =>
-      execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
-    git('init', '-b', 'main');
-    git(
-      '-c',
-      'user.name=Fixture',
-      '-c',
-      'user.email=fixture@example.test',
-      'commit',
-      '--no-gpg-sign',
-      '--allow-empty',
-      '-m',
-      'Fixture',
-    );
-    const startRevision = git('rev-parse', 'HEAD');
-    git('worktree', 'add', '-b', 'chat-worktree', workspaceRoot, startRevision);
-    const databasePath = join(directory, 'core.sqlite');
-    const agents = new LifecycleAgents();
-    const id = 'codex-new';
-    const old = 'codex-existing';
-    const options = { databasePath, stateDirectory: join(directory, 'state'), team, agents };
-    const record = (nativeAgentId: string) => ({
-      id: nativeAgentId,
-      workspaceRoot,
-      codex: { nativeAgentId },
-    });
-    const policy = { nativeAgentId: id, workspaceRoot, operation: 'turn' } as const;
-    const turnId = 'chat-turn';
-    let runtime = createRuntime(options);
-    try {
-      agents.observations.set(old, {
-        id: old,
-        state: 'closed',
+  codexTest(
+    'a fresh native Codex binding recovers and serializes Chat writes with workflow claims',
+    async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'ltcook-managed-chat-'));
+      temporaryDirectories.push(directory);
+      const repository = join(directory, 'repo');
+      const workspaceRoot = join(directory, 'chat-worktree');
+      mkdirSync(repository);
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
+      git('init', '-b', 'main');
+      git(
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.test',
+        'commit',
+        '--no-gpg-sign',
+        '--allow-empty',
+        '-m',
+        'Fixture',
+      );
+      const startRevision = git('rev-parse', 'HEAD');
+      git('worktree', 'add', '-b', 'chat-worktree', workspaceRoot, startRevision);
+      const databasePath = join(directory, 'core.sqlite');
+      const agents = new LifecycleAgents();
+      const id = 'codex-new';
+      const old = 'codex-existing';
+      const options = { databasePath, stateDirectory: join(directory, 'state'), team, agents };
+      const record = (nativeAgentId: string) => ({
+        id: nativeAgentId,
         workspaceRoot,
-        parentAgentId: null,
-        pendingWork: false,
-        descendants: 'clear',
+        codex: { nativeAgentId },
       });
-      await expect(runtime.openSession(record(old))).rejects.toThrow('fresh Paseo agent');
-      expect(runtime.nativeWorkflowPolicy({ ...policy, nativeAgentId: old })).toEqual({
-        managed: false,
-      });
-      await runtime.openSession(record(id));
-      expect(agents.creates).toBe(0);
-      const available = runtime.nativeWorkflowPolicy(policy);
-      expect(available).toMatchObject({ managed: true, access: { kind: 'full-access' } });
-      if (!available.managed) throw new Error('Expected a verified managed binding');
-      const admit = {
-        ...policy,
-        admission: {
-          action: 'admit',
-          id: turnId,
-          pid: process.pid,
-          revision: available.revision,
-          workspaceIdentity: available.workspaceIdentity,
-          accessKey: available.accessKey,
-        },
-      } as const;
-      const originalCheckout = join(directory, 'original-chat-checkout');
-      renameSync(workspaceRoot, originalCheckout);
+      const policy = { nativeAgentId: id, workspaceRoot, operation: 'turn' } as const;
+      const turnId = 'chat-turn';
+      let runtime = createRuntime(options);
       try {
-        mkdirSync(workspaceRoot);
-        expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('checkout changed');
+        agents.observations.set(old, {
+          id: old,
+          state: 'closed',
+          workspaceRoot,
+          parentAgentId: null,
+          pendingWork: false,
+          descendants: 'clear',
+        });
+        await expect(runtime.openSession(record(old))).rejects.toThrow('fresh Paseo agent');
+        expect(runtime.nativeWorkflowPolicy({ ...policy, nativeAgentId: old })).toEqual({
+          managed: false,
+        });
+        await runtime.openSession(record(id));
+        expect(agents.creates).toBe(0);
+        const available = runtime.nativeWorkflowPolicy(policy);
+        expect(available).toMatchObject({ managed: true, access: { kind: 'full-access' } });
+        if (!available.managed) throw new Error('Expected a verified managed binding');
+        const admit = {
+          ...policy,
+          admission: {
+            action: 'admit',
+            id: turnId,
+            pid: process.pid,
+            revision: available.revision,
+            workspaceIdentity: available.workspaceIdentity,
+            accessKey: available.accessKey,
+          },
+        } as const;
+        const originalCheckout = join(directory, 'original-chat-checkout');
+        renameSync(workspaceRoot, originalCheckout);
+        try {
+          mkdirSync(workspaceRoot);
+          expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('checkout changed');
+        } finally {
+          rmSync(workspaceRoot, { recursive: true, force: true });
+          renameSync(originalCheckout, workspaceRoot);
+        }
+        expect(runtime.nativeWorkflowPolicy(admit)).toEqual(available);
+        agents.agents.set(id, { id, status: 'ready' });
+        agents.observations.set(id, {
+          id,
+          state: 'present',
+          workspaceRoot,
+          parentAgentId: null,
+          pendingWork: false,
+          descendants: 'clear',
+        });
+        await runtime.close();
+        runtime = createRuntime(options);
+        await runtime.openSession(record(id));
+        expect(agents.creates).toBe(0);
+        await runtime.openSession({ id, workspaceRoot });
+        const design = { type: 'mode.set', mode: 'design', expectedRevision: 0 } as const;
+        await expect(runtime.execute(id, { kind: 'user' }, design)).rejects.toThrow(
+          'managed native work to finish',
+        );
+        expect(() =>
+          runtime.nativeWorkflowPolicy({
+            ...admit,
+            admission: { ...admit.admission, id: 'later' },
+          }),
+        ).toThrow('Previous managed native work');
+        runtime.nativeWorkflowPolicy({ ...policy, admission: { action: 'settle', id: 'older' } });
+        expect(() =>
+          runtime.nativeWorkflowPolicy({
+            ...admit,
+            admission: { ...admit.admission, id: 'later' },
+          }),
+        ).toThrow('Previous managed native work');
+        const prepare = {
+          type: 'planning.design.start',
+          title: 'Claim the active checkout',
+          prepareOnly: true,
+          checkout: {
+            kind: 'adopt',
+            path: workspaceRoot,
+            branch: 'chat-worktree',
+            startRevision,
+            targetBranch: 'main',
+          },
+        } as const;
+        const planner = 'claim-while-chat-running';
+        await runtime.openSession({ id: planner, workspaceRoot: repository });
+        await expect(runtime.execute(planner, { kind: 'user' }, prepare)).rejects.toThrow(
+          'managed native work in this checkout',
+        );
+        expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({
+          access: { kind: 'full-access' },
+        });
+        runtime.nativeWorkflowPolicy({ ...policy, admission: { action: 'settle', id: turnId } });
+        const next = 'claim-after-chat-settled';
+        await runtime.openSession({ id: next, workspaceRoot: repository });
+        await expect(runtime.execute(next, { kind: 'user' }, prepare)).resolves.toMatchObject({
+          documentCheckout: workspaceRoot,
+        });
+        expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({
+          managed: true,
+          access: { kind: 'read-only' },
+          reason: 'A managed workflow has claimed this checkout',
+        });
+        expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('claimed this checkout');
+        await expect(runtime.execute(id, { kind: 'user' }, design)).resolves.toEqual({
+          mode: 'ltcook-design',
+          revision: 1,
+        });
+        expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({
+          access: { kind: 'read-only' },
+        });
+        expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('Mode changed');
       } finally {
-        rmSync(workspaceRoot, { recursive: true, force: true });
-        renameSync(originalCheckout, workspaceRoot);
+        await runtime.close();
       }
-      expect(runtime.nativeWorkflowPolicy(admit)).toEqual(available);
-      agents.agents.set(id, { id, status: 'ready' });
-      agents.observations.set(id, {
-        id,
-        state: 'present',
-        workspaceRoot,
-        parentAgentId: null,
-        pendingWork: false,
-        descendants: 'clear',
-      });
-      await runtime.close();
-      runtime = createRuntime(options);
-      await runtime.openSession(record(id));
-      expect(agents.creates).toBe(0);
-      await runtime.openSession({ id, workspaceRoot });
-      const design = { type: 'mode.set', mode: 'design', expectedRevision: 0 } as const;
-      await expect(runtime.execute(id, { kind: 'user' }, design)).rejects.toThrow(
-        'managed native work to finish',
-      );
-      expect(() =>
-        runtime.nativeWorkflowPolicy({ ...admit, admission: { ...admit.admission, id: 'later' } }),
-      ).toThrow('Previous managed native work');
-      runtime.nativeWorkflowPolicy({ ...policy, admission: { action: 'settle', id: 'older' } });
-      expect(() =>
-        runtime.nativeWorkflowPolicy({ ...admit, admission: { ...admit.admission, id: 'later' } }),
-      ).toThrow('Previous managed native work');
-      const prepare = {
-        type: 'planning.design.start',
-        title: 'Claim the active checkout',
-        prepareOnly: true,
-        checkout: {
-          kind: 'adopt',
-          path: workspaceRoot,
-          branch: 'chat-worktree',
-          startRevision,
-          targetBranch: 'main',
-        },
-      } as const;
-      const planner = 'claim-while-chat-running';
-      await runtime.openSession({ id: planner, workspaceRoot: repository });
-      await expect(runtime.execute(planner, { kind: 'user' }, prepare)).rejects.toThrow(
-        'managed native work in this checkout',
-      );
-      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({
-        access: { kind: 'full-access' },
-      });
-      runtime.nativeWorkflowPolicy({ ...policy, admission: { action: 'settle', id: turnId } });
-      const next = 'claim-after-chat-settled';
-      await runtime.openSession({ id: next, workspaceRoot: repository });
-      await expect(runtime.execute(next, { kind: 'user' }, prepare)).resolves.toMatchObject({
-        documentCheckout: workspaceRoot,
-      });
-      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({
-        managed: true,
-        access: { kind: 'read-only' },
-        reason: 'A managed workflow has claimed this checkout',
-      });
-      expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('claimed this checkout');
-      await expect(runtime.execute(id, { kind: 'user' }, design)).resolves.toEqual({
-        mode: 'ltcook-design',
-        revision: 1,
-      });
-      expect(runtime.nativeWorkflowPolicy(policy)).toMatchObject({ access: { kind: 'read-only' } });
-      expect(() => runtime.nativeWorkflowPolicy(admit)).toThrow('Mode changed');
-    } finally {
-      await runtime.close();
-    }
-  });
+    },
+  );
 
   test('registers independent canonical documents for direct Plan entry', async () => {
     const f = await fixture(team, false, false, false, false, 'direct');
