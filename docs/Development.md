@@ -58,14 +58,25 @@ validation. Establish feasibility, actual benefit, maintenance implications,
 compatibility and security. Check whether a substantially simpler design
 can meet the need. Feature parity alone cannot justify an invasive integration.
 
-Maintain regression tests for essential workflows and the supported Codex
-integrations. Pi remains the primary harness for model-backed Agent Evals.
+Maintain regression tests for essential workflows. Codex-specific regression
+tests remain available but are excluded by default while Codex is frozen. Pi remains the primary harness for model-backed Agent Evals.
 Feature parity alone does not require duplicate Agent Evals.
 
 Keep the [feature support matrix](Feature-Support.md) current in the same Pass
 that changes delivered support.
 
+> [!IMPORTANT]
+> Codex is frozen and unmaintained. LTCook keeps its Codex integration, tests,
+> fixtures and diagnostics, but receives no further Codex investment. Default
+> local runs and CI exclude Codex-specific tests; see [Verification](#verification).
+> The Codex-first prototype workflow below is suspended. Its replacement harness
+> for developing and testing instructions and skills is an open decision.
+
 ## Prototype workflow
+
+> [!WARNING]
+> Suspended while Codex is frozen. The Codex-first steps below describe the
+> previous workflow and are not maintained. Ask the user which harness to use.
 
 For instruction and skill changes, keep the Codex-first prototype workflow. Use managed Codex
 chats in Paseo to check that the project and personal guidance, shared skills,
@@ -493,9 +504,13 @@ Behavior Evaluation and Bottleneck Attribution. Scripted model responses and
 model-backed runs describe how a particular test or Agent Eval operates.
 
 Pi is the sole required agent harness for model-backed qualification across
-LTCook. Traditional Tests cover the supported Codex adapters, including MCP
-connectivity and permission enforcement. Optional Codex diagnostics have their
-own results.
+LTCook. Codex is frozen: its adapter tests, including MCP connectivity and
+permission enforcement, and the optional Codex diagnostics are excluded from
+default local runs and CI. Set `LTCOOK_TEST_CODEX=1` to run them explicitly.
+Bun tests declare them with `codexTest` from `tests/runtime/codex.ts`, which
+skips them otherwise. Pytest marks them `codex`, and `tests/python/conftest.py`
+deselects them otherwise. Some shared tests still use Codex as a second harness
+or fixture; they run by default.
 
 Use the root quick checks described in
 [Contributing](../CONTRIBUTING.md#run-checks). `just check` performs Prettier and
@@ -1268,6 +1283,10 @@ tool-output bytes, provider token usage, and elapsed time. The case measures
 one navigation task. Its result applies to that workload.
 
 #### Optional Codex diagnostics
+
+> [!WARNING]
+> Frozen and unmaintained with the rest of Codex. These diagnostics are kept
+> but are not part of qualification.
 
 With the Codex CLI authenticated, use `--codex` to run the two-case guided
 smoke. Add `--compare-locate` for the six-run guided comparison or

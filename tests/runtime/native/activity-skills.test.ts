@@ -9,6 +9,7 @@ import type {
   PaseoApi,
 } from '@getpaseo/client';
 import { expect, test } from 'bun:test';
+import { codexTest } from '../codex.js';
 import { observeActivity } from '../../../runtime/src/paseo-plugin/server/activity';
 import {
   readTurnSkills,
@@ -129,7 +130,7 @@ function idleCodexActivity(
   );
 }
 
-test('idle Codex Activity shows successful reads of registered skills', async () => {
+codexTest('idle Codex Activity shows successful reads of registered skills', async () => {
   const header = (name: string) =>
     `---\nname: ${name}\ndescription: Project instructions\n---\nBody`;
   const activity = await idleCodexActivity(
@@ -146,28 +147,31 @@ test('idle Codex Activity shows successful reads of registered skills', async ()
   ]);
 });
 
-test('idle Codex Activity distinguishes no observed loads from an unavailable catalog', async () => {
-  const header = '---\nname: workflow\n---\n';
-  const activity = await idleCodexActivity(
-    [
-      shell('cat /skills/workflow/README.md', header),
-      shell('cat /skills/workflow/SKILL.md', header, 1),
-      shell("sed -n '50,55p' /skills/workflow/SKILL.md", header),
-      shell('cat /skills/workflow/SKILL.md | head -n 20', header),
-      shell('echo /skills/workflow/SKILL.md', header),
-      shell('cat /skills/[a-z]*/SKILL.md', header),
-      {
-        type: 'user_message',
-        text: '<skill name="workflow" location="/skills/workflow/SKILL.md">\nBody',
-      },
-    ],
-    catalog,
-  );
-  expect(activity.skills).toEqual([]);
-  expect(
-    (await idleCodexActivity([], { commands: [], error: 'Catalog unreachable' })).skills,
-  ).toBeNull();
-});
+codexTest(
+  'idle Codex Activity distinguishes no observed loads from an unavailable catalog',
+  async () => {
+    const header = '---\nname: workflow\n---\n';
+    const activity = await idleCodexActivity(
+      [
+        shell('cat /skills/workflow/README.md', header),
+        shell('cat /skills/workflow/SKILL.md', header, 1),
+        shell("sed -n '50,55p' /skills/workflow/SKILL.md", header),
+        shell('cat /skills/workflow/SKILL.md | head -n 20', header),
+        shell('echo /skills/workflow/SKILL.md', header),
+        shell('cat /skills/[a-z]*/SKILL.md', header),
+        {
+          type: 'user_message',
+          text: '<skill name="workflow" location="/skills/workflow/SKILL.md">\nBody',
+        },
+      ],
+      catalog,
+    );
+    expect(activity.skills).toEqual([]);
+    expect(
+      (await idleCodexActivity([], { commands: [], error: 'Catalog unreachable' })).skills,
+    ).toBeNull();
+  },
+);
 
 test('repeated and parallel skill reads retain distinct canonical occurrences', async () => {
   const command = 'cat /repo/.pi/skills/workflow/SKILL.md';

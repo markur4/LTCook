@@ -1,4 +1,5 @@
 import { afterAll, afterEach, expect, test } from 'bun:test';
+import { codexTest } from '../codex.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -504,38 +505,41 @@ test('An archive error releases its exclusive reservation for the next prompt', 
   expect(await idleRestart.run(async () => 'admitted')).toBe('admitted');
 });
 
-test('The pinned Codex warning handler forwards repeated native warnings before timeline deduplication', () => {
-  const file = 'dist/server/server/agent/providers/codex-app-server-agent.js';
-  const transformed = patches[file].apply(readFileSync(new URL(file, serverRoot), 'utf8'), {
-    gateUrl,
-  });
-  const start = transformed.indexOf('    handleWarningNotification(parsed) {');
-  const end = transformed.indexOf('    settleStreamRetry(outcome)', start);
-  expect(start).toBeGreaterThan(-1);
-  expect(end).toBeGreaterThan(start);
-  const forwarded: unknown[] = [];
-  const visible: unknown[] = [];
-  const handler = runInNewContext(`({ ${transformed.slice(start, end)} })`, {
-    CODEX_PROVIDER: 'codex',
-    paseoDaemonDiagnostics: {
-      instructionBudget: (...args: unknown[]) => forwarded.push(args),
-    },
-  });
-  const message =
-    'Combined user instructions use 35949 bytes, above the 32768-byte `project_doc_max_bytes` setting. The total includes global and thread instructions. The limit applies only to project files.';
-  const threadId = 'c0decafe-1234-4567-89ab-c0decafed00d';
-  const session = {
-    shownWarningMessages: new Set<string>(),
-    emitEvent: (event: unknown) => visible.push(event),
-  };
-  handler.handleWarningNotification.call(session, { message, threadId });
-  handler.handleWarningNotification.call(session, { message, threadId });
-  expect(forwarded).toEqual([
-    [message, threadId],
-    [message, threadId],
-  ]);
-  expect(visible).toHaveLength(1);
-});
+codexTest(
+  'The pinned Codex warning handler forwards repeated native warnings before timeline deduplication',
+  () => {
+    const file = 'dist/server/server/agent/providers/codex-app-server-agent.js';
+    const transformed = patches[file].apply(readFileSync(new URL(file, serverRoot), 'utf8'), {
+      gateUrl,
+    });
+    const start = transformed.indexOf('    handleWarningNotification(parsed) {');
+    const end = transformed.indexOf('    settleStreamRetry(outcome)', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const forwarded: unknown[] = [];
+    const visible: unknown[] = [];
+    const handler = runInNewContext(`({ ${transformed.slice(start, end)} })`, {
+      CODEX_PROVIDER: 'codex',
+      paseoDaemonDiagnostics: {
+        instructionBudget: (...args: unknown[]) => forwarded.push(args),
+      },
+    });
+    const message =
+      'Combined user instructions use 35949 bytes, above the 32768-byte `project_doc_max_bytes` setting. The total includes global and thread instructions. The limit applies only to project files.';
+    const threadId = 'c0decafe-1234-4567-89ab-c0decafed00d';
+    const session = {
+      shownWarningMessages: new Set<string>(),
+      emitEvent: (event: unknown) => visible.push(event),
+    };
+    handler.handleWarningNotification.call(session, { message, threadId });
+    handler.handleWarningNotification.call(session, { message, threadId });
+    expect(forwarded).toEqual([
+      [message, threadId],
+      [message, threadId],
+    ]);
+    expect(visible).toHaveLength(1);
+  },
+);
 
 test('All loader patches match the installed pin and a modified archive source stops hook registration', () => {
   const fixture = temporary();

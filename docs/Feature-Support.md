@@ -4,6 +4,12 @@ Pi is LTCook’s primary harness. The bundled Paseo host supports managed Pi and
 managed stock Codex on supported Linux hosts. Independent CLI sessions use
 their own settings and integrations.
 
+> [!IMPORTANT]
+> Codex is frozen. The **Managed Codex** columns record support at the time of
+> the freeze. LTCook keeps the integration, but no longer qualifies or maintains
+> it, and default tests exclude it. See the
+> [harness support policy](Development.md#harness-support-policy).
+
 - **Supported** — Implemented, qualified and maintained.
 - **Limited** — Supported with the restrictions shown.
 - **Native** — The harness retains its native behavior without LTCook’s enhancement.
