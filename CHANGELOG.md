@@ -33,6 +33,11 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Managed Pi offers the packaged browser in Full Access Chat, so an agent can
+  open a local app, click, type and take screenshots. Read-only Modes and
+  Passes don't offer it. A browser that fails to load shows a warning.
+  [#253](https://github.com/markur4/LTCook/issues/253)
+
 - Managed Pi runs Bash in read-only Modes such as Design and Plan. Commands see
   the checkout and its Git metadata read-only, so pipelines and `git diff`,
   `git log` or `git show` work while writes fail. Requires Linux Bubblewrap.

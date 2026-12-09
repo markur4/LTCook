@@ -742,6 +742,97 @@ test.each(['explorer', 'explorer-tmp'])(
   },
 );
 
+test.skipIf(process.platform !== 'linux')(
+  'managed Pi offers the packaged browser only in Full Access Chat',
+  async () => {
+    const cwd = await realpath(process.cwd());
+    let access: 'read-only' | 'full-access' = 'full-access';
+    let revision = 1;
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        const resource = new URL(request.url).pathname;
+        if (resource === '/v1/command') return Response.json({});
+        if (resource === '/v1/inspect') return new Response(null, { status: 403 });
+        if (resource === '/v1/workflow/native-policy')
+          return Response.json({
+            managed: true,
+            sessionId: 'session',
+            workspaceRoot: cwd,
+            revision,
+            mode: access === 'full-access' ? 'no-mode' : 'ltcook-design',
+            workspaceIdentity: 'fixture',
+            access: { kind: access },
+            accessKey: access,
+            reason: 'Fixture grant.',
+            guidance: 'Fixture guidance.',
+          });
+        return Response.json({ allowed: true, reason: 'Fixture grant.', workspaceRoot: cwd });
+      },
+    });
+    try {
+      Object.assign(process.env, {
+        LTCOOK_NATIVE_AGENT_ID: 'native',
+        LTCOOK_SESSION_ID: 'session',
+        LTCOOK_TEAM_INSTANCE_ID: 'team-instance',
+        LTCOOK_TEAM_ID: '@ltcook/team-default-minimal',
+        LTCOOK_MEMBER_KEY: 'leader',
+        LTCOOK_RUNTIME_API_URL: `http://127.0.0.1:${server.port}`,
+        LTCOOK_AGENT_API_TOKEN: 'fixture',
+        LTCOOK_TEAM: 'default-minimal',
+        LTCOOK_BROWSER_ENABLED: 'true',
+        LTCOOK_INSPECT_ENABLED: 'false',
+      });
+      const ctx = { cwd, abort() {}, ui: { notify() {} } };
+      type Handler = (event: unknown, context: typeof ctx) => Promise<unknown>;
+      const handlers = new Map<string, Handler[]>();
+      const registered: string[] = [];
+      let active: string[] = [];
+      const base: Record<string, unknown> = {
+        on(name: string, handler: Handler) {
+          handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+        },
+        registerTool(tool: { name: string; defaultActive?: boolean }) {
+          registered.push(tool.name);
+          if (tool.defaultActive !== false) active.push(tool.name);
+        },
+        getActiveTools: () => [...active],
+        setActiveTools(names: string[]) {
+          active = [...names];
+        },
+      };
+      // > The browser extension may use other API methods; they are inert here.
+      const pi = new Proxy(base, {
+        get: (target, key) => (key in target ? target[key as string] : () => undefined),
+      }) as unknown as ExtensionAPI;
+      await activate(pi, () => ({ resources: [], diagnostics: [] }));
+      const browser = registered.filter(
+        (name) => name === 'browser' || name.startsWith('agent_browser'),
+      );
+      expect(browser.length).toBeGreaterThan(0);
+      const start = () =>
+        handlers.get('before_agent_start')![0]!({ systemPrompt: 'Standing guidance.' }, ctx);
+      const settle = () => handlers.get('agent_settled')![0]!({}, ctx);
+      const guard = (toolName: string) =>
+        handlers.get('tool_call')![0]!({ toolName, input: {} }, ctx);
+      await start();
+      expect(active).toEqual(expect.arrayContaining(browser));
+      expect(await guard(browser[0]!)).toBeUndefined();
+      await settle();
+      access = 'read-only';
+      revision++;
+      await start();
+      expect(active.filter((name) => browser.includes(name))).toEqual([]);
+      expect(await guard(browser[0]!)).toMatchObject({
+        block: true,
+        reason: 'The browser is available in Full Access Chat.',
+      });
+    } finally {
+      server.stop(true);
+    }
+  },
+);
+
 test('managed Pi exposes search sources and response IDs in its model-facing tool content', async () => {
   const search = {
     content: 'Search result',
