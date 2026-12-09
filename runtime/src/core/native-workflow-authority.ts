@@ -261,14 +261,22 @@ export class NativeWorkflowAuthority {
     }
     const sessionMode = readSessionMode(this.store, sessionId);
     const grant = (access: NativeAccess, reason: string): NativeWorkflowPolicy => {
-      const { guidance, modeGuidance } = sessionModeGuidance(
-        this.dependencies.modes,
-        sessionMode.mode,
-        access.kind,
-        this.managedCodexAgent(input.nativeAgentId, workspaceRoot) ? 'codex' : 'pi',
-        this.dependencies.preparationMode(sessionId, sessionMode.mode),
-      );
-      const user = this.dependencies.userGuidance?.(sessionId, sessionMode.mode) ?? [];
+      // > Codex can retain setup developer instructions in its thread. Supply
+      // > the Mode and access guidance with the turn that uses the grant.
+      const { guidance, modeGuidance } =
+        input.operation === 'turn'
+          ? sessionModeGuidance(
+              this.dependencies.modes,
+              sessionMode.mode,
+              access.kind,
+              this.managedCodexAgent(input.nativeAgentId, workspaceRoot) ? 'codex' : 'pi',
+              this.dependencies.preparationMode(sessionId, sessionMode.mode),
+            )
+          : { guidance: '', modeGuidance: [] };
+      const user =
+        input.operation === 'turn'
+          ? (this.dependencies.userGuidance?.(sessionId, sessionMode.mode) ?? [])
+          : [];
       return {
         managed: true,
         sessionId,
@@ -360,10 +368,15 @@ export class NativeWorkflowAuthority {
       }
       return grant({ kind: 'read-only' }, 'A current approved checkout-bound Task is required');
     }
-    if (sessionMode.mode !== noMode || binding.memberKey !== this.dependencies.leaderKey(session))
-      return grant({ kind: 'read-only' }, 'This LTCook Mode or role grants bounded investigation');
+    if (binding.memberKey !== this.dependencies.leaderKey(session))
+      return grant({ kind: 'read-only' }, 'Full Access requires the Session Leader role');
+    if (sessionMode.mode !== noMode)
+      return grant(
+        { kind: 'read-only' },
+        'The active LTCook Mode limits this turn to read-only access',
+      );
     if (this.dependencies.checkoutClaimed(workspaceRoot))
       return grant({ kind: 'read-only' }, 'A managed workflow has claimed this checkout');
-    return grant({ kind: 'full-access' }, 'Verified writable managed Chat leader');
+    return grant({ kind: 'full-access' }, 'Verified writable Session Leader');
   }
 }

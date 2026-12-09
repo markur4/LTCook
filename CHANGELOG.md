@@ -604,6 +604,13 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🐛 Fixed
 
+- Show No-Mode and Full Access as separate composer settings. Managed Codex
+  reconciles the existing Session on resume and uses the admitted turn's access
+  guidance.
+- Report the accepted 1–20 limit in repository search and its validation error.
+- Build the model contracts before running the Inspect worker in quick tests.
+  [#219](https://github.com/markur4/LTCook/issues/219)
+
 - Use one compact Mode selector by the chat input, open Design as a working
   tab, and answer questions and review exact Plan approvals in the conversation.
 - Give new Tasks and Assignments short IDs such as `T-a14f092c` and `A-123b0c9d`.

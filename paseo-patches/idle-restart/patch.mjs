@@ -201,7 +201,7 @@ function patchCodex(source, options) {
     source,
     '    async setMode(modeId)',
     `        if (this.ltcookLaunchPolicy && modeId !== "read-only" && modeId !== "auto") {
-            throw new Error("Managed Codex supports Full Access in Chat and Read-only.");
+            throw new Error("Managed Codex supports Full Access and Read-only.");
         }`,
   );
   source = addAtOpening(
@@ -211,7 +211,7 @@ function patchCodex(source, options) {
             const readOnly = { id: "read-only", label: "Read-only", description: "Read the verified checkout." };
             return codexReadOnlyConfigured(this) ? [readOnly] : [
                 readOnly,
-                { id: "auto", label: "Full Access in Chat", description: "Use the host development environment in managed Chat. LTCook applies the permissions for the active Mode." },
+                { id: "auto", label: "Full Access", description: "Use the host development environment when the Session grant allows it." },
             ];
         }`,
   );

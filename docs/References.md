@@ -1055,7 +1055,7 @@ the checkout's TypeScript entrypoint. They do not launch the packaged runtime.
 | `just test-integration` | Run marked Python and TypeScript integration tests. |
 | `just test-system` | Run system checks, including required Linux real Pi/Paseo scripted acceptance. |
 | `just build` | Build/stage runtime, team, and service production assets and the Python wheel/source distribution. |
-| `just sync`, `just install` | Prepare the checkout-local uv environment, install frozen locks, build, stage assets, and register the Python application. Does not provision Ollama. |
+| `just sync`, `just install` | Prepare the checkout-local uv environment, install frozen locks, and build the package. Updating the [registered installation](How-To-User-Guides.md#install-from-a-checkout) deploys that package. |
 | `just release-check` | Rehearse local source checks and build release packages. |
 | `just release-prepare VERSION` | Validate cumulative notes, set the project version, and create the local annotated tag. |
 | `just release-push TAG` | Verify the tagged Linux bundle and explicitly publish it to GitHub. |

@@ -306,7 +306,7 @@ diff --git a/packages/app/src/composer/index.tsx b/packages/app/src/composer/ind
 +      if (
 +        isWeb && client && !onSubmitMessageRef.current && outgoingAttachments.length === 0 &&
 +        text.length <= 4000 &&
-+        /^(?:let['’]?s (?:plan|design) this|start (?:planning|(?:the |this )?goal)|enter goal mode|return to no mode|\/mode |(?:i )?approve(?:[ .!]|$)|answer [^:\s]+\s*:)/i.test(text) &&
++        /^(?:let['’]?s (?:plan|design) this|start (?:planning|(?:the |this )?goal)|enter goal mode|return to no[- ]mode|\/mode |(?:i )?approve(?:[ .!]|$)|answer [^:\s]+\s*:)/i.test(text) &&
 +        useSessionStore.getState().sessions[serverId]?.agents?.get(agentId)?.metadata?.[
 +          "ltcook.workflowAgentId"
 +        ] === agentId

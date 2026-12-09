@@ -488,7 +488,7 @@ export class RuntimeApi {
     }),
     '/v1/workflow/native-policy': postRoute(
       'authenticated',
-      ({ parsed, response, actor, input }) => {
+      async ({ parsed, response, actor, input }) => {
         const { nativeAgentId, workspaceRoot } = input;
         const operation = 'operation' in parsed ? parsed.operation : undefined;
         const admission =
@@ -548,16 +548,32 @@ export class RuntimeApi {
           response.writeHead(403).end('{"error":"Native agent has no managed Session"}');
           return;
         }
-        if (this.stopping || !this.runtime?.nativeWorkflowPolicy) {
+        const runtime = this.runtime;
+        if (this.stopping || !runtime?.nativeWorkflowPolicy) {
           response.writeHead(503).end('{"error":"Native workflow policy is unavailable"}');
           return;
         }
-        const policy = this.runtime.nativeWorkflowPolicy({
-          nativeAgentId,
-          workspaceRoot,
-          operation,
-          admission,
-        });
+        const request = { nativeAgentId, workspaceRoot, operation, admission } as const;
+        let policy = runtime.nativeWorkflowPolicy(request);
+        if (
+          actor.kind === 'user' &&
+          operation === 'resume' &&
+          policy.managed &&
+          runtime.managedSessionForAgent(nativeAgentId) === policy.sessionId &&
+          runtime.managedCodexAgent?.(nativeAgentId, workspaceRoot)
+        ) {
+          const { session } = runtime.snapshot(policy.sessionId);
+          try {
+            await runtime.openSession({ id: session.id, workspaceRoot: session.workspaceRoot });
+          } catch (error) {
+            const reason =
+              error instanceof Error ? error.message : 'Session reconciliation failed.';
+            throw new SessionRouteError(409, `${reason} Reopen the managed conversation to retry.`);
+          }
+          if (runtime !== this.runtime || this.stopping)
+            throw new SessionRouteError(409, 'LTCook restarted. Reopen the conversation to retry.');
+          policy = runtime.nativeWorkflowPolicy(request);
+        }
         response.writeHead(200).end(JSON.stringify(policy));
       },
     ),

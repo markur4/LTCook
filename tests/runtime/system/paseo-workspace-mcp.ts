@@ -408,6 +408,22 @@ const provider = createServer(async (request, response) => {
       );
     }
     if (codex) {
+      // > One Codex developer item can carry both bootstrap and collaboration
+      // > instructions. Inspect individual blocks so retained setup text is visible.
+      const developerBlocks = messages
+        .filter(({ role }: { role?: string }) => role === 'system' || role === 'developer')
+        .flatMap(({ content }: { content: unknown }) =>
+          Array.isArray(content)
+            ? content.flatMap((block) => (typeof block?.text === 'string' ? [block.text] : []))
+            : typeof content === 'string'
+              ? [content]
+              : [],
+        );
+      const bootstrap = [
+        input.instructions,
+        ...developerBlocks.filter((text: string) => !text.includes('<collaboration_mode>')),
+      ].join('\n');
+      assert.doesNotMatch(bootstrap, /LTCook Session Mode:|Native access is bounded/, marker);
       assert(
         currentWorkflowInstructions.includes(
           `LTCook Session Mode: ${canonicalModeId(expectedCodexMode ?? 'chat')}.`,
@@ -449,10 +465,18 @@ const provider = createServer(async (request, response) => {
     }
     if (
       marker === 'call_managed_pi_native_write' ||
-      marker === 'call_codex_host_mcp_after_returning_to_chat'
+      marker === 'call_codex_host_mcp_after_returning_to_chat' ||
+      marker === 'call_codex_restart_resume'
     ) {
       assert.doesNotMatch(currentWorkflowInstructions, /User Design fixture guidance/);
       assert.doesNotMatch(currentWorkflowInstructions, /# Agree on expected changes/);
+    }
+    if (
+      marker === 'call_codex_regular_chat_edit' ||
+      marker === 'call_codex_host_mcp_after_returning_to_chat'
+    ) {
+      assert.match(currentWorkflowInstructions, /Ordinary development can use the host account/);
+      assert.doesNotMatch(currentWorkflowInstructions, /Native access is bounded/);
     }
     if (codex && marker.startsWith('call_codex_team_')) {
       const selectedRule = marker.endsWith('_default')
@@ -2265,8 +2289,12 @@ try {
     expectedCodexMode = undefined;
     await regularChat.archive();
   }
+  const savedCodexThread = (await managedCodexChat.refresh())?.agent.runtimeInfo?.sessionId;
+  assert(savedCodexThread);
+  const listQuestions = { command: { type: 'question.list' } } as const;
+  const verifyQuestions = (text: string) => assert.match(text, /"result"\s*:\s*\[/);
   await managedCodexChat.reload();
-  await exercise(managedCodexChat, 'codex_warm_resume');
+  await exercise(managedCodexChat, 'codex_warm_resume', listQuestions, verifyQuestions);
   if (Bun.which('rg')) {
     await exercise(
       managedCodexChat,
@@ -2362,7 +2390,21 @@ try {
     },
   );
   await exerciseLive(active, 'unavailable');
-  await exercise(active.api.agents.ref(managedCodexChat.id), 'codex_restart_resume');
+  const mismatchedResume = await fetch(`http://${authority}/v1/workflow/native-policy`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      nativeAgentId: managedCodexChat.id,
+      workspaceRoot: optOutWorkspace,
+      operation: 'resume',
+    }),
+  });
+  assert.equal(mismatchedResume.status, 409);
+  assert.match(await mismatchedResume.text(), /native workspace changed after binding/);
+  const resumedCodex = active.api.agents.ref(managedCodexChat.id);
+  await exercise(resumedCodex, 'codex_restart_resume', listQuestions, verifyQuestions);
+  assert.equal((await resumedCodex.refresh())?.agent.runtimeInfo?.sessionId, savedCodexThread);
+  assert.equal(deliveryRuntime?.managedSessionForAgent(resumedCodex.id), resumedCodex.id);
   await exerciseManagedCodex(active, {
     apiOwner: api,
     fixture,

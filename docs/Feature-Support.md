@@ -19,7 +19,7 @@ their own settings and integrations.
 | [Deliver](References.md#deliver) | Supported | Supported · Available with the applicable Core grant and workflow authority. |
 | Native permissions | Limited · Full Access in writable Chat. Bounded Pass commands use Bubblewrap. | Limited · Full Access in writable Chat. Native profiles enforce bounded access, including an explicit Read-only selection. |
 | [Workspace tools](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | Limited · Managed tools follow native registration and active authorization. | Limited · The managed workflow MCP grant supplies workflow tools and scoped repository search. |
-| [Codex host MCP servers](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | — | Limited · Configured and enabled servers are available in Full Access Chat. Restricted turns use LTCook’s scoped tools. |
+| [Codex host MCP servers](How-To-User-Guides.md#use-workspace-tools-in-pi-or-codex) | — | Limited · Configured and enabled servers are available with Full Access in No-Mode. Restricted turns use LTCook’s scoped tools. |
 | Native Code Mode | Limited · Scripts can compose authorized managed repository tools. | Limited · Uses the pinned Codex native composition tool and current permissions. |
 | [Search and Locate](Development.md#workspace-tool-guidance) | Supported · Uses managed repository registration. | Limited · Scope follows the verified managed checkout and configured retrieval. |
 | [RIED](References.md#repository-inventory) | Supported | Limited · Requires the managed workflow grant and its current verified checkout. |

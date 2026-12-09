@@ -124,7 +124,7 @@ export class ModeRegistry {
 
   catalog(): ModeCatalogEntry[] {
     const ids = new Set([...Object.values(stockModes), ...this.packages.keys()]);
-    const catalog: ModeCatalogEntry[] = [{ id: noMode, name: 'No Mode' }];
+    const catalog: ModeCatalogEntry[] = [{ id: noMode, name: 'No-Mode' }];
     for (const id of ids) {
       const mode = this.packages.get(id);
       if (mode) catalog.push({ id, name: mode.manifest.name });

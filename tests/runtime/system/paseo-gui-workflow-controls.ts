@@ -171,7 +171,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     '--fn',
     `!document.querySelector('${working}')?.textContent?.includes('User edits are pending delivery.')`,
   );
-  await chooseMode('No Mode', 'no-mode');
+  await chooseMode('No-Mode', 'no-mode');
   await browser('wait', '--text', 'Read-only working document');
   await chooseMode('LTCook-Goal', 'ltcook-goal');
   await browser('wait', '--text', 'Editable working document');
@@ -557,21 +557,24 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   };
   await browser('set', 'viewport', '1440', '1000');
   await openAgent(codexId);
-  await browser('wait', '[aria-label="LTCook Mode: No Mode"]');
-  await clickButton('LTCook Mode: No Mode');
+  await browser('wait', '[aria-label="LTCook Mode: No-Mode"]');
+  await clickButton('LTCook Mode: No-Mode');
   await browser('find', 'text', 'Codex permission details', 'click', '--exact');
   await browser('wait', '--text', 'Confirmed at thread start');
   const permissions = await browser('snapshot');
   assert.match(permissions, /policy never · reviewer user · sandbox [a-z]+ · profile /i);
   assert.match(permissions, /Turn request · policy never · reviewer user · profile /);
   await showNativeFeatures();
+  const nativeFeatures = await browser('snapshot');
+  assert.match(nativeFeatures, /\bFull Access\b/);
+  assert.doesNotMatch(nativeFeatures, /Full Access in Chat/i);
   assert.doesNotMatch(
-    await browser('snapshot'),
+    nativeFeatures,
     /(?:button|switch) "(?:Plan|Toggle plan mode)"|agent-feature-plan_mode/,
   );
   assert.equal(runtime.snapshot(managed.session.id).sessionMode?.mode, 'no-mode');
   await browser('press', 'Escape');
-  await clickButton('LTCook Mode: No Mode');
+  await clickButton('LTCook Mode: No-Mode');
   await browser('find', 'role', 'menuitem', 'click', '--name', 'LTCook-Design', '--exact');
   await waitForState(
     'Codex Design Mode',
@@ -629,7 +632,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
   await clickButton('Create');
   await browser('wait', '--text', codex.reply);
-  await browser('wait', '[aria-label="LTCook Mode: No Mode"]');
+  await browser('wait', '[aria-label="LTCook Mode: No-Mode"]');
   const regular = (await host.api.agents.list()).entries.find(
     ({ agent }) =>
       agent.id !== codexId &&
@@ -660,7 +663,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   await browser('fill', '[data-ltcook-acceptance-composer=visible]', codex.prompt);
   await clickButton('Send message');
   await browser('wait', '--text', codex.reply);
-  await browser('wait', '[aria-label="LTCook Mode: No Mode"]');
+  await browser('wait', '[aria-label="LTCook Mode: No-Mode"]');
   const inExistingWorkspace = (await host.api.agents.list()).entries.find(
     ({ agent }) =>
       agent.workspaceId === regular.workspaceId &&
@@ -671,7 +674,7 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
   assert.equal(runtime.managedSessionForAgent(inExistingWorkspace.id), inExistingWorkspace.id);
   assert(codex.calls() >= 4, 'Both normal Codex conversations completed their first prompt');
   setStage('native-design-to-plan');
-  await clickButton('LTCook Mode: No Mode');
+  await clickButton('LTCook Mode: No-Mode');
   await browser('find', 'role', 'menuitem', 'click', '--name', 'LTCook-Design', '--exact');
   await browser('wait', working);
   await browser('wait', '--text', 'DESIGN.md');

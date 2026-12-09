@@ -112,7 +112,7 @@ export class Questions {
         {
           id: 'approve-plan',
           label: 'Approve & implement',
-          consequence: 'Authorize all included Passes and return to No Mode.',
+          consequence: 'Authorize all included Passes and return to No-Mode.',
         },
         ...(goal
           ? [
