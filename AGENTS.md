@@ -9,6 +9,16 @@ and its details, `BACKLOG.md` orders planned Passes, and
 delivered changes. `CONTRIBUTING.md` owns the shared rules for maintaining these
 records.
 
+## Project stage
+
+LTCook is a prototype with one user; `PROJECT_STAGE := "prototype"` in
+`justfile` records this. Keep guards where access is actually restricted:
+read-only Modes, Pass checkouts under Bubblewrap, and grants that separate Team
+members. In Full Access Chat the agent already has a host shell, so extra
+permission layers there protect nothing. Check a grant once, when the tool
+runs, not again at discovery or exposure. Architecture cleanup that makes the
+code easier to traverse remains worthwhile.
+
 ## Agent workflow
 
 - Use the fixed [Pass and Task definitions](docs/Explanations.md#domain-terminology) in all LTCook instructions, skills, plans, and reports. Keep acceptance and requirements for reporting Done in the workflow.
@@ -18,8 +28,7 @@ records.
 - Follow the [Pi-first harness support policy](docs/Development.md#harness-support-policy) for product features. Codex is frozen: keep its integration code, but do not develop, test, or extend it, and do not use it as the target for developing and testing instructions and skills. That target is undecided; ask the user rather than choosing one. Settle the policy in guidance first. Defer new Pi runtime enforcement until the guidance is settled and the behavior still needs enforcement. See [prototype workflow](docs/Development.md#prototype-workflow).
 
 ## Release policy
-- Treat the committed `RELEASE_PYPI` value in `justfile` as a hard gate. When it is `"false"`, do not recommend or run a manual PyPI publish or retry command.
-- Treat the committed `RELEASE_REQUIRE_CI` value independently from PyPI. Require successful local checks and artifact verification. When the value is `true`, also wait for hosted CI on the exact prepared tag and commit.
+- `RELEASE_PYPI` and `RELEASE_REQUIRE_CI` at the top of `justfile` gate PyPI publication and hosted CI. Both are `"false"`: never publish to PyPI, and treat hosted CI as advisory while local checks and artifact verification stay required.
 - The manual asset-build workflow stages workflow artifacts. The explicit local release command publishes verified Linux artifacts to GitHub.
 - Publishing requires separate explicit authorization; do not turn repository push permission into release permission.
 
@@ -86,6 +95,5 @@ records.
   the generated direct-package smoke.
 
 ## User Decisions
-- Never answer questions on the user's behalf.
-- Do not treat recommended options, defaults, timeouts, or auto-resolution as user approval or user preference.
-- If a user decision is required, ask and wait for the user’s explicit answer.
+- Ask only when an approval, an unresolved outcome, scope, or authorization needs the user's decision. Once asked, wait for the answer to that decision and continue independent work.
+- Decide implementation details within the approved scope yourself, and list the consequential ones in the Done message.

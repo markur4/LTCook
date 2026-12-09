@@ -399,6 +399,10 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### 🛠️ Changed
 
+- The stock Design method scales constraints and failure handling to the
+  project's stage. For a prototype it covers observed failures and data loss,
+  and records other risks as considered but not required.
+
 - Codex is frozen and unmaintained. LTCook keeps its Codex integration, but
   default local test runs and CI exclude Codex-specific tests. Set
   `LTCOOK_TEST_CODEX=1` to run them.

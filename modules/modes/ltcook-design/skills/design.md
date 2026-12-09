@@ -35,6 +35,8 @@ also serves requests for advice on their own.
 7. Under which conditions is the Design considered successfully realized?
    - Observable and measurable acceptance criteria.
 
+Answer questions 4 and 6 in proportion to the project's stage. For a prototype, cover failures that have been observed or would lose user data, and record other risks as considered but not required.
+
 Express each decision as a Requirement, a Specification, or both, wherever necessary. Avoid duplicating decisions merely to express them in different vocabulary.
 
 ## Architecture
