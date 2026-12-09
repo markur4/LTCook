@@ -19,14 +19,16 @@ class RuntimeSettings(rc.Config):
     js_root: str = rc.field("LTCOOK_JS_ROOT", default="")
     pi_auth_dir: str = rc.field("LTCOOK_PI_AUTH_DIR", default="~/.pi/agent")
     medium_model: str = rc.field(
-        "LTCOOK_MODEL_MEDIUM", default="openai-codex/gpt-6.1-terra"
+        "LTCOOK_MODEL_MEDIUM", default="anthropic/claude-sonnet-5-5"
     )
     smart_model: str = rc.field(
-        "LTCOOK_MODEL_SMART", default="openai-codex/gpt-6.2-sol"
+        "LTCOOK_MODEL_SMART", default="anthropic/claude-opus-5-5"
     )
-    smol_model: str = rc.field("LTCOOK_MODEL_SMOL", default="openai-codex/gpt-6-luna")
+    smol_model: str = rc.field(
+        "LTCOOK_MODEL_SMOL", default="anthropic/claude-haiku-5-5"
+    )
     expensive_model: str = rc.field(
-        "LTCOOK_MODEL_EXPENSIVE", default="openai-codex/gpt-6-astra"
+        "LTCOOK_MODEL_EXPENSIVE", default="anthropic/claude-fable-5-2"
     )
     tiny_local_model: str = rc.field(
         "LTCOOK_MODEL_TINY_LOCAL", default="hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0"

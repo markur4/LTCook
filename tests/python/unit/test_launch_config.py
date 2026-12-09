@@ -498,7 +498,7 @@ def _native_config():
             api_token="secret-value",
             paseo_listen="127.0.0.1:6767",
             paseo_password="secret-value",
-            medium_model="openai-codex/gpt-6.1-terra",
+            medium_model="anthropic/claude-sonnet-5-5",
             ollama_endpoint="http://localhost:11435/",
             tiny_local_model="hf.co/Test/model:Q8_0",
             local_cpu_model="lfm3:1.7b-qad-q4_0",
@@ -761,7 +761,7 @@ def test_pi_documents_keep_secrets_out_of_json_and_write_private_files(tmp_path)
         assert sol["id"] == "gpt-6.2-sol"
         assert sol["api"] == api
         assert sol["thinkingLevelMap"]["xhigh"] == "xhigh"
-    assert config.runtime.medium_model == "openai-codex/gpt-6.1-terra"
+    assert config.runtime.medium_model == "anthropic/claude-sonnet-5-5"
     terra = providers["openai-codex"]["models"][1]
     assert terra["id"] == "gpt-6.1-terra"
     assert terra["api"] == "openai-codex-responses"
