@@ -26,27 +26,26 @@ entry to its issue.
    1. [Table Of Contents](#table-of-contents)
    2. [Ignore](#ignore)
    3. [Architecture follow-ups](#architecture-follow-ups)
-2. [Planned Pass - Read-only Pi shell and Codex features](#planned-pass---read-only-pi-shell-and-codex-features)
+2. [Planned Pass - Read-only Pi shell](#planned-pass---read-only-pi-shell)
    1. [P1 / E2 \[Feature\] - _Read-only Pi Bash_](#issue-242)
-   2. [P2 / E2 \[Feature\] - _Compatible Codex features in managed sessions_](#issue-275)
 3. [Planned Pass - Pi command handles](#planned-pass---pi-command-handles)
    1. [P1 / E2 \[Feature\] - _Yield and resume Pi Bash commands_](#issue-243)
-4. [Planned Pass - Codex Chat history controls](#planned-pass---codex-chat-history-controls)
-   1. [P2 / E2 \[Bug\] - _Rewind and manual compaction in managed Codex Chat_](#issue-264)
-5. [Planned Pass - Implementation Suggestions](#planned-pass---implementation-suggestions)
+4. [Planned Pass - Implementation Suggestions](#planned-pass---implementation-suggestions)
    1. [P1 / E2 \[Feature\] - _Non-blocking Suggestions_](#issue-246)
-6. [Planned Pass - Worktree status](#planned-pass---worktree-status)
+5. [Planned Pass - Worktree status](#planned-pass---worktree-status)
    1. [P2 / E2 \[Feature\] - _Who still needs each worktree_](#issue-257)
-7. [Planned Pass - Local browser and compaction view](#planned-pass---local-browser-and-compaction-view)
+6. [Planned Pass - Local browser and compaction view](#planned-pass---local-browser-and-compaction-view)
    1. [P2 / E1 \[Feature\] - _Packaged browser in managed Pi Chat_](#issue-253)
    2. [P3 / E1 \[Feature\] - _Pi compaction settings in Paseo_](#issue-252)
-8. [Planned Pass - Tool-schema measurement](#planned-pass---tool-schema-measurement)
+7. [Planned Pass - Tool-schema measurement](#planned-pass---tool-schema-measurement)
    1. [P2 / E2 \[Feature\] - _Measure before deferring tool discovery_](#issue-250)
-9. [Deferred](#deferred)
+8. [Deferred](#deferred)
    1. [P2 / E1 \[Code smell\] - _Give Pass progression one Core owner_](#issue-194)
    2. [P2 / E1 \[Code smell\] - _Run BugFix repairs as ordinary managed Passes_](#issue-195)
    3. [P2 / E1 \[Tooling\] - _Upgrade the Paseo pin when worth porting the patches_](#issue-128)
    4. [P3 / E3 \[Tooling\] - _Name the failed stage in hosted Agent Evals errors_](#issue-129)
+   5. [P2 / E2 \[Bug\] - _Rewind and manual compaction in managed Codex Chat_](#issue-264)
+   6. [P2 / E2 \[Feature\] - _Compatible Codex features in managed sessions_](#issue-275)
 
 <br>
 
@@ -170,7 +169,9 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 <a id="planned-pass--editable-mode-documents"></a>
 <a id="issue-202"></a>
 
-# Planned Pass - Read-only Pi shell and Codex features
+<a id="planned-pass---read-only-pi-shell-and-codex-features"></a>
+
+# Planned Pass - Read-only Pi shell
 
 <a id="issue-242"></a>
 
@@ -179,14 +180,6 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 - **Problem:** Managed Pi rejects every Bash call under a read-only grant.
 - **Expected outcome:** Run inspection pipelines and read-only Git commands in a read-only Bubblewrap mount.
 - **Issue:** https://github.com/markur4/LTCook/issues/242
-
-<a id="issue-275"></a>
-
-## P2 / E2 [Feature] - _Compatible Codex features in managed sessions_
-
-- **Problem:** Managed Codex disables 13 host features on every launch and refuses to start if one is enabled.
-- **Expected outcome:** Keep only the flags that conflict with LTCook's own workflow disabled.
-- **Issue:** https://github.com/markur4/LTCook/issues/275
 
 
 # Planned Pass - Pi command handles
@@ -199,16 +192,6 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 - **Expected outcome:** Return a handle to poll or kill, and kill leftovers when the turn ends.
 - **Issue:** https://github.com/markur4/LTCook/issues/243
 
-
-# Planned Pass - Codex Chat history controls
-
-<a id="issue-264"></a>
-
-## P2 / E2 [Bug] - _Rewind and manual compaction in managed Codex Chat_
-
-- **Problem:** Rewind and manual compaction are rejected in every managed Codex Mode, including Chat.
-- **Expected outcome:** Allow them in Chat, rebind the rewound thread, and document the other Modes.
-- **Issue:** https://github.com/markur4/LTCook/issues/264
 
 
 # Planned Pass - Implementation Suggestions
@@ -301,3 +284,21 @@ Deliver shipped in [#145](https://github.com/markur4/LTCook/pull/145) and [#182]
 - **Expected outcome:** The saved report names the failed stage and HTTP status without credentials or prompts.
 - **Issue:** https://github.com/markur4/LTCook/issues/129
 - **Revisit when:** Before another hosted comparison is run or relied on.
+
+<a id="issue-264"></a>
+
+## P2 / E2 [Bug] - _Rewind and manual compaction in managed Codex Chat_
+
+- **Problem:** Rewind and manual compaction are rejected in every managed Codex Mode, including Chat.
+- **Expected outcome:** Allow them in Chat, rebind the rewound thread, and document the other Modes.
+- **Issue:** https://github.com/markur4/LTCook/issues/264
+- **Revisit when:** Codex is unfrozen ([Harness support policy](docs/Development.md#harness-support-policy)).
+
+<a id="issue-275"></a>
+
+## P2 / E2 [Feature] - _Compatible Codex features in managed sessions_
+
+- **Problem:** Managed Codex disables 13 host features on every launch and refuses to start if one is enabled.
+- **Expected outcome:** Keep only the flags that conflict with LTCook's own workflow disabled.
+- **Issue:** https://github.com/markur4/LTCook/issues/275
+- **Revisit when:** Codex is unfrozen ([Harness support policy](docs/Development.md#harness-support-policy)).
