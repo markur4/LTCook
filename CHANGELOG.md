@@ -33,6 +33,17 @@ All notable changes to `ltcook` will be documented in this file.
 
 ### ✨ Added
 
+- Default the model aliases to Claude: `@smol`/`@tiny` use Haiku 5.5, `@mid`
+  Sonnet 5.5, `@smart`/`@plan` Opus 5.5 and `@expensive`/`@review-art` Fable
+  5.2. Pi reads the new AppRC secret `LTCOOK_ANTHROPIC_API_KEY`, and
+  `ltcook auth check --provider anthropic` reports it.
+  [Authenticate with Pi](docs/How-To-User-Guides.md#authenticate-with-pi)
+
+- Run hosted Agent Evals and the summarization grader on Claude Haiku 5.5 at
+  high reasoning through Pi. Use `--summarization-grader claude-haiku-5-5`
+  instead of `gpt-6-luna`. Codex GUI acceptance stages now run only with
+  `LTCOOK_TEST_CODEX=1`.
+
 - Ship LTCook's Design, Plan, and Goal methods for managed and standalone use.
   Design and Plan share one scope checklist, including during Goal preparation.
   [Stock Mode guidance](docs/Development.md#stock-mode-guidance)

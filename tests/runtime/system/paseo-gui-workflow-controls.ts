@@ -520,6 +520,16 @@ export async function exerciseWorkflowControls(fixture: WorkflowControlsFixture)
     runtime.snapshot(leaderId).approvals.filter(({ decision }) => decision === 'approved').length,
     1,
   );
+  // > Codex is a frozen fallback; the managed Codex and Design-to-Plan stages need LTCOOK_TEST_CODEX=1.
+  if (process.env.LTCOOK_TEST_CODEX !== '1') {
+    console.log(
+      JSON.stringify({
+        result: 'passed',
+        workflow: 'confirmed Modes, exact Goal review, and compact resume without Codex',
+      }),
+    );
+    return;
+  }
   setStage('native-workflow-codex-controls');
   const managedWorkspace = path.join(directory, 'managed-codex');
   await mkdir(managedWorkspace);

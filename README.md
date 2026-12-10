@@ -295,7 +295,7 @@ normally `~/.pi/agent/auth.json`. See the
 logout, headless login, and a custom `runtime.pi_auth_dir`.
 
 LTCook shares model aliases across Teams, Paseo and its native launcher.
-For example, run `ltcook launch model pi @plan` to start Pi with GPT-6.2 Sol
+For example, run `ltcook launch model pi @plan` to start Pi with Claude Opus 5.5
 and xhigh reasoning. Change the physical model slots in `ltcook config edit`.
 See [model aliases](docs/How-To-User-Guides.md#choose-a-model-alias).
 

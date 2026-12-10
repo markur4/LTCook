@@ -58,7 +58,7 @@ records.
 - For routine model-backed Agent Evals, use the authorized hosted equivalent
   through `ltcook eval run` when the selected local model lacks usable GPU
   inference or cannot complete within its safeguard. Verify residency or actual
-  GPU inference for that model. The default hosted model is GPT-6 Luna high.
+  GPU inference for that model. The default hosted model is Claude Haiku 5.5 high.
   Honor explicit evaluation model and reasoning settings. Keep the same agent
   model and reasoning across matched arms and report their selection. If no
   equivalent authorized route is available, mark the case pending. Keep

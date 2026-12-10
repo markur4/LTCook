@@ -655,13 +655,13 @@ diagnostics panel choose **Synthetic Setup**, **Summarization only**, then
 and blocked qualification. Use `ltcook eval report RUN_ID --json` or the panel's
 structured data to inspect fixed-fixture summaries, evidence, and model versions.
 
-Add `--summarization-grader gpt-6-luna` to a CLI run with
-`--case summarization` to use hosted GPT-6 Luna with high reasoning for grading
-and the full qualification rollout decisions. This requires a signed-in
-Codex CLI on PATH. Only the fixed fixtures and
-the summaries generated from them are sent to OpenAI. Candidate generation
-still uses the AppRC-configured local Ollama model. If Luna is unavailable,
-semantic grading is blocked.
+Add `--summarization-grader claude-haiku-5-5` to a CLI run with
+`--case summarization` to use hosted Claude Haiku 5.5 with high reasoning for
+grading and the full qualification rollout decisions. This requires
+`LTCOOK_ANTHROPIC_API_KEY` (see [Authenticate with Pi](#authenticate-with-pi)).
+Only the fixed fixtures and the summaries generated from them are sent to
+Anthropic. Candidate generation still uses the AppRC-configured local Ollama
+model. If Haiku is unavailable, semantic grading is blocked.
 
 Bottleneck Attribution uses the timings and traces from the same executions;
 it does not repeat the agent's work just to measure time. Instruction Audit is
@@ -826,16 +826,16 @@ Renamer pick up changes to the `@smol` / `@tiny` mapping on restart as well.
 
 | Alias | Model | Preset reasoning |
 | --- | --- | --- |
-| `@smol` | GPT-6 Luna | Provider default |
-| `@mid` | GPT-6.1 Terra | High |
-| `@tiny` | GPT-6 Luna | Low |
+| `@smol` | Claude Haiku 5.5 | Provider default |
+| `@mid` | Claude Sonnet 5.5 | High |
+| `@tiny` | Claude Haiku 5.5 | Low |
 | `@local-CPU` | LFM3 1.7B QAD Q4_0 on Ollama | Off |
 | `@local-tiny` | Spark X2.6 4B Q8_0 on Ollama | Off |
 | `@local-evals` | Bonsai 2 27B on Ollama | Provider default |
-| `@smart` | GPT-6.2 Sol | Provider default |
-| `@plan` | GPT-6.2 Sol | Xhigh |
-| `@expensive` | GPT-6 Astra | Provider default |
-| `@review-art` | GPT-6 Astra | Medium |
+| `@smart` | Claude Opus 5.5 | Provider default |
+| `@plan` | Claude Opus 5.5 | Xhigh |
+| `@expensive` | Claude Fable 5.2 | Provider default |
+| `@review-art` | Claude Fable 5.2 | Medium |
 
 In a new Paseo LTCook conversation, choose a Team, then choose a Model for its
 Leader. **Team assignment** uses the Leader's declared alias. An explicit
@@ -883,6 +883,30 @@ the configured tag on first use when local LLM inference is enabled. Ollama can
 use available GPU acceleration with any local alias, including `@local-CPU`.
 
 ## Authenticate with Pi
+
+The default model aliases use Pi's `anthropic` provider. Anthropic's terms
+allow Claude subscription sign-ins only in Claude Code itself, so LTCook needs
+an Anthropic Console API key. Store it as `LTCOOK_ANTHROPIC_API_KEY` in AppRC or
+in an untracked `.envrc.private` beside the repository's `.envrc`, which loads
+it through `source_env_if_exists`. With 1Password, resolve the reference at
+load time instead of writing the key to disk:
+
+```shell
+eval "$(op inject <<'EOF'
+export LTCOOK_ANTHROPIC_API_KEY="{{ op://VAULT/ITEM/FIELD }}"
+EOF
+)"
+```
+
+Then run `direnv allow` and check the key without printing it:
+
+```shell
+ltcook auth check --provider anthropic --json
+```
+
+LTCook writes only the `$LTCOOK_ANTHROPIC_API_KEY` reference into Pi's
+`models.json`. A Claude subscription token (`sk-ant-oat…`) is reported as
+invalid.
 
 LTCook uses the installed Codex CLI as the authentication owner for OpenAI in
 managed Pi sessions, terminal launches, and hosted evaluations. If

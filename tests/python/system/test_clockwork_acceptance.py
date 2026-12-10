@@ -96,6 +96,8 @@ def _run_native_acceptance(tmp_path: Path, entry: str, *arguments: str) -> None:
         colgrep := os.environ.get("LTCOOK_COLGREP_DEPLOYMENT")
     ):
         environment["LTCOOK_COLGREP_DEPLOYMENT"] = colgrep
+    if os.environ.get("LTCOOK_TEST_CODEX") == "1":
+        environment["LTCOOK_TEST_CODEX"] = "1"
     with subprocess.Popen(
         [bun, f"tests/runtime/system/{entry}", *(arguments or (str(tmp_path),))],
         cwd=root,

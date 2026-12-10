@@ -825,17 +825,19 @@ captured during Behavior Evaluation rather than launching another agent task.
 
 Use the authorized hosted equivalent through `ltcook eval run` when the selected
 local model lacks usable GPU inference or Bonsai exhausts its safeguard. The
-default hosted model is GPT-6 Luna high. Honor explicitly selected evaluation
+default hosted model is Claude Haiku 5.5 high. Honor explicitly selected evaluation
 models and reasoning. Keep the same agent model and reasoning across matched
 arms, and report the selection. If there is no equivalent authorized hosted
 route, leave the affected case pending. Keep explicitly local and CPU-only
 benchmarks on their assigned models and inference settings. The built-in hosted
-fallback uses packaged Synthetic Setup and the managed Codex subscription route.
+fallback uses packaged Synthetic Setup and Pi's `anthropic` provider with the
+AppRC `LTCOOK_ANTHROPIC_API_KEY`. The evaluation relay holds the key, and the Pi
+process under test receives only a per-run capability.
 Current Setup can contain a registered checkout and user guidance. Its no-GPU
 case remains pending when there is no applicable hosted workspace authorization.
 When local LLM inference is enabled, an explicitly local summarization case can run separately. For Renamer's
 workspace and agent-tab title instructions, `bun evals/renamer.ts` runs one
-synthetic case through hosted `@tiny` with GPT-6 Luna at low reasoning.
+synthetic case through hosted `@tiny` with Claude Haiku 5.5 at low reasoning.
 
 ### Tool-selection Behavior Evaluation
 
@@ -942,12 +944,13 @@ space. The report records the effective near-limit budget and fixture hash.
 Historical runs used their configured output budget for all fixtures. See the
 [first full LFM3 baseline](../evals/summarization-baseline.md).
 
-Add `--summarization-grader gpt-6-luna` to opt into hosted OpenAI grading and
+Add `--summarization-grader claude-haiku-5-5` to opt into hosted Anthropic grading and
 downstream decisions at high reasoning. The report identifies the hosted
 provider, model, and reasoning setting. The opt-in also works with the source
-runner, `bun evals/evaluation-live.ts synthetic full STATE_DIRECTORY --case summarization --summarization-grader gpt-6-luna`.
-It uses the signed-in Codex CLI on PATH for both grading and rollout decisions.
-Codex receives only fixed fixture inputs and candidate summaries from LTCook.
+runner, `bun evals/evaluation-live.ts synthetic full STATE_DIRECTORY --case summarization --summarization-grader claude-haiku-5-5`.
+It calls Claude Haiku 5.5 through Pi with the AppRC `LTCOOK_ANTHROPIC_API_KEY`
+for both grading and rollout decisions. Anthropic receives only fixed fixture
+inputs and candidate summaries from LTCook.
 This option is an exploratory comparison with the required Pi evaluation path.
 
 Each run checks the selected grader against development and held-out fixtures with fixed

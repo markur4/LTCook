@@ -107,7 +107,7 @@ commands provide launch operations and diagnostics:
 | `ltcook eval report RUN_ID` | Show a persisted evaluation report. |
 | `ltcook eval list`, `watch`, `status`, `cancel`, `delete` | Manage shared Agent Evals runs and history. |
 | `ltcook eval run --all --setup synthetic --case summarization` | Run full summarization qualification for the configured local summarizer. A failed or blocked verdict exits with status 1. |
-| `ltcook eval run --case summarization --summarization-grader gpt-6-luna` | Opt into OpenAI GPT-6 Luna with high reasoning for grading and, with `--all`, the rollout decisions. Requires a signed-in Codex CLI on PATH. |
+| `ltcook eval run --case summarization --summarization-grader claude-haiku-5-5` | Opt into Claude Haiku 5.5 with high reasoning for grading and, with `--all`, the rollout decisions. Requires `LTCOOK_ANTHROPIC_API_KEY`. |
 | `ltcook eval report RUN_ID --json` | Print the structured Agent Evals report, including fixed-fixture summaries and evidence when summarization ran. |
 | `python -m ltcook.launch runtime [--workspace ROOT]` | Internal module entry point for the same global or project launch. |
 | `python -m ltcook.launch environment --workspace ROOT` | Emit raw workspace-specific child environment JSON; may contain secrets. |
@@ -291,12 +291,13 @@ and `playwright` sections; their declarations are in
 | `LTCOOK_JS_ROOT` | JavaScript runtime root; source development uses the checkout root, and installed launches use `<deployment>/app`. |
 | `LTCOOK_WORKSPACE` | Project path supplied for an explicit project launch; absent for idle server startup. |
 | `LTCOOK_DEPLOYMENT_DIR` | LTCook-owned deployment location, normally beneath AppRC appdata. |
-| `LTCOOK_MODEL_SMART` | `runtime.smart_model` sets `@smart` and `@plan`. Defaults to `openai-codex/gpt-6.2-sol`. |
-| `LTCOOK_MODEL_SMOL` | `runtime.smol_model` sets `@smol` and `@tiny`. Defaults to `openai-codex/gpt-6-luna`. The `@tiny` preset uses low reasoning. |
+| `LTCOOK_MODEL_SMART` | `runtime.smart_model` sets `@smart` and `@plan`. Defaults to `anthropic/claude-opus-5-5`. |
+| `LTCOOK_MODEL_SMOL` | `runtime.smol_model` sets `@smol` and `@tiny`. Defaults to `anthropic/claude-haiku-5-5`. The `@tiny` preset uses low reasoning. |
 | `LTCOOK_TOOL_OUTPUT_COMPRESSION_ENABLED` | Host-wide `runtime.tool_output_compression_enabled`. Defaults to `true` for qualified managed tool results. Restart the runtime after changing it. |
-| `LTCOOK_MODEL_MEDIUM` | `runtime.medium_model` sets `@mid`. Defaults to `openai-codex/gpt-6.1-terra` with high reasoning. |
-| `LTCOOK_MODEL_EXPENSIVE` | `runtime.expensive_model` sets `@expensive` and `@review-art`. Defaults to `openai-codex/gpt-6-astra`. |
-| `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Optional provider credentials declared as secrets. |
+| `LTCOOK_MODEL_MEDIUM` | `runtime.medium_model` sets `@mid`. Defaults to `anthropic/claude-sonnet-5-5` with high reasoning. |
+| `LTCOOK_MODEL_EXPENSIVE` | `runtime.expensive_model` sets `@expensive` and `@review-art`. Defaults to `anthropic/claude-fable-5-2`. |
+| `LTCOOK_ANTHROPIC_API_KEY` | `runtime.models.anthropic.api_key`, an AppRC secret. Anthropic Console API key for Pi's `anthropic` provider and hosted Agent Evals. Claude subscription tokens (`sk-ant-oat…`) are rejected. Keep it in an untracked `.envrc.private`. |
+| `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Optional provider credentials declared as secrets. |
 | `OPENAI_API_KEY` | Optional AppRC secret for custom child tooling. Managed LTCook OpenAI models use the Codex sign-in. |
 | `LTCOOK_API_TOKEN` | Runtime API credential, created in AppRC secret storage during explicit setup. |
 | `LTCOOK_PASEO_PASSWORD` | Optional secret for Paseo API and WebSocket authentication; it does not protect the static web UI. Never include it in a URL. |
