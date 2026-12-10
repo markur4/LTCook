@@ -469,7 +469,7 @@ def test_cli_exits_unsuccessfully_when_summarization_not_qualified(
             "--setup",
             "synthetic",
             "--summarization-grader",
-            "gpt-6-luna",
+            "claude-haiku-5-5",
         ],
     )
     assert result.exit_code == (0 if verdict == "passed" else 1), result.output
@@ -481,4 +481,4 @@ def test_cli_exits_unsuccessfully_when_summarization_not_qualified(
     assert route == "/v1/evals/start"
     assert params["preset"] == "full"
     assert params["scenario"] == "summarization"
-    assert params["summarizationGrader"] == "gpt-6-luna"
+    assert params["summarizationGrader"] == "claude-haiku-5-5"

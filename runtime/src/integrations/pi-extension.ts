@@ -65,6 +65,7 @@ export { registerMcpOutputTool } from './pi-tool-output.js';
 import { EVAL_MODEL, EVALUATION_EXECUTION_CONTEXT } from '../evals/setup.js';
 import { ollamaCoordinationPayload } from '../evals/ollama-schema.js';
 import {
+  anthropicRequestEffort,
   matchesPaseoHostedModel,
   matchesPaseoHostedResponse,
   readPaseoHostedModel,
@@ -429,23 +430,24 @@ export default async function activate(
       if (!pinnedModel) throw new Error('Evaluation model pin violation');
       if (!compacting) {
         const payload = event.payload && typeof event.payload === 'object' ? event.payload : {};
-        const reasoning = 'reasoning' in payload ? payload.reasoning : undefined;
         const effort = hostedEvaluation
-          ? reasoning && typeof reasoning === 'object' && 'effort' in reasoning
-            ? reasoning.effort
-            : undefined
+          ? anthropicRequestEffort(payload)
           : 'reasoning_effort' in payload
             ? payload.reasoning_effort
             : undefined;
         const outputLimit = 'max_tokens' in payload ? payload.max_tokens : undefined;
         const tools =
           'tools' in payload && Array.isArray(payload.tools) ? payload.tools : undefined;
-        const messages = hostedEvaluation
-          ? 'input' in payload && Array.isArray(payload.input)
-            ? payload.input
-            : undefined
-          : 'messages' in payload && Array.isArray(payload.messages)
-            ? payload.messages
+        const messages =
+          'messages' in payload && Array.isArray(payload.messages)
+            ? hostedEvaluation
+              ? // > Pi's effort markers are request settings, not conversation messages.
+                payload.messages.filter(
+                  (message: unknown) =>
+                    !(message && typeof message === 'object' && 'role' in message) ||
+                    message.role !== 'system',
+                )
+              : payload.messages
             : undefined;
         await observe({
           kind: 'model.start',
@@ -481,7 +483,7 @@ export default async function activate(
       if (data.error) {
         const error = data.error;
         streamError = hostedEvaluation
-          ? 'Hosted Codex stream reported an error.'
+          ? 'Hosted provider stream reported an error.'
           : sanitizeEvaluationText(
               typeof error === 'string'
                 ? error
@@ -531,7 +533,7 @@ export default async function activate(
           ...(event.message.errorMessage
             ? {
                 error: hostedEvaluation
-                  ? (providerStreamError ?? 'Hosted Codex inference failed.')
+                  ? (providerStreamError ?? 'Hosted provider inference failed.')
                   : sanitizeEvaluationText(
                       `${event.message.errorMessage}${providerStreamError ? `; provider stream: ${providerStreamError}` : ''}`,
                     ),

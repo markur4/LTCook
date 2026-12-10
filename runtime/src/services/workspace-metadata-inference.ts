@@ -6,6 +6,7 @@ import {
   isOpenAiProvider,
   useCodexOpenAiAuth,
 } from '../integrations/codex-auth.js';
+import { useAnthropicApiKey } from '../integrations/anthropic-auth.js';
 import { resolveModel } from '../models/aliases.js';
 import {
   inferenceRevision,
@@ -85,7 +86,7 @@ export async function openServiceModelRuntime(input: {
       modelsPath: input.nativePath,
       refreshOnCreate: false,
     });
-  return useCodexOpenAiAuth(pi);
+  return useAnthropicApiKey(useCodexOpenAiAuth(pi));
 }
 
 /** A fresh, tool-free Pi completion for each request; no agent or persistent chat history. */
@@ -125,7 +126,9 @@ export function createWorkspaceMetadataGenerator(
         ? selection.provider === 'openai-codex'
           ? 'Run ltcook auth login openai-codex with a ChatGPT subscription, or change LTCOOK_MODEL_SMOL in AppRC and restart LTCook.'
           : 'Run ltcook auth login openai --api-key, or change LTCOOK_MODEL_SMOL in AppRC and restart LTCook.'
-        : 'Restore credentials for the selected provider in the shared Pi authentication directory, or change LTCOOK_MODEL_SMOL in AppRC and restart LTCook.',
+        : selection.provider === 'anthropic'
+          ? 'Set LTCOOK_ANTHROPIC_API_KEY to an Anthropic Console API key in AppRC, or change LTCOOK_MODEL_SMOL, and restart LTCook.'
+          : 'Restore credentials for the selected provider in the shared Pi authentication directory, or change LTCOOK_MODEL_SMOL in AppRC and restart LTCook.',
       model:
         'Register the @tiny provider/model from LTCOOK_MODEL_SMOL in the Pi model catalog with low reasoning support, or change the AppRC setting and restart LTCook.',
     };

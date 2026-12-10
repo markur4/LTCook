@@ -5,10 +5,10 @@ import { defineTool } from '@earendil-works/pi-coding-agent';
 import { nativePiIncludesCoreGuidance } from '../runtime/src/integrations/native-guidance.js';
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { EVAL_MODEL, LUNA_EVALUATION, hash } from '../runtime/src/evals/setup.js';
+import { EVAL_MODEL, HOSTED_EVALUATION, hash } from '../runtime/src/evals/setup.js';
 import {
   createLocalPiEvaluationSession,
-  prepareLunaPiEvaluation,
+  prepareDefaultHostedPiEvaluation,
 } from '../runtime/src/evals/summarization-decision.js';
 import { modelTag } from '../runtime/src/evals/summarization-grader.js';
 import {
@@ -28,7 +28,7 @@ import { gradeInspectPilot } from './inspect-behavior-fixtures.js';
 import { repositoryPiUsage } from './repository-behavior-pi.js';
 
 type Arm = 'shell' | 'deliver';
-type OpenSession = Awaited<ReturnType<typeof prepareLunaPiEvaluation>>;
+type OpenSession = Awaited<ReturnType<typeof prepareDefaultHostedPiEvaluation>>;
 const safeguardMs = 120_000;
 const toolLimit = 12;
 const resources = new URL('../runtime/resources/', import.meta.url);
@@ -310,7 +310,7 @@ async function evaluate(
     const answer = turns.at(-1);
     const wrongModel = turns.some(
       ({ responseModel }) =>
-        responseModel && modelTag(responseModel) !== modelTag(LUNA_EVALUATION.model),
+        responseModel && modelTag(responseModel) !== modelTag(HOSTED_EVALUATION.model),
     );
     const complete = !failed && !signal.aborted && !wrongModel && answer?.stopReason === 'stop';
     const noToolUse = Math.max(attempted, observed) === 0;
@@ -368,7 +368,7 @@ async function runPilot(root: string, auditOnly: boolean) {
   const audit = await auditPilot(root, common, sandbox);
   if (auditOnly) return { evaluation: 'Instruction Audit', audit };
 
-  const hosted = await prepareLunaPiEvaluation(
+  const hosted = await prepareDefaultHostedPiEvaluation(
     path.join(root, 'provider'),
     AbortSignal.timeout(15_000),
   );
@@ -410,7 +410,7 @@ async function runPilot(root: string, auditOnly: boolean) {
   if (pairs.some(({ comparable }) => !comparable)) process.exitCode = 1;
   return {
     evaluation: 'Behavior Evaluation',
-    selection: { provider: hosted.provider, ...LUNA_EVALUATION },
+    selection: { ...HOSTED_EVALUATION },
     timing: { safeguardMs, basis: 'No prior comparable Deliver pilot timings', attemptsPerArm: 1 },
     limitations: [
       'Single matched sample per case. Diagnostic only.',

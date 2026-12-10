@@ -236,3 +236,39 @@ test('the local model setting accepts an Ollama ID without a provider prefix', (
     model: environment.LTCOOK_MODEL_TINY_LOCAL,
   });
 });
+
+const claudeDefaults = {
+  LTCOOK_MODEL_SMOL: 'anthropic/claude-haiku-5-5',
+  LTCOOK_MODEL_MEDIUM: 'anthropic/claude-sonnet-5-5',
+  LTCOOK_MODEL_SMART: 'anthropic/claude-opus-5-5',
+  LTCOOK_MODEL_EXPENSIVE: 'anthropic/claude-fable-5-2',
+};
+
+test.each([
+  ['smol', 'claude-haiku-5-5', undefined],
+  ['tiny', 'claude-haiku-5-5', 'low'],
+  ['mid', 'claude-sonnet-5-5', 'high'],
+  ['smart', 'claude-opus-5-5', undefined],
+  ['plan', 'claude-opus-5-5', 'xhigh'],
+  ['expensive', 'claude-fable-5-2', undefined],
+  ['review-art', 'claude-fable-5-2', 'medium'],
+])('resolves @%s on the default Claude models', (alias, model, preset) => {
+  expect(resolveModel(alias, claudeDefaults)).toMatchObject({
+    alias,
+    provider: 'anthropic',
+    model,
+    ...(preset === undefined ? {} : { reasoning: preset }),
+  });
+});
+
+test('offers only the reasoning levels each current Claude model accepts', () => {
+  const levels = (model: string) =>
+    reasoningOptions({ alias: 'smol', provider: 'anthropic', model });
+  expect(levels('claude-haiku-5-5')).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+  for (const model of ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2'])
+    expect(levels(model)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+  expect(() => resolveModel('smart', claudeDefaults, { sessionReasoning: 'off' })).toThrow(
+    '@smart with anthropic/claude-opus-5-5 supports low, medium, high, xhigh, max reasoning.',
+  );
+  expect(resolveModel('smol', claudeDefaults, { sessionReasoning: 'off' }).reasoning).toBe('none');
+});

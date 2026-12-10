@@ -84,7 +84,11 @@ def _run_native_acceptance(tmp_path: Path, entry: str, *arguments: str) -> None:
         key: value
         for key, value in os.environ.items()
         if key != "CODEX_HOME"
-        and not key.startswith(("LTCOOK_", "PASEO_", "PI_", "OPENAI_", "ANTHROPIC_"))
+        # > GIT_DIR and friends from a hook or `git bisect run` would point the
+        # > fixture's temporary repositories at the developer's real checkout.
+        and not key.startswith(
+            ("LTCOOK_", "PASEO_", "PI_", "OPENAI_", "ANTHROPIC_", "GIT_")
+        )
     }
     environment.update(
         HOME=str(tmp_path),
@@ -96,6 +100,8 @@ def _run_native_acceptance(tmp_path: Path, entry: str, *arguments: str) -> None:
         colgrep := os.environ.get("LTCOOK_COLGREP_DEPLOYMENT")
     ):
         environment["LTCOOK_COLGREP_DEPLOYMENT"] = colgrep
+    if os.environ.get("LTCOOK_TEST_CODEX") == "1":
+        environment["LTCOOK_TEST_CODEX"] = "1"
     with subprocess.Popen(
         [bun, f"tests/runtime/system/{entry}", *(arguments or (str(tmp_path),))],
         cwd=root,

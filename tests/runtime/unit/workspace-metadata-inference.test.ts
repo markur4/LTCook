@@ -1,8 +1,12 @@
 import { expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { createWorkspaceMetadataGenerator } from '../../../runtime/src/services/workspace-metadata-inference.js';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import {
+  createWorkspaceMetadataGenerator,
+  openServiceModelRuntime,
+} from '../../../runtime/src/services/workspace-metadata-inference.js';
 import type { WorkspaceMetadataSnapshot } from '../../../runtime/src/services/workspace-metadata.js';
 
 function snapshot(count = 1): WorkspaceMetadataSnapshot {
@@ -201,4 +205,37 @@ test('metadata inference fails visibly when shared authentication was not config
   await expect(generator.classify(snapshot(), new AbortController().signal)).rejects.toThrow(
     'shared Pi authentication directory',
   );
+});
+
+test('service inference serves the AppRC Anthropic key to Pi', async () => {
+  const previous = process.env.LTCOOK_ANTHROPIC_API_KEY;
+  process.env.LTCOOK_ANTHROPIC_API_KEY = 'fixture-console-key';
+  const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-service-auth-'));
+  try {
+    const pi = await openServiceModelRuntime({
+      authPath: '/fixture/auth.json',
+      modelsPath: '/fixture/models.json',
+      nativePath: '/fixture/models.json',
+      selection: { provider: 'anthropic', model: 'claude-haiku-5-5' },
+      createRuntime: () =>
+        ModelRuntime.create({
+          authPath: path.join(directory, 'auth.json'),
+          modelsPath: null,
+          modelsStorePath: path.join(directory, 'models.json'),
+          refreshOnCreate: false,
+        }),
+    });
+    expect(await pi.getAuth('anthropic')).toEqual({
+      auth: { apiKey: 'fixture-console-key' },
+      source: 'AppRC LTCOOK_ANTHROPIC_API_KEY',
+    });
+    expect(await pi.checkAuth('anthropic')).toEqual({
+      source: 'AppRC LTCOOK_ANTHROPIC_API_KEY',
+      type: 'api_key',
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.LTCOOK_ANTHROPIC_API_KEY;
+    else process.env.LTCOOK_ANTHROPIC_API_KEY = previous;
+  }
 });

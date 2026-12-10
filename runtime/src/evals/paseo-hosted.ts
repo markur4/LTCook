@@ -3,20 +3,18 @@ import { once } from 'node:events';
 import { createServer, type IncomingMessage } from 'node:http';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import * as zlib from 'node:zlib';
-import type { Model, ModelsApiStreamOptions } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { z } from 'zod';
-import { assertOfficialEndpoint, codexModelAuth } from '../integrations/codex-auth.js';
+import { anthropicApiKey } from '../integrations/anthropic-auth.js';
 import type { ResolvedModel } from '../models/aliases.js';
 import type { PaseoComparisonArm } from './contracts.js';
-import { LUNA_EVALUATION } from './setup.js';
+import { HOSTED_EVALUATION } from './setup.js';
 
-const provider = 'openai-codex';
-const api = 'openai-codex-responses';
-const baseUrl = 'https://chatgpt.com/backend-api';
-const responsesPath = '/codex/responses';
-const accountClaim = 'https://api.openai.com/auth';
+const provider = HOSTED_EVALUATION.provider;
+const api = 'anthropic-messages';
+const baseUrl = 'https://api.anthropic.com';
+const messagesPath = '/v1/messages';
+const defaultApiVersion = '2023-06-01';
 const maxRequestBytes = 2 * 1024 * 1024;
 const maxResponseBytes = 16 * 1024 * 1024;
 const maxRequestsPerArm = 64;
@@ -24,8 +22,8 @@ const maxActiveRequests = 8;
 
 const selectionSchema = z.object({
   provider: z.literal(provider),
-  model: z.literal(LUNA_EVALUATION.model),
-  reasoning: z.literal(LUNA_EVALUATION.reasoning),
+  model: z.literal(HOSTED_EVALUATION.model),
+  reasoning: z.literal(HOSTED_EVALUATION.reasoning),
 });
 const relayModelSchema = selectionSchema.extend({
   endpoint: z.string().regex(/^http:\/\/127\.0\.0\.1:\d{1,5}$/),
@@ -33,36 +31,87 @@ const relayModelSchema = selectionSchema.extend({
 });
 export type PaseoHostedModel = z.infer<typeof relayModelSchema>;
 
-const payloadSchema = z.strictObject({
-  model: selectionSchema.shape.model,
-  reasoning: z.strictObject({
-    effort: selectionSchema.shape.reasoning,
-    summary: z.enum(['auto', 'concise', 'detailed', 'off', 'on']).optional(),
-  }),
-  instructions: z.string(),
-  input: z.array(z.record(z.string(), z.unknown())),
-  store: z.literal(false),
-  stream: z.literal(true),
-  text: z.strictObject({ verbosity: z.enum(['low', 'medium', 'high']) }),
-  include: z.tuple([z.literal('reasoning.encrypted_content')]),
-  tool_choice: z.literal('auto'),
-  parallel_tool_calls: z.literal(true),
-  tools: z
-    .array(z.looseObject({ type: z.enum(['function', 'custom']), name: z.string() }))
-    .optional(),
-  temperature: z.number().min(0).max(2).optional(),
-  service_tier: z.literal('default').optional(),
-});
+// > Request fields that would reach beyond the pinned model, its price tier, or local tools.
+const forbiddenFields = [
+  'fallbacks',
+  'speed',
+  'service_tier',
+  'inference_geo',
+  'mcp_servers',
+  'container',
+  'context_management',
+] as const;
+// > Anthropic server tools and MCP toolsets carry dated or named types; Pi's own tools do not.
+const serverToolType = /(?:_\d{8}$|^mcp_toolset$)/;
+const headerValue = /^[A-Za-z0-9._,-]{1,512}$/;
 
-const accountSchema = z.object({
-  [accountClaim]: z.object({ chatgpt_account_id: z.string().regex(/^[a-zA-Z0-9_-]+$/) }),
-});
+const payloadSchema = z
+  .looseObject({
+    model: selectionSchema.shape.model,
+    stream: z.literal(true),
+    max_tokens: z.number().int().positive(),
+    messages: z.array(z.looseObject({ role: z.string() })).min(1),
+    thinking: z.looseObject({ type: z.literal('adaptive') }),
+    tools: z.array(z.looseObject({ name: z.string(), type: z.string().optional() })).optional(),
+  })
+  .superRefine((payload, context) => {
+    for (const field of forbiddenFields)
+      if (field in payload)
+        context.addIssue({ code: 'custom', message: `${field} is not allowed` });
+    if (containsServerTool(payload))
+      context.addIssue({ code: 'custom', message: 'Server tools are not allowed' });
+    if (anthropicRequestEffort(payload) !== HOSTED_EVALUATION.reasoning)
+      context.addIssue({ code: 'custom', message: 'Unexpected reasoning effort' });
+  });
 
-// > Pi builds Codex Responses requests with a JWT-shaped account marker. This dummy value
-// > only lets Pi serialize the request. The fetch adapter discards its headers before forwarding.
-const localPiAuthMarker = `evaluation.${Buffer.from(
-  JSON.stringify({ [accountClaim]: { chatgpt_account_id: 'ltcook-evaluation' } }),
-).toString('base64')}.local`;
+function containsServerTool(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsServerTool);
+  if (!value || typeof value !== 'object') return false;
+  return Object.entries(value).some(([key, entry]) =>
+    key === 'type' && typeof entry === 'string'
+      ? serverToolType.test(entry)
+      : containsServerTool(entry),
+  );
+}
+
+function effortOf(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || !('output_config' in value)) return;
+  const config = value.output_config;
+  if (!config || typeof config !== 'object' || !('effort' in config)) return;
+  return typeof config.effort === 'string' ? config.effort : undefined;
+}
+
+/**
+ * Read the effort an Anthropic Messages request asks for.
+ *
+ * Pi's current Claude models carry effort as empty system messages before each reply; the last
+ * one sets the level for this request. Otherwise the top-level output configuration applies.
+ */
+export function anthropicRequestEffort(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return;
+  if (
+    'thinking' in payload &&
+    payload.thinking &&
+    typeof payload.thinking === 'object' &&
+    'type' in payload.thinking &&
+    payload.thinking.type === 'disabled'
+  )
+    return 'none';
+  const messages = 'messages' in payload && Array.isArray(payload.messages) ? payload.messages : [];
+  const marker = messages.findLast(
+    (message: unknown) =>
+      !!message &&
+      typeof message === 'object' &&
+      'role' in message &&
+      message.role === 'system' &&
+      effortOf(message) !== undefined,
+  );
+  return effortOf(marker) ?? effortOf(payload);
+}
+
+// > Pi needs a credential to build an Anthropic request. This marker never leaves the process:
+// > the fetch adapter replaces it with the relay capability.
+const localPiAuthMarker = 'ltcook-evaluation-relay';
 
 export function readPaseoHostedModel(value: string | undefined): PaseoHostedModel | undefined {
   if (value === undefined) return undefined;
@@ -85,29 +134,22 @@ export function matchesPaseoHostedModel(
   );
 }
 
-/** The pinned Pi adapter observes these provider events before normalizing the assistant message. */
+/** Pi observes Anthropic's message_start event before it normalizes the assistant message. */
 export function matchesPaseoHostedResponse(
   event: unknown,
   selected: Pick<PaseoHostedModel, 'model'>,
 ): boolean | undefined {
-  if (!event || typeof event !== 'object' || !('type' in event) || !('response' in event)) return;
+  if (!event || typeof event !== 'object' || !('type' in event) || !('message' in event)) return;
+  if (event.type !== 'message_start') return;
+  const { message } = event;
   if (
-    event.type !== 'response.created' &&
-    event.type !== 'response.completed' &&
-    event.type !== 'response.done' &&
-    event.type !== 'response.incomplete' &&
-    event.type !== 'response.failed'
+    message &&
+    typeof message === 'object' &&
+    'model' in message &&
+    typeof message.model === 'string' &&
+    message.model
   )
-    return;
-  const { response } = event;
-  if (
-    response &&
-    typeof response === 'object' &&
-    'model' in response &&
-    typeof response.model === 'string' &&
-    response.model
-  )
-    return response.model === selected.model;
+    return message.model === selected.model;
 }
 
 /** Keep the native Pi catalog entry and force all its evaluation requests through the relay. */
@@ -128,27 +170,36 @@ export function configurePaseoHostedPiRuntime(runtime: ModelRuntime, model: Pase
   };
 
   const relayFetch = (async (url, request) => {
-    if (url !== `${baseUrl}${responsesPath}` || request?.method !== 'POST')
+    const target = new URL(String(url instanceof Request ? url.url : url));
+    if (
+      target.origin !== baseUrl ||
+      target.pathname !== messagesPath ||
+      (request?.method ?? 'GET') !== 'POST'
+    )
       throw new Error('Hosted evaluation transport pin violation.');
-    const encoding = new Headers(request.headers).get('content-encoding');
-    let body = request.body;
-    if (encoding) {
-      if (encoding !== 'zstd' || !(body instanceof Uint8Array) || body.byteLength > maxRequestBytes)
-        throw new Error('Unsupported hosted evaluation request encoding.');
-      body = zlib.zstdDecompressSync(body, { maxOutputLength: maxRequestBytes }).toString();
+    const original = new Headers(request?.headers);
+    if (original.get('content-encoding'))
+      throw new Error('Unsupported hosted evaluation request encoding.');
+    const headers = new Headers({
+      'x-api-key': model.capability,
+      'content-type': 'application/json',
+      accept: 'text/event-stream',
+    });
+    for (const name of ['anthropic-version', 'anthropic-beta']) {
+      const value = original.get(name);
+      if (value) headers.set(name, value);
     }
-    return fetch(`${model.endpoint}${responsesPath}`, {
+    return fetch(`${model.endpoint}${messagesPath}${target.search}`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${model.capability}`, 'content-type': 'application/json' },
-      body,
-      signal: request.signal,
+      headers,
+      body: request?.body ?? null,
+      ...(request?.signal ? { signal: request.signal } : {}),
       redirect: 'error',
     });
   }) satisfies (url: unknown, request?: RequestInit) => Promise<Response>;
 
   const transport = {
     cacheRetention: 'none',
-    transport: 'sse',
     maxRetries: 0,
     apiKey: localPiAuthMarker,
     fetch: relayFetch as typeof fetch,
@@ -168,12 +219,11 @@ export function configurePaseoHostedPiRuntime(runtime: ModelRuntime, model: Pase
   runtime.stream = (requested, context, options) => {
     if (!matchesPaseoHostedModel(requested, model))
       throw new Error('Hosted evaluation model pin violation.');
-    const codexOptions = options as ModelsApiStreamOptions<typeof api> | undefined;
-    return stream(requested as Model<typeof api>, context, {
-      ...codexOptions,
+    return stream(requested, context, {
+      ...options,
       ...transport,
       onProviderStreamEvent: checkResponse(options?.onProviderStreamEvent),
-    });
+    } as typeof options);
   };
   const streamSimple = runtime.streamSimple.bind(runtime);
   runtime.streamSimple = (requested, context, options) => {
@@ -230,11 +280,11 @@ export type PreparedPaseoHostedModel = z.infer<typeof selectionSchema> & {
 
 type HostedDependencies = {
   createRuntime?: typeof ModelRuntime.create;
-  authorize?: typeof codexModelAuth;
+  apiKey?: () => string;
   request?: (url: string, init: RequestInit) => Promise<Response>;
 };
 
-/** Verify catalog and sign-in without inference and reserve each authorized arm at most once. */
+/** Verify catalog and credential without inference and reserve each authorized arm at most once. */
 export async function preparePaseoHostedModel(
   selection: ResolvedModel,
   signal: AbortSignal,
@@ -243,7 +293,7 @@ export async function preparePaseoHostedModel(
   const parsed = selectionSchema.safeParse(selection);
   if (selection.alias !== 'smol' || !parsed.success)
     throw new Error(
-      'Hosted comparison requires @smol configured as openai-codex/gpt-6-luna at high reasoning.',
+      `Hosted comparison requires @smol configured as ${provider}/${HOSTED_EVALUATION.model} at ${HOSTED_EVALUATION.reasoning} reasoning.`,
     );
   const startRelay = await prepareRoutineHostedRelay(signal, dependencies);
   const started = new Set<LiveArm>();
@@ -264,7 +314,7 @@ export async function prepareRoutineHostedRelay(
   signal: AbortSignal,
   dependencies: HostedDependencies = {},
 ): Promise<StartHostedEvaluationRelay> {
-  const selected = { provider, ...LUNA_EVALUATION } as const;
+  const selected = HOSTED_EVALUATION;
   signal.throwIfAborted();
   const runtime = await (dependencies.createRuntime ?? ModelRuntime.create)({
     modelsPath: null,
@@ -273,35 +323,14 @@ export async function prepareRoutineHostedRelay(
   const catalog = runtime.getModel(selected.provider, selected.model);
   if (
     !catalog?.reasoning ||
-    catalog.thinkingLevelMap?.high !== 'high' ||
+    catalog.thinkingLevelMap?.high === null ||
     !matchesPaseoHostedModel(catalog, selected)
   )
     throw new Error(
       'The pinned native Pi catalog cannot run the selected hosted model at high reasoning.',
     );
-  assertOfficialEndpoint(provider, baseUrl);
-
-  let headers: Headers;
-  try {
-    const { auth } = await (dependencies.authorize ?? codexModelAuth)(provider, signal);
-    const token = auth.apiKey;
-    if (!token) throw new Error('Hosted authorization was empty.');
-    const jwtPayload = token.split('.')[1] ?? '';
-    const account = accountSchema.parse(
-      JSON.parse(Buffer.from(jwtPayload, 'base64url').toString()),
-    );
-    headers = new Headers({
-      authorization: `Bearer ${token}`,
-      'chatgpt-account-id': account[accountClaim].chatgpt_account_id,
-      'content-type': 'application/json',
-      'openai-beta': 'responses=experimental',
-      originator: 'pi',
-      accept: 'text/event-stream',
-    });
-  } catch {
-    signal.throwIfAborted();
-    throw new Error('Hosted evaluation requires a valid Codex ChatGPT subscription sign-in.');
-  }
+  const key = (dependencies.apiKey ?? anthropicApiKey)();
+  const credentials = { 'x-api-key': key };
 
   return (attemptSignal, timeoutMs) => {
     const deadline = AbortSignal.any([
@@ -310,7 +339,7 @@ export async function prepareRoutineHostedRelay(
       AbortSignal.timeout(Math.ceil(timeoutMs)),
     ]);
     deadline.throwIfAborted();
-    return startRelay(selected, headers, deadline, dependencies.request ?? fetch);
+    return startRelay(selected, credentials, deadline, dependencies.request ?? fetch);
   };
 }
 
@@ -329,7 +358,7 @@ async function readPayload(request: IncomingMessage) {
 
 async function startRelay(
   selected: z.infer<typeof selectionSchema>,
-  headers: Headers,
+  credentials: { 'x-api-key': string },
   deadline: AbortSignal,
   send: NonNullable<HostedDependencies['request']>,
 ): Promise<Relay> {
@@ -340,10 +369,12 @@ async function startRelay(
   let active = 0;
   let failure: string | undefined;
   const server = createServer(async (request, response) => {
+    const target = new URL(request.url ?? '/', 'http://127.0.0.1');
     if (
       request.method !== 'POST' ||
-      request.url !== responsesPath ||
-      request.headers.authorization !== `Bearer ${capability}`
+      target.pathname !== messagesPath ||
+      (target.search !== '' && target.search !== '?beta=true') ||
+      request.headers['x-api-key'] !== capability
     ) {
       response.writeHead(404).end();
       return;
@@ -368,16 +399,30 @@ async function startRelay(
         response.writeHead(400).end('Hosted evaluation payload rejected.');
         return;
       }
+      const version = request.headers['anthropic-version'];
+      const beta = request.headers['anthropic-beta'];
+      if (
+        (version !== undefined && (typeof version !== 'string' || !headerValue.test(version))) ||
+        (beta !== undefined && (typeof beta !== 'string' || !headerValue.test(beta)))
+      ) {
+        failure = 'Hosted evaluation relay rejected the request headers.';
+        response.writeHead(400).end('Hosted evaluation payload rejected.');
+        return;
+      }
       signal.throwIfAborted();
-      const provider = await send(`${baseUrl}${responsesPath}`, {
+      const provider = await send(`${baseUrl}${messagesPath}${target.search}`, {
         method: 'POST',
-        headers,
+        headers: {
+          ...credentials,
+          'anthropic-version': typeof version === 'string' ? version : defaultApiVersion,
+          ...(typeof beta === 'string' ? { 'anthropic-beta': beta } : {}),
+          'content-type': 'application/json',
+          accept: 'text/event-stream',
+        },
         body: JSON.stringify(body),
         signal: signal as NonNullable<Parameters<typeof fetch>[1]>['signal'],
         redirect: 'error',
       });
-      // > The pinned native Pi adapter validates the Responses event stream even
-      // > when the successful provider response omits the standard SSE media type.
       if (!provider.ok || !provider.body) {
         failure = `Hosted provider did not return an evaluation stream (HTTP ${provider.status}).`;
         await provider.body?.cancel();

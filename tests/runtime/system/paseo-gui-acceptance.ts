@@ -45,6 +45,8 @@ const directory = process.argv[2];
 const workflowOnly = process.argv[3] === '--workflow-controls';
 const teamSwitchOnly = process.argv[3] === '--team-switch';
 const codexTeamsOnly = process.argv[3] === '--codex-teams';
+// > Codex is a frozen fallback: its native stages run only when LTCOOK_TEST_CODEX=1.
+const testCodex = process.env.LTCOOK_TEST_CODEX === '1';
 if (!directory || process.platform !== 'linux')
   throw new Error('Isolated Linux fixture directory required');
 const workspace = path.join(directory, 'workspace');
@@ -865,8 +867,8 @@ acceptance: try {
     captureCatalog: (scope, source) => catalog.auditCapture(scope, source),
     state: new InstructionAuditState(path.join(directory, 'instruction-audit.json')),
     environment: {
-      LTCOOK_MODEL_MEDIUM: 'openai-codex/gpt-6.1-terra',
-      LTCOOK_MODEL_SMOL: 'openai-codex/gpt-6-luna',
+      LTCOOK_MODEL_MEDIUM: 'anthropic/claude-sonnet-5-5',
+      LTCOOK_MODEL_SMOL: 'anthropic/claude-haiku-5-5',
     },
     async workspace(id) {
       const selected = await host?.api.workspaces.ref(id).refresh();
@@ -2160,60 +2162,64 @@ acceptance: try {
   await waitForComposer(mobileLeader.agent.title);
   await browser('wait', '--text', 'RAG Index');
 
-  stage = 'native-codex-catalog-identity';
-  const nativeCodex = await differentWorkspace.agents.create({
-    title: catalogCodexTitle,
-    config: { provider: 'codex/gpt-5.4', systemPrompt: catalogRuntimeInstruction },
-    env: environment,
-  });
-  const codexTurn = await nativeCodex.run(catalogCodexPrompt, { timeoutMs: 35_000 });
-  if (providerError) throw providerError;
-  assert.equal(codexTurn.status, 'idle', codexTurn.error ?? 'The Codex fixture did not finish.');
-  assert.equal(catalogCodexCalls, 1, 'The packaged app completed a real Codex App Server turn');
-  assert.equal(catalogMcpContacts, 0, 'Catalog and the disabled server never connect');
-  const codexTarget = { kind: 'agent', agentId: nativeCodex.id } as const;
-  const codexInventory = await catalog.snapshot(codexTarget, true).catch((error: unknown) => {
-    if (!(error instanceof CatalogSelectionError) || error.kind !== 'stale') throw error;
-    return catalog.snapshot(codexTarget, true);
-  });
-  assert.equal(codexInventory.session?.harness, 'codex');
-  assert(
-    codexInventory.session?.nativeSessionId,
-    'Codex Catalog uses the App Server session identity',
-  );
-  assert.equal(codexInventory.session?.workspaceId, differentWorkspace.id);
-  assert.equal(codexInventory.session?.checkoutId, agentCatalog.session?.checkoutId);
-  assert(
-    codexInventory.coverage.some(
-      ({ source, category, claim, state }) =>
-        source === 'harness-codex' &&
-        category === 'instructions' &&
-        claim === 'loaded' &&
-        state === 'unknown',
-    ),
-    'Catalog exposes the limitation for the opaque effective Codex prompt',
-  );
-  assert(!JSON.stringify(codexInventory).includes(catalogRuntimeInstruction));
-  assert(
-    codexInventory.entries.some(
-      ({ name, category, restrictions, observations }) =>
-        name === catalogMcpServer &&
-        category === 'tools' &&
-        restrictions?.includes('Disabled in this configuration layer.') &&
-        observations.some(({ claim, state }) => claim === 'exposed' && state === 'unknown'),
-    ),
-    'Catalog distinguishes a disabled MCP declaration from unverified effective exposure',
-  );
-  assert(
-    codexInventory.entries.some(
-      ({ name, category, restrictions }) =>
-        name === catalogDisabledSkill &&
-        category === 'skills' &&
-        restrictions?.some((restriction) => restriction.toLowerCase().includes('disabled')),
-    ),
-    'Catalog exposes the disabled Codex skill declaration without activating it',
-  );
-  await inspectStage('native-codex-catalog-identity');
+  let nativeCodexId: string | undefined;
+  if (testCodex) {
+    stage = 'native-codex-catalog-identity';
+    const nativeCodex = await differentWorkspace.agents.create({
+      title: catalogCodexTitle,
+      config: { provider: 'codex/gpt-5.4', systemPrompt: catalogRuntimeInstruction },
+      env: environment,
+    });
+    const codexTurn = await nativeCodex.run(catalogCodexPrompt, { timeoutMs: 35_000 });
+    if (providerError) throw providerError;
+    assert.equal(codexTurn.status, 'idle', codexTurn.error ?? 'The Codex fixture did not finish.');
+    assert.equal(catalogCodexCalls, 1, 'The packaged app completed a real Codex App Server turn');
+    assert.equal(catalogMcpContacts, 0, 'Catalog and the disabled server never connect');
+    const codexTarget = { kind: 'agent', agentId: nativeCodex.id } as const;
+    const codexInventory = await catalog.snapshot(codexTarget, true).catch((error: unknown) => {
+      if (!(error instanceof CatalogSelectionError) || error.kind !== 'stale') throw error;
+      return catalog.snapshot(codexTarget, true);
+    });
+    assert.equal(codexInventory.session?.harness, 'codex');
+    assert(
+      codexInventory.session?.nativeSessionId,
+      'Codex Catalog uses the App Server session identity',
+    );
+    assert.equal(codexInventory.session?.workspaceId, differentWorkspace.id);
+    assert.equal(codexInventory.session?.checkoutId, agentCatalog.session?.checkoutId);
+    assert(
+      codexInventory.coverage.some(
+        ({ source, category, claim, state }) =>
+          source === 'harness-codex' &&
+          category === 'instructions' &&
+          claim === 'loaded' &&
+          state === 'unknown',
+      ),
+      'Catalog exposes the limitation for the opaque effective Codex prompt',
+    );
+    assert(!JSON.stringify(codexInventory).includes(catalogRuntimeInstruction));
+    assert(
+      codexInventory.entries.some(
+        ({ name, category, restrictions, observations }) =>
+          name === catalogMcpServer &&
+          category === 'tools' &&
+          restrictions?.includes('Disabled in this configuration layer.') &&
+          observations.some(({ claim, state }) => claim === 'exposed' && state === 'unknown'),
+      ),
+      'Catalog distinguishes a disabled MCP declaration from unverified effective exposure',
+    );
+    assert(
+      codexInventory.entries.some(
+        ({ name, category, restrictions }) =>
+          name === catalogDisabledSkill &&
+          category === 'skills' &&
+          restrictions?.some((restriction) => restriction.toLowerCase().includes('disabled')),
+      ),
+      'Catalog exposes the disabled Codex skill declaration without activating it',
+    );
+    await inspectStage('native-codex-catalog-identity');
+    nativeCodexId = nativeCodex.id;
+  }
 
   stage = 'native-activity-cross-workspace-details';
   await browser('set', 'viewport', '1440', '740');
@@ -2877,46 +2883,49 @@ acceptance: try {
   assert.equal(minimalAdjutantCatalog?.session?.teamId, minimalLeaderCatalog?.session?.teamId);
   assert(fullLeaderCatalog?.session?.teamId);
   assert.notEqual(fullLeaderCatalog.session.teamId, minimalLeaderCatalog?.session?.teamId);
-  const modelCallsBeforeComparison = modelCalls + catalogCodexCalls;
-  if (!(await browser('snapshot')).includes('button "Catalog"')) await clickButton('Open menu');
-  await clickButton('Catalog');
-  await browser('wait', '--text', 'Compare agents');
-  await clickButton('Compare agents');
-  await browser('wait', '--text', 'Compare agent snapshots');
-  await browser('set', 'viewport', '390', '844');
-  await browser('wait', '--fn', 'window.innerWidth === 390');
-  await clickButton('Back to Catalog entries');
-  await browser('wait', '--text', 'Compare agents');
-  await browser('set', 'viewport', '1440', '1000');
-  await browser('wait', '--fn', 'window.innerWidth === 1440');
-  await clickButton('Compare agents');
-  await browser('wait', '--text', 'Compare agent snapshots');
-  for (const agentId of [crossAgent.id, nativeCodex.id]) {
-    const selector = `[data-testid="ltcook-catalog-compare-agent-${agentId}"] [role="button"]`;
-    await browser('click', await visibleCatalog(selector));
+  // > The comparison needs a second harness; Claude Catalog support would restore it without Codex.
+  if (nativeCodexId) {
+    const modelCallsBeforeComparison = modelCalls + catalogCodexCalls;
+    if (!(await browser('snapshot')).includes('button "Catalog"')) await clickButton('Open menu');
+    await clickButton('Catalog');
+    await browser('wait', '--text', 'Compare agents');
+    await clickButton('Compare agents');
+    await browser('wait', '--text', 'Compare agent snapshots');
+    await browser('set', 'viewport', '390', '844');
+    await browser('wait', '--fn', 'window.innerWidth === 390');
+    await clickButton('Back to Catalog entries');
+    await browser('wait', '--text', 'Compare agents');
+    await browser('set', 'viewport', '1440', '1000');
+    await browser('wait', '--fn', 'window.innerWidth === 1440');
+    await clickButton('Compare agents');
+    await browser('wait', '--text', 'Compare agent snapshots');
+    for (const agentId of [crossAgent.id, nativeCodexId]) {
+      const selector = `[data-testid="ltcook-catalog-compare-agent-${agentId}"] [role="button"]`;
+      await browser('click', await visibleCatalog(selector));
+    }
+    await browser(
+      'click',
+      await visibleCatalog('[data-testid="ltcook-catalog-compare-capture"] [role="button"]'),
+    );
+    await browser('wait', '--text', 'Harness · codex');
+    await browser('wait', '--text', 'Harness · pi');
+    const codexCoverage = `[data-testid="ltcook-catalog-comparison-coverage-${nativeCodexId}-instructions"] [role="button"]`;
+    await browser('click', await visibleCatalog(codexCoverage));
+    await browser('wait', '--text', 'Effective Codex instructions');
+    await visibleCatalog('[data-testid="ltcook-catalog-comparison-filter"] [role="button"]');
+    await browser('find', 'role', 'button', 'click', '--name', 'Comparison entries:');
+    await browser('find', 'role', 'menuitem', 'click', '--name', 'Shared entries', '--exact');
+    const sharedEntry = `[data-testid="ltcook-catalog-comparison-entry-${nativeCodexId}-${agentCatalogEntry.id}"] [role="button"]`;
+    await browser('click', await visibleCatalog(sharedEntry));
+    await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
+    await browser('wait', '--text', catalogSourceText.trim());
+    assert.equal(modelCalls + catalogCodexCalls, modelCallsBeforeComparison);
+    assert.equal(
+      catalogMcpContacts,
+      0,
+      'Comparing inventories does not contact the configured MCP server',
+    );
   }
-  await browser(
-    'click',
-    await visibleCatalog('[data-testid="ltcook-catalog-compare-capture"] [role="button"]'),
-  );
-  await browser('wait', '--text', 'Harness · codex');
-  await browser('wait', '--text', 'Harness · pi');
-  const codexCoverage = `[data-testid="ltcook-catalog-comparison-coverage-${nativeCodex.id}-instructions"] [role="button"]`;
-  await browser('click', await visibleCatalog(codexCoverage));
-  await browser('wait', '--text', 'Effective Codex instructions');
-  await visibleCatalog('[data-testid="ltcook-catalog-comparison-filter"] [role="button"]');
-  await browser('find', 'role', 'button', 'click', '--name', 'Comparison entries:');
-  await browser('find', 'role', 'menuitem', 'click', '--name', 'Shared entries', '--exact');
-  const sharedEntry = `[data-testid="ltcook-catalog-comparison-entry-${nativeCodex.id}-${agentCatalogEntry.id}"] [role="button"]`;
-  await browser('click', await visibleCatalog(sharedEntry));
-  await browser('wait', '--text', `ID · ${agentCatalogEntry.id}`);
-  await browser('wait', '--text', catalogSourceText.trim());
-  assert.equal(modelCalls + catalogCodexCalls, modelCallsBeforeComparison);
-  assert.equal(
-    catalogMcpContacts,
-    0,
-    'Comparing inventories does not contact the configured MCP server',
-  );
 
   stage = 'native-catalog-session-audit';
   const sessionAuditSource = path.join(workerWorkspace, 'AGENTS.md');

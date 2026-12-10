@@ -171,6 +171,32 @@ def test_auth_check_and_logout_use_shared_native_auth_file(tmp_path):
     assert not (project / ".pi" / "agent" / "auth.json").exists()
 
 
+def test_auth_check_reports_the_apprc_anthropic_key_without_pi(tmp_path):
+    environment = _native_cli_environment(tmp_path, exit_code=23)
+    fixture_key = "sk-ant-api-test-only-dummy-key"
+    environment["LTCOOK_ANTHROPIC_API_KEY"] = fixture_key
+
+    ready = _run_cli(
+        ["auth", "check", "--provider", "anthropic", "--json"], environment
+    )
+    assert ready.returncode == 0
+    assert json.loads(ready.stdout) == {
+        "status": "ready",
+        "provider": "anthropic",
+        "authType": "api_key",
+        "source": "AppRC LTCOOK_ANTHROPIC_API_KEY",
+    }
+    assert fixture_key not in ready.stdout + ready.stderr
+
+    environment["LTCOOK_ANTHROPIC_API_KEY"] = "sk-ant-oat01-test-only-token"
+    subscription = _run_cli(
+        ["auth", "check", "--model", "anthropic/claude-haiku-5-5"], environment
+    )
+    assert subscription.returncode == 2
+    assert subscription.stdout.strip() == "invalid"
+    assert "test-only-token" not in subscription.stdout + subscription.stderr
+
+
 def test_auth_login_preserves_native_exit_status(tmp_path):
     environment = _native_cli_environment(tmp_path, exit_code=23)
 

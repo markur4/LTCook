@@ -36,7 +36,7 @@ const aliases: Readonly<
 };
 
 const hostedReasoning = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-const lunaReasoning = ['none', ...hostedReasoning] as const;
+const optionalReasoning = ['none', ...hostedReasoning] as const;
 const ollamaReasoning = ['none', 'low', 'high'] as const;
 
 /** Reasoning levels that can retain their meaning across the supported adapters. */
@@ -45,9 +45,16 @@ export function reasoningOptions({
   model,
 }: Pick<ResolvedModel, 'alias' | 'provider' | 'model'>): readonly ReasoningEffort[] {
   if (provider === 'ollama') return ollamaReasoning;
+  if (provider === 'anthropic') {
+    // > Pi's catalog maps none to disabled thinking only for Haiku 5.5. The other current
+    // > Claude models always think, and none of them supports minimal.
+    if (model === 'claude-haiku-5-5') return optionalReasoning;
+    if (['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2'].includes(model))
+      return hostedReasoning;
+  }
   if (provider === 'openai-codex' && model === 'gpt-6.1-terra') return ['high'];
   if (provider === 'openai' || provider === 'openai-codex') {
-    if (model === 'gpt-6-luna') return lunaReasoning;
+    if (model === 'gpt-6-luna') return optionalReasoning;
     if (['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-astra'].includes(model)) return hostedReasoning;
   }
   return ReasoningEffortSchema.options;

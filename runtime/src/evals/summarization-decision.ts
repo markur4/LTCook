@@ -9,8 +9,8 @@ import {
   type CreateAgentSessionOptions,
 } from '@earendil-works/pi-coding-agent';
 import { ollamaEndpoint } from '../integrations/ollama.js';
-import { codexAuthorization, useCodexOpenAiAuth } from '../integrations/codex-auth.js';
-import { EVAL_CONTEXT_WINDOW, EVAL_MODEL_COMPAT, LUNA_EVALUATION } from './setup.js';
+import { useAnthropicApiKey } from '../integrations/anthropic-auth.js';
+import { EVAL_CONTEXT_WINDOW, EVAL_MODEL_COMPAT, HOSTED_EVALUATION } from './setup.js';
 import { modelTag } from './summarization-grader.js';
 
 export const DECISION_INSTRUCTIONS =
@@ -83,13 +83,13 @@ export async function createLocalPiEvaluationSession(
   );
 }
 
-export async function prepareLunaPiEvaluation(
+/** Open disposable Pi sessions on the default hosted evaluation model, Claude Haiku 5.5. */
+export async function prepareDefaultHostedPiEvaluation(
   directory: string,
   signal: AbortSignal,
-  reasoning: 'low' | 'high' = LUNA_EVALUATION.reasoning,
-  options?: { subscriptionOnly: boolean },
+  reasoning: 'low' | 'high' = HOSTED_EVALUATION.reasoning,
 ) {
-  return prepareHostedPiEvaluation(directory, signal, LUNA_EVALUATION.model, reasoning, options);
+  return prepareHostedPiEvaluation(directory, signal, HOSTED_EVALUATION.model, reasoning);
 }
 
 export async function prepareHostedPiEvaluation(
@@ -97,14 +97,11 @@ export async function prepareHostedPiEvaluation(
   signal: AbortSignal,
   modelId: string,
   reasoning: 'low' | 'medium' | 'high',
-  options?: { subscriptionOnly: boolean },
 ) {
-  const { authMethod } = await codexAuthorization(signal);
-  if (options?.subscriptionOnly && authMethod === 'apikey')
-    throw new Error('This hosted Pi evaluation requires the Codex subscription sign-in.');
-
-  const provider = authMethod === 'apikey' ? 'openai' : 'openai-codex';
+  signal.throwIfAborted();
+  const provider = HOSTED_EVALUATION.provider;
   const modelRuntime = await hostedPiModelRuntime(directory, null);
+  await modelRuntime.checkAuth(provider, { signal });
   const model = modelRuntime.getModel(provider, modelId);
   if (!model?.reasoning || model.thinkingLevelMap?.[reasoning] === null)
     throw new Error(`Pi cannot run ${modelId} at ${reasoning} reasoning.`);
@@ -121,11 +118,11 @@ export async function prepareHostedPiEvaluation(
   );
 }
 
-/** Use the managed Codex sign-in and exact AppRC model registration for a disposable case. */
+/** Use the AppRC Anthropic key and exact AppRC model registration for a disposable case. */
 export async function createHostedPiEvaluationSession(
   input: PiEvaluationSessionOptions & {
     modelsPath: string;
-    provider: 'openai-codex';
+    provider: typeof HOSTED_EVALUATION.provider;
     modelId: string;
     thinking: 'high' | 'xhigh';
   },
@@ -143,7 +140,7 @@ export async function createHostedPiEvaluationSession(
 }
 
 async function hostedPiModelRuntime(directory: string, modelsPath: string | null) {
-  return useCodexOpenAiAuth(
+  return useAnthropicApiKey(
     await ModelRuntime.create({
       authPath: path.join(directory, 'auth.json'),
       modelsPath,

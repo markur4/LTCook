@@ -24,6 +24,13 @@ export function providerInferenceFailure(
   revision?: string,
 ): ServiceInferenceError {
   const message = providerMessage ?? '';
+  // > An empty prepaid balance is not transient: retrying cannot succeed until someone pays.
+  if (/credit.balance.is.too.low/i.test(message))
+    return new ServiceInferenceError(
+      'authentication',
+      'The provider account has no credits left. Add credits, or change LTCOOK_MODEL_SMOL in AppRC and restart LTCook.',
+      revision,
+    );
   if (status === 429 || /(?:rate.limit|usage.limit|quota|usage.not.included)/i.test(message))
     return new ServiceInferenceError('transient', 'The provider reached a quota or rate limit.');
   if (

@@ -18,6 +18,7 @@ from ltcook.launch import resolve_launch
 
 auth_cli = typer.Typer(no_args_is_help=True)
 OPENAI_PROVIDERS = frozenset({"openai", "openai-codex"})
+ANTHROPIC_KEY_SETTING = "LTCOOK_ANTHROPIC_API_KEY"
 
 
 def _codex_cli() -> tuple[str, dict[str, str]]:
@@ -62,6 +63,30 @@ def _check_codex(provider: str, json_output: bool) -> None:
     else:
         typer.echo(status)
     raise typer.Exit({"ready": 0, "not_ready": 1, "invalid": 2}[status])
+
+
+def _check_apprc_anthropic(json_output: bool) -> None:
+    """Report the AppRC Anthropic key when it is set, without printing it."""
+    environment = resolve_launch(original_environment=os.environ).environment
+    key = environment.get(ANTHROPIC_KEY_SETTING, "").strip()
+    if not key:
+        return
+    # > Claude subscription tokens belong to Anthropic's own applications.
+    status = "invalid" if key.startswith("sk-ant-oat") else "ready"
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "status": status,
+                    "provider": "anthropic",
+                    "authType": "api_key",
+                    "source": f"AppRC {ANTHROPIC_KEY_SETTING}",
+                }
+            )
+        )
+    else:
+        typer.echo(status)
+    raise typer.Exit({"ready": 0, "invalid": 2}[status])
 
 
 def _native_pi_cli() -> tuple[str, Path, dict[str, str]]:
@@ -160,6 +185,8 @@ def check(
     selected_provider = provider or (model.split("/", 1)[0] if model else None)
     if selected_provider in OPENAI_PROVIDERS and selected_provider is not None:
         _check_codex(selected_provider, json_output)
+    if selected_provider == "anthropic":
+        _check_apprc_anthropic(json_output)
     arguments = ["check"]
     if provider:
         arguments.extend(["--provider", provider])

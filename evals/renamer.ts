@@ -10,9 +10,13 @@ import {
 } from '../runtime/src/paseo-plugin/shared/workspace-service-policy.js';
 
 const model = resolveModel('tiny', process.env);
-if (model.provider !== 'openai-codex' || model.model !== 'gpt-6-luna' || model.reasoning !== 'low')
+if (
+  model.provider !== 'anthropic' ||
+  model.model !== 'claude-haiku-5-5' ||
+  model.reasoning !== 'low'
+)
   throw new Error(
-    'This Agent Eval requires hosted GPT-6 Luna at the configured @tiny low reasoning.',
+    'This Agent Eval requires hosted Claude Haiku 5.5 at the configured @tiny low reasoning.',
   );
 
 const started = performance.now();

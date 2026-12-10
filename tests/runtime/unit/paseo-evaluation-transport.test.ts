@@ -5,6 +5,7 @@ import path from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import {
+  anthropicRequestEffort,
   configurePaseoHostedPiRuntime,
   matchesPaseoHostedResponse,
   preparePaseoHostedModel,
@@ -13,54 +14,57 @@ import { resolveModel } from '../../../runtime/src/models/aliases.js';
 
 const selection = resolveModel(
   'smol',
-  { LTCOOK_MODEL_SMOL: 'openai-codex/gpt-6-luna' },
+  { LTCOOK_MODEL_SMOL: 'anthropic/claude-haiku-5-5' },
   { sessionReasoning: 'high' },
 );
-const accountClaim = 'https://api.openai.com/auth';
-const fixtureToken = `fixture.${Buffer.from(
-  JSON.stringify({ [accountClaim]: { chatgpt_account_id: 'fixture-account' } }),
-).toString('base64url')}.token`;
-const authorize = async () => ({ auth: { apiKey: fixtureToken }, source: 'test sign-in' });
+const fixtureKey = 'sk-ant-api-fixture-key';
+const apiKey = () => fixtureKey;
 
 const payload = {
-  model: 'gpt-6-luna',
-  reasoning: { effort: 'high' },
-  instructions: 'Use the fixture instructions.',
-  input: [{ role: 'user', content: [{ type: 'input_text', text: 'Read the fixture.' }] }],
-  store: false,
+  model: 'claude-haiku-5-5',
+  max_tokens: 1024,
   stream: true,
-  text: { verbosity: 'low' },
-  include: ['reasoning.encrypted_content'],
-  tool_choice: 'auto',
-  parallel_tool_calls: true,
+  thinking: { type: 'adaptive' },
+  output_config: { effort: 'low' },
+  system: [{ type: 'text', text: 'Use the fixture instructions.' }],
+  messages: [
+    { role: 'user', content: 'Read the fixture.' },
+    { role: 'system', content: [], output_config: { effort: 'high' } },
+  ],
 };
 
 function fixtureStream(reportedModel: string | null) {
-  const item = {
-    type: 'message',
-    id: 'msg_fixture',
-    role: 'assistant',
-    status: 'completed',
-    content: [{ type: 'output_text', text: 'Fixture reply', annotations: [] }],
-  };
   const events = [
-    { type: 'response.created', response: { id: 'fixture', output: [], status: 'in_progress' } },
-    { type: 'response.output_item.added', output_index: 0, item },
-    { type: 'response.output_item.done', output_index: 0, item },
     {
-      type: 'response.completed',
-      response: {
-        id: 'fixture',
+      type: 'message_start',
+      message: {
+        id: 'msg_fixture',
+        type: 'message',
+        role: 'assistant',
+        content: [],
         ...(reportedModel === null ? {} : { model: reportedModel }),
-        output: [item],
-        status: 'completed',
-        usage: { input_tokens: 20, output_tokens: 3, total_tokens: 23 },
+        stop_reason: null,
+        usage: { input_tokens: 20, output_tokens: 1 },
       },
     },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    {
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'text_delta', text: 'Fixture reply' },
+    },
+    { type: 'content_block_stop', index: 0 },
+    {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      usage: { output_tokens: 3 },
+    },
+    { type: 'message_stop' },
   ];
-  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
-    headers: { 'content-type': 'text/event-stream' },
-  });
+  return new Response(
+    events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
+    { headers: { 'content-type': 'text/event-stream' } },
+  );
 }
 
 function relayRuntime(directory: string) {
@@ -72,14 +76,14 @@ function relayRuntime(directory: string) {
   });
 }
 
-test('pinned Pi serializes the approved hosted model and tools without seeing the subscription token', async () => {
+test('pinned Pi serializes the approved hosted model and tools without seeing the API key', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'ltcook-hosted-eval-'));
   const signal = AbortSignal.timeout(5000);
   const requests: Array<{ url: string; init: RequestInit }> = [];
   try {
     const prepared = await preparePaseoHostedModel(selection, signal, {
       createRuntime: () => relayRuntime(directory),
-      authorize,
+      apiKey,
       request: async (url, init) => {
         requests.push({ url, init });
         const models = [selection.model, 'another-model', null] as const;
@@ -97,7 +101,7 @@ test('pinned Pi serializes the approved hosted model and tools without seeing th
       const model = pi.getModel(selection.provider, selection.model)!;
       const auth = await pi.getAuth(model);
       expect(auth?.auth.apiKey).toBeDefined();
-      expect(auth?.auth.apiKey).not.toBe(fixtureToken);
+      expect(auth?.auth.apiKey).not.toBe(fixtureKey);
       const tool = {
         name: 'paseo_read_fixture',
         description: 'Read a fixture value.',
@@ -132,36 +136,29 @@ test('pinned Pi serializes the approved hosted model and tools without seeing th
       );
       expect(requests).toHaveLength(1);
       const request = requests[0]!;
-      expect(request.url).toBe('https://chatgpt.com/backend-api/codex/responses');
+      expect(new URL(request.url).origin + new URL(request.url).pathname).toBe(
+        'https://api.anthropic.com/v1/messages',
+      );
       expect(request.init.redirect).toBe('error');
       const headers = new Headers(request.init.headers);
-      expect(headers.get('authorization')).toBe(`Bearer ${fixtureToken}`);
-      expect(headers.get('chatgpt-account-id')).toBe('fixture-account');
-      expect(headers.get('session-id')).toBeNull();
+      expect(headers.get('x-api-key')).toBe(fixtureKey);
+      expect(headers.get('anthropic-version')).toBeTruthy();
+      expect(headers.get('authorization')).toBeNull();
       const body = JSON.parse(String(request.init.body));
       expect(body).toMatchObject({
         model: selection.model,
-        reasoning: { effort: 'high' },
-        instructions: payload.instructions,
-        store: false,
         stream: true,
-        input: [
-          {
-            type: 'additional_tools',
-            role: 'developer',
-            tools: [
-              {
-                type: 'function',
-                name: tool.name,
-                description: tool.description,
-                parameters: { type: 'object', properties: { key: { type: 'string' } } },
-              },
-            ],
-          },
-          { role: 'user' },
-        ],
+        thinking: { type: 'adaptive' },
       });
-      expect(body).not.toHaveProperty('prompt_cache_key');
+      expect(body.tools).toContainEqual(
+        expect.objectContaining({
+          name: tool.name,
+          description: tool.description,
+          input_schema: expect.objectContaining({ properties: { key: { type: 'string' } } }),
+        }),
+      );
+      expect(anthropicRequestEffort(body)).toBe('high');
+      expect(body).not.toHaveProperty('fallbacks');
       expect(body).not.toHaveProperty('service_tier');
 
       const mismatch: boolean[] = [];
@@ -192,7 +189,7 @@ test('relay rejects unscoped requests, contains errors, and closes the listener 
   try {
     const prepared = await preparePaseoHostedModel(selection, signal, {
       createRuntime: () => relayRuntime(directory),
-      authorize,
+      apiKey,
       request: async (_url, init) => {
         forwarded++;
         if (forwarded === 1)
@@ -209,23 +206,42 @@ test('relay rejects unscoped requests, contains errors, and closes the listener 
     const attempt = new AbortController();
     const relay = await prepared.start('B', attempt.signal, 5000);
     try {
-      const post = (
-        value: unknown,
-        capability = relay.model.capability,
-        route = '/codex/responses',
-      ) =>
+      const post = (value: unknown, capability = relay.model.capability, route = '/v1/messages') =>
         fetch(`${relay.model.endpoint}${route}`, {
           method: 'POST',
-          headers: { authorization: `Bearer ${capability}` },
+          headers: { 'x-api-key': capability, 'anthropic-version': '2023-06-01' },
           body: JSON.stringify(value),
           signal,
         });
       expect((await post(payload, 'other-job')).status).toBe(404);
       expect((await post(payload, relay.model.capability, '/other')).status).toBe(404);
-      expect((await post({ ...payload, store: true })).status).toBe(400);
-      expect((await post({ ...payload, reasoning: { effort: 'low' } })).status).toBe(400);
-      expect((await post({ ...payload, model: 'another-model' })).status).toBe(400);
-      expect((await post({ ...payload, url: 'https://example.test' })).status).toBe(400);
+      expect((await post({ ...payload, fallbacks: 'default' })).status).toBe(400);
+      expect((await post({ ...payload, speed: 'fast' })).status).toBe(400);
+      expect(
+        (await post({ ...payload, mcp_servers: [{ type: 'url', url: 'https://example.test' }] }))
+          .status,
+      ).toBe(400);
+      expect(
+        (
+          await post({
+            ...payload,
+            tools: [{ type: 'web_fetch_20260318', name: 'web_fetch' }],
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await post({
+            ...payload,
+            messages: [
+              payload.messages[0],
+              { role: 'system', content: [], output_config: { effort: 'max' } },
+            ],
+          })
+        ).status,
+      ).toBe(400);
+      expect((await post({ ...payload, model: 'claude-opus-5-5' })).status).toBe(400);
+      expect((await post({ ...payload, thinking: { type: 'disabled' } })).status).toBe(400);
       expect(forwarded).toBe(0);
       const denial = await post(payload);
       expect(denial.status).toBe(502);

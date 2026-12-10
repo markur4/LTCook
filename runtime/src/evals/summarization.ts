@@ -34,7 +34,7 @@ import {
 } from './summarization-fixtures.js';
 import {
   calibrationMatches,
-  createLunaGrader,
+  createHostedGrader,
   GRADER_INSTRUCTIONS,
   GRADER_KEEP_ALIVE,
   GRADER_OPTIONS,
@@ -42,7 +42,7 @@ import {
   gradingModelsIndependent,
   inspectEvaluationModel,
   listEvaluationModels,
-  LUNA_GRADER,
+  HOSTED_GRADER,
   modelTag,
   ticketIdPattern,
   type ModelIdentity,
@@ -111,7 +111,7 @@ export type SummarizationReport = {
       promptSha256: string;
     } & (
       | { generation: typeof GRADER_OPTIONS; keepAlive: number }
-      | { provider: typeof LUNA_GRADER.provider; generation: { reasoning: 'high' } }
+      | { provider: typeof HOSTED_GRADER.provider; generation: { reasoning: 'high' } }
     );
     decision?: {
       promptSha256: string;
@@ -121,7 +121,7 @@ export type SummarizationReport = {
     };
   };
   summarizer?: ModelIdentity;
-  grader?: ModelIdentity | { name: string; provider: typeof LUNA_GRADER.provider };
+  grader?: ModelIdentity | { name: string; provider: typeof HOSTED_GRADER.provider };
   calibration: Calibration[];
   attempts: Attempt[];
   downstream?: { verdict: SummarizationQualification; cases: Decision[] };
@@ -217,7 +217,6 @@ export function captureSummarizationCode(): SummarizationReport['code'] {
 export async function evaluateSummarization(input: {
   settings?: OllamaSettings;
   summarizationGrader?: SummarizationGrader;
-  codexExecutable?: string;
   scope: 'core' | 'full';
   directory: string;
   signal: AbortSignal;
@@ -226,8 +225,8 @@ export async function evaluateSummarization(input: {
 }): Promise<SummarizationReport> {
   const { settings, scope, directory, signal, code, onProgress } = input;
   const full = scope === 'full';
-  const useLuna = input.summarizationGrader === LUNA_GRADER.model;
-  const graderLabel = useLuna ? 'GPT-6 Luna' : 'Bonsai';
+  const useHosted = input.summarizationGrader === HOSTED_GRADER.model;
+  const graderLabel = useHosted ? 'Claude Haiku 5.5' : 'Bonsai';
   const started = performance.now();
   let generation: SummaryGeneration | undefined;
   let configurationError: string | undefined;
@@ -266,12 +265,12 @@ export async function evaluateSummarization(input: {
         retryIncompleteWithoutReasoning: settings && retriesSummaryWithoutReasoning(settings),
       },
       grader: {
-        requestedModel: useLuna ? LUNA_GRADER.model : EVAL_MODEL,
+        requestedModel: useHosted ? HOSTED_GRADER.model : EVAL_MODEL,
         promptSha256: hash(GRADER_INSTRUCTIONS),
-        ...(useLuna
+        ...(useHosted
           ? {
-              provider: LUNA_GRADER.provider,
-              generation: { reasoning: LUNA_GRADER.reasoning },
+              provider: HOSTED_GRADER.provider,
+              generation: { reasoning: HOSTED_GRADER.reasoning },
             }
           : { generation: GRADER_OPTIONS, keepAlive: GRADER_KEEP_ALIVE }),
       },
@@ -279,8 +278,8 @@ export async function evaluateSummarization(input: {
         ? {
             decision: {
               promptSha256: hash(DECISION_INSTRUCTIONS),
-              ...(useLuna
-                ? { thinking: LUNA_GRADER.reasoning }
+              ...(useHosted
+                ? { thinking: HOSTED_GRADER.reasoning }
                 : {
                     maxTokens: DECISION_MAX_TOKENS,
                     temperature: 0 as const,
@@ -323,12 +322,12 @@ export async function evaluateSummarization(input: {
   const { endpoint } = settings;
   const list = () => listEvaluationModels(endpoint, signal);
   let localGrader: ModelIdentity | undefined;
-  let luna: Awaited<ReturnType<typeof createLunaGrader>> | undefined;
+  let hosted: Awaited<ReturnType<typeof createHostedGrader>> | undefined;
   await mkdir(directory, { recursive: true });
-  if (useLuna) {
+  if (useHosted) {
     try {
-      luna = await createLunaGrader(directory, signal, input.codexExecutable);
-      report.grader = { name: LUNA_GRADER.model, provider: LUNA_GRADER.provider };
+      hosted = await createHostedGrader(directory, signal);
+      report.grader = { name: HOSTED_GRADER.model, provider: HOSTED_GRADER.provider };
     } catch (error) {
       signal.throwIfAborted();
       report.blockers.push(errorReason(error));
@@ -342,25 +341,25 @@ export async function evaluateSummarization(input: {
     };
     const [summarizer, grader] = await Promise.allSettled([
       inspect(settings.model),
-      useLuna ? undefined : inspect(EVAL_MODEL),
+      useHosted ? undefined : inspect(EVAL_MODEL),
     ]);
     signal.throwIfAborted();
     if (summarizer.status === 'fulfilled') report.summarizer = summarizer.value;
-    if (!useLuna && grader.status === 'fulfilled') {
+    if (!useHosted && grader.status === 'fulfilled') {
       localGrader = grader.value;
       report.grader = localGrader;
     }
     if (!report.summarizer) report.blockers.push('The summarizer identity could not be resolved.');
-    if (!useLuna && !localGrader)
+    if (!useHosted && !localGrader)
       report.blockers.push('The Bonsai grader identity could not be resolved.');
   } catch {
     signal.throwIfAborted();
     report.blockers.push('Ollama model identities could not be resolved.');
   }
   const summarizer = report.summarizer;
-  const grader = luna ?? (localGrader ? { endpoint, model: localGrader } : undefined);
+  const grader = hosted ?? (localGrader ? { endpoint, model: localGrader } : undefined);
   const independent =
-    summarizer && (luna || (localGrader && gradingModelsIndependent(summarizer, localGrader)));
+    summarizer && (hosted || (localGrader && gradingModelsIndependent(summarizer, localGrader)));
   if (localGrader && summarizer && !independent)
     report.blockers.push('The grader and summarizer weights could not be verified as independent.');
 
@@ -519,12 +518,12 @@ export async function evaluateSummarization(input: {
         attribution: 'unresolved',
       };
       decisions.push(downstream);
-      if (source?.summary && (luna || localGrader)) {
-        const selectedLuna = luna;
+      if (source?.summary && (hosted || localGrader)) {
+        const selectedHosted = hosted;
         const selectedLocalModel = localGrader?.name;
         const decide = async (summary: string, name: string) => {
-          if (selectedLuna) {
-            const response = await selectedLuna.complete(
+          if (selectedHosted) {
+            const response = await selectedHosted.complete(
               DECISION_INSTRUCTIONS,
               JSON.stringify({ summary }),
               signal,

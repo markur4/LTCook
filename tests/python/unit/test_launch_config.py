@@ -498,7 +498,7 @@ def _native_config():
             api_token="secret-value",
             paseo_listen="127.0.0.1:6767",
             paseo_password="secret-value",
-            medium_model="openai-codex/gpt-6.1-terra",
+            medium_model="anthropic/claude-sonnet-5-5",
             ollama_endpoint="http://localhost:11435/",
             tiny_local_model="hf.co/Test/model:Q8_0",
             local_cpu_model="lfm3:1.7b-qad-q4_0",
@@ -761,7 +761,7 @@ def test_pi_documents_keep_secrets_out_of_json_and_write_private_files(tmp_path)
         assert sol["id"] == "gpt-6.2-sol"
         assert sol["api"] == api
         assert sol["thinkingLevelMap"]["xhigh"] == "xhigh"
-    assert config.runtime.medium_model == "openai-codex/gpt-6.1-terra"
+    assert config.runtime.medium_model == "anthropic/claude-sonnet-5-5"
     terra = providers["openai-codex"]["models"][1]
     assert terra["id"] == "gpt-6.1-terra"
     assert terra["api"] == "openai-codex-responses"
@@ -795,6 +795,33 @@ def test_pi_writer_preserves_unrelated_local_models(tmp_path):
     models = json.loads(models_path.read_text())
     assert "custom" in models["providers"]
     assert "ollama" in models["providers"]
+
+
+def test_pi_writer_references_the_apprc_anthropic_key_without_storing_it(tmp_path):
+    config = _native_config()
+    deployment = tmp_path / "deployment"
+    pi_home = deployment / "workspaces" / "workspace" / "pi"
+    pi_home.mkdir(parents=True)
+    models_path = pi_home / "models.json"
+    models_path.write_text(
+        json.dumps({"providers": {"anthropic": {"headers": {"x-user": "kept"}}}})
+    )
+
+    write_pi_config(config, owned_dir=deployment / "app", pi_home=pi_home)
+    assert "apiKey" not in json.loads(models_path.read_text())["providers"]["anthropic"]
+
+    write_pi_config(
+        config,
+        owned_dir=deployment / "app",
+        pi_home=pi_home,
+        runtime_environment={"LTCOOK_ANTHROPIC_API_KEY": "sk-ant-api-fixture"},
+    )
+    rendered = models_path.read_text()
+    assert "sk-ant-api-fixture" not in rendered
+    assert json.loads(rendered)["providers"]["anthropic"] == {
+        "headers": {"x-user": "kept"},
+        "apiKey": "$LTCOOK_ANTHROPIC_API_KEY",
+    }
 
 
 def test_pi_writer_waits_for_canonical_home_before_reading_or_publishing(
@@ -1634,6 +1661,7 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
         "LOCALAPPDATA": str(tmp_path / "data"),
         "OPENAI_API_KEY": "evaluation-secret-sentinel",
         "ANTHROPIC_API_KEY": "evaluation-secret-sentinel",
+        "LTCOOK_ANTHROPIC_API_KEY": "evaluation-secret-sentinel",
         "LTCOOK_API_TOKEN": "evaluation-secret-sentinel",
         "LTCOOK_LOCAL_INFERENCE": mode,
         "LTCOOK_MODEL_LOCAL_EVALS": "fixture-local-evals:latest",

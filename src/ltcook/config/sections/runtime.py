@@ -19,14 +19,16 @@ class RuntimeSettings(rc.Config):
     js_root: str = rc.field("LTCOOK_JS_ROOT", default="")
     pi_auth_dir: str = rc.field("LTCOOK_PI_AUTH_DIR", default="~/.pi/agent")
     medium_model: str = rc.field(
-        "LTCOOK_MODEL_MEDIUM", default="openai-codex/gpt-6.1-terra"
+        "LTCOOK_MODEL_MEDIUM", default="anthropic/claude-sonnet-5-5"
     )
     smart_model: str = rc.field(
-        "LTCOOK_MODEL_SMART", default="openai-codex/gpt-6.2-sol"
+        "LTCOOK_MODEL_SMART", default="anthropic/claude-opus-5-5"
     )
-    smol_model: str = rc.field("LTCOOK_MODEL_SMOL", default="openai-codex/gpt-6-luna")
+    smol_model: str = rc.field(
+        "LTCOOK_MODEL_SMOL", default="anthropic/claude-haiku-5-5"
+    )
     expensive_model: str = rc.field(
-        "LTCOOK_MODEL_EXPENSIVE", default="openai-codex/gpt-6-astra"
+        "LTCOOK_MODEL_EXPENSIVE", default="anthropic/claude-fable-5-2"
     )
     tiny_local_model: str = rc.field(
         "LTCOOK_MODEL_TINY_LOCAL", default="hf.co/XHToken/Spark-X2.6-4B-GGUF:Q8_0"
@@ -93,12 +95,21 @@ class PiSettings(rc.Config):
 
 @APP_RC.config(
     "anthropic",
-    prefix="ANTHROPIC_",
+    prefix="LTCOOK_ANTHROPIC_",
     title="Anthropic",
     rc_path=("runtime", "models", "anthropic"),
 )
 class AnthropicSettings(rc.Config):
-    api_key: str = rc.field("ANTHROPIC_API_KEY", default="", secret=True)
+    api_key: str = rc.field(
+        "LTCOOK_ANTHROPIC_API_KEY",
+        default="",
+        secret=True,
+        explanation_short="Anthropic Console API key for Claude models in Pi.",
+        explanation_long=(
+            "Pi reads this key for the anthropic provider, and Agent Evals use it for "
+            "hosted Claude Haiku 5.5 runs. Claude subscription tokens are not accepted."
+        ),
+    )
 
 
 @APP_RC.config(
