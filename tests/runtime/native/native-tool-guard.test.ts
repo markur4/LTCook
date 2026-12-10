@@ -361,13 +361,16 @@ test.skipIf(process.platform !== 'linux')(
         ['powershell', { command: 'anything' }],
       ] as const)
         expect(await call(tool, input)).toMatchObject({ block: true });
+      // > Read-only Modes run user Bash in a read-only mount after Core authorizes it.
       const shell = (await handlers.get('user_bash')![0]!({ command: 'anything' }, ctx)) as {
         operations: BashOperations;
       };
+      allowed = false;
       await expect(shell.operations.exec('anything', cwd, { onData() {} })).rejects.toThrow(
-        'Fixture permits bounded investigation.',
+        'Planning approval required',
       );
-      expect(requests.some(({ toolName }) => toolName === 'bash')).toBe(false);
+      expect(requests.at(-1)).toMatchObject({ toolName: 'bash', cwd });
+      allowed = true;
       revision++;
       mode = 'plan';
       expect(await call('read', { path: 'Plan.md' })).toMatchObject({ block: true });
@@ -564,6 +567,68 @@ test.skipIf(process.platform !== 'linux' || !Bun.which('bwrap'))(
   },
 );
 
+test.skipIf(process.platform !== 'linux' || !Bun.which('bwrap') || !Bun.which('git'))(
+  'read-only native shell runs inspection and Git commands without writing the checkout',
+  async () => {
+    const cwd = await realpath(await mkdtemp(path.join(tmpdir(), 'ltcook-read-only-shell-')));
+    const main = path.join(cwd, 'main');
+    const linked = path.join(cwd, 'linked');
+    const git = (...args: string[]) => {
+      const result = Bun.spawnSync(['git', '-C', main, ...args], {
+        env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      });
+      if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    };
+    try {
+      await mkdir(main);
+      await writeFile(path.join(main, 'notes.txt'), 'beta canary\nalpha canary\n');
+      git('init', '-q', '-b', 'main');
+      git('add', 'notes.txt');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '-qm', 'Add');
+      git('worktree', 'add', '-q', linked, '-b', 'linked');
+      const command = [
+        'set -eu',
+        '(echo gamma canary >> notes.txt) 2>/dev/null && exit 9',
+        'grep -h canary notes.txt | sort | head -1',
+        'git log --oneline | wc -l',
+        'git diff --quiet && echo clean',
+        '(touch created) 2>/dev/null && exit 8',
+        'echo done',
+      ].join('\n');
+      for (const workspaceRoot of [linked, main]) {
+        const shell = managedPiShell(async () => ({
+          managed: true,
+          sessionId: 'session',
+          workspaceRoot,
+          revision: 1,
+          mode: 'ltcook-design',
+          workspaceIdentity: 'fixture',
+          access: { kind: 'read-only' },
+          accessKey: 'read-only',
+          reason: 'Design is read-only',
+          guidance: 'Investigate.',
+        }));
+        let output = '';
+        const result = await shell.exec(command, workspaceRoot, {
+          onData(data) {
+            output += data.toString();
+          },
+          timeout: 10,
+        });
+        expect({ exitCode: result.exitCode, output }).toEqual({
+          exitCode: 0,
+          output: 'alpha canary\n1\nclean\ndone\n',
+        });
+        expect(await readFile(path.join(workspaceRoot, 'notes.txt'), 'utf8')).toBe(
+          'beta canary\nalpha canary\n',
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
 test.skipIf(process.platform !== 'linux')(
   'managed project context skips source links to files outside the workspace',
   async () => {
@@ -671,6 +736,97 @@ test.each(['explorer', 'explorer-tmp'])(
         { path: '/v1/workspace-tool', toolName: 'ltcook_conversation_history' },
         { path: '/v1/workspace-tool', toolName: 'ltcook_conversation_history' },
       ]);
+    } finally {
+      server.stop(true);
+    }
+  },
+);
+
+test.skipIf(process.platform !== 'linux')(
+  'managed Pi offers the packaged browser only in Full Access Chat',
+  async () => {
+    const cwd = await realpath(process.cwd());
+    let access: 'read-only' | 'full-access' = 'full-access';
+    let revision = 1;
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        const resource = new URL(request.url).pathname;
+        if (resource === '/v1/command') return Response.json({});
+        if (resource === '/v1/inspect') return new Response(null, { status: 403 });
+        if (resource === '/v1/workflow/native-policy')
+          return Response.json({
+            managed: true,
+            sessionId: 'session',
+            workspaceRoot: cwd,
+            revision,
+            mode: access === 'full-access' ? 'no-mode' : 'ltcook-design',
+            workspaceIdentity: 'fixture',
+            access: { kind: access },
+            accessKey: access,
+            reason: 'Fixture grant.',
+            guidance: 'Fixture guidance.',
+          });
+        return Response.json({ allowed: true, reason: 'Fixture grant.', workspaceRoot: cwd });
+      },
+    });
+    try {
+      Object.assign(process.env, {
+        LTCOOK_NATIVE_AGENT_ID: 'native',
+        LTCOOK_SESSION_ID: 'session',
+        LTCOOK_TEAM_INSTANCE_ID: 'team-instance',
+        LTCOOK_TEAM_ID: '@ltcook/team-default-minimal',
+        LTCOOK_MEMBER_KEY: 'leader',
+        LTCOOK_RUNTIME_API_URL: `http://127.0.0.1:${server.port}`,
+        LTCOOK_AGENT_API_TOKEN: 'fixture',
+        LTCOOK_TEAM: 'default-minimal',
+        LTCOOK_BROWSER_ENABLED: 'true',
+        LTCOOK_INSPECT_ENABLED: 'false',
+      });
+      const ctx = { cwd, abort() {}, ui: { notify() {} } };
+      type Handler = (event: unknown, context: typeof ctx) => Promise<unknown>;
+      const handlers = new Map<string, Handler[]>();
+      const registered: string[] = [];
+      let active: string[] = [];
+      const base: Record<string, unknown> = {
+        on(name: string, handler: Handler) {
+          handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+        },
+        registerTool(tool: { name: string; defaultActive?: boolean }) {
+          registered.push(tool.name);
+          if (tool.defaultActive !== false) active.push(tool.name);
+        },
+        getActiveTools: () => [...active],
+        setActiveTools(names: string[]) {
+          active = [...names];
+        },
+      };
+      // > The browser extension may use other API methods; they are inert here.
+      const pi = new Proxy(base, {
+        get: (target, key) => (key in target ? target[key as string] : () => undefined),
+      }) as unknown as ExtensionAPI;
+      await activate(pi, () => ({ resources: [], diagnostics: [] }));
+      const browser = registered.filter(
+        (name) => name === 'browser' || name.startsWith('agent_browser'),
+      );
+      expect(browser.length).toBeGreaterThan(0);
+      const start = () =>
+        handlers.get('before_agent_start')![0]!({ systemPrompt: 'Standing guidance.' }, ctx);
+      const settle = () => handlers.get('agent_settled')![0]!({}, ctx);
+      const guard = (toolName: string) =>
+        handlers.get('tool_call')![0]!({ toolName, input: {} }, ctx);
+      await start();
+      expect(active).toEqual(expect.arrayContaining(browser));
+      expect(await guard(browser[0]!)).toBeUndefined();
+      await settle();
+      access = 'read-only';
+      revision++;
+      await start();
+      expect(active.filter((name) => browser.includes(name))).toEqual([]);
+      expect(await guard(browser[0]!)).toMatchObject({
+        block: true,
+        reason: 'The browser is available in Full Access Chat.',
+      });
     } finally {
       server.stop(true);
     }

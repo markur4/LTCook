@@ -1434,6 +1434,10 @@ files prepared during installation. Enabling its Pi extension alone is not enoug
 codesearch, and `runtime.context7_enabled` defaults to false. Browser prerequisites
 are never installed by a passive status check or team activation.
 
+Managed Pi offers the browser tools in Full Access Chat only. Read-only Modes
+and approved Passes don't offer them. If the browser fails to load, Pi shows a
+warning at the next prompt and the session continues without browser tools.
+
 <br>
 
 # Extend and maintain configuration

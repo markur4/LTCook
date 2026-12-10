@@ -17,6 +17,8 @@
 # Let recipes use Bash features and fail-fast in pipelines
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# LTCook is a single-user prototype; see "Project stage" in AGENTS.md.
+PROJECT_STAGE := "prototype"
 # Keep publication and hosted CI gates independent in the committed policy.
 RELEASE_PYPI := "false"
 RELEASE_REQUIRE_CI := "false"

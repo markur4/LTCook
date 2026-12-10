@@ -44,6 +44,16 @@ All notable changes to `ltcook` will be documented in this file.
   instead of `gpt-6-luna`. Codex GUI acceptance stages now run only with
   `LTCOOK_TEST_CODEX=1`.
 
+- Managed Pi offers the packaged browser in Full Access Chat, so an agent can
+  open a local app, click, type and take screenshots. Read-only Modes and
+  Passes don't offer it. A browser that fails to load shows a warning.
+  [#253](https://github.com/markur4/LTCook/issues/253)
+
+- Managed Pi runs Bash in read-only Modes such as Design and Plan. Commands see
+  the checkout and its Git metadata read-only, so pipelines and `git diff`,
+  `git log` or `git show` work while writes fail. Requires Linux Bubblewrap.
+  [#242](https://github.com/markur4/LTCook/issues/242)
+
 - Ship LTCook's Design, Plan, and Goal methods for managed and standalone use.
   Design and Plan share one scope checklist, including during Goal preparation.
   [Stock Mode guidance](docs/Development.md#stock-mode-guidance)
@@ -409,6 +419,10 @@ All notable changes to `ltcook` will be documented in this file.
   unchanged, and redirected output stays uncolored.
 
 ### 🛠️ Changed
+
+- The stock Design method scales constraints and failure handling to the
+  project's stage. For a prototype it covers observed failures and data loss,
+  and records other risks as considered but not required.
 
 - Codex is frozen and unmaintained. LTCook keeps its Codex integration, but
   default local test runs and CI exclude Codex-specific tests. Set
