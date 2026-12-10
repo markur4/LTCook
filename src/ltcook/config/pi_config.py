@@ -209,6 +209,9 @@ def pi_documents(
             "models": ollama_models,
         },
     }
+    if effective.get("LTCOOK_ANTHROPIC_API_KEY", "").strip():
+        # > Pi interpolates the AppRC key at request time; models.json holds no secret.
+        providers["anthropic"] = {"apiKey": "$LTCOOK_ANTHROPIC_API_KEY"}
     policy = json.loads(effective.get("LTCOOK_INTERNAL_LOCAL_INFERENCE", "null"))
     if isinstance(policy, dict) and policy.get("enabled") is False:
         providers.pop("ollama", None)
@@ -225,6 +228,9 @@ def _merge_model_providers(old: dict, new: dict) -> dict:
         existing = old.get(name)
         if not isinstance(existing, dict):
             providers[name] = managed
+            continue
+        if "models" not in managed:
+            providers[name] = {**existing, **managed}
             continue
         configured = existing.get("models")
         managed_models = managed["models"]

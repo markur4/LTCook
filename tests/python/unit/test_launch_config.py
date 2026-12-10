@@ -797,6 +797,33 @@ def test_pi_writer_preserves_unrelated_local_models(tmp_path):
     assert "ollama" in models["providers"]
 
 
+def test_pi_writer_references_the_apprc_anthropic_key_without_storing_it(tmp_path):
+    config = _native_config()
+    deployment = tmp_path / "deployment"
+    pi_home = deployment / "workspaces" / "workspace" / "pi"
+    pi_home.mkdir(parents=True)
+    models_path = pi_home / "models.json"
+    models_path.write_text(
+        json.dumps({"providers": {"anthropic": {"headers": {"x-user": "kept"}}}})
+    )
+
+    write_pi_config(config, owned_dir=deployment / "app", pi_home=pi_home)
+    assert "apiKey" not in json.loads(models_path.read_text())["providers"]["anthropic"]
+
+    write_pi_config(
+        config,
+        owned_dir=deployment / "app",
+        pi_home=pi_home,
+        runtime_environment={"LTCOOK_ANTHROPIC_API_KEY": "sk-ant-api-fixture"},
+    )
+    rendered = models_path.read_text()
+    assert "sk-ant-api-fixture" not in rendered
+    assert json.loads(rendered)["providers"]["anthropic"] == {
+        "headers": {"x-user": "kept"},
+        "apiKey": "$LTCOOK_ANTHROPIC_API_KEY",
+    }
+
+
 def test_pi_writer_waits_for_canonical_home_before_reading_or_publishing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1634,6 +1661,7 @@ def test_evaluation_context_excludes_credentials_and_does_not_write_native_state
         "LOCALAPPDATA": str(tmp_path / "data"),
         "OPENAI_API_KEY": "evaluation-secret-sentinel",
         "ANTHROPIC_API_KEY": "evaluation-secret-sentinel",
+        "LTCOOK_ANTHROPIC_API_KEY": "evaluation-secret-sentinel",
         "LTCOOK_API_TOKEN": "evaluation-secret-sentinel",
         "LTCOOK_LOCAL_INFERENCE": mode,
         "LTCOOK_MODEL_LOCAL_EVALS": "fixture-local-evals:latest",

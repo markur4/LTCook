@@ -95,12 +95,21 @@ class PiSettings(rc.Config):
 
 @APP_RC.config(
     "anthropic",
-    prefix="ANTHROPIC_",
+    prefix="LTCOOK_ANTHROPIC_",
     title="Anthropic",
     rc_path=("runtime", "models", "anthropic"),
 )
 class AnthropicSettings(rc.Config):
-    api_key: str = rc.field("ANTHROPIC_API_KEY", default="", secret=True)
+    api_key: str = rc.field(
+        "LTCOOK_ANTHROPIC_API_KEY",
+        default="",
+        secret=True,
+        explanation_short="Anthropic Console API key for Claude models in Pi.",
+        explanation_long=(
+            "Pi reads this key for the anthropic provider, and Agent Evals use it for "
+            "hosted Claude Haiku 5.5 runs. Claude subscription tokens are not accepted."
+        ),
+    )
 
 
 @APP_RC.config(
