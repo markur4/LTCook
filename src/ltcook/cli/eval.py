@@ -77,7 +77,7 @@ class EvalSetup(StrEnum):
 
 
 class SummarizationGrader(StrEnum):
-    luna = "gpt-6-luna"
+    haiku = "claude-haiku-5-5"
 
 
 def _runtime():
@@ -446,7 +446,7 @@ def run(
         SummarizationGrader | None,
         typer.Option(
             "--summarization-grader",
-            help="Use hosted GPT-6 Luna with high reasoning for fixed summarization fixtures.",
+            help="Use hosted Claude Haiku 5.5 with high reasoning for fixed summarization fixtures.",
         ),
     ] = None,
 ):

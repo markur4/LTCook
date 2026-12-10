@@ -9,10 +9,10 @@ import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import { assertEvaluationSandbox } from '../runtime/src/evals/runner.js';
-import { EVAL_MODEL, LUNA_EVALUATION, hash } from '../runtime/src/evals/setup.js';
+import { EVAL_MODEL, HOSTED_EVALUATION, hash } from '../runtime/src/evals/setup.js';
 import {
   createLocalPiEvaluationSession,
-  prepareLunaPiEvaluation,
+  prepareDefaultHostedPiEvaluation,
 } from '../runtime/src/evals/summarization-decision.js';
 import { modelTag } from '../runtime/src/evals/summarization-grader.js';
 import { createInspectTool } from '../runtime/src/tools/inspect.js';
@@ -167,7 +167,7 @@ async function readInstructions() {
 }
 
 type PreparedShell = Awaited<ReturnType<typeof prepareShell>>;
-type OpenPiSession = Awaited<ReturnType<typeof prepareLunaPiEvaluation>>;
+type OpenPiSession = Awaited<ReturnType<typeof prepareDefaultHostedPiEvaluation>>;
 type PilotSessionFactory = (input: Parameters<OpenPiSession>[0]) => ReturnType<OpenPiSession>;
 
 function armInstructions(instructions: Awaited<ReturnType<typeof readInstructions>>, arm: Arm) {
@@ -740,13 +740,13 @@ if (import.meta.main) {
           history,
         );
       } else {
-        const hosted = await prepareLunaPiEvaluation(
+        const hosted = await prepareDefaultHostedPiEvaluation(
           path.join(directory, 'provider'),
           AbortSignal.timeout(15_000),
         );
         report = await runMatrix(
           hosted,
-          { provider: hosted.provider, ...LUNA_EVALUATION },
+          { ...HOSTED_EVALUATION },
           directory,
           prepared,
           audit,

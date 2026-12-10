@@ -87,7 +87,7 @@ async function runFixture(
     | 'pass'
     | 'self-grading'
     | 'unavailable-grader'
-    | 'unavailable-luna'
+    | 'unavailable-hosted'
     | 'bad-calibration'
     | 'blocked'
     | 'decision'
@@ -267,7 +267,6 @@ async function runFixture(
     root,
     createEvalEngine({
       resources: root,
-      ...(mode === 'unavailable-luna' ? { codexExecutable: path.join(root, 'missing-codex') } : {}),
       summarization: {
         endpoint: 'http://127.0.0.1:' + address.port,
         model: candidate,
@@ -288,13 +287,13 @@ async function runFixture(
         'single-near-limit-failure',
         'coding-confusion',
         'profile',
-        'unavailable-luna',
+        'unavailable-hosted',
       ].includes(mode)
         ? 'full'
         : 'behavior',
       scenario: 'summarization',
       setup: 'synthetic',
-      ...(mode === 'unavailable-luna' ? { summarizationGrader: 'gpt-6-luna' } : {}),
+      ...(mode === 'unavailable-hosted' ? { summarizationGrader: 'claude-haiku-5-5' } : {}),
     });
     for (let i = 0; i < 1000; i++) {
       const status = await service.status(runId);
@@ -370,16 +369,23 @@ test('same-weights grader is blocked and a confirmed omission still fails qualif
   expect(report.attempts.some(({ verdict }) => verdict === 'blocked')).toBe(true);
 });
 
-test('an unavailable Luna opt-in preserves generation evidence without consulting Bonsai', async () => {
-  const { report, graderCalls, decisionCalls, bonsaiInspections } =
-    await runFixture('unavailable-luna');
+test('an unavailable hosted grader preserves generation evidence without consulting Bonsai', async () => {
+  const previousKey = process.env.LTCOOK_ANTHROPIC_API_KEY;
+  delete process.env.LTCOOK_ANTHROPIC_API_KEY;
+  const { report, graderCalls, decisionCalls, bonsaiInspections } = await runFixture(
+    'unavailable-hosted',
+  ).finally(() => {
+    if (previousKey !== undefined) process.env.LTCOOK_ANTHROPIC_API_KEY = previousKey;
+  });
   expect(report).toMatchObject({ scope: 'full', verdict: 'blocked', complete: true });
   expect(report.settings.grader).toMatchObject({
-    requestedModel: 'gpt-6-luna',
-    provider: 'openai-codex',
+    requestedModel: 'claude-haiku-5-5',
+    provider: 'anthropic',
     generation: { reasoning: 'high' },
   });
-  expect(report.blockers).toContain('GPT-6 Luna requires a signed-in Codex CLI on PATH.');
+  expect(report.blockers).toContain(
+    'Set LTCOOK_ANTHROPIC_API_KEY in AppRC to use Anthropic models in LTCook.',
+  );
   expect(report.attempts).toHaveLength(21);
   expect(report.attempts.every(({ summary }) => Boolean(summary))).toBe(true);
   expect(report.downstream).toMatchObject({ verdict: 'blocked' });

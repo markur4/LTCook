@@ -33,7 +33,7 @@ for (let index = 0; index < argumentsInput.length; index++) {
 }
 if (!setupInput || !presetInput || !stateInput)
   throw new Error(
-    'Usage: bun evals/evaluation-live.ts current|synthetic quick|audit|behavior|bottlenecks|full PRIVATE_STATE_DIRECTORY [REGISTERED_WORKSPACE] [--case read-only|no-op|targeted-fix|summarization] [--repetitions N] [--summarization-grader gpt-6-luna]',
+    'Usage: bun evals/evaluation-live.ts current|synthetic quick|audit|behavior|bottlenecks|full PRIVATE_STATE_DIRECTORY [REGISTERED_WORKSPACE] [--case read-only|no-op|targeted-fix|summarization] [--repetitions N] [--summarization-grader claude-haiku-5-5]',
   );
 const setup = EvalSetupSchema.parse(setupInput);
 const preset = EvalPresetSchema.parse(presetInput);

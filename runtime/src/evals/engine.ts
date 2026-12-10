@@ -30,7 +30,7 @@ import {
 import {
   copyGuidance,
   EVAL_MODEL,
-  LUNA_EVALUATION,
+  HOSTED_EVALUATION,
   EVAL_CONTEXT_WINDOW,
   EVAL_COMPACTION,
   EVAL_MODEL_COMPAT,
@@ -56,7 +56,6 @@ type EngineOptions = {
   context?: EvaluationContext;
   endpoint?: string;
   summarization?: OllamaSettings;
-  codexExecutable?: string;
   prepareHostedRelay?: typeof prepareRoutineHostedRelay;
   gpuModel?: typeof residentGpuModel;
   localInferenceEnabled?: boolean;
@@ -225,7 +224,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         progress({ event: 'suite.started', suite, completed, total });
         if (selectedScenario === 'summarization' && summarySettings && options.prepareModel) {
           await options.prepareModel(summarySettings.endpoint, summarySettings.model, signal);
-          if (summarizationGrader !== 'gpt-6-luna')
+          if (summarizationGrader !== HOSTED_EVALUATION.model)
             await options.prepareModel(summarySettings.endpoint, EVAL_MODEL, signal);
         }
         const report = await evaluateSummarization({
@@ -233,7 +232,6 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
           code: summarizationCode,
           settings: options.summarization,
           summarizationGrader,
-          codexExecutable: options.codexExecutable,
           directory: path.join(temporary, 'summarization'),
           signal,
           async onProgress(candidate, current) {
@@ -463,7 +461,9 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
           };
         }
       }
-      metadata.model = hosted ? `openai-codex/${LUNA_EVALUATION.model}` : EVAL_MODEL;
+      metadata.model = hosted
+        ? `${HOSTED_EVALUATION.provider}/${HOSTED_EVALUATION.model}`
+        : EVAL_MODEL;
       assertEvaluationSandbox();
       const nodeExecutable = nativeNodeExecutable(options.nodeExecutable);
       const provenanceKey = `${timingHardware && modelDigest ? '' : 'unverified:'}${hash(
@@ -493,12 +493,12 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
         useHosted?: StartHostedEvaluationRelay,
       ): Promise<EvaluationAttempt> => {
         signal.throwIfAborted();
-        const reportedThinking = useHosted ? LUNA_EVALUATION.reasoning : thinking;
+        const reportedThinking = useHosted ? HOSTED_EVALUATION.reasoning : thinking;
         const identity = {
           scenario,
           thinking: reportedThinking,
           provenanceKey: useHosted
-            ? `unverified:${LUNA_EVALUATION.model}:${provenanceKey}`
+            ? `unverified:${HOSTED_EVALUATION.model}:${provenanceKey}`
             : provenanceKey,
         };
         const allowance = budget?.(identity) ?? {
@@ -565,7 +565,9 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
           ...measured,
           elapsedMs: performance.now() - started,
           thinking: reportedThinking,
-          model: useHosted ? `openai-codex/${LUNA_EVALUATION.model}` : EVAL_MODEL,
+          model: useHosted
+            ? `${HOSTED_EVALUATION.provider}/${HOSTED_EVALUATION.model}`
+            : EVAL_MODEL,
           budget: allowance,
         };
         try {
@@ -649,9 +651,9 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             const requestNumber = attempts.length + 1;
             const identity = {
               scenario: `instruction-semantic:${requestNumber}`,
-              thinking: hostedAudit ? LUNA_EVALUATION.reasoning : ('off' as const),
+              thinking: hostedAudit ? HOSTED_EVALUATION.reasoning : ('off' as const),
               provenanceKey: hostedAudit
-                ? `unverified:${LUNA_EVALUATION.model}:${provenanceKey}`
+                ? `unverified:${HOSTED_EVALUATION.model}:${provenanceKey}`
                 : provenanceKey,
             };
             const allowance = budget?.(identity) ?? {
@@ -856,7 +858,7 @@ export function createEvalEngine(options: EngineOptions): EvalEngine {
             if (!hosted && task.attempts.at(-1)?.failureCategory === 'limits') {
               const replacement = await prepareHosted();
               if (replacement) {
-                metadata.model = `openai-codex/${LUNA_EVALUATION.model}`;
+                metadata.model = `${HOSTED_EVALUATION.provider}/${HOSTED_EVALUATION.model}`;
                 const attempt = await run(scenario, 'off', saveAttempt, replacement);
                 task.success = attempt.success;
                 task.elapsedMs = task.attempts.reduce((sum, value) => sum + value.elapsedMs, 0);

@@ -5,8 +5,8 @@ import { parseArgs } from 'node:util';
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { hash, LUNA_EVALUATION } from '../runtime/src/evals/setup.js';
-import { prepareLunaPiEvaluation } from '../runtime/src/evals/summarization-decision.js';
+import { hash, HOSTED_EVALUATION } from '../runtime/src/evals/setup.js';
+import { prepareDefaultHostedPiEvaluation } from '../runtime/src/evals/summarization-decision.js';
 import { modelTag } from '../runtime/src/evals/summarization-grader.js';
 import { nativePiIncludesCoreGuidance } from '../runtime/src/integrations/native-guidance.js';
 import { RepositoryFilterSchema } from '../runtime/src/repository/filter.js';
@@ -24,7 +24,7 @@ import {
 } from './dev-workflows-fixtures.js';
 import { repositoryPiUsage } from './repository-behavior-pi.js';
 
-type OpenSession = Awaited<ReturnType<typeof prepareLunaPiEvaluation>>;
+type OpenSession = Awaited<ReturnType<typeof prepareDefaultHostedPiEvaluation>>;
 type Stage = 'authoring' | 'baseline' | 'reuse';
 
 const resources = new URL('../runtime/resources/', import.meta.url);
@@ -168,7 +168,7 @@ async function evaluate(input: {
       ...new Set(turns.flatMap(({ responseModel }) => (responseModel ? [responseModel] : []))),
     ];
     const modelMismatch = observedModels.some(
-      (id) => modelTag(id) !== modelTag(LUNA_EVALUATION.model),
+      (id) => modelTag(id) !== modelTag(HOSTED_EVALUATION.model),
     );
     const total = Math.max(toolsObserved, attempts.bash + attempts.ltcook_ried);
     const status = input.interrupted.aborted
@@ -270,7 +270,7 @@ async function liveMatch(input: {
 }) {
   const { root, sandbox, signal, phase, record } = input;
   await phase('provider preparation');
-  const openSession = await prepareLunaPiEvaluation(
+  const openSession = await prepareDefaultHostedPiEvaluation(
     path.join(root, 'provider'),
     AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   );
@@ -391,7 +391,7 @@ async function main() {
     JSON.stringify({
       guidance: instructions,
       prompts: workflowPrompts,
-      model: LUNA_EVALUATION,
+      model: HOSTED_EVALUATION,
       fixture: hash(await readFile(new URL('dev-workflows-fixtures.ts', import.meta.url))),
       driver: hash(await readFile(new URL(import.meta.url))),
       discovery: hash(
@@ -415,7 +415,7 @@ async function main() {
       ? ['Instruction Audit']
       : ['Instruction Audit', 'Behavior Evaluation', 'Bottleneck Attribution'],
     harness: 'native Pi session with fixture-scoped tools',
-    model: values.live ? LUNA_EVALUATION : null,
+    model: values.live ? HOSTED_EVALUATION : null,
     skillBodySha256: hash(instructions.body),
     matchedAttemptsPerArm: values.live ? 1 : 0,
     stages: {} as Partial<Record<Stage, object>>,
